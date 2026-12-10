@@ -47,6 +47,7 @@ test("a temporary named after its writer exists only where it was judged", () =>
     "kernel/src/daemon/registry.ts: `${registryPath}.${process.pid}.${Date.now()}.tmp`",
     "kernel/src/local/local-layout-file-system.ts: `${entry.path}.${process.pid}.tmp`",
     "storage/src/durable-file.ts: `${file}.${process.pid}.${randomUUID()}.tmp`",
+    "storage/src/projection/rebuildable-task-projection-database.ts: `${projectionPath}.${process.pid}.${randomUUID()}.tmp`",
     "storage/src/store/local-version-control-system.ts: `.ha-visible-${process.pid}-${index}`",
   ]);
 });

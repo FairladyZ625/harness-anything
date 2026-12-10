@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { resolveHarnessLayout } from "@harness-anything/kernel";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
@@ -53,7 +54,7 @@ test("attach and write a task under a renamed local root without creating .harne
 
     assert.deepEqual(entries(path.join(rootDir, ".harness")), []);
     assert.equal(existsSync(path.join(rootDir, ".harness")), false);
-    assert.equal(existsSync(layout.taskProjectionPath), true);
+    assert.equal(existsSync(defaultLifecycleTaskProjectionPath(rootDir)), true);
     assert.equal(existsSync(path.join(layout.localRoot, "store")), true);
     assert.equal(existsSync(path.join(rootDir, ".harness", "cache", "task.sqlite")), false);
   } finally {

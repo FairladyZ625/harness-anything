@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import assert from "node:assert/strict";
 import { policyTestCenter, provisionPolicyTestRepository, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
@@ -448,7 +449,7 @@ test("projection rebuild is executable from a projection latch and settles it", 
     );
     await cell.close();
     cell = undefined;
-    const cache = path.join(rootDir, ".harness/cache/task.sqlite"),
+    const cache = defaultLifecycleTaskProjectionPath(rootDir),
       db = new DatabaseSync(cache),
       original = String(
         (

@@ -13,6 +13,7 @@ import {
   openSqliteEventStore,
   openEntityStore,
 } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { compileEntityUpsert, sha256Bytes } from "@harness-anything/kernel";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { git, initRepo } from "./task-surface.fixtures.ts";
@@ -541,7 +542,7 @@ test("Agent retire publishes lifecycle state, is idempotent by operation, and bl
     assert.equal(revived.outcome, "op_rejected", JSON.stringify(revived));
     assert.equal(revived.code, "agent_retired");
     await cell.close();
-    const stale = new DatabaseSync(path.join(rootDir, ".harness/cache/task.sqlite"));
+    const stale = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir));
     stale.exec("UPDATE projection_meta SET schema_version = 32 WHERE singleton = 1");
     stale.exec(
       "UPDATE entity_projection SET value_json = json_remove(value_json, '$.retirement') WHERE entity_kind = 'agent'",
@@ -605,7 +606,7 @@ test("inspect and list answer a stored declaration the current schema rejects wi
     await waitForFixturePublication(cell, squad.opId, binding);
     await cell.close();
     // A declaration the current schema rejects, as left by a schema change that retired a field.
-    const stale = new DatabaseSync(path.join(rootDir, ".harness/cache/task.sqlite"));
+    const stale = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir));
     stale.exec("UPDATE entity_projection SET value_json = json_set(value_json, '$.fallback', 'retired') ");
     stale.close();
     cell = await open();

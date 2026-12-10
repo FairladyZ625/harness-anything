@@ -36,6 +36,8 @@ export const daemonRuntimePolicy = {
       shutdownDeadlineMs: 30_000,
       drainRecheckMs: 1_000,
       fleetDrainDeadlineMs: 30 * 60_000,
+      edgeUpgradeDrainTimeoutMs: 30_000,
+      edgeUpgradeSnapshotRetentionCount: 3,
     },
     evidence: {
       snapshotLimitBytes: 4 * 1024 * 1024,
@@ -203,6 +205,8 @@ export const daemonRuntimePolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.daemon.shutdownDeadlineMs:f6638f6a13b77ac91b58435ff6e18c2d",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency:731448f8b68a61ebe855b2c4b804d258",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationConcurrency:9784d580f8d43f96a643de9a7adf6f63",
+    "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.daemon.edgeUpgradeDrainTimeoutMs:fdd1f347f9a2a5d08a16fe6ce3801752",
+    "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.daemon.edgeUpgradeSnapshotRetentionCount:d88d2e7a1897e20cdf2fe4362e889996",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.evidence.correlationValueLimit:f6849e796557a68c395e61c64cc938dc",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.runtime.modelSlots.defaultCapacity:378f72001da122eea753d4f31c215c90",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts#daemonRuntimePolicy.defaultValue.runtime.modelSlots.maximumCapacity:18029538efa8ec95e7812a169a106bf7",

@@ -1376,6 +1376,24 @@
           "order": 123
         },
         {
+          "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#pruneObsoleteVersionedProjections:5c1b4e8dd3b713977b2cd2e4ce729f50",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
+        },
+        {
+          "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#seedVersionedProjectionIfNeeded:71d9f5e38718f8420517490a01fab81b",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
+        },
+        {
+          "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#seedVersionedProjectionIfNeeded:71d9f5e38718f8420517490a01fab81b:2",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
+        },
+        {
           "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-runtime.ts#replayClaim:53c3bebb0775e094657d6c50f8411e9a",
           "route": "daemon-local-state",
           "role": "technical-port",
@@ -1667,11 +1685,10 @@
           "port": "packages/storage/src/store/audit-window-revisions.ts#auditWindowRevisionKey.start.append"
         },
         {
-          "candidateId": "action:packages/storage:packages/storage/src/store/completion-generation-conversion.ts#runCompletionGenerationConversion:49a371bfa421cd001893e3db7af6ce8e",
+          "candidateId": "action:packages/storage:packages/storage/src/store/completion-generation-conversion.ts#runCompletionGenerationConversion:9edb46e97bf01922504c3703aa77db9b",
           "route": "daemon-local-state",
           "role": "technical-port",
-          "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
-          "order": 140
+          "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
         },
         {
           "candidateId": "action:packages/storage:packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish.receipt:bb0ae6d00d531e8549225b70b0b08dd7",
@@ -2083,6 +2100,11 @@
           "route": "repository-read",
           "role": "support",
           "order": 102
+        },
+        {
+          "candidateId": "action:packages/storage:packages/storage/src/store/generation-three-upgrade-snapshot.ts#streamCopyAndHash.chunks:891cf706fc2f3e7e9e9d4577001c173f",
+          "route": "repository-read",
+          "role": "support"
         },
         {
           "candidateId": "action:packages/storage:packages/storage/src/store/git-follower-index.ts#gitBlobOid:70dfa0cd572587a4158a30f122c96156",

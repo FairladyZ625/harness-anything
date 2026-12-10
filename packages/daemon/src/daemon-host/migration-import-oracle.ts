@@ -6,11 +6,14 @@ import {
   isMigrationImportRecord,
   type MigrationProjectionOracle,
 } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { inspectMigrationSourceEvents, rebuildMigrationProjectionOracle } from "./migration-import-oracle-rebuild.ts";
 import { readAuthoredDocumentBytes } from "./authored-document-read-port.ts";
 export function readMigrationProjectionOracle(sourceRoot: string): MigrationProjectionOracle {
   const layout = resolveHarnessLayout(sourceRoot),
-    databasePath = path.join(layout.localRoot, "cache", "task.sqlite"),
+    versionedPath = defaultLifecycleTaskProjectionPath(sourceRoot),
+    legacyPath = path.join(layout.localRoot, "cache", "task.sqlite"),
+    databasePath = existsSync(versionedPath) ? versionedPath : legacyPath,
     inspection = inspectMigrationSourceEvents(sourceRoot);
   let oracle: MigrationProjectionOracle;
   if (!existsSync(databasePath)) oracle = rebuildMigrationProjectionOracle(sourceRoot, inspection);

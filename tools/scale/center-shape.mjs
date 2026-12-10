@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { resolveHarnessLayout } from "../../packages/kernel/src/layout/index.ts";
+import { defaultLifecycleTaskProjectionPath } from "../../packages/storage/src/projection/rebuildable-task-projection-factory.ts";
 
 // Count JSON string escaping without allocating another copy of a 286 MB document.
 export function projectedBodyBytes(body) {
@@ -59,7 +59,7 @@ export function documentShapeTracker() {
 }
 
 export function readProjectionShape(rootDir) {
-  const db = new DatabaseSync(resolveHarnessLayout(rootDir).taskProjectionPath, { readOnly: true });
+  const db = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir), { readOnly: true });
   try {
     const document = db
       .prepare(

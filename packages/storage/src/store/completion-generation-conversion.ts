@@ -2,6 +2,7 @@ import path from "node:path";
 import { localRuntimeStateFileSystem as files } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { openSqliteEventStore, sqliteLedgerPath } from "./sqlite-event-store.ts";
+import { listProjectionCacheSidecarPaths } from "./sqlite-ledger-layout.ts";
 import { readVerifiedLedgerBackup, drillLedgerBackup } from "./ledger-backup.ts";
 import { planCompletionGeneration } from "./completion-generation-plan.ts";
 import { writeCompletionGeneration, verifyCompletionGeneration } from "./completion-generation-target.ts";
@@ -126,7 +127,7 @@ export function runCompletionGenerationConversion(input: {
     files.syncDirectory(retired);
   }
   input.checkpoint?.("source-retired");
-  for (const suffix of ["", "-wal", "-shm"]) files.remove(path.join(localRoot, "cache", `task.sqlite${suffix}`));
+  for (const cacheFile of listProjectionCacheSidecarPaths(path.join(localRoot, "cache"))) files.remove(cacheFile);
   input.invalidateDerivedState(metadata.repoId, root);
   input.checkpoint?.("derived-invalidated");
   publishGenerationThreeActivation(root, certificate);

@@ -14,11 +14,19 @@ import {
 import { freezeDeclaredWritePlan } from "../../../packages/kernel/src/domain/write-chain.contract.ts";
 import { sha256Text } from "../../../packages/kernel/src/integrity/stable-hash.ts";
 import { contentObjectRelativePath } from "../../../packages/kernel/src/layout/ledger-object-layout.ts";
+import { taskProjectionSchemaVersion } from "../../../packages/storage/src/projection/projection-schema.ts";
 import { makeTaskProjection } from "../../../packages/storage/src/projection/rebuildable-task-projection.ts";
+import { sqliteProjectionPath } from "../../../packages/storage/src/store/sqlite-ledger-layout.ts";
 import { makeTaskEventStore } from "../../../packages/storage/src/store/task-event-store.ts";
 import { lifecycleHarness } from "../../../packages/application/test/task-lifecycle-test-harness.ts";
 import { assertWriteTargetDeclared } from "../../../packages/application/src/task-lifecycle-service.ts";
 import { removeTemporaryDirectory } from "../../temporary-directory-cleanup.mjs";
+
+const repoRoot = path.resolve(import.meta.dirname, "../../.."),
+  projectionPath = path
+    .relative(repoRoot, sqliteProjectionPath(repoRoot, taskProjectionSchemaVersion))
+    .split(path.sep)
+    .join("/");
 
 test("G29 compares every published byte change outside the canonical store files with the frozen plan declaration", async () => {
   const harness = lifecycleHarness();
@@ -93,16 +101,16 @@ test("G29 treats a declared SQLite database as its main file plus -wal and -shm,
     targets: Object.freeze([Object.freeze({ kind: "lease_sqlite" })]),
   });
   const sidecars = new Map([
-    [".harness/cache/task.sqlite", "main"],
-    [".harness/cache/task.sqlite-wal", "wal"],
-    [".harness/cache/task.sqlite-shm", "shm"],
+    [projectionPath, "main"],
+    [`${projectionPath}-wal`, "wal"],
+    [`${projectionPath}-shm`, "shm"],
   ]);
   assert.doesNotThrow(() => assertChangedPathsDeclared(new Map(), sidecars, plan));
-  const widened = new Map([...sidecars, [".harness/cache/task.sqlite.backup", "copy"]]);
+  const widened = new Map([...sidecars, [`${projectionPath}.backup`, "copy"]]);
   assert.throws(
     () => assertChangedPathsDeclared(new Map(), widened, plan),
     (error) =>
-      /G29 undeclared byte mutation: \.harness\/cache\/task\.sqlite\.backup$/u.test(error.message) &&
+      error.message.endsWith(`G29 undeclared byte mutation: ${projectionPath}.backup`) &&
       !/sqlite-wal|sqlite-shm/u.test(error.message),
   );
 });
@@ -239,7 +247,7 @@ function declaredMatchers(plan) {
       if (target.kind === "event_file" || target.kind === "event_head") return [exact(target.path)];
       if (target.kind === "authored_file") return [exact(`harness/${target.path}`)];
       if (target.kind === "projection_invalidation" || target.kind === "lease_sqlite")
-        return SQLITE_DATABASE_FOOTPRINT(".harness/cache/task.sqlite").map(exact);
+        return SQLITE_DATABASE_FOOTPRINT(projectionPath).map(exact);
       if (target.kind !== "content_blob") return [];
       const { sha256 } = target;
       return [

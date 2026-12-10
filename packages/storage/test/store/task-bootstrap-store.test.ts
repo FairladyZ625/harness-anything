@@ -7,6 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { makeTaskEventStore, makeTaskProjection } from "../../src/index.ts";
+import { defaultLifecycleTaskProjectionPath } from "../../src/projection/index.ts";
 import {
   REPLAY_TASK_GRAPH,
   taskBootstrapWritePlan,
@@ -167,7 +168,7 @@ test("a preset snapshot row an older build stored compares in today's normalized
         return { event, plan };
       },
       storedRow = () => {
-        const db = new DatabaseSync(path.join(rootDir, ".harness/cache/task.sqlite"));
+        const db = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir));
         try {
           const row = db.prepare("SELECT value_json FROM preset_snapshot WHERE digest = ?").get(digest) as {
             value_json: string;
@@ -178,7 +179,7 @@ test("a preset snapshot row an older build stored compares in today's normalized
         }
       },
       storeRow = (valueJson: string) => {
-        const db = new DatabaseSync(path.join(rootDir, ".harness/cache/task.sqlite"));
+        const db = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir));
         try {
           db.prepare("UPDATE preset_snapshot SET value_json = ? WHERE digest = ?").run(valueJson, digest);
         } finally {

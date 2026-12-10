@@ -392,12 +392,12 @@ test("F3 regression: reclaimLocalRootStorage preserves canonical ledger replay, 
       true,
       "unrecognized runtime/retired-dispatches files must NEVER be auto-deleted",
     );
-    assert.equal(existsSync(path.join(rootDir, ".harness", "cache", "task.sqlite")), true);
+    assert.equal(existsSync(projection.path), true);
     assert.equal(existsSync(path.join(rootDir, ".harness", "wal.bricked-20260821-0940", "head.json")), true);
     assert.equal(existsSync(path.join(rootDir, ".harness", "settings.local.json")), true);
 
     projection.close();
-    rmSync(path.join(rootDir, ".harness", "cache", "task.sqlite"), { force: true });
+    rmSync(projection.path, { force: true });
     const coldProjection = makeTaskProjection({ rootDir, eventStore });
     const afterRebuild = coldProjection.rebuild();
     assert.equal(afterRebuild.watermark, beforeRebuild.watermark);

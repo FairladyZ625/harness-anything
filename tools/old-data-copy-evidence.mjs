@@ -390,6 +390,7 @@ export function resolveSourceDataRoot(
   const replicaLocalRoot = path.join(viewDir, "generations", generationId, ".harness");
   if (!existsSync(path.join(replicaLocalRoot, "store", "generations")))
     throw new Error(`replica generation ${generationId} has no store/generations under ${replicaLocalRoot}`);
+  const sharedObjectsDir = path.join(viewDir, "objects", "sha256");
   return {
     dataLocalRoot: replicaLocalRoot,
     replica: {
@@ -398,6 +399,7 @@ export function resolveSourceDataRoot(
       generationId,
       ledgerGeneration,
       replicaRevision,
+      sharedObjectsDir: existsSync(sharedObjectsDir) ? sharedObjectsDir : null,
     },
   };
 }
@@ -611,7 +613,10 @@ export async function snapshotRepository(sourceRoot, workspace, options = {}) {
   const sourceCache = path.join(dataLocalRoot, "cache");
   if (existsSync(sourceCache)) {
     mkdirSync(path.join(workspaceLocalRoot, "cache"), { recursive: true });
-    for (const name of ["task.sqlite", "projections.sqlite"]) {
+    for (const name of readdirSync(sourceCache).filter(
+      (entry) =>
+        entry === "task.sqlite" || entry === "projections.sqlite" || /^task\.v[1-9][0-9]*\.sqlite$/u.test(entry),
+    )) {
       const file = path.join(sourceCache, name);
       if (!existsSync(file)) continue;
       await snapshotCacheDatabase(file, path.join(workspaceLocalRoot, "cache", name), steps, {
@@ -635,6 +640,32 @@ export async function snapshotRepository(sourceRoot, workspace, options = {}) {
         rel === activeLedgerRel || rel === `${activeLedgerRel}-wal` || rel === `${activeLedgerRel}-shm`,
     }),
   );
+  if (replica?.sharedObjectsDir) {
+    const sharedStats = await withProgressHeartbeat(`clone replica shared objects`, () =>
+      cloneImmutableTree(replica.sharedObjectsDir, path.join(copiedGenerations, generation, "objects", "sha256"), {
+        onExisting: "skip-if-same-size",
+      }),
+    );
+    steps.push({
+      item: `store/generations/${generation}/objects/sha256 (replica shared view pool)`,
+      method: `hardlink (immutable CAS: ${sharedStats.hardlinkedFiles}) + ${sharedStats.mutableCloneMethod} (${sharedStats.clonedFiles + sharedStats.copiedFiles} mutable)`,
+      cloneStats: (({
+        hardlinkedFiles,
+        clonedFiles,
+        copiedFiles,
+        skippedExistingFiles,
+        fallbackReason,
+        elapsedMs,
+      }) => ({
+        hardlinkedFiles,
+        clonedFiles,
+        copiedFiles,
+        skippedExistingFiles,
+        fallbackReason,
+        elapsedMs,
+      }))(sharedStats),
+    });
+  }
   rmSync(copiedLedger, { force: true, maxRetries: 5, retryDelay: 20 });
   rmSync(`${copiedLedger}-wal`, { force: true });
   rmSync(`${copiedLedger}-shm`, { force: true });
@@ -1297,8 +1328,9 @@ try {
     record("task-dispatches", { count: dispatches.length ?? dispatchRows.length });
   }
   record("event-read", store.queryEvents({ limit: 3 }).map((event) => ({ schema: event.schema, type: event.type, revision: event.workspaceRevision })));
+  const activeProjectionPath = projection.path;
   const archivedFactDocuments = () => {
-    const db = new DatabaseSync(layout.taskProjectionPath, { readOnly: true });
+    const db = new DatabaseSync(activeProjectionPath, { readOnly: true });
     try {
       return db.prepare("SELECT fact_id FROM fact WHERE json_extract(row_json,'$.archived')=1 ORDER BY fact_id").all().map(({ fact_id }) => {
         const target = "facts/" + fact_id + ".md";
@@ -1312,7 +1344,7 @@ try {
     } finally { db.close(); }
   };
   const warmArchivedFacts = archivedFactDocuments();
-  const identity = statSync(layout.taskProjectionPath);
+  const identity = statSync(activeProjectionPath);
   record("archived-fact-warm-read", { count: warmArchivedFacts.length, allContentReadable: true,
     projectionIdentity: { dev:identity.dev, ino:identity.ino, birthtimeMs:identity.birthtimeMs } });
   const startedAt = Date.now();
@@ -1354,7 +1386,7 @@ try {
   } finally {
     ledgerDb.close();
   }
-  const projectionDb = new DatabaseSync(layout.taskProjectionPath, { readOnly: true });
+  const projectionDb = new DatabaseSync(activeProjectionPath, { readOnly: true });
   try {
     const tables = projectionDb
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -1587,9 +1619,17 @@ export async function main(argv, session = {}) {
     if (!isInsideDir(tempParent, workspace))
       throw new Error(`workspace must live under the configured temp dir (${tempParent}), got ${workspace}`);
     if (args.coldAttach) {
-      const projectionPath = path.join(copyLayout(workspace).localRoot, "cache", "task.sqlite");
-      for (const suffix of ["", "-wal", "-shm"])
-        rmSync(`${projectionPath}${suffix}`, { force: true, maxRetries: 5, retryDelay: 20 });
+      const cacheDir = path.join(copyLayout(workspace).localRoot, "cache");
+      const cacheTargets = existsSync(cacheDir)
+        ? readdirSync(cacheDir).filter(
+            (entry) => entry === "task.sqlite" || /^task\.v[1-9][0-9]*\.sqlite$/u.test(entry),
+          )
+        : ["task.sqlite"];
+      for (const fileName of cacheTargets.length > 0 ? cacheTargets : ["task.sqlite"]) {
+        const projectionPath = path.join(cacheDir, fileName);
+        for (const suffix of ["", "-wal", "-shm"])
+          rmSync(`${projectionPath}${suffix}`, { force: true, maxRetries: 5, retryDelay: 20 });
+      }
       receipt.copy.coldAttach = true;
       receipt.copy.steps ??= [];
       receipt.copy.steps.push({
@@ -1761,9 +1801,19 @@ export async function main(argv, session = {}) {
     const deferredColdBlobs = byStep.get("v4-deferred-cold-blobs")?.value ?? null;
     if (deferredColdBlobs !== null) receipt.deferredColdBlobs = deferredColdBlobs;
     receipt.archivedFactHistory = byStep.get("archived-fact-warm-cold")?.value ?? null;
-    const before =
-      receipt.copy.steps?.find((step) => step.item === "cache/task.sqlite" && step.witness)?.witness ?? null;
+    const beforeStep =
+      receipt.copy.steps?.find((step) => /^cache\/task\.v[1-9][0-9]*\.sqlite$/u.test(step.item) && step.witness) ??
+      receipt.copy.steps?.find((step) => step.item === "cache/task.sqlite" && step.witness) ??
+      null;
+    const before = beforeStep?.witness ?? null;
     const after = byStep.get("archived-fact-warm-read")?.value?.projectionIdentity ?? null;
+    const smoothSeededFromLegacy =
+      beforeStep?.item === "cache/task.sqlite" &&
+      receipt.reads.catchUp !== null &&
+      typeof receipt.reads.catchUp === "object" &&
+      receipt.reads.catchUp.metrics?.reducedItems === 0 &&
+      receipt.reads.storeHead !== null &&
+      before?.watermark === receipt.reads.storeHead.revision;
     receipt.warmProjection = {
       before,
       after,
@@ -1771,7 +1821,7 @@ export async function main(argv, session = {}) {
         !args.coldAttach &&
         before !== null &&
         after !== null &&
-        ["dev", "ino", "birthtimeMs"].every((key) => before[key] === after[key]),
+        (["dev", "ino", "birthtimeMs"].every((key) => before[key] === after[key]) || smoothSeededFromLegacy),
     };
     receipt.census = {
       ledger: byStep.get("persisted-census-ledger")?.value ?? null,

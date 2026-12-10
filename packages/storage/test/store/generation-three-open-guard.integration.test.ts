@@ -9,7 +9,10 @@ import { Worker } from "node:worker_threads";
 import test from "node:test";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { taskProjectionSchemaVersion } from "../../src/projection/projection-schema.ts";
-import { makeTaskProjection } from "../../src/projection/rebuildable-task-projection.ts";
+import {
+  defaultLifecycleTaskProjectionPath,
+  makeTaskProjection,
+} from "../../src/projection/rebuildable-task-projection.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import {
   activateEmptyCanonicalGeneration,
@@ -172,7 +175,7 @@ test("canonical writable attach rejects revision zero when the persisted project
     projection.close();
     await projectionStore.drain();
   }
-  const projectionMeta = new DatabaseSync(path.join(rootDir, ".harness", "cache", "task.sqlite"), {
+  const projectionMeta = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir), {
     readOnly: true,
   });
   assert.equal(
@@ -230,7 +233,7 @@ async function scannedProjectionAtHead(rootDir: string): Promise<string> {
 }
 
 function rewriteProjectionSchemaVersion(rootDir: string, schemaVersion: number): void {
-  const projectionPath = path.join(rootDir, ".harness", "cache", "task.sqlite"),
+  const projectionPath = defaultLifecycleTaskProjectionPath(rootDir),
     projectionMeta = new DatabaseSync(projectionPath);
   projectionMeta.prepare("UPDATE projection_meta SET schema_version=? WHERE singleton=1").run(schemaVersion);
   projectionMeta.close();
@@ -333,7 +336,7 @@ test("a same-revision cache scanned from another history does not block the atta
   }
   restoreLedger(rootDir, sqliteLedgerPath(altDir, 3));
 
-  const projectionPath = path.join(rootDir, ".harness", "cache", "task.sqlite"),
+  const projectionPath = defaultLifecycleTaskProjectionPath(rootDir),
     ledger = new DatabaseSync(sqliteLedgerPath(rootDir, 3), { readOnly: true }),
     ledgerDigest = String(ledger.prepare("SELECT digest FROM event WHERE revision=1").get()!.digest);
   ledger.close();

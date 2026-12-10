@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import assert from "node:assert/strict";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
@@ -372,7 +373,7 @@ test("migration backfills agents, schedules, and runtime sessions with a source-
     )) as Record<string, unknown>;
     assert.equal(first.exitCode, 0, JSON.stringify(first));
     assert.match(String(first.backfillMapPath), /^migrations\/import_[0-9a-f_]+\/entity-backfill\.json$/u);
-    const projection = new DatabaseSync(path.join(destination, ".harness/cache/task.sqlite"), { readOnly: true });
+    const projection = new DatabaseSync(defaultLifecycleTaskProjectionPath(destination), { readOnly: true });
     let unsettledResultRef = "";
     try {
       const entity = projection

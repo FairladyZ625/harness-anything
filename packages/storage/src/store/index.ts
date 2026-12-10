@@ -8,7 +8,37 @@ export {
   findLedgerGitLayout,
   findCanonicalLedgerGitLayout,
 } from "./ledger-git-layout.ts";
-export { migrateEventsToSqlite, openSqliteEventStore, sqliteLedgerPath } from "./sqlite-event-store.ts";
+export {
+  checkpointSqliteLedgerAtPath,
+  migrateEventsToSqlite,
+  openSqliteEventStore,
+  sqliteLedgerPath,
+  type SqliteWalCheckpointResult,
+} from "./sqlite-event-store.ts";
+export {
+  DEFAULT_SNAPSHOT_DISK_RESERVE_BYTES,
+  EDGE_UPGRADE_SNAPSHOT_SCHEMA,
+  UpgradeSnapshotError,
+  checkpointAndVerifyGenerationThreeLedger,
+  createPreUpgradeLedgerSnapshot,
+  defaultAvailableDiskBytes,
+  pruneOldUpgradeSnapshots,
+  restorePreUpgradeLedgerSnapshot,
+  verifyPostUpgradeLedgerContinuity,
+  verifyPreUpgradeLedgerSnapshot,
+  type EdgeUpgradeSnapshotManifestV1,
+  type UpgradeSnapshotCloneMethod,
+  type UpgradeSnapshotFileEntryV1,
+  type VerifiedLedgerCutWitness,
+} from "./generation-three-upgrade-snapshot.ts";
+export {
+  legacySqliteProjectionPath,
+  listProjectionCacheCandidates,
+  parseVersionedProjectionFilename,
+  sqliteProjectionFilename,
+  sqliteProjectionPath,
+  type ProjectionCacheCandidate,
+} from "./sqlite-ledger-layout.ts";
 export { resolveActiveGeneration } from "./sqlite-event-store.ts";
 export { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";
 export { reconcileSqliteEvents } from "./sqlite-ledger-reconcile.ts";
