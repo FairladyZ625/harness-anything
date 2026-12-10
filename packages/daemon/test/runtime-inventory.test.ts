@@ -118,6 +118,8 @@ test("sign-in argv is generated from each kind's declaration", () => {
   // A kind that declares no top-level command keeps the existing form.
   assert.deepEqual(runtimeAuthArgs("claude", "login"), ["auth", "login"]);
   assert.deepEqual(runtimeAuthArgs("copilot", "logout"), ["auth", "logout"]);
+  assert.deepEqual(runtimeAuthArgs("opencode", "login"), ["--standalone", "auth", "login"]);
+  assert.deepEqual(runtimeAuthArgs("opencode", "logout"), ["--standalone", "auth", "logout"]);
 });
 
 test("Codex and Claude declare steer resume, every ACP kind steers in place, others declare nothing", () => {
@@ -503,8 +505,25 @@ test("Claude Code declares its minimum CLI version and no other kind invents one
   assert.equal(claude.executable.minimumVersion, "2.1.280");
   assert.deepEqual(
     runtimeKinds.filter((entry) => entry.executable.minimumVersion !== undefined).map((entry) => entry.kindId),
-    ["claude"],
+    ["claude", "opencode"],
   );
+  const opencode = runtimeKinds.find((entry) => entry.kindId === "opencode")!;
+  assert.equal(opencode.executable.minimumVersion, "2.0.0");
+  assert.equal(opencode.executable.authFile, "opencode.db");
+  assert.deepEqual(opencode.executable.bundledEntries, {
+    darwin: ["~/.opencode/bin/opencode", "~/.bun/bin/opencode"],
+    linux: ["~/.opencode/bin/opencode", "~/.bun/bin/opencode"],
+  });
+  assert.deepEqual(opencode.auth.commands, {
+    login: ["--standalone", "auth", "login"],
+    logout: ["--standalone", "auth", "logout"],
+  });
+  assert.deepEqual(opencode.auth.subscriptionProbe, {
+    kind: "command-output",
+    args: ["--standalone", "auth", "list"],
+    readyPattern: "\\b(?:stored|environment)\\s*$",
+  });
+  assert.deepEqual(opencode.launch.argumentTemplate, ["acp"]);
 });
 
 // DeepSeek Harness: standalone CLIs resolve through PATH, with a macOS App bundle entry.

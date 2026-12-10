@@ -461,10 +461,14 @@ export function openRuntimeInstanceStore(input: {
     const authFile = providerAuthFile(config.kindId);
     if (!authFile) return;
     const home = path.join(instancesRoot, config.instanceId, "home"),
-      destination = path.join(providerConfigDirectory(home, config.kindId), authFile);
+      authPath = path.join(providerConfigDirectory(home, config.kindId), authFile);
     /* Removing only the instance-local path cannot mutate the operator source, including when
      * the path is a symlink created by ensureSharedAuthFile. */
-    /* @gate-identity state-store/runtime-instance.store */ rmSync(destination, { force: true });
+    let destination: string;
+    for (const suffix of authFile.endsWith(".db") ? ["", "-wal", "-shm"] : [""]) {
+      destination = `${authPath}${suffix}`;
+      /* @gate-identity state-store/runtime-instance.store */ rmSync(destination, { force: true });
+    }
   }
   function isAgyAccountConfig(config: RuntimeInstanceConfig): boolean {
     return config.kindId === "agy" || runtimeKindForId(config.kindId).executable.credentialCommand === "agy";
@@ -1888,7 +1892,8 @@ export function openRuntimeInstanceStore(input: {
     if (config.auth.mode === "subscription" && config.credentialSource === "operator") {
       const authFile = providerAuthFile(config.kindId),
         shared = sharedProviderDirectory(input.env ?? process.env, config.kindId, platform);
-      if (authFile && shared) ensureSharedAuthFile(path.join(shared, authFile), path.join(provider, authFile));
+      if (authFile && !authFile.endsWith(".db") && shared)
+        ensureSharedAuthFile(path.join(shared, authFile), path.join(provider, authFile));
     }
   }
   function authEnvironment(config: RuntimeInstanceConfig, tempDirectory?: string): NodeJS.ProcessEnv {

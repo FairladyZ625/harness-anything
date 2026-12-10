@@ -93,7 +93,11 @@ for (const kindId of providers) {
         assert.equal(login.executablePath, witness(nativeKind).executablePath);
         assert.deepEqual(
           login.args,
-          kindId.startsWith("codex") || kindId === "minimax-code" ? ["login"] : ["auth", "login"],
+          kindId.startsWith("codex") || kindId === "minimax-code"
+            ? ["login"]
+            : kindId === "opencode"
+              ? ["--standalone", "auth", "login"]
+              : ["auth", "login"],
         );
         assert.equal(existsSync(localAuth), false, "instance accounts must not link or copy operator credentials");
         mkdirSync(path.dirname(credentialFile), { recursive: true });
@@ -101,11 +105,13 @@ for (const kindId of providers) {
         assert.equal(lstatSync(credentialFile).isSymbolicLink(), false);
         const launch = await store.prepareLaunch(instanceId, { cwd: userRoot, prompt: "test isolation" });
         assert.equal(launch.env.HOME, home);
+        if (kindId === "opencode") assert.deepEqual(launch.args, ["acp"]);
         if (declaration.executable.configHomeEnvironment)
           assert.equal(launch.env[declaration.executable.configHomeEnvironment], directory);
         for (const key of ["ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "XDG_DATA_HOME", "MINIMAX_DATA_DIR"])
           assert.equal(launch.env[key], undefined, `operator ${key} must not escape into the instance`);
-        store.prepareAuthCommand(instanceId, "logout");
+        const logout = store.prepareAuthCommand(instanceId, "logout");
+        if (kindId === "opencode") assert.deepEqual(logout.args, ["--standalone", "auth", "logout"]);
         assert.equal(readFileSync(credentialFile, "utf8"), `test-account-${suffix}`);
         if (kindId.startsWith("codex")) {
           assert.match(
@@ -116,11 +122,32 @@ for (const kindId of providers) {
             assert.equal(JSON.parse(launch.env.CODEX_CONFIG!).cli_auth_credentials_store, "file");
         }
       }
+      if (kindId === "opencode") {
+        store.command({ kind: "runtime-instance-delete", instanceId: "opencode-two" });
+        const firstHome = path.join(userRoot, "runtime-instances", "opencode-one", "home"),
+          firstDirectory = path.join(firstHome, providerDirectory),
+          firstAuth = path.join(firstDirectory, authFile);
+        for (const sidecar of ["-wal", "-shm"]) writeFileSync(`${firstAuth}${sidecar}`, `instance-${sidecar}`);
+        store.command({ kind: "runtime-instance-update", instanceId: "opencode-one", credentialSource: "operator" });
+        assert.equal(existsSync(firstAuth), false);
+        assert.equal(existsSync(`${firstAuth}-wal`), false);
+        assert.equal(existsSync(`${firstAuth}-shm`), false);
+        assert.equal(readFileSync(operatorAuth, "utf8"), "test-operator-account");
+        assert.equal(
+          existsSync(path.join(firstDirectory, authFile)),
+          false,
+          "SQLite operator credentials must not be symlinked",
+        );
+      }
       assert.notEqual(homes[0], homes[1]);
       assert.equal(readFileSync(operatorAuth, "utf8"), "test-operator-account");
       const cold = openRuntimeInstanceStore({ userRoot, platform: "darwin", discover: () => [] });
       const list = cold.command({ kind: "runtime-instance-list", all: true });
-      assert.equal((list.instances as unknown[]).length, 2, "cold list --all must accept enforced subscriptions");
+      assert.equal(
+        (list.instances as unknown[]).length,
+        kindId === "opencode" ? 1 : 2,
+        "cold list --all must accept enforced subscriptions",
+      );
     } finally {
       removeTempRepository(userRoot);
     }

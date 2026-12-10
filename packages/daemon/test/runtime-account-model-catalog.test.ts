@@ -232,26 +232,10 @@ test("an undeclared account catalog is explicitly unsupported after successful a
   }
 });
 
-// F3: stored credentials are metadata; ACP authentication refusals outrank that metadata.
+// OpenCode v2 CLI metadata reports subscription state; ACP authentication refusals outrank it.
 for (const scenario of [
-  { name: "empty HOME", credentials: undefined, authCode: "runtime_subscription_required" },
-  { name: "empty credential map", credentials: {}, authCode: "runtime_subscription_required" },
-  {
-    name: "empty API credential",
-    credentials: { openai: { type: "api", key: "" } },
-    authCode: "runtime_subscription_required",
-  },
-  {
-    name: "refreshable OAuth credential",
-    credentials: { openai: { type: "oauth", refresh: "test-refresh", access: "expired-test-access", expires: 0 } },
-    authCode: null,
-  },
-  {
-    name: "wellknown credential",
-    credentials: { openai: { type: "wellknown", key: "test-key", token: "test-token" } },
-    authCode: null,
-  },
-  { name: "malformed credential file", credentials: "invalid-json", authCode: "runtime_auth_probe_failed" },
+  { name: "no authenticated integrations", authCode: "runtime_subscription_required" },
+  { name: "stored integration metadata", authCode: null },
   {
     name: "authenticate refuses login",
     method: "authenticate",
@@ -259,9 +243,19 @@ for (const scenario of [
     authCode: "runtime_subscription_required",
   },
   { name: "session refuses login", method: "session/new", code: -32000, authCode: "runtime_subscription_required" },
-  { name: "initialization unavailable", method: "initialize", code: -32603, authCode: "runtime_auth_probe_failed" },
-  { name: "authentication unavailable", method: "authenticate", code: -32603, authCode: "runtime_auth_probe_failed" },
-  { name: "authentication times out", method: "authenticate", timeout: true, authCode: "runtime_auth_probe_failed" },
+  { name: "initialization unavailable", method: "initialize", code: -32603, authCode: "runtime_subscription_required" },
+  {
+    name: "authentication unavailable",
+    method: "authenticate",
+    code: -32603,
+    authCode: "runtime_subscription_required",
+  },
+  {
+    name: "authentication times out",
+    method: "authenticate",
+    timeout: true,
+    authCode: "runtime_subscription_required",
+  },
   { name: "model catalog fails after authentication", method: "session/new", code: -32603, authCode: null },
   { name: "authenticated account catalog", authCode: null },
 ] as const)
@@ -273,7 +267,8 @@ for (const scenario of [
           `
         const fs=require("node:fs"), path=require("node:path");
         const scenario=${JSON.stringify(scenario)};
-        if (process.argv[2] === "--version") {console.log("9999.1.0"); process.exit(0);}
+        if (process.argv[2] === "--version") {console.log("v2.5.1"); process.exit(0);}
+        if (process.argv.slice(2).join(" ") === "--standalone auth list") {console.log(scenario.authCode === null ? "OpenRouter API key stored" : "No authenticated integrations"); process.exit(0);}
         require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
           const m=JSON.parse(line);
           if(m.method===scenario.method) {
@@ -290,7 +285,7 @@ for (const scenario of [
           kindId: "opencode",
           installationId: "opencode",
           executablePath,
-          version: "9999.1.0",
+          version: "v2.5.1",
           observedAt: "2026-11-14T00:00:00Z",
         },
         store = openRuntimeInstanceStore({
@@ -310,22 +305,16 @@ for (const scenario of [
         authMode: "subscription",
         credentialSource: "instance",
       });
-      const file = path.join(root, "runtime-instances", "account", "home", ".local/share/opencode/auth.json"),
-        credentials =
-          "credentials" in scenario ? scenario.credentials : { openai: { type: "api", key: "test-f3-key" } };
-      if (credentials !== undefined) {
-        mkdirSync(path.dirname(file), { recursive: true });
-        writeFileSync(file, typeof credentials === "string" ? credentials : JSON.stringify(credentials));
-      }
       const result =
         "timeout" in scenario
           ? await store.refreshAccount("account", undefined, AbortSignal.timeout(150))
           : await store.command({ kind: "runtime-instance-show", instanceId: "account", probe: true });
       const readiness = store.listPublic()[0]!.authReadiness;
-      assert.equal(readiness.code, scenario.authCode);
-      assert.equal(readiness.status, scenario.authCode === null ? "ready" : "not-ready");
+      const expectedAuthCode = scenario.authCode;
+      assert.equal(readiness.code, expectedAuthCode);
+      assert.equal(readiness.status, expectedAuthCode === null ? "ready" : "not-ready");
       const models = result.modelCatalogReadiness as { code: string | null };
-      if (scenario.authCode !== null) {
+      if (expectedAuthCode !== null) {
         assert.equal(models.code, "runtime_model_catalog_not_probed");
         assert.equal(store.read("account")?.availableModels, undefined);
       } else if ("code" in scenario) {
@@ -339,25 +328,14 @@ for (const scenario of [
       if (!("timeout" in scenario)) {
         assert.equal(
           (await store.authStatus("account")).code,
-          scenario.authCode,
+          expectedAuthCode,
           "plain auth status uses the same authority",
         );
-        if (scenario.authCode !== null)
+        if (expectedAuthCode !== null)
           await assert.rejects(
             store.prepareLaunch("account", { cwd: root, prompt: "must not launch" }),
-            (error) => error instanceof Error && "code" in error && error.code === scenario.authCode,
+            (error) => error instanceof Error && "code" in error && error.code === expectedAuthCode,
           );
-      }
-      if (scenario.name === "empty HOME") {
-        const list = await store.command({ kind: "runtime-instance-list", all: true, probe: true });
-        assert.equal(
-          (list.instances as { authReadiness: { code: string } }[])[0]?.authReadiness.code,
-          "runtime_subscription_required",
-        );
-        await assert.rejects(
-          store.prepareLaunch("account", { cwd: root, prompt: "must not launch" }),
-          (error) => error instanceof Error && "code" in error && error.code === "runtime_subscription_required",
-        );
       }
     } finally {
       removeTempRepository(root);
@@ -413,7 +391,7 @@ for (const kindId of ["claude-acp", "codex-acp"] as const)
     }
   });
 
-for (const credentialEnvironment of ["OPENCODE_AUTH_CONTENT", "XDG_DATA_HOME"] as const)
+for (const credentialEnvironment of ["XDG_DATA_HOME"] as const)
   for (const credentialSource of ["operator", "instance"] as const)
     test(`OpenCode ${credentialSource} credentials respect ${credentialEnvironment}`, async () => {
       const root = mkdtempSync(path.join(tmpdir(), "ha-opencode-auth-env-"));
@@ -423,12 +401,18 @@ for (const credentialEnvironment of ["OPENCODE_AUTH_CONTENT", "XDG_DATA_HOME"] a
         const dataHome = path.join(root, "data");
         mkdirSync(path.join(dataHome, "opencode"), { recursive: true });
         writeFileSync(
-          path.join(dataHome, "opencode", "auth.json"),
+          path.join(dataHome, "opencode", "opencode.db"),
           JSON.stringify({ openai: { type: "api", key: "test-operator-key" } }),
         );
         const executablePath = writeProviderExecutable(
             path.join(root, "opencode"),
             `
+        const fs=require("node:fs"), path=require("node:path");
+        if (process.argv.slice(2).join(" ") === "--standalone auth list") {
+          const dataHome=process.env.XDG_DATA_HOME || path.join(process.env.HOME, ".local/share");
+          console.log(fs.existsSync(path.join(dataHome, "opencode", "opencode.db")) ? "OpenRouter API key stored" : "No authenticated integrations");
+          process.exit(0);
+        }
         require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
           const m=JSON.parse(line);
           console.log(JSON.stringify({id:m.id,result:m.method==="initialize"?{authMethods:[{id:"opencode-login"}]}:m.method==="authenticate"?{}:{sessionId:"operator",models:{availableModels:[{modelId:"account-model"}]}}}));
@@ -439,7 +423,7 @@ for (const credentialEnvironment of ["OPENCODE_AUTH_CONTENT", "XDG_DATA_HOME"] a
             kindId: "opencode",
             installationId: "opencode",
             executablePath,
-            version: "9999.1.0",
+            version: "v2.5.1",
             observedAt: "2026-11-14T00:00:00Z",
           },
           store = openRuntimeInstanceStore({
@@ -447,10 +431,7 @@ for (const credentialEnvironment of ["OPENCODE_AUTH_CONTENT", "XDG_DATA_HOME"] a
             platform: "darwin",
             env: {
               HOME: operatorHome,
-              [credentialEnvironment]:
-                credentialEnvironment === "OPENCODE_AUTH_CONTENT"
-                  ? JSON.stringify({ openai: { type: "api", key: "test-operator-key" } })
-                  : dataHome,
+              [credentialEnvironment]: dataHome,
             },
             discover: () => [installation],
           });

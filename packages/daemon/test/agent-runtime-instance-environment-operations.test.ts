@@ -551,6 +551,70 @@ test("DeepSeek Harness is discovered from PATH without a desktop App", async () 
   }
 });
 
+test("OpenCode bundled entries expand only from the supplied HOME", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-opencode-home-discovery-")),
+    executable = runtimeKindForId("opencode").executable,
+    original = executable.bundledEntries;
+  try {
+    const home = path.join(root, "home");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(path.join(home, ".opencode", "bin"), { recursive: true });
+    mkdirSync(path.join(home, ".bun", "bin"), { recursive: true });
+    const first = writeProviderExecutable(path.join(home, ".opencode/bin/opencode"), 'console.log("v2.5.1");\n'),
+      second = writeProviderExecutable(path.join(home, ".bun/bin/opencode"), 'console.log("v2.5.1");\n');
+    Object.defineProperty(executable, "bundledEntries", {
+      value: { darwin: ["~/.opencode/bin/opencode", "~/.bun/bin/opencode"] },
+    });
+    const installations = await discoverRuntimeInstallations({ env: { HOME: home, PATH: "" }, platform: "darwin" });
+    assert.deepEqual(
+      installations
+        .filter(({ kindId }) => kindId === "opencode")
+        .map(({ executablePath }) => executablePath)
+        .sort(),
+      [first, second].map((entry) => realpathSync(entry)).sort(),
+    );
+    assert.deepEqual(await discoverRuntimeInstallations({ env: { PATH: "" }, platform: "darwin" }), []);
+  } finally {
+    Object.defineProperty(executable, "bundledEntries", { value: original });
+    removeTempRepository(root);
+  }
+});
+
+test("OpenCode standalone auth list reports metadata readiness and fails closed", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-opencode-auth-list-"));
+  try {
+    for (const scenario of [
+      { output: "OpenRouter API key stored", expected: "ready" },
+      { output: "OpenRouter OAuth environment", expected: "ready" },
+      { output: "No authenticated integrations", expected: "runtime_subscription_required" },
+      { output: "", expected: "runtime_subscription_required", exit: 2 },
+      { output: "", expected: "runtime_auth_probe_failed", timeout: true },
+    ] as const) {
+      const executablePath = writeProviderExecutable(
+        path.join(root, `opencode-${scenario.expected}-${"timeout" in scenario ? "timeout" : "normal"}`),
+        `if (process.argv.slice(2).join(" ") !== "--standalone auth list") process.exit(9);\n${
+          "timeout" in scenario
+            ? "setTimeout(() => {}, 15000);"
+            : `console.log(${JSON.stringify(scenario.output)}); process.exit(${"exit" in scenario ? scenario.exit : 0});`
+        }\n`,
+      );
+      const readiness = await providerSubscriptionReadiness(
+        {
+          installation: { ...observed, kindId: "opencode", executablePath, version: "v2.5.1" },
+          env: { HOME: root },
+          isolationState: "enforced",
+        },
+        "darwin",
+      );
+      assert.equal(readiness.status, scenario.expected === "ready" ? "ready" : "not-ready", JSON.stringify(readiness));
+      if (scenario.expected !== "ready") assert.equal(readiness.code, scenario.expected);
+      else assert.equal(readiness.basis, "metadata");
+    }
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
 test("win32 discovery finds DeepSeek Harness dsh.cmd and forwards version argv", async () => {
   const bin = mkdtempSync(path.join(tmpdir(), "ha-dsh-cmd-")),
     witness = path.join(bin, "argv.json");
