@@ -191,9 +191,10 @@ test("a request arriving while a registered repo warms parks until background at
 });
 
 test("startup attachments are bounded and a warming request takes the next slot", async () => {
+  // dec_25C40712521008951E7EBDF56B/CH3: bounded startup attach concurrency is 4 (matching the 4 SQLite orchestration shards).
   const parent = mkdtempSync(path.join(tmpdir(), "ha-host-attach-queue-")),
     userRoot = path.join(parent, "user"),
-    repoIds = ["queue-a", "queue-b", "queue-c", "queue-d", "queue-e"],
+    repoIds = ["queue-a", "queue-b", "queue-c", "queue-d", "queue-e", "queue-f", "queue-g"],
     started: string[] = [],
     releaseByRepo = new Map<string, () => void>(),
     startWaiters = new Map<string, () => void>();
@@ -220,21 +221,28 @@ test("startup attachments are bounded and a warming request takes the next slot"
   const host = await openSignedInHost({ daemonId: "attach-queue", userRoot, openCell });
   try {
     const firstRequest = host.run("queue-a", { kind: "task-list" }, auth);
-    await Promise.all([waitForStart("queue-a"), waitForStart("queue-b")]);
-    for (const repoId of ["queue-c", "queue-d"]) {
+    await Promise.all([
+      waitForStart("queue-a"),
+      waitForStart("queue-b"),
+      waitForStart("queue-c"),
+      waitForStart("queue-d"),
+    ]);
+    for (const repoId of ["queue-e", "queue-f"]) {
       const receipt = await host.admin({ kind: "unbind", repoId }, auth);
       assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
     }
-    const demandedRequest = host.run("queue-e", { kind: "task-list" }, auth);
+    const demandedRequest = host.run("queue-g", { kind: "task-list" }, auth);
     releaseByRepo.get("queue-a")!();
-    await waitForStart("queue-e");
-    assert.deepEqual(started, ["queue-a", "queue-b", "queue-e"]);
-    assert.equal(maxActive, 2);
+    await waitForStart("queue-g");
+    assert.deepEqual(started, ["queue-a", "queue-b", "queue-c", "queue-d", "queue-g"]);
+    assert.equal(maxActive, 4);
     releaseByRepo.get("queue-b")!();
-    releaseByRepo.get("queue-e")!();
+    releaseByRepo.get("queue-c")!();
+    releaseByRepo.get("queue-d")!();
+    releaseByRepo.get("queue-g")!();
     await Promise.all([firstRequest, demandedRequest, host.attachmentsSettled()]);
-    assert.equal(maxActive, 2);
-    assert.deepEqual(started, ["queue-a", "queue-b", "queue-e"]);
+    assert.equal(maxActive, 4);
+    assert.deepEqual(started, ["queue-a", "queue-b", "queue-c", "queue-d", "queue-g"]);
   } finally {
     for (const release of releaseByRepo.values()) release();
     await host.close();

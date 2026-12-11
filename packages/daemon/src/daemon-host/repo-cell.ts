@@ -466,7 +466,9 @@ export function chainRepoCellWrite<T>(
     .then(() => {
       options?.onDequeued?.();
       if (entry !== null && options !== undefined) entry.startedAtMs = options.queue.nowMs();
-      return writePortExternalObservation.runInWritePort(() => writeSlot(work));
+      const execute = (): T | PromiseLike<T> =>
+        options?.queue.exitRecovery ? options.queue.exitRecovery(() => writeSlot(work)) : writeSlot(work);
+      return writePortExternalObservation.runInWritePort(execute);
     })
     .finally(() => {
       // Slot acquisition can reject an aborted request without ever invoking work().

@@ -331,6 +331,7 @@ export async function openRepoWriterCell(
       return result;
     },
   );
+  writeQueue.exitRecovery = recoveryWork.queued;
   const schedule = (work: () => void | Promise<void>, binding?: RuntimeAttemptTerminal["binding"]): Promise<void> => {
     const releaseAuthorization = binding?.retainAuthorization?.();
     queueDepth += 1;
@@ -374,7 +375,7 @@ export async function openRepoWriterCell(
   const trackBackground = (work: () => Promise<unknown>): void => {
     if (state === "closed") return;
     const pending = Promise.resolve()
-      .then(work)
+      .then(() => recoveryWork.queued(work))
       .then(
         () => undefined,
         (error: unknown) => {
@@ -574,8 +575,10 @@ export async function openRepoWriterCell(
         Reflect.deleteProperty(deferredScheduleTerminals, event.payload.runtimeSessionId);
         runSettlement(() => settleScheduledOutcome(deferred), deferred.binding);
       }
-      outcomeWaiters.notify();
-      input.onRuntimeOutcome?.(event);
+      recoveryWork.queued(() => {
+        outcomeWaiters.notify();
+        input.onRuntimeOutcome?.(event);
+      });
     },
     onStalledReviewer: (continuation) => {
       if (mode !== "local" || state === "closed") return;
@@ -630,8 +633,10 @@ export async function openRepoWriterCell(
       // first leader session; the coordinator's terminal settlement owns the claim.
       if (terminal.schedule && scheduleOccurrenceSettlementOwner(projection, terminal.dispatchId) === "runtime-attempt")
         dispatchScheduledOutcome(terminal);
-      outcomeWaiters.notify();
-      return input.onAttemptTerminal?.(terminal);
+      return recoveryWork.queued(() => {
+        outcomeWaiters.notify();
+        return input.onAttemptTerminal?.(terminal);
+      });
     },
     handoffTaskLease: (handoff) => handoffTaskLease(handoff),
     releaseParentTaskLease: (taskId, reason, binding) => releaseParentTaskLease(taskId, reason, binding),

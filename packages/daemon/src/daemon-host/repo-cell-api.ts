@@ -1031,7 +1031,13 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
           executor: { kind: "agent", id: `runtime-session:${settlementRuntimeSessionId}` },
         },
       };
-    if (context.state === "attached" && action.kind === "event" && action.type === "runtime_session_outcome_observed") {
+    if (
+      context.state === "attached" &&
+      action.kind === "event" &&
+      action.type === "runtime_session_outcome_observed" &&
+      !binding.executionPrincipal &&
+      admitRepoMode(context.mode, commandDescriptorForAction("runtime-run"), binding.source).ok
+    ) {
       const preparedRuntimeSettlement = await prepareRuntimeSettlement(context.extracted, action, binding);
       if (preparedRuntimeSettlement) binding = { ...binding, preparedRuntimeSettlement };
     }

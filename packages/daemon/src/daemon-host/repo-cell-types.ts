@@ -340,6 +340,8 @@ export interface RepoCellWriteQueueState {
   readonly waiting: RepoCellWriteQueueEntry[];
   /** Process-monotonic milliseconds; injected so queue tests do not read the wall clock. */
   readonly nowMs: () => number;
+  /** Clears outer recovery/settlement async context whenever a turn enters the exclusive write queue. */
+  exitRecovery?: <T>(work: () => T) => T;
 }
 
 /** Filled by the queue at the first append: the head live when this request started waiting. */
