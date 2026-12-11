@@ -29,6 +29,7 @@ import {
 } from "@harness-anything/storage";
 import {
   BASEBACKUP_V4_CAPABILITY,
+  OBJECT_SYNC_PIPELINE_CAPABILITY,
   REPLICATION_OBJECT_MANIFEST_BATCH,
   REPLICATION_OBJECT_MANIFEST_BATCH_V3,
   ReplicationDecoder,
@@ -469,6 +470,7 @@ test("fleet-basebackup/v4 streams zstd direct unpack with zero archive.part, def
       SNAPSHOT_BINARY_WIRE_CAPABILITY,
       SNAPSHOT_OBJECT_PACK_CAPABILITY,
       BASEBACKUP_V4_CAPABILITY,
+      OBJECT_SYNC_PIPELINE_CAPABILITY,
     ],
   });
   await Promise.allSettled([
@@ -527,6 +529,7 @@ test("fleet-basebackup/v4 streams zstd direct unpack with zero archive.part, def
         SNAPSHOT_BINARY_WIRE_CAPABILITY,
         SNAPSHOT_OBJECT_PACK_CAPABILITY,
         BASEBACKUP_V4_CAPABILITY,
+        OBJECT_SYNC_PIPELINE_CAPABILITY,
       ],
     });
     let receiverError: unknown = null;
@@ -622,7 +625,12 @@ test("protocol negotiation: v4 edge <-> v3 center falls back to v3, v3 edge <-> 
       type: "replica.accept",
       centerBuildCommit: "v3-center",
       taskEventShapeVersion: 1,
-      capabilities: [SNAPSHOT_RESUME_CAPABILITY, SNAPSHOT_BINARY_WIRE_CAPABILITY, SNAPSHOT_OBJECT_PACK_CAPABILITY],
+      capabilities: [
+        SNAPSHOT_RESUME_CAPABILITY,
+        SNAPSHOT_BINARY_WIRE_CAPABILITY,
+        SNAPSHOT_OBJECT_PACK_CAPABILITY,
+        OBJECT_SYNC_PIPELINE_CAPABILITY,
+      ],
     });
     await Promise.allSettled([
       runWalSender({ peer: pair.centerPeer, source: v3CenterSource, slots, lease, signal: abort.signal }),

@@ -1,6 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { createCipheriv, createHash } from "node:crypto";
+import { createCipheriv, createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -108,7 +108,7 @@ async function makeSnapshot(t: TestContext, payloads: readonly Buffer[], support
 
   const receive = async (wire: readonly ReplicationFrame[], quotaBytes = rawBytes) => {
     const inbound = wire.values();
-    const edgeDir = path.join(directory, "edge");
+    const edgeDir = path.join(directory, "edge", randomUUID());
     const done = new Error("snapshot installed");
     const sent: ReplicationFrame[] = [];
     let installed = false;
@@ -283,7 +283,12 @@ test("invalid zstd packs never install or acknowledge the snapshot", async (t) =
         run.sent.some(({ type }) => type === "replica.ack"),
         false,
       );
-      assert.deepEqual(await readdir(run.edgeDir), []);
+      // A failed object transfer keeps staging/<uuid>-objects for the next connection.
+      // Digest-valid objects inside it are reusable; this case must not install or ack.
+      const leftover = await readdir(run.edgeDir);
+      assert.ok(
+        leftover.every((name) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-objects$/u.test(name)),
+      );
     });
   }
 });

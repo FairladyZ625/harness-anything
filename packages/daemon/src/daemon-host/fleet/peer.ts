@@ -452,7 +452,9 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         const prior = opened;
         opened = null;
         await prior?.close();
-        await generations.discardStaging({ preserveResumable: false });
+        // A center-requested basebackup can be retried after a transport cut.
+        // Keep the latest complete split-object staging directory for that reconnect.
+        await generations.discardStaging();
       },
       quarantine,
       restore: () => {

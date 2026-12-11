@@ -18,6 +18,7 @@ import {
 import {
   BASEBACKUP_V4_CAPABILITY,
   REPLICATION_BINARY_CHUNK_BYTES,
+  OBJECT_SYNC_PIPELINE_CAPABILITY,
   REPLICATION_OBJECT_MANIFEST_BATCH,
   REPLICATION_OBJECT_MANIFEST_BATCH_V3,
   ReplicationDecoder,
@@ -436,7 +437,12 @@ test("multi-page split-object sync locks global totals from page 1 for new cente
       type: "replica.accept",
       centerBuildCommit: mode,
       taskEventShapeVersion: 1,
-      capabilities: [SNAPSHOT_RESUME_CAPABILITY, SNAPSHOT_BINARY_WIRE_CAPABILITY, SNAPSHOT_OBJECT_PACK_CAPABILITY],
+      capabilities: [
+        SNAPSHOT_RESUME_CAPABILITY,
+        SNAPSHOT_BINARY_WIRE_CAPABILITY,
+        SNAPSHOT_OBJECT_PACK_CAPABILITY,
+        OBJECT_SYNC_PIPELINE_CAPABILITY,
+      ],
     });
     let installedPos: ReplicationPosition | null = null;
     try {
@@ -495,7 +501,10 @@ test("multi-page split-object sync locks global totals from page 1 for new cente
   assert.equal(legacy.manifestPagesReceived, 3, "legacy center also sends 3 v3 manifest pages");
   const unfinishedSnapshots = legacy.snapshots.filter((sample) => !sample.done);
   const finalPageSnapshots = legacy.snapshots.filter((sample) => sample.done);
-  assert.ok(unfinishedSnapshots.length >= 4, "must observe multiple snapshots while manifest.done===false");
+  // object-sync-pipeline/v1 reads the done manifest before earlier packs finish, so fewer
+  // progress events are stamped done=false than the old lockstep schedule. The events that
+  // remain must still hide the unknown denominator.
+  assert.ok(unfinishedSnapshots.length >= 2, "must observe multiple snapshots while manifest.done===false");
   assert.ok(finalPageSnapshots.length >= 2, "must observe snapshots on final manifest page");
   for (const sample of unfinishedSnapshots) {
     assert.equal(sample.progress.totalBytes, null, "legacy center done===false must report totalBytes=null");
@@ -646,6 +655,7 @@ test("fleet-basebackup/v4 multi-page sync locks denominator to hot set only and 
       SNAPSHOT_BINARY_WIRE_CAPABILITY,
       SNAPSHOT_OBJECT_PACK_CAPABILITY,
       BASEBACKUP_V4_CAPABILITY,
+      OBJECT_SYNC_PIPELINE_CAPABILITY,
     ],
   });
   let installedPos: ReplicationPosition | null = null;

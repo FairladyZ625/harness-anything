@@ -1,5 +1,5 @@
 import { copyFile, link, mkdir, open, readdir, readFile, rename, rm, stat, type FileHandle } from "node:fs/promises";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
@@ -23,6 +23,8 @@ import {
   CENTER_MOVED_DETAILS_CAPABILITY,
   isBaseBackupMetadata,
   OBJECT_MANIFEST_TOTALS_CAPABILITY,
+  OBJECT_SYNC_PIPELINE_CAPABILITY,
+  OBJECT_SYNC_PIPELINE_WINDOW,
   receiveReplicationByteChunks,
   REPLICA_TOKEN_REFRESH_CAPABILITY,
   REPLICATION_OBJECT_PACK_MAX_BYTES,
@@ -41,6 +43,7 @@ import {
   removeStagingDirectory,
   type ReplicaGeneration,
 } from "../../fleet-sync/fleet/replica-generation.ts";
+import { interruptedStagingObjectRoots } from "../../fleet-sync/fleet/object-staging-layout.ts";
 import { createStreamingZstdUnpacker, v4DirectStagingDirectory } from "../../fleet-sync/fleet/replica-stream-unpack.ts";
 import { syncDirectory } from "@harness-anything/storage";
 import { REPOINT_RESUME_ONLY } from "./repoint-lineage.ts";
@@ -192,22 +195,35 @@ async function receiveBytes(
   for await (const { bytes } of receiveReplicationByteChunks(peer, size, signal, initialOffset)) await write(bytes);
 }
 
-function findExistingObjectPaths(viewRoot: string): readonly string[] {
+function findExistingObjectPaths(
+  viewRoot: string,
+  stagingDir: string,
+  activeStagingObjectsDir: string,
+): readonly string[] {
   const sharedRoot = replicaSharedObjectRoot(viewRoot);
   const generationsDir = path.join(viewRoot, "generations");
   const roots: string[] = existsSync(sharedRoot) ? [sharedRoot] : [];
-  if (!existsSync(generationsDir)) return roots;
-  for (const genEntry of readdirSync(generationsDir, { withFileTypes: true })) {
-    if (!genEntry.isDirectory()) continue;
-    const storeGensDir = path.join(generationsDir, genEntry.name, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations");
-    if (!existsSync(storeGensDir)) continue;
-    for (const ledgerGenEntry of readdirSync(storeGensDir, { withFileTypes: true })) {
-      if (!ledgerGenEntry.isDirectory()) continue;
-      const objectsDir = path.join(storeGensDir, ledgerGenEntry.name, "objects", "sha256");
-      if (existsSync(objectsDir)) roots.push(objectsDir);
+  if (existsSync(generationsDir)) {
+    for (const genEntry of readdirSync(generationsDir, { withFileTypes: true })) {
+      if (!genEntry.isDirectory()) continue;
+      const storeGensDir = path.join(generationsDir, genEntry.name, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations");
+      if (!existsSync(storeGensDir)) continue;
+      for (const ledgerGenEntry of readdirSync(storeGensDir, { withFileTypes: true })) {
+        if (!ledgerGenEntry.isDirectory()) continue;
+        const objectsDir = path.join(storeGensDir, ledgerGenEntry.name, "objects", "sha256");
+        if (existsSync(objectsDir)) roots.push(objectsDir);
+      }
     }
   }
+  // Complete files only: tryReuseExistingObject looks up `prefix/rest`, which misses `.tmp-*` and `.part`.
+  roots.push(...interruptedStagingObjectRoots(stagingDir, activeStagingObjectsDir));
   return roots;
+}
+
+async function removeInterruptedObjectStaging(stagingDir: string, activeDir: string): Promise<void> {
+  for (const root of interruptedStagingObjectRoots(stagingDir, activeDir)) {
+    await removeStagingDirectory(root);
+  }
 }
 
 /** Local object reuse runs this many stat/link operations at once. */
@@ -255,6 +271,7 @@ export async function tryReuseExistingObject(
   existingRoots: readonly string[],
   sha256: string,
   expectedSize: number,
+  verifyDigest = false,
 ): Promise<boolean> {
   const prefix = sha256.slice(0, 2);
   const rest = sha256.slice(2);
@@ -268,6 +285,12 @@ export async function tryReuseExistingObject(
     if (!existsSync(candidate)) continue;
     const candidateStat = statSync(candidate);
     if (!candidateStat.isFile() || candidateStat.size !== expectedSize) continue;
+    if (verifyDigest) {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(candidate)) hash.update(chunk);
+      const digest = hash.digest("hex");
+      if (digest !== sha256) continue;
+    }
     try {
       await /* @gate-identity non-state/environment-io.2b3c4d5e6f708192 */ link(candidate, stagedTarget);
     } catch (error) {
@@ -281,6 +304,15 @@ export async function tryReuseExistingObject(
     return true;
   }
   return false;
+}
+
+async function tryReuseInterruptedObject(
+  stagedObjectsDir: string,
+  existingRoots: readonly string[],
+  sha256: string,
+  expectedSize: number,
+): Promise<boolean> {
+  return tryReuseExistingObject(stagedObjectsDir, existingRoots, sha256, expectedSize, true);
 }
 
 async function receivePackStream(input: {
@@ -521,6 +553,7 @@ export async function runWalReceiver(input: {
         BASEBACKUP_V4_CAPABILITY,
         CENTER_MOVED_DETAILS_CAPABILITY,
         OBJECT_MANIFEST_TOTALS_CAPABILITY,
+        OBJECT_SYNC_PIPELINE_CAPABILITY,
         REPLICA_TOKEN_REFRESH_CAPABILITY,
         ...(input.resumeOnly ? [REPOINT_RESUME_ONLY] : []),
       ],
@@ -539,6 +572,7 @@ export async function runWalReceiver(input: {
     handshakeAccepted = true;
     target.restore?.();
     const supportsTokenRefresh = handshake.capabilities?.includes(REPLICA_TOKEN_REFRESH_CAPABILITY) ?? false;
+    const supportsObjectSyncPipeline = handshake.capabilities?.includes(OBJECT_SYNC_PIPELINE_CAPABILITY) ?? false;
     const reportFailure = async (error: unknown): Promise<void> => {
       const failure = contextualize(error) as Error & { code?: unknown };
       if (typeof failure.code !== "string") failure.code = "replica_apply_failed";
@@ -589,7 +623,11 @@ export async function runWalReceiver(input: {
         recursive: true,
       });
       await prepareObjectPrefixDirectories(stagedObjectsDir);
-      const existingRoots = findExistingObjectPaths(path.dirname(input.directory));
+      const viewRoot = path.dirname(input.directory);
+      const interruptedRoots = interruptedStagingObjectRoots(input.directory, stagedObjectsDir);
+      const existingRoots = findExistingObjectPaths(viewRoot, input.directory, stagedObjectsDir).filter(
+        (root) => !interruptedRoots.includes(root),
+      );
       const deferColdBlobs = Boolean(options?.deferColdBlobs);
       const coldBucket = "cold" as const;
       let cumulativeObjectsReceived = 0;
@@ -623,7 +661,8 @@ export async function runWalReceiver(input: {
           ...(resolvedTotalObjects !== undefined ? { totalObjects: resolvedTotalObjects } : {}),
         };
       };
-      for (;;) {
+      type ManifestFrame = Extract<ReplicationFrame, { type: "replica.objects.manifest" }>;
+      const readManifest = async (): Promise<ManifestFrame> => {
         const manifest = await peer.receive(signal);
         if (manifest.type !== "replica.objects.manifest")
           throw new ReplicationError("expected replica.objects.manifest", "replica_protocol_error");
@@ -633,10 +672,17 @@ export async function runWalReceiver(input: {
         if (declaredTotalBytes === null && manifest.totalBytes !== undefined) {
           declaredTotalBytes = manifest.totalBytes;
         }
+        return manifest;
+      };
+      const acceptManifest = async (manifest: ManifestFrame) => {
         const wantedSizes = new Map<string, number>();
         const wantSha256s: string[] = [];
-        const reused = await mapWithBoundedConcurrency(manifest.entries, REPLICA_OBJECT_REUSE_CONCURRENCY, (entry) =>
-          tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size),
+        const reused = await mapWithBoundedConcurrency(
+          manifest.entries,
+          REPLICA_OBJECT_REUSE_CONCURRENCY,
+          async (entry) =>
+            (await tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size)) ||
+            tryReuseInterruptedObject(stagedObjectsDir, interruptedRoots, entry.sha256, entry.size),
         );
         for (let index = 0; index < manifest.entries.length; index += 1) {
           const entry = manifest.entries[index]!;
@@ -645,6 +691,9 @@ export async function runWalReceiver(input: {
           const entryWireBytes = entry.size + 72;
           cumulativeObjectsTarget += 1;
           cumulativeBytesTarget += entryWireBytes;
+          if (cumulativeBytesTarget > input.quotaBytes) {
+            throw new ReplicationError("replication objects exceed disk quota", "replica_quota_exceeded");
+          }
           if (have) {
             cumulativeObjectsReceived += 1;
             cumulativeBytesReceived += entryWireBytes;
@@ -658,8 +707,11 @@ export async function runWalReceiver(input: {
           true,
         );
         await peer.send({ type: "replica.objects.want", sha256s: wantSha256s });
+        return { manifest, wantedSizes, wantCount: wantSha256s.length };
+      };
+      const receiveWantedPacks = async (state: Awaited<ReturnType<typeof acceptManifest>>) => {
         let receivedForBatch = 0;
-        while (receivedForBatch < wantSha256s.length) {
+        while (receivedForBatch < state.wantCount) {
           const pack = await peer.receive(signal);
           if (pack.type !== "replica.objects.pack")
             throw new ReplicationError("expected replica.objects.pack", "replica_protocol_error");
@@ -678,25 +730,52 @@ export async function runWalReceiver(input: {
           receivedForBatch += await receivePackStream({
             peer,
             pack,
-            wantedSizes,
+            wantedSizes: state.wantedSizes,
             stagedObjectsDir,
             signal,
             onProgress: (packBytesReceived, packObjectsDone) => {
               cumulativeBytesReceived = baseBytesBeforePack + packBytesReceived;
               publishSyncProgress(
-                buildObjectsProgress(cumulativeBytesReceived, baseObjectsBeforePack + packObjectsDone, manifest.done),
+                buildObjectsProgress(
+                  cumulativeBytesReceived,
+                  baseObjectsBeforePack + packObjectsDone,
+                  state.manifest.done,
+                ),
               );
             },
           });
           cumulativeBytesReceived = baseBytesBeforePack + uncompressedBytes;
           cumulativeObjectsReceived = baseObjectsBeforePack + pack.count;
           publishSyncProgress(
-            buildObjectsProgress(cumulativeBytesReceived, cumulativeObjectsReceived, manifest.done),
+            buildObjectsProgress(cumulativeBytesReceived, cumulativeObjectsReceived, state.manifest.done),
             true,
           );
           await expect("replica.objects.pack.end");
         }
+      };
+      if (!supportsObjectSyncPipeline) {
+        for (;;) {
+          const manifest = await readManifest();
+          await receiveWantedPacks(await acceptManifest(manifest));
+          if (manifest.done) break;
+        }
+        return;
+      }
+      // Same schedule as walsender: prime WINDOW manifests (stop early on done),
+      // then after each batch's packs read one more until the done manifest is queued.
+      const pending: Awaited<ReturnType<typeof acceptManifest>>[] = [];
+      for (let primed = 0; primed < OBJECT_SYNC_PIPELINE_WINDOW; primed += 1) {
+        const manifest = await readManifest();
+        pending.push(await acceptManifest(manifest));
         if (manifest.done) break;
+      }
+      while (pending.length > 0) {
+        const state = pending.shift()!;
+        await receiveWantedPacks(state);
+        const tail = pending[pending.length - 1];
+        if (!state.manifest.done && (tail === undefined || !tail.manifest.done)) {
+          pending.push(await acceptManifest(await readManifest()));
+        }
       }
     };
     for (;;) {
@@ -755,6 +834,9 @@ export async function runWalReceiver(input: {
               ...(stagedObjectsDir ? { stagedObjectsDir } : {}),
             });
             installed = true;
+            if (stagedObjectsDir) {
+              await removeInterruptedObjectStaging(input.directory, stagedObjectsDir).catch(consumeKnownError);
+            }
             publishSyncProgress({ step: "projecting", receivedBytes: frame.size, totalBytes: frame.size }, true);
             await ack(frame.metadata.position);
           } finally {
@@ -762,7 +844,8 @@ export async function runWalReceiver(input: {
             if (!installed) {
               await removeStagingDirectory(stagingDir).catch(consumeKnownError);
             }
-            if (stagedObjectsDir) {
+            // A failed object transfer keeps staging/<uuid>-objects for the next connection.
+            if (stagedObjectsDir && installed) {
               await removeStagingDirectory(stagedObjectsDir).catch(consumeKnownError);
             }
           }
@@ -862,6 +945,7 @@ export async function runWalReceiver(input: {
               frame.sha256,
               stagedObjectsDir ? { stagedObjectsDir } : undefined,
             );
+            await removeInterruptedObjectStaging(input.directory, stagedObjectsDir ?? "").catch(consumeKnownError);
             // The install worker has verified the archive and durably published the generation.
             // Clear resumable bytes before waiting for the edge ACK to release peak disk space.
             await clearStagedSnapshots(snapshotsRoot);
@@ -880,6 +964,7 @@ export async function runWalReceiver(input: {
           const file = path.join(input.directory, `${randomUUID()}.tar.gz`);
           const stagedObjectsDir =
             frame.objectsMode === "pack" ? path.join(input.directory, `${randomUUID()}-objects`) : undefined;
+          let objectsInstalled = false;
           const handle = await /* @gate-identity non-state/environment-io.86c097b43a2b67a1 */ open(file, "wx");
           let streamedBytes = 0;
           publishSyncProgress({ step: "basebackup", receivedBytes: 0, totalBytes: frame.size }, true);
@@ -907,12 +992,16 @@ export async function runWalReceiver(input: {
               frame.sha256,
               stagedObjectsDir ? { stagedObjectsDir } : undefined,
             );
+            objectsInstalled = true;
+            if (stagedObjectsDir) {
+              await removeInterruptedObjectStaging(input.directory, stagedObjectsDir).catch(consumeKnownError);
+            }
             publishSyncProgress({ step: "projecting", receivedBytes: frame.size, totalBytes: frame.size }, true);
             await ack(frame.metadata.position);
           } finally {
             publishSyncProgress(null, true);
             await /* @gate-identity non-state/environment-io.4d1cb7398be78de6 */ rm(file, { force: true });
-            if (stagedObjectsDir) {
+            if (stagedObjectsDir && objectsInstalled) {
               await /* @gate-identity non-state/environment-io.92a3b4c5d6e7f809 */ rm(stagedObjectsDir, {
                 recursive: true,
                 force: true,

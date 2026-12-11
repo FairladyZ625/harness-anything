@@ -17,6 +17,7 @@ import {
   REPLICATION_BINARY_CHUNK_BYTES,
   REPLICATION_CHUNK_BYTES,
   ReplicationDecoder,
+  OBJECT_SYNC_PIPELINE_CAPABILITY,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
   SNAPSHOT_RESUME_CAPABILITY,
@@ -435,7 +436,12 @@ test("snapshot-object-pack/v1 reuses shared CAS objects after pointer reset with
     type: "replica.accept",
     centerBuildCommit: "test",
     taskEventShapeVersion: 1,
-    capabilities: [SNAPSHOT_RESUME_CAPABILITY, SNAPSHOT_BINARY_WIRE_CAPABILITY, SNAPSHOT_OBJECT_PACK_CAPABILITY],
+    capabilities: [
+      SNAPSHOT_RESUME_CAPABILITY,
+      SNAPSHOT_BINARY_WIRE_CAPABILITY,
+      SNAPSHOT_OBJECT_PACK_CAPABILITY,
+      OBJECT_SYNC_PIPELINE_CAPABILITY,
+    ],
   });
 
   await Promise.allSettled([

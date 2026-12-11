@@ -30,6 +30,11 @@ export const SNAPSHOT_BINARY_WIRE_CAPABILITY = "snapshot-binary-wire/v1";
 export const SNAPSHOT_OBJECT_PACK_CAPABILITY = "snapshot-object-pack/v1";
 // The Edge offers this in replica.start; the Center selects it per pack via encoding.
 export const SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY = "snapshot-object-pack-zstd/v1";
+// Edge offers this on replica.start. Center echoes it on replica.accept and only then
+// both sides leave the lockstep manifest → want → packs schedule. Window is the number
+// of manifests the center may put on the wire ahead of the pack bytes they describe.
+export const OBJECT_SYNC_PIPELINE_CAPABILITY = "object-sync-pipeline/v1";
+export const OBJECT_SYNC_PIPELINE_WINDOW = 2;
 export const BASEBACKUP_V4_CAPABILITY = "fleet-basebackup/v4";
 export const CENTER_MOVED_DETAILS_CAPABILITY = "center-moved-details/v1";
 export const OBJECT_MANIFEST_TOTALS_CAPABILITY = "object-manifest-totals/v1";

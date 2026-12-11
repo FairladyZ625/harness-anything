@@ -16,10 +16,12 @@ import {
   type ReplicationSlotLease,
   type ReplicationSlots,
 } from "@harness-anything/storage";
-import { type PersistedCanonicalEventV1 } from "@harness-anything/kernel";
+import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import {
   BASEBACKUP_V4_CAPABILITY,
   OBJECT_MANIFEST_TOTALS_CAPABILITY,
+  OBJECT_SYNC_PIPELINE_CAPABILITY,
+  OBJECT_SYNC_PIPELINE_WINDOW,
   REPLICATION_BINARY_CHUNK_BYTES,
   REPLICATION_CHUNK_BYTES,
   REPLICATION_OBJECT_MANIFEST_BATCH,
@@ -114,6 +116,289 @@ async function* streamObjectPack(
     }
     onObject?.(bytesSent);
   }
+}
+
+interface ObjectManifestBatch {
+  readonly wireEntries: readonly { readonly sha256: string; readonly size: number; readonly tier?: "hot" | "cold" }[];
+  readonly objects: readonly BaseBackupObjectEntry[];
+  readonly done: boolean;
+}
+
+interface PackGroup {
+  readonly entries: readonly BaseBackupObjectEntry[];
+  readonly payloadBytes: number;
+}
+
+type PreparedPack =
+  | {
+      readonly kind: "buffered";
+      readonly entries: readonly BaseBackupObjectEntry[];
+      readonly uncompressedBytes: number;
+      readonly wire: Buffer;
+      readonly encoding: "zstd" | "identity";
+    }
+  | {
+      readonly kind: "stream";
+      readonly entries: readonly BaseBackupObjectEntry[];
+      readonly uncompressedBytes: number;
+    };
+
+function manifestBatches(
+  allObjects: readonly BaseBackupObjectEntry[],
+  batchSize: number,
+  includeTier: boolean,
+): readonly ObjectManifestBatch[] {
+  const batches: ObjectManifestBatch[] = [];
+  for (let offset = 0; offset < allObjects.length; offset += batchSize) {
+    const objects = allObjects.slice(offset, offset + batchSize);
+    batches.push({
+      objects,
+      done: offset + batchSize >= allObjects.length,
+      wireEntries: includeTier
+        ? objects.map((entry) => ({
+            sha256: entry.sha256,
+            size: entry.size,
+            ...(entry.tier ? { tier: entry.tier } : {}),
+          }))
+        : objects.map((entry) => ({ sha256: entry.sha256, size: entry.size })),
+    });
+  }
+  return batches;
+}
+
+function groupPackEntries(entries: readonly BaseBackupObjectEntry[]): readonly PackGroup[] {
+  const groups: PackGroup[] = [];
+  let grouped: BaseBackupObjectEntry[] = [];
+  let payloadBytes = 0;
+  for (const entry of entries) {
+    const next = 72 + entry.size;
+    if (grouped.length > 0 && payloadBytes + next > REPLICATION_OBJECT_PACK_MAX_BYTES) {
+      groups.push({ entries: grouped, payloadBytes });
+      grouped = [];
+      payloadBytes = 0;
+    }
+    grouped.push(entry);
+    payloadBytes += next;
+  }
+  if (grouped.length > 0) groups.push({ entries: grouped, payloadBytes });
+  return groups;
+}
+
+function wantedObjects(
+  batch: readonly BaseBackupObjectEntry[],
+  want: Extract<ReplicationFrame, { type: "replica.objects.want" }>,
+): readonly BaseBackupObjectEntry[] {
+  const byHash = new Map(batch.map((entry) => [entry.sha256, entry]));
+  const wanted: BaseBackupObjectEntry[] = [];
+  for (const sha of want.sha256s) {
+    const entry = byHash.get(sha);
+    if (!entry) throw new Error(`replica.objects.want requested unexpected object ${sha}`);
+    wanted.push(entry);
+  }
+  return wanted;
+}
+
+/**
+ * Read and compress at most one pack ahead of the pack currently on the wire.
+ * Peak is one in-flight wire buffer plus one raw pack and its compressed twin,
+ * bounded by 3 × REPLICATION_OBJECT_PACK_MAX_BYTES. Oversized or uncompressed
+ * packs stay on the streaming path so they are not buffered twice.
+ */
+async function preparePackGroup(
+  group: PackGroup,
+  readObject: ReplicationSource["object"],
+  signal: AbortSignal,
+  supportsPackZstd: boolean,
+  assertOwner: () => void,
+): Promise<PreparedPack> {
+  assertOwner();
+  if (!(supportsPackZstd && group.payloadBytes <= REPLICATION_OBJECT_PACK_MAX_BYTES)) {
+    return { kind: "stream", entries: group.entries, uncompressedBytes: group.payloadBytes };
+  }
+  const raw = Buffer.allocUnsafe(group.payloadBytes);
+  let offset = 0;
+  for await (const chunk of streamObjectPack(group.entries, readObject, signal)) {
+    raw.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  if (offset !== group.payloadBytes) {
+    throw new Error(`replication pack byte length differs: expected ${group.payloadBytes}, got ${offset}`);
+  }
+  const compressed = await compressPack(raw, { params: { [constants.ZSTD_c_checksumFlag]: 1 } });
+  assertOwner();
+  if (compressed.length < raw.length) {
+    return {
+      kind: "buffered",
+      entries: group.entries,
+      uncompressedBytes: group.payloadBytes,
+      wire: compressed,
+      encoding: "zstd",
+    };
+  }
+  return {
+    kind: "buffered",
+    entries: group.entries,
+    uncompressedBytes: group.payloadBytes,
+    wire: raw,
+    encoding: "identity",
+  };
+}
+
+async function sendObjectBatches(input: {
+  readonly peer: ReplicationPeer;
+  readonly signal: AbortSignal;
+  readonly batches: readonly ObjectManifestBatch[];
+  readonly manifestTotals: { readonly totalObjects?: number; readonly totalBytes?: number };
+  readonly supportsPackZstd: boolean;
+  readonly supportsBinaryWire: boolean;
+  readonly pipeline: boolean;
+  readonly readObject: ReplicationSource["object"];
+  readonly assertOwner: () => void;
+  readonly receiveExpecting: () => Promise<ReplicationFrame>;
+  readonly onActivity?: (bytesSent: number, objectsSent: number, objectBytesSent: number) => void;
+}): Promise<void> {
+  const { peer, signal, batches, assertOwner, receiveExpecting } = input;
+  let objectsSent = 0;
+  let objectBytesSent = 0;
+  const progress = (bytesSent: number) => input.onActivity?.(objectBytesSent + bytesSent, objectsSent, objectBytesSent);
+  const transmit = async (prepared: PreparedPack) => {
+    assertOwner();
+    progress(0);
+    const header = { type: "replica.objects.pack" as const, count: prepared.entries.length };
+    if (prepared.kind === "buffered") {
+      await peer.send(
+        prepared.encoding === "zstd"
+          ? {
+              ...header,
+              totalBytes: prepared.wire.length,
+              encoding: "zstd" as const,
+              uncompressedBytes: prepared.uncompressedBytes,
+            }
+          : { ...header, totalBytes: prepared.wire.length },
+      );
+      await sendBytes(peer, [prepared.wire], signal, undefined, 0, input.supportsBinaryWire);
+      objectsSent += prepared.entries.length;
+      progress(prepared.uncompressedBytes);
+    } else {
+      await peer.send({ ...header, totalBytes: prepared.uncompressedBytes });
+      const chunks = streamObjectPack(prepared.entries, input.readObject, signal, (bytesSent) => {
+        objectsSent += 1;
+        progress(bytesSent);
+      });
+      await sendBytes(peer, chunks, signal, progress, 0, input.supportsBinaryWire);
+    }
+    objectBytesSent += prepared.uncompressedBytes;
+    await peer.send({ type: "replica.objects.pack.end" });
+  };
+  const sendPacks = async (
+    batch: ObjectManifestBatch,
+    want: Extract<ReplicationFrame, { type: "replica.objects.want" }>,
+  ) => {
+    const wanted = wantedObjects(batch.objects, want);
+    if (wanted.length === 0) return;
+    const groups = groupPackEntries(wanted);
+    let upcoming: Promise<PreparedPack> | null = preparePackGroup(
+      groups[0]!,
+      input.readObject,
+      signal,
+      input.supportsPackZstd,
+      assertOwner,
+    );
+    for (let index = 0; index < groups.length; index += 1) {
+      const prepared: PreparedPack = await upcoming!;
+      const follow = index + 1 < groups.length ? groups[index + 1]! : null;
+      const overlap: boolean = prepared.kind === "buffered" && follow !== null;
+      const sending = transmit(prepared);
+      const preparingNext: Promise<PreparedPack> | null =
+        overlap && follow
+          ? preparePackGroup(follow, input.readObject, signal, input.supportsPackZstd, assertOwner)
+          : null;
+      // Attach a rejection observer immediately. The original promise remains the source of
+      // the error when the next pack is selected, while an abort during this send cannot become
+      // an unhandled rejection on the center process.
+      void preparingNext?.catch(() => undefined);
+      try {
+        await sending;
+      } catch (error) {
+        await preparingNext?.catch(() => undefined);
+        throw error;
+      }
+      upcoming =
+        preparingNext ??
+        (follow ? preparePackGroup(follow, input.readObject, signal, input.supportsPackZstd, assertOwner) : null);
+    }
+  };
+  const sendManifest = async (batch: ObjectManifestBatch) => {
+    assertOwner();
+    await peer.send({
+      type: "replica.objects.manifest",
+      entries: batch.wireEntries,
+      done: batch.done,
+      ...input.manifestTotals,
+    });
+  };
+  if (!input.pipeline) {
+    for (const batch of batches) {
+      await sendManifest(batch);
+      const want = await receiveExpecting();
+      if (want.type !== "replica.objects.want") throw new Error("expected replica.objects.want");
+      await sendPacks(batch, want);
+    }
+    return;
+  }
+  // Prime OBJECT_SYNC_PIPELINE_WINDOW manifests, then after each batch's packs
+  // send one more. Wants are read concurrently so the edge can hash the next
+  // batch while this batch's pack is on the wire. Frame order matches walreceiver.
+  let next = 0;
+  while (next < batches.length && next < OBJECT_SYNC_PIPELINE_WINDOW) {
+    await sendManifest(batches[next]!);
+    next += 1;
+  }
+  const wants: Extract<ReplicationFrame, { type: "replica.objects.want" }>[] = [];
+  let pumpError: Error | null = null;
+  let wakeWant: (() => void) | null = null;
+  const wake = () => {
+    const current = wakeWant;
+    wakeWant = null;
+    current?.();
+  };
+  const pumpPromise = (async () => {
+    while (wants.length < batches.length) {
+      const frame = await receiveExpecting();
+      if (frame.type !== "replica.objects.want") throw new Error("expected replica.objects.want");
+      wants.push(frame);
+      wake();
+    }
+  })();
+  void pumpPromise.then(
+    () => undefined,
+    (error: unknown) => {
+      pumpError = error instanceof Error ? error : new Error(String(error));
+      wake();
+    },
+  );
+  const takeWant = async (index: number) => {
+    for (;;) {
+      if (wants.length > index) return wants[index]!;
+      if (pumpError) throw pumpError;
+      await new Promise<void>((resolve) => {
+        if (wants.length > index || pumpError) {
+          resolve();
+          return;
+        }
+        wakeWant = resolve;
+      });
+    }
+  };
+  for (let index = 0; index < batches.length; index += 1) {
+    const want = await takeWant(index);
+    await sendPacks(batches[index]!, want);
+    if (next < batches.length) {
+      await sendManifest(batches[next]!);
+      next += 1;
+    }
+  }
+  await pumpPromise;
 }
 
 /** One bounded page in flight; transport backpressure and its ACK bound sender memory and cursor retention. */
@@ -270,92 +555,32 @@ export async function runWalSender(input: {
             const want = await receiveExpecting();
             if (want.type !== "replica.objects.want") throw new Error("expected replica.objects.want");
           } else {
-            let objectsSent = 0;
-            let objectBytesSent = 0;
             // In fleet-basebackup/v4, edges defer cold blobs for lazy on-demand fetch; report
             // hot-set totals so the edge denominator reflects eagerly synced objects only.
             const eagerObjects = isV4Archive ? allObjects.filter((entry) => entry.tier !== "cold") : allObjects;
             const totalObjects = eagerObjects.length;
             const totalObjectBytes = eagerObjects.reduce((sum, entry) => sum + 72 + entry.size, 0);
             const manifestTotals = supportsObjectManifestTotals ? { totalObjects, totalBytes: totalObjectBytes } : {};
-            for (let offset = 0; offset < allObjects.length; offset += manifestBatchSize) {
-              assertOwner();
-              const rawBatch = allObjects.slice(offset, offset + manifestBatchSize);
-              const batch = isV4Archive
-                ? rawBatch.map((entry) => ({
-                    sha256: entry.sha256,
-                    size: entry.size,
-                    ...(entry.tier ? { tier: entry.tier } : {}),
-                  }))
-                : rawBatch.map((entry) => ({ sha256: entry.sha256, size: entry.size }));
-              const done = offset + manifestBatchSize >= allObjects.length;
-              await peer.send({ type: "replica.objects.manifest", entries: batch, done, ...manifestTotals });
-              const want = await receiveExpecting();
-              if (want.type !== "replica.objects.want") throw new Error("expected replica.objects.want");
-              if (want.sha256s.length === 0) continue;
-              const byHash = new Map(batch.map((entry) => [entry.sha256, entry]));
-              const wantedEntries: BaseBackupObjectEntry[] = [];
-              for (const sha of want.sha256s) {
-                const entry = byHash.get(sha);
-                if (!entry) throw new Error(`replica.objects.want requested unexpected object ${sha}`);
-                wantedEntries.push(entry);
-              }
-              let group: BaseBackupObjectEntry[] = [];
-              let groupPayloadBytes = 0;
-              const flushPack = async () => {
-                if (group.length === 0) return;
-                const uncompressedBytes = groupPayloadBytes;
-                const pack = group;
-                const progress = (bytesSent: number) =>
-                  input.onActivity?.("sending_objects", {
-                    bytesSent: objectBytesSent + bytesSent,
-                    totalBytes: Math.max(totalObjectBytes, objectBytesSent + bytesSent),
-                    objectsSent,
-                    totalObjects: Math.max(totalObjects, objectsSent),
-                  });
-                progress(0);
-                const header = { type: "replica.objects.pack" as const, count: pack.length };
-                // A single oversized object can still stream on the raw path.
-                if (supportsPackZstd && uncompressedBytes <= REPLICATION_OBJECT_PACK_MAX_BYTES) {
-                  const raw = Buffer.allocUnsafe(uncompressedBytes);
-                  let offset = 0;
-                  for await (const chunk of streamObjectPack(pack, source.object, signal)) {
-                    raw.set(chunk, offset);
-                    offset += chunk.byteLength;
-                  }
-                  const compressed = await compressPack(raw, { params: { [constants.ZSTD_c_checksumFlag]: 1 } });
-                  assertOwner();
-                  const wire = compressed.length < raw.length ? compressed : raw;
-                  await peer.send(
-                    wire === compressed
-                      ? { ...header, totalBytes: wire.length, encoding: "zstd", uncompressedBytes }
-                      : { ...header, totalBytes: wire.length },
-                  );
-                  await sendBytes(peer, [wire], signal, undefined, 0, supportsBinaryWire);
-                  objectsSent += pack.length;
-                  progress(uncompressedBytes);
-                } else {
-                  await peer.send({ ...header, totalBytes: uncompressedBytes });
-                  const chunks = streamObjectPack(pack, source.object, signal, (bytesSent) => {
-                    objectsSent += 1;
-                    progress(bytesSent);
-                  });
-                  await sendBytes(peer, chunks, signal, progress, 0, supportsBinaryWire);
-                }
-                objectBytesSent += uncompressedBytes;
-                await peer.send({ type: "replica.objects.pack.end" });
-                group = [];
-                groupPayloadBytes = 0;
-              };
-              for (const entry of wantedEntries) {
-                if (group.length > 0 && groupPayloadBytes + 72 + entry.size > REPLICATION_OBJECT_PACK_MAX_BYTES) {
-                  await flushPack();
-                }
-                group.push(entry);
-                groupPayloadBytes += 72 + entry.size;
-              }
-              await flushPack();
-            }
+            const pipeline = start.capabilities?.includes(OBJECT_SYNC_PIPELINE_CAPABILITY) ?? false;
+            await sendObjectBatches({
+              peer,
+              signal,
+              batches: manifestBatches(allObjects, manifestBatchSize, isV4Archive),
+              manifestTotals,
+              supportsPackZstd,
+              supportsBinaryWire,
+              pipeline,
+              readObject: source.object,
+              assertOwner,
+              receiveExpecting: () => receiveExpecting(),
+              onActivity: (bytesSent, objectsSent) =>
+                input.onActivity?.("sending_objects", {
+                  bytesSent,
+                  totalBytes: Math.max(totalObjectBytes, bytesSent),
+                  objectsSent,
+                  totalObjects: Math.max(totalObjects, objectsSent),
+                }),
+            });
           }
         }
         await acknowledge(archive.metadata.position, isSplitPack ? "installing_backup" : "awaiting_ack");
