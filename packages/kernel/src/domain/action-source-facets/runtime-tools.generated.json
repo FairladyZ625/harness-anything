@@ -131,12 +131,14 @@
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:4c9aec8f8e85b4fb5c3cfae1a795ae5e",
           "route": "package-assets-build",
-          "role": "support"
+          "role": "technical-port",
+          "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
         },
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:4ca8b22077947ffe5d21770034e9b701",
           "route": "package-assets-build",
-          "role": "support"
+          "role": "technical-port",
+          "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
         },
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:874468c39e95cd848c5fc4fdecdf9ed7",
@@ -147,17 +149,20 @@
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:907365d6e36604ef7cb9cd9bfc31232e",
           "route": "package-assets-build",
-          "role": "support"
+          "role": "technical-port",
+          "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
         },
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateDecisions:00b6359f472ac77a4d71d6af90906a62",
           "route": "package-assets-build",
-          "role": "support"
+          "role": "technical-port",
+          "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
         },
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateRepository.pushBundle:535ee2d871cfe3c1a980735d58dfb22d",
           "route": "package-assets-build",
-          "role": "support"
+          "role": "technical-port",
+          "port": "packages/storage/src/store/sqlite-task-event-store.ts#SqliteCanonicalEventStore.append"
         },
         {
           "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateRepository:4070d0bf72096f3abc8bd8bcd1ac9b70",
