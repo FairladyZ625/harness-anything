@@ -780,10 +780,12 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       },
       read: (after: import("@harness-anything/storage").ReplicationPosition) => {
         const head = wakeHub.observeHead(frame.repoId, () => store.replicationPosition());
-        // A slot beyond the retention cap has lost its suffix (max_slot_wal_keep_size): resync.
-        if (head.sequence - after.sequence > retentionWindowCommits) return null;
-        if (head.sequence === after.sequence) return { commits: [], done: true, head };
-        return store.replicationCommits(after, 64);
+        return readCenterReplicationBatch({
+          head,
+          after,
+          retentionWindowCommits,
+          readCommits: (cursor, limit) => store.replicationCommits(cursor, limit),
+        });
       },
       acknowledged: async (ackSeq?: number) => {
         // The persisted slot ACK is already visible to overview readers while retention advances.
@@ -1923,4 +1925,21 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       ...(repoId === undefined ? {} : { repoId }),
     });
   }
+}
+
+export function readCenterReplicationBatch<T>(input: {
+  readonly head: ReplicationPosition;
+  readonly after: ReplicationPosition;
+  readonly retentionWindowCommits: number;
+  readonly readCommits: (after: ReplicationPosition, limit: number) => T;
+}): T | { readonly commits: []; readonly done: true; readonly head: ReplicationPosition } | null {
+  // A slot beyond the retention cap has lost its suffix (max_slot_wal_keep_size): resync.
+  if (input.head.sequence - input.after.sequence > input.retentionWindowCommits) return null;
+  if (
+    input.head.history === input.after.history &&
+    input.head.sequence === input.after.sequence &&
+    input.head.revision === input.after.revision
+  )
+    return { commits: [], done: true, head: input.head };
+  return input.readCommits(input.after, 64);
 }

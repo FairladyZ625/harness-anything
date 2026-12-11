@@ -603,3 +603,211 @@ test("a later holder keeps its own response wait on a shared socket", async (t) 
   reader.close();
   writer.close();
 });
+
+test("non-FleetRemoteError failures evict the pooled socket while FleetRemoteError preserves it", async () => {
+  const closedPeers: number[] = [];
+  let created = 0;
+  let nextFailure: unknown = null;
+  const pool = createFleetConnectionPool(async () => {
+    const id = ++created;
+    return {
+      messageId: () => `msg-${id}`,
+      next: async () => ({
+        schema: "fleet.operational.read.result/v1",
+        messageId: `res-${id}`,
+        result: { peerId: id },
+      }),
+      send: async () => undefined,
+      request: async () => {
+        if (nextFailure !== null) {
+          const failure = nextFailure;
+          nextFailure = null;
+          throw failure;
+        }
+        return {
+          schema: "fleet.operational.read.result/v1",
+          messageId: `res-${id}`,
+          result: { peerId: id },
+        };
+      },
+      loginAuthority: undefined,
+      centerBuildCommit: null,
+      versionWarning: null,
+      peerCertificatePem: null,
+      close: () => {
+        closedPeers.push(id);
+      },
+    };
+  });
+  const options: Omit<FleetPeerOptions, "repoId"> = {
+    hostname: "127.0.0.1",
+    port: 1,
+    ca: "ca",
+    servername: "localhost",
+    nodeId: "node-evict",
+    credential: "secret-evict",
+    timeoutMs: 5_000,
+    buildCommit: "a".repeat(40),
+  };
+  const frame: Parameters<Awaited<ReturnType<typeof pool.acquire>>["request"]>[0] = {
+    schema: "fleet.repo.metadata.get/v1",
+    messageId: "m",
+    repoId: "repo-pool",
+  };
+  try {
+    const remoteError = Object.assign(new Error("denied"), { name: "FleetRemoteError" });
+    nextFailure = remoteError;
+    const p1 = await pool.acquire(options);
+    await assert.rejects(p1.request(frame), /denied/u);
+    assert.equal(pool.handshakeCount, 1);
+    assert.deepEqual(closedPeers, []);
+    const ok1 = await p1.request(frame);
+    assert.deepEqual("result" in ok1 ? ok1.result : null, { peerId: 1 });
+    p1.close();
+
+    for (const [index, failure] of [
+      new DOMException("aborted", "AbortError"),
+      new DOMException("timed out", "TimeoutError"),
+      new Error("unexpected desync"),
+    ].entries()) {
+      const peerBefore = index + 1;
+      nextFailure = failure;
+      const p = await pool.acquire(options);
+      await assert.rejects(p.request(frame));
+      assert.ok(closedPeers.includes(peerBefore), `expected peer ${peerBefore} to be evicted`);
+      const fresh = await p.request(frame);
+      assert.deepEqual("result" in fresh ? fresh.result : null, { peerId: peerBefore + 1 });
+      assert.equal(pool.handshakeCount, peerBefore + 1);
+      p.close();
+    }
+  } finally {
+    pool.close();
+  }
+});
+
+test("failed token refresh does not write an unconsumed retry frame onto a pooled socket", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-pool-refresh-"));
+  const keyPath = path.join(root, "center.key");
+  const certPath = path.join(root, "center.crt");
+  writeSelfSignedLocalhostCertificate(keyPath, certPath);
+  const key = readFileSync(keyPath);
+  const cert = readFileSync(certPath);
+  const receivedFrames: Array<{ readonly messageId?: string; readonly accessToken?: string }> = [];
+  const sockets = new Set<TLSSocket>();
+  const server = createServer({ key, cert }, (socket: TLSSocket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    let buffer = "";
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let end = buffer.indexOf("\n");
+      while (end >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 1);
+        end = buffer.indexOf("\n");
+        if (line.length === 0) continue;
+        const frame = JSON.parse(line) as {
+          readonly schema?: string;
+          readonly messageId?: string;
+          readonly accessToken?: string;
+        };
+        if (frame.schema === "fleet.session.hello/v1") {
+          socket.write(
+            serializeFleetFrame({
+              schema: "fleet.session.ready/v1",
+              messageId: "ready-refresh",
+              inReplyTo: frame.messageId,
+              sessionId: "sess-refresh",
+              maxFrameBytes: FLEET_FRAME_BYTES,
+              chunkBytes: FLEET_CHUNK_BYTES,
+            }),
+          );
+          continue;
+        }
+        receivedFrames.push({ messageId: frame.messageId, accessToken: frame.accessToken });
+        if (frame.accessToken === "stale-token" || frame.accessToken === "expiring-token") {
+          socket.write(
+            serializeFleetFrame({
+              schema: "fleet.error/v1",
+              messageId: `err-${receivedFrames.length}`,
+              inReplyTo: frame.messageId ?? "",
+              code: "authentication_required",
+              message: "token expired",
+              retryable: false,
+              resumeOffset: null,
+            }),
+          );
+          continue;
+        }
+        socket.write(
+          serializeFleetFrame({
+            schema: "fleet.operational.read.result/v1",
+            messageId: `ok-${receivedFrames.length}`,
+            inReplyTo: frame.messageId,
+            result: { inReplyTo: frame.messageId, accessToken: frame.accessToken },
+          }),
+        );
+      }
+    });
+    socket.on("error", () => undefined);
+  });
+  let pool: ReturnType<typeof createFleetConnectionPool> | undefined = undefined;
+  t.after(async () => {
+    pool?.close();
+    for (const socket of sockets) socket.destroy();
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+    removeTempRepository(root);
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const port = (server.address() as AddressInfo).port;
+  const options: Omit<FleetPeerOptions, "repoId"> = {
+    hostname: "127.0.0.1",
+    port,
+    ca: cert,
+    servername: "localhost",
+    nodeId: "node-refresh",
+    credential: "secret-refresh",
+    timeoutMs: 5_000,
+    buildCommit: "a".repeat(40),
+  };
+  pool = createFleetConnectionPool((peerOptions) => openDedicatedPeer(peerOptions));
+
+  // Case 1: readAccessToken returns the same stale token on retry -> must NOT write a second frame.
+  const p1 = await pool.acquire({ ...options, readAccessToken: async () => "stale-token" });
+  const m1 = p1.messageId();
+  await assert.rejects(
+    p1.request({ schema: "fleet.repo.metadata.get/v1", messageId: m1, repoId: "repo-pool" }),
+    (error: unknown) => error instanceof Error && error.name === "FleetRemoteError",
+  );
+  assert.equal(receivedFrames.length, 1);
+  p1.close();
+
+  // Case 2: readAccessToken returns undefined on retry -> must NOT write a second frame.
+  const p2 = await pool.acquire({
+    ...options,
+    readAccessToken: async (rejected) => (rejected ? undefined : "expiring-token"),
+  });
+  const m2 = p2.messageId();
+  await assert.rejects(
+    p2.request({ schema: "fleet.repo.metadata.get/v1", messageId: m2, repoId: "repo-pool" }),
+    (error: unknown) => error instanceof Error && error.name === "FleetRemoteError",
+  );
+  assert.equal(receivedFrames.length, 2);
+  p2.close();
+
+  // Subsequent pooled RPC on the same socket must stay frame-aligned and match its own messageId.
+  const p3 = await pool.acquire({ ...options, readAccessToken: async () => "good-token" });
+  const m3 = p3.messageId();
+  const reply = await p3.request({ schema: "fleet.repo.metadata.get/v1", messageId: m3, repoId: "repo-pool" });
+  assert.equal(pool.handshakeCount, 1);
+  assert.equal(receivedFrames.length, 3);
+  assert.equal(reply.schema, "fleet.operational.read.result/v1");
+  assert.deepEqual("result" in reply ? reply.result : null, { inReplyTo: m3, accessToken: "good-token" });
+  p3.close();
+});

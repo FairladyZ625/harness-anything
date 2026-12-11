@@ -1,12 +1,19 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, writeFileSync, type FSWatcher } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { createDurableEvidencePipe, createOperationalLogRing } from "../src/daemon-host/graded-log-channel.ts";
+import { readCenterReplicationBatch } from "../src/daemon-host/fleet/center-listener.ts";
 import {
   REPLICATION_WAKE_CHANNEL,
   createReplicationWakeHub,
   encodeReplicationWakeHint,
   parseReplicationWakeHint,
+  watchLedgerFiles,
   type ReplicationWakeHub,
 } from "../src/daemon-host/fleet/replication-wakeup.ts";
 
@@ -159,4 +166,167 @@ test("shared cursor catches a dropped hint on reconcile and ignores event JSON",
   assert.equal(pipeRefused, overflow);
   assert.equal(pipeSize, "2");
   assert.ok(Number(overflow) > 0);
+});
+
+test("equal sequence with mismatched history or revision does not short-circuit as caught-up", () => {
+  let readCalls = 0;
+  const sentinel = { commits: [], done: false, head: { history: "h2", sequence: 5, revision: 5 } };
+  const matched = readCenterReplicationBatch({
+    head: { history: "h1", sequence: 5, revision: 5 },
+    after: { history: "h1", sequence: 5, revision: 5 },
+    retentionWindowCommits: 100,
+    readCommits: () => {
+      readCalls += 1;
+      return sentinel;
+    },
+  });
+  assert.deepEqual(matched, { commits: [], done: true, head: { history: "h1", sequence: 5, revision: 5 } });
+  assert.equal(readCalls, 0);
+
+  const historyMismatch = readCenterReplicationBatch({
+    head: { history: "h2", sequence: 5, revision: 5 },
+    after: { history: "h1", sequence: 5, revision: 5 },
+    retentionWindowCommits: 100,
+    readCommits: () => {
+      readCalls += 1;
+      return sentinel;
+    },
+  });
+  assert.equal(historyMismatch, sentinel);
+  assert.equal(readCalls, 1);
+
+  const revisionMismatch = readCenterReplicationBatch({
+    head: { history: "h1", sequence: 5, revision: 6 },
+    after: { history: "h1", sequence: 5, revision: 5 },
+    retentionWindowCommits: 100,
+    readCommits: () => {
+      readCalls += 1;
+      return sentinel;
+    },
+  });
+  assert.equal(revisionMismatch, sentinel);
+  assert.equal(readCalls, 2);
+});
+
+test("watcher error closes broken watchers cleanly, degrades to poll, and transient read errors do not crash reconcile", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-wake-watch-err-"));
+  t.after(() => removeTempRepository(root));
+  const storeDir = path.join(root, ".harness", "store", "generations", "3");
+  mkdirSync(storeDir, { recursive: true });
+  writeFileSync(path.join(storeDir, "ledger.sqlite"), "");
+  writeFileSync(path.join(storeDir, "ledger.sqlite-wal"), "");
+
+  const fakeWatchers: Array<EventEmitter & { closed: boolean; close(): void }> = [];
+  let onErrorCalled = 0;
+  const watched = watchLedgerFiles(
+    root,
+    () => undefined,
+    () => {
+      onErrorCalled += 1;
+    },
+    (() => {
+      const emitter = Object.assign(new EventEmitter(), {
+        closed: false,
+        close() {
+          this.closed = true;
+        },
+      });
+      fakeWatchers.push(emitter);
+      return emitter as unknown as FSWatcher;
+    }) as unknown as typeof import("node:fs").watch,
+  );
+  assert.equal(watched.armed, 3);
+  assert.doesNotThrow(() => {
+    fakeWatchers[0]!.emit("error", new Error("EPERM watcher failed"));
+  });
+  assert.equal(onErrorCalled, 1);
+  assert.equal(
+    fakeWatchers.every((w) => w.closed),
+    true,
+  );
+
+  // Verify hub degrades on watch error, survives transient read errors across repos,
+  // handles synchronous registerExternalWake without leaking unregister, and short-circuits waitForAdvance after close().
+  const intervals: Array<() => void> = [];
+  let triggerWatchError: (() => void) | undefined;
+  let watchClosed = false;
+  const hub = createReplicationWakeHub({
+    reconcileMs: 10_000,
+    degradedPollMs: 50,
+    schedule: (run) => run(),
+    startInterval: (run) => {
+      intervals.push(run);
+      return () => {
+        const idx = intervals.indexOf(run);
+        if (idx >= 0) intervals.splice(idx, 1);
+      };
+    },
+    watchLedger: (_dir, _onChange, onError) => {
+      triggerWatchError = onError;
+      return {
+        armed: 1,
+        close: () => {
+          watchClosed = true;
+        },
+      };
+    },
+  });
+  let badReads = 0;
+  let goodSeq = 0;
+  hub.acquireStore("bad-repo", root, () => ({
+    replicationPosition: () => {
+      badReads += 1;
+      throw new Error("SQLITE_BUSY");
+    },
+    close: () => undefined,
+  }));
+  hub.bindReader("good-repo", () => ({ history: "h", sequence: goodSeq, revision: goodSeq }));
+
+  // Watch error closes watch and arms degraded poll interval.
+  assert.equal(intervals.length, 1);
+  triggerWatchError?.();
+  assert.equal(watchClosed, true);
+  assert.equal(intervals.length, 2);
+
+  // Reconcile catches bad-repo's error and still reconciles good-repo.
+  goodSeq = 2;
+  assert.doesNotThrow(() => intervals[0]!());
+  assert.ok(badReads >= 1);
+  assert.equal(
+    hub.observeHead("good-repo", () => ({ history: "h", sequence: goodSeq, revision: goodSeq })).sequence,
+    2,
+  );
+
+  // Synchronous registerExternalWake callback invokes unregister without leaking it.
+  let unregistered = 0;
+  const syncReason = await hub.waitForAdvance({
+    repoId: "good-repo",
+    afterSequence: 2,
+    force: false,
+    keepaliveMs: 60_000,
+    waitSignal: new AbortController().signal,
+    registerExternalWake: (wake) => {
+      wake();
+      return () => {
+        unregistered += 1;
+      };
+    },
+    relocated: () => false,
+  });
+  assert.equal(syncReason, "external");
+  assert.equal(unregistered, 1);
+
+  // waitForAdvance after close() short-circuits immediately without reading.
+  hub.close();
+  const readsBeforeClosedWait = hub.stats().sqlReads;
+  const closedReason = await hub.waitForAdvance({
+    repoId: "good-repo",
+    afterSequence: 2,
+    force: true,
+    keepaliveMs: 60_000,
+    waitSignal: new AbortController().signal,
+    relocated: () => false,
+  });
+  assert.equal(closedReason, "external");
+  assert.equal(hub.stats().sqlReads, readsBeforeClosedWait);
 });

@@ -771,7 +771,7 @@ function observeDispatchProcess(
         },
       } as const;
       let bytes = readRuntimeWorkerChunk(stream, offset);
-      if (bytes.length === 0) {
+      if (bytes.length === 0 && !buffer.includes("\n")) {
         switch (runtimeSessionId ? livenessEvent.payload.liveness : undefined) {
           case "unknown": {
             bytes = readRuntimeWorkerChunk(stream, offset);
@@ -792,13 +792,15 @@ function observeDispatchProcess(
             return;
         }
       }
-      offset += bytes.length;
-      buffer += decoder.write(bytes);
+      if (bytes.length > 0) {
+        offset += bytes.length;
+        buffer += decoder.write(bytes);
+      }
       const lines = buffer.split(/\r?\n/u);
       buffer = lines.pop() ?? "";
       const park = (index: number): void => {
         const pending = lines.slice(index);
-        if (buffer.length > 0) pending.push(buffer);
+        pending.push(buffer);
         buffer = pending.join("\n");
       };
       for (let index = 0; index < lines.length; index += 1) {
@@ -888,6 +890,7 @@ function observeDispatchProcess(
         listener(line, true);
         evidence.ack();
       }
+      queueMicrotask(drain);
     },
     onErrorOutput: (listener) => {
       errorListener = listener;

@@ -1,11 +1,13 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { dispatchStreamPath } from "../src/daemon-host/dispatch-stream.ts";
 import { openDaemonRequestLog } from "../src/daemon-host/request-log.ts";
+import { adoptNativeProcess } from "../src/daemon-host/runtime-spawn-process.ts";
 import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
 import { assessSnapshotAdmission, trimmedReplicaPlan } from "../src/daemon-host/fleet/basebackup-guard.ts";
 import { FLEET_FRAME_BYTES, type FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
@@ -131,4 +133,55 @@ test("process admission refuses a full concurrency budget and a full disk", asyn
     assert.equal(error.kind, "disk");
     return true;
   });
+});
+
+test("evidence-pipe backpressure park preserves JSONL newlines and flushes parked lines plus EOF on attach", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-evidence-park-"));
+  t.after(() => removeTempRepository(root));
+  const dispatchId = "dispatch_0123456789abcdef01234567";
+  const stream = dispatchStreamPath(root, dispatchId);
+  mkdirSync(path.dirname(stream), { recursive: true });
+  const initialLines: string[] = [];
+  for (let i = 0; i < 8194; i += 1) {
+    initialLines.push(JSON.stringify({ kind: "provider_event", event: { seq: i } }));
+  }
+  writeFileSync(stream, `${initialLines.join("\n")}\n`);
+
+  const proc = adoptNativeProcess(root, dispatchId, process.pid);
+  t.after(() => proc.release());
+
+  // Let initial drain fill the 8192-entry evidence pipe and park lines 8192 and 8193.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  // Append one more event + process_exit while evidence is still full so the new chunk
+  // concatenates onto the parked buffer and hits EOF before onOutput attaches.
+  appendFileSync(
+    stream,
+    `${JSON.stringify({ kind: "provider_event", event: { seq: 8194 } })}\n${JSON.stringify({ kind: "process_exit", exitCode: 0 })}\n`,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 120));
+
+  const received: number[] = [];
+  let resolveExit: (value: { code: number | null; reason: string | undefined }) => void = () => undefined;
+  const exited = new Promise<{ code: number | null; reason: string | undefined }>((resolve) => {
+    resolveExit = resolve;
+  });
+  proc.onExit((code, reason) => resolveExit({ code, reason }));
+  proc.onOutput((chunk) => {
+    const parsed = JSON.parse(chunk.trim()) as { readonly seq: number };
+    received.push(parsed.seq);
+  });
+
+  const outcome = await Promise.race([
+    exited,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out waiting for parked EOF")), 5_000)),
+  ]);
+  assert.equal(outcome.code, 0);
+  assert.equal(outcome.reason, undefined);
+  assert.equal(received.length, 8195);
+  assert.equal(received[0], 0);
+  assert.equal(received[8191], 8191);
+  assert.equal(received[8192], 8192);
+  assert.equal(received[8193], 8193);
+  assert.equal(received[8194], 8194);
 });

@@ -122,6 +122,7 @@ export class FleetRemoteError extends Error {
   };
   constructor(frame: Extract<FleetFrameV1, { schema: "fleet.error/v1" }>, versionWarning?: string | null) {
     super(`${frame.code}: ${frame.message}${versionWarning ? ` ${versionWarning}` : ""}`);
+    this.name = "FleetRemoteError";
     this.code = frame.code;
     this.retryable = frame.retryable;
     this.resumeOffset = frame.resumeOffset;
@@ -1097,10 +1098,12 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">): Promi
   return openDedicatedPeer(options);
 }
 
+let peerSessionSeq = 0;
+
 export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId">) {
   const socket = await peerSocket(options),
     budget = options.commandResourceBudget ?? edgeCommandResourceBudget,
-    prefix = `${options.nodeId}_${Date.now().toString(36)}`;
+    prefix = `${options.nodeId}_${Date.now().toString(36)}_${++peerSessionSeq}`;
   const peer = peerFor(socket, options.timeoutMs ?? 5_000, {
     commandResourceBudget: budget,
     nodeId: options.nodeId,
@@ -1116,18 +1119,25 @@ export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId"
       if (frame.schema === "fleet.error/v1") throw new FleetRemoteError(frame, versionWarning);
       return frame;
     },
+    resolveAccessToken = async (
+      frame: FleetFrameV1,
+      rejectedAccessToken?: string,
+      context: FleetRequestContext = options,
+    ) =>
+      frame.schema === "fleet.session.hello/v1" ||
+      frame.schema === "fleet.device.login/v1" ||
+      frame.schema === "fleet.device.sessions.revoke/v1"
+        ? undefined
+        : await context.readAccessToken?.(rejectedAccessToken),
     send = async (
       frame: FleetFrameV1,
       signal?: AbortSignal,
       rejectedAccessToken?: string,
       context: FleetRequestContext = options,
+      resolvedToken?: string,
     ) => {
       const token =
-        frame.schema === "fleet.session.hello/v1" ||
-        frame.schema === "fleet.device.login/v1" ||
-        frame.schema === "fleet.device.sessions.revoke/v1"
-          ? undefined
-          : await context.readAccessToken?.(rejectedAccessToken);
+        resolvedToken !== undefined ? resolvedToken : await resolveAccessToken(frame, rejectedAccessToken, context);
       for await (const encoded of encodeFleetFrames(
         { ...frame, ...(token ? { accessToken: token } : {}) },
         "request",
@@ -1169,8 +1179,9 @@ export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId"
             token === undefined
           )
             throw error;
-          const refreshed = await send(frame, signal, token, context);
+          const refreshed = await resolveAccessToken(frame, token, context);
           if (!refreshed || refreshed === token) throw error;
+          await send(frame, signal, token, context, refreshed);
           return await next(remaining(), signal, context);
         }
       } finally {

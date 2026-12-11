@@ -39,19 +39,10 @@ function forget<K>(bag: { delete(key: K): boolean }, key: K): boolean {
 }
 
 function connectionDead(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  // A parsed remote error consumed a whole frame, so the FIFO stream is still aligned.
-  if (error.name === "FleetRemoteError") return false;
-  // Timeout and cancel pull the waiter off the socket and leave the late frame queued.
-  // The next RPC on that socket would read the orphan. Drop the connection instead.
-  if (
-    error.message === "Fleet response timeout" ||
-    error.message === "Fleet request cancelled" ||
-    error.message === "Fleet send cancelled"
-  )
-    return true;
-  const code = "code" in error ? String(error.code) : "";
-  return code === "ECONNRESET" || code === "EPIPE" || /closed|ECONNRESET|EPIPE/u.test(error.message);
+  // Only a parsed remote error consumed a whole frame and kept the FIFO stream aligned.
+  // Any other failure (AbortError, TimeoutError, socket error, etc.) may leave an orphaned
+  // or late frame queued on the socket; evict and redial instead.
+  return !(error instanceof Error && error.name === "FleetRemoteError");
 }
 
 /**
