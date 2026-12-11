@@ -39,6 +39,18 @@
       "errors": "any onConfirmed failure (edge runtime reconcile)",
       "reason": "PR #3619 smoke scan B3: post-ACK confirmation runs outside the walreceiver and must never fail or stall the replication stream (a reconcile that waits on a later replicated commit deadlocked it). The failure is not substituted: it is handed to onConfirmedFailure, which the daemon host records as the replica_confirm_failed lifecycle event, and the next confirmed position runs reconcile again. Coordinator-authorized entry, 2026-10-14."
     },
+    "packages/daemon/src/daemon-host/fleet/replication-wakeup.ts#tryReadThrough": {
+      "task": "task_43d222a85aa1ba1afeaaa71890",
+      "decision": null,
+      "errors": "transient SQLite or store read errors during background replication head polling",
+      "reason": "Background reconcile, scheduled reread, keepalive, and external wake callbacks refresh the shared replication head cache; catching transient store read errors leaves the repo marked dirty for the next reconcile cycle so one repo's transient SQLite busy error cannot crash the hub or abort reconciling other repos."
+    },
+    "packages/daemon/src/daemon-host/fleet/replication-wakeup.ts#watchLedgerFiles": {
+      "task": "task_43d222a85aa1ba1afeaaa71890",
+      "decision": null,
+      "errors": "transient ENOENT/EPERM when re-arming the SQLite -wal file watch after directory activity",
+      "reason": "SQLite creates and unlinks ledger.sqlite-wal across checkpoints; if the -wal file disappears between existsSync and watch during a directory event, the directory watcher remains armed and re-attempts arming on the next directory event."
+    },
     "packages/daemon/src/daemon-host/daemon-host-open.ts#refreshKnownCentersFromCenter": {
       "task": "task_653b641f52330d5e9d0198a781",
       "decision": "dec_AAEC26DBB6F23BDF80876ABB2C",
@@ -300,6 +312,8 @@
       "packages/daemon/src/daemon-host/fleet/peer.ts#peerFor",
       "packages/daemon/src/daemon-host/fleet/replica-sync.ts#confirm",
       "packages/daemon/src/daemon-host/fleet/replica-token.ts#createFleetReplicaAccessTokenReader",
+      "packages/daemon/src/daemon-host/fleet/replication-wakeup.ts#tryReadThrough",
+      "packages/daemon/src/daemon-host/fleet/replication-wakeup.ts#watchLedgerFiles",
       "packages/daemon/src/daemon-host/fleet/walreceiver.ts#tryReuseExistingObject",
       "packages/daemon/src/daemon-host/lifecycle-log.ts#closeDaemonOutputFd",
       "packages/daemon/src/daemon-host/lifecycle-log.ts#readDaemonLifecycleRecords",

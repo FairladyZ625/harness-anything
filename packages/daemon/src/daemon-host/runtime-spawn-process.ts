@@ -890,7 +890,7 @@ function observeDispatchProcess(
         listener(line, true);
         evidence.ack();
       }
-      queueMicrotask(drain);
+      if (buffer.includes("\n")) queueMicrotask(drain);
     },
     onErrorOutput: (listener) => {
       errorListener = listener;

@@ -952,7 +952,24 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     ) => discardOwnedClaimsImpl(extracted, nodeId, repoId, changes, expectedGenerations);
   const persist = () => writeCenterDurableJson(stateFile, state),
     auth = writerAuth;
-  const syncingUploads = new Set<string>();
+  const uploadLocks = new Map<string, Promise<void>>();
+  const dropUploadLock = uploadLocks.delete.bind(uploadLocks);
+  const withUploadLock = async <T>(uploadId: string, operation: () => Promise<T>): Promise<T> => {
+    const previous = uploadLocks.get(uploadId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    uploadLocks.set(uploadId, tail);
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (uploadLocks.get(uploadId) === tail) dropUploadLock(uploadId);
+    }
+  };
   const versionWarnings = new Map<string, string>();
   // Every frame after the hello belongs to one TLS session, and that session's hello named the
   // interactive client Identity minted its human token under. Carrying it here means each branch
@@ -1116,7 +1133,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         await repoAdmission(a);
         reclaimConsumedClaims(extracted, a.repoId);
         for (const id of window.uploads) if (state.uploads[id]?.descriptor !== null) window.uploads.delete(id);
-        let upload = state.uploads[uploadId];
+        const upload = state.uploads[uploadId];
         if (upload && !sameFleetBlob(upload.content, frame.content))
           throw new FleetFault("upload_conflict", "Upload identity conflicts with persisted metadata.");
         const occupancy = uploadWindow(state),
@@ -1139,33 +1156,35 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             file && existsSync(file) ? statSync(file).size : 0,
           );
         }
-        if (!upload)
-          upload = state.uploads[uploadId] = {
-            nodeId,
-            repoId: a.repoId,
-            content: frame.content,
-            descriptor: null,
-          };
-        const file = uploadPath(uploadId, upload);
-        if (syncingUploads.has(uploadId))
-          throw new FleetFault("upload_busy", "Another session is flushing the upload prefix.", true);
-        if (!upload.descriptor) {
-          /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(file), {
-            recursive: true,
+        return withUploadLock(uploadId, async () => {
+          let current = state.uploads[uploadId];
+          if (!current)
+            current = state.uploads[uploadId] = {
+              nodeId,
+              repoId: a.repoId,
+              content: frame.content,
+              descriptor: null,
+            };
+          const file = uploadPath(uploadId, current);
+          if (!current.descriptor) {
+            /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(file), {
+              recursive: true,
+            });
+            if (!existsSync(file))
+              /* @gate-identity state-store/document.fleet-upload-staging */ writeFileSync(file, "");
+          }
+          if (!current.descriptor) window.uploads.add(uploadId);
+          else markClaimStaged(extracted, uploadId);
+          persist();
+          return immediate({
+            schema: "fleet.upload.ready/v1",
+            messageId: mid(frame.messageId, "ready"),
+            inReplyTo: frame.messageId,
+            uploadId,
+            resumeOffset: current.descriptor ? current.content.size : existsSync(file) ? statSync(file).size : 0,
+            status: current.descriptor ? "already_staged" : "receiving",
+            replicationSequence: null,
           });
-          if (!existsSync(file)) /* @gate-identity state-store/document.fleet-upload-staging */ writeFileSync(file, "");
-        }
-        if (!upload.descriptor) window.uploads.add(uploadId);
-        else markClaimStaged(extracted, uploadId);
-        persist();
-        return immediate({
-          schema: "fleet.upload.ready/v1",
-          messageId: mid(frame.messageId, "ready"),
-          inReplyTo: frame.messageId,
-          uploadId,
-          resumeOffset: upload.descriptor ? upload.content.size : existsSync(file) ? statSync(file).size : 0,
-          status: upload.descriptor ? "already_staged" : "receiving",
-          replicationSequence: null,
         });
       });
     }
@@ -1173,29 +1192,37 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       return runFleetCenterWrite(frame, async () => {
         const initial = ownedUpload(state, nodeId, frame.uploadId);
         await repoAdmission({ nodeId, repoId: initial.repoId, accessToken: frame.accessToken });
-        if (syncingUploads.has(frame.uploadId))
-          throw new FleetFault("upload_busy", "Another session is flushing the upload prefix.", true);
-        const upload = ownedUpload(state, nodeId, frame.uploadId),
-          file = uploadPath(frame.uploadId, upload),
-          bytes = Buffer.from(frame.dataBase64, "base64");
-        if (frame.offset + bytes.length > upload.content.size)
-          throw new FleetFault(
-            "upload_oversize",
-            "Chunk extends past the declared upload size.",
-            false,
-            upload.content.size,
-          );
-        const length = existsSync(file) ? statSync(file).size : 0;
-        if (frame.offset > length)
-          throw new FleetFault("upload_gap", "Chunk offset is beyond the durable prefix.", true, length);
-        if (frame.offset < length) {
-          // Replay comparison reads only the contested window; the durable
-          // prefix can be far larger than the chunk being retried.
-          if (!readFileWindow(file, frame.offset, bytes.length).equals(bytes))
-            throw new FleetFault("upload_replay_mismatch", "Replayed chunk differs from durable bytes.");
-        } else {
-          syncingUploads.add(frame.uploadId);
-          try {
+        return withUploadLock(frame.uploadId, async () => {
+          const upload = ownedUpload(state, nodeId, frame.uploadId),
+            file = uploadPath(frame.uploadId, upload),
+            bytes = Buffer.from(frame.dataBase64, "base64");
+          if (frame.offset + bytes.length > upload.content.size)
+            throw new FleetFault(
+              "upload_oversize",
+              "Chunk extends past the declared upload size.",
+              false,
+              upload.content.size,
+            );
+          if (upload.descriptor) {
+            return immediate({
+              schema: "fleet.upload.ready/v1",
+              messageId: mid(frame.messageId, "chunk"),
+              inReplyTo: frame.messageId,
+              uploadId: frame.uploadId,
+              resumeOffset: upload.content.size,
+              status: "already_staged",
+              replicationSequence: null,
+            });
+          }
+          const length = existsSync(file) ? statSync(file).size : 0;
+          if (frame.offset > length)
+            throw new FleetFault("upload_gap", "Chunk offset is beyond the durable prefix.", true, length);
+          if (frame.offset < length) {
+            // Replay comparison reads only the contested window; the durable
+            // prefix can be far larger than the chunk being retried.
+            if (!readFileWindow(file, frame.offset, bytes.length).equals(bytes))
+              throw new FleetFault("upload_replay_mismatch", "Replayed chunk differs from durable bytes.");
+          } else {
             const chunkHandle = await /* @gate-identity state-store/document.fleet-upload-staging */ openUploadChunk(
               file,
               "a",
@@ -1207,18 +1234,16 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             } finally {
               await chunkHandle.close();
             }
-          } finally {
-            syncingUploads.delete(frame.uploadId);
           }
-        }
-        return immediate({
-          schema: "fleet.upload.ready/v1",
-          messageId: mid(frame.messageId, "chunk"),
-          inReplyTo: frame.messageId,
-          uploadId: frame.uploadId,
-          resumeOffset: statSync(file).size,
-          status: "receiving",
-          replicationSequence: null,
+          return immediate({
+            schema: "fleet.upload.ready/v1",
+            messageId: mid(frame.messageId, "chunk"),
+            inReplyTo: frame.messageId,
+            uploadId: frame.uploadId,
+            resumeOffset: statSync(file).size,
+            status: "receiving",
+            replicationSequence: null,
+          });
         });
       });
     }
@@ -1228,53 +1253,54 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         if (!initial || initial.nodeId !== nodeId)
           throw new FleetFault("upload_unknown", "Upload is unknown or belongs to another node.");
         await readerAuth({ nodeId, repoId: initial.repoId, accessToken: frame.accessToken });
-        const a = await nodeContext(nodeId, initial.repoId, frame.accessToken),
-          upload = state.uploads[frame.uploadId];
-        if (syncingUploads.has(frame.uploadId))
-          throw new FleetFault("upload_busy", "Another session is flushing the upload prefix.", true);
-        if (!upload || upload.nodeId !== nodeId || upload.repoId !== a.repoId)
-          throw new FleetFault("upload_unknown", "Upload is unknown or belongs to another node.", true);
-        const wasStaged = upload.descriptor !== null,
-          file = uploadPath(frame.uploadId, upload),
-          descriptor = upload.descriptor ?? { ref: `doc-sync-claims/${frame.uploadId}`, ...upload.content },
-          target = path.join(safeLocal(a.repoId, "doc-sync-claims"), frame.uploadId);
-        if (!upload.descriptor) {
-          const source = existsSync(file) ? file : target;
-          if (!existsSync(source)) throw new FleetFault("upload_missing", "Durable upload prefix is missing.", true, 0);
-          const actualSize = statSync(source).size;
-          const actualSha256 = actualSize === upload.content.size ? sha256File(source).slice(7) : null;
-          if (actualSize !== upload.content.size || actualSha256 !== upload.content.sha256)
-            throw new FleetFault(
-              "content_claim_mismatch",
-              "Upload size or digest does not match the declaration.",
-              true,
-              actualSize,
-            );
-          /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(target), {
-            recursive: true,
-          });
-          if (source !== target) {
-            /* @gate-identity state-store/document.fleet-upload-staging */ renameSync(source, target);
-            syncDirectory(path.dirname(source));
+        const a = await nodeContext(nodeId, initial.repoId, frame.accessToken);
+        return withUploadLock(frame.uploadId, async () => {
+          const upload = state.uploads[frame.uploadId];
+          if (!upload || upload.nodeId !== nodeId || upload.repoId !== a.repoId)
+            throw new FleetFault("upload_unknown", "Upload is unknown or belongs to another node.", true);
+          const wasStaged = upload.descriptor !== null,
+            file = uploadPath(frame.uploadId, upload),
+            descriptor = upload.descriptor ?? { ref: `doc-sync-claims/${frame.uploadId}`, ...upload.content },
+            target = path.join(safeLocal(a.repoId, "doc-sync-claims"), frame.uploadId);
+          if (!upload.descriptor) {
+            const source = existsSync(file) ? file : target;
+            if (!existsSync(source))
+              throw new FleetFault("upload_missing", "Durable upload prefix is missing.", true, 0);
+            const actualSize = statSync(source).size;
+            const actualSha256 = actualSize === upload.content.size ? sha256File(source).slice(7) : null;
+            if (actualSize !== upload.content.size || actualSha256 !== upload.content.sha256)
+              throw new FleetFault(
+                "content_claim_mismatch",
+                "Upload size or digest does not match the declaration.",
+                true,
+                actualSize,
+              );
+            /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(target), {
+              recursive: true,
+            });
+            if (source !== target) {
+              /* @gate-identity state-store/document.fleet-upload-staging */ renameSync(source, target);
+              syncDirectory(path.dirname(source));
+            }
+            syncDirectory(path.dirname(target));
+            upload.descriptor = descriptor;
+            persist();
+          } else if (!existsSync(target)) {
+            delete state.uploads[frame.uploadId];
+            delete claimGenerations[frame.uploadId];
+            persist();
+            throw new FleetFault("upload_missing", "Durable upload prefix is missing.", true, 0);
           }
-          syncDirectory(path.dirname(target));
-          upload.descriptor = descriptor;
-          persist();
-        } else if (!existsSync(target)) {
-          delete state.uploads[frame.uploadId];
-          delete claimGenerations[frame.uploadId];
-          persist();
-          throw new FleetFault("upload_missing", "Durable upload prefix is missing.", true, 0);
-        }
-        markClaimStaged(extracted, frame.uploadId);
-        window.uploads.delete(frame.uploadId);
-        return immediate({
-          schema: "fleet.upload.result/v1",
-          messageId: mid(frame.messageId, "result"),
-          inReplyTo: frame.messageId,
-          status: wasStaged ? "already_staged" : "staged",
-          descriptor,
-          replicationSequence: null,
+          markClaimStaged(extracted, frame.uploadId);
+          window.uploads.delete(frame.uploadId);
+          return immediate({
+            schema: "fleet.upload.result/v1",
+            messageId: mid(frame.messageId, "result"),
+            inReplyTo: frame.messageId,
+            status: wasStaged ? "already_staged" : "staged",
+            descriptor,
+            replicationSequence: null,
+          });
         });
       });
     }
@@ -1858,7 +1884,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       pendingDeliveries: deliveries.pending(),
     }),
     inspectNode: (nodeId) => ({
-      online: (sessions.get(nodeId)?.size ?? 0) > 0,
+      online: connectedReplicationNodeIds(replicationOwners).has(nodeId),
       inFlight: nodeAdmission.inFlight(nodeId),
       slots: replicationSlots.list().filter((slot) => slot.nodeId === nodeId),
     }),

@@ -2283,13 +2283,6 @@
           "order": 561
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.handle:f4402745c14bdf5300149ceafa057245",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
-          "order": 10035
-        },
-        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.observedHandle.onComplete:e04a41a0486d95720106c840d4c29323",
           "route": "daemon-local-state",
           "role": "technical-port",

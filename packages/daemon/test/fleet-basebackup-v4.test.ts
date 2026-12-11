@@ -1050,7 +1050,7 @@ test(
     writeFileSync(staleObjectPath, staleBytes);
     utimesSync(staleObjectPath, 1_500_000_000, 1_500_000_000);
     const graceMs = 14 * 24 * 60 * 60 * 1000;
-    const gcNow = Math.ceil(Date.now() + graceMs);
+    const gcNow = Math.ceil(Date.now() + graceMs + 1_000);
     assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
     assert.equal(existsSync(staleObjectPath), false, "unreferenced objects move out of the live CAS into quarantine");
     const quarantineRoot = path.join(viewDir1, ".quarantine"),

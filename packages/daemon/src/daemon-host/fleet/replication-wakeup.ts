@@ -101,17 +101,37 @@ export function watchLedgerFiles(
   watchFn: typeof watch = watch,
 ): { readonly armed: number; readonly close: () => void } {
   const ledger = path.join(resolveHarnessLayout(rootDir).localRoot, "store", "generations", "3", "ledger.sqlite");
+  const wal = `${ledger}-wal`;
   const directory = path.dirname(ledger);
   const watchers: FSWatcher[] = [];
+  let walWatcher: FSWatcher | null = null;
   let closed = false;
   const close = (): void => {
     if (closed) return;
     closed = true;
     for (const watcher of watchers) watcher.close();
     watchers.length = 0;
+    walWatcher?.close();
+    walWatcher = null;
   };
-  const attach = (target: string): void => {
-    const watcher = watchFn(target, () => onChange());
+  const armWal = (): void => {
+    if (closed || walWatcher !== null || !existsSync(wal)) return;
+    const watcher = watchFn(wal, (eventType) => {
+      if (eventType === "rename") {
+        watcher.close();
+        if (walWatcher === watcher) walWatcher = null;
+        if (existsSync(wal)) armWal();
+      }
+      onChange();
+    });
+    watcher.on("error", () => {
+      watcher.close();
+      if (walWatcher === watcher) walWatcher = null;
+    });
+    walWatcher = watcher;
+  };
+  const attach = (target: string, onEvent: () => void): void => {
+    const watcher = watchFn(target, () => onEvent());
     watcher.on("error", () => {
       close();
       onError?.();
@@ -120,15 +140,21 @@ export function watchLedgerFiles(
   };
   if (!existsSync(directory)) return { armed: 0, close };
   try {
-    attach(directory);
-    if (existsSync(ledger)) attach(ledger);
-    const wal = `${ledger}-wal`;
-    if (existsSync(wal)) attach(wal);
+    attach(directory, () => {
+      try {
+        armWal();
+      } catch (error) {
+        consumeKnownError(error);
+      }
+      onChange();
+    });
+    if (existsSync(ledger)) attach(ledger, onChange);
+    armWal();
   } catch {
     close();
     return { armed: 0, close };
   }
-  return { armed: watchers.length, close };
+  return { armed: watchers.length + (walWatcher ? 1 : 0), close };
 }
 
 function defaultWatch(
@@ -350,23 +376,13 @@ export function createReplicationWakeHub(options: ReplicationWakeHubOptions = {}
       waiters.add(waiter);
       input.waitSignal.addEventListener("abort", onAbort, { once: true });
       timer = setTimeout(() => {
-        if (dirty.get(input.repoId)) {
-          try {
-            ensureRead(input.repoId, true);
-          } catch (error) {
-            consumeKnownError(error);
-          }
-        }
+        if (dirty.get(input.repoId)) tryReadThrough(input.repoId);
         finish(advanced() ? "advanced" : "keepalive");
       }, input.keepaliveMs);
       timer.unref?.();
       const registeredUnregister = input.registerExternalWake?.(() => {
         dirty.set(input.repoId, true);
-        try {
-          ensureRead(input.repoId, true);
-        } catch (error) {
-          consumeKnownError(error);
-        }
+        tryReadThrough(input.repoId);
         finish(advanced() ? "advanced" : "external");
       });
       if (settled) {

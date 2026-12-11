@@ -598,6 +598,7 @@ export async function serve(
       if (replicationOwners.get(key) === owner) {
         replicationOwners.delete(key);
         replicaStatus.clearActivity({ nodeId: node, repoId: frame.repoId });
+        if (!connectedReplicationNodeIds(replicationOwners).has(node)) options.onNodeDisconnected?.(node);
       }
     });
     replicationFrames.unshift(frame);
