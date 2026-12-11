@@ -15,6 +15,7 @@ import {
   openDispatchStream,
 } from "../src/daemon-host/dispatch-stream.ts";
 import {
+  agentRuntimeTokenUsageHandler,
   agentRuntimeTokenUsageRanges,
   readAgentRuntimeTokenUsage,
   readAgentRuntimeTokenUsageDetail,
@@ -1747,6 +1748,214 @@ test("readAgentRuntimeTokenUsageDetail paginates deterministically with limit + 
       (error: unknown) => (error as { code?: string })?.code === "invalid_cursor",
     );
   } finally {
+    removeTempRepository(rootDir);
+  }
+});
+
+test("settled tokenUsage rows skip disk stream reads and batch lifecycle, task index, and squad lookups", () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-token-usage-batched-"));
+  const originalOpenSync = fs.openSync;
+  try {
+    const settledCount = 125;
+    const liveDispatchId = "dispatch_00000000000000000000f999";
+    const taskList = ["task-a", "task-b", "task-solo"] as const;
+    const rows: ReturnType<TaskProjection["readRuntimeDispatchPage"]>["rows"][number][] = [];
+    const lifecycleEntries: Parameters<typeof lifecycleReadForSync>[0] = [];
+    for (let i = 0; i < settledCount; i += 1) {
+      const dispatchId = `dispatch_${(i + 1).toString(16).padStart(24, "0")}`;
+      const startedAt = new Date(Date.parse("2026-09-14T08:00:00.000Z") + i * 1_000).toISOString();
+      const endedAt = new Date(Date.parse(startedAt) + 30_000).toISOString();
+      rows.push({
+        event: {
+          schema: "agent-runtime-event/v1",
+          eventId: dispatchId,
+          workspaceRevision: i + 1,
+          opId: dispatchId,
+          actor: { principal: { personId: "person-local" }, executor: null },
+          source: "local",
+          occurredAt: startedAt,
+          type: "runtime_dispatch_requested",
+          payload: {
+            dispatchId,
+            runtimeSessionId: `runtime-settled-${i}`,
+            instanceId: "instance-codex",
+            installationId: "install-test",
+            kindId: "codex",
+            dispatchKey: dispatchId,
+            definitionSnapshotRef: "artifact:runtime-definition/test",
+            startedAt,
+            taskId: taskList[i % taskList.length]!,
+            executionId: `execution-${i}`,
+            agentId: "terra",
+            agentName: "Terra",
+            squadId: i % 2 === 0 ? "squad-alpha" : "squad-beta",
+            definitionSnapshot: {
+              schema: "agent-definition-snapshot/v1",
+              configVersion: 1,
+              instanceId: "instance-codex",
+              installationId: "install-test",
+              kindId: "codex",
+              providerId: "openai",
+              model: "gpt-test",
+              reasoningEffort: null,
+              endpointKind: "official",
+              baseUrlHash: null,
+              authMode: "subscription",
+            },
+          },
+        },
+        metrics: {
+          inputTokens: 100,
+          cacheReadTokens: 20,
+          cacheWriteTokens: 0,
+          outputTokens: 30,
+          totalTokens: 150,
+          toolCallCount: 1,
+          usageUnavailable: false,
+        },
+        endedAt,
+        outcome: "succeeded",
+      });
+      lifecycleEntries.push({
+        dispatchId,
+        runtimeSessionId: `runtime-settled-${i}`,
+        attemptSettled: true,
+        outcome: "succeeded",
+      });
+    }
+    openDispatchStream(rootDir, {
+      dispatchId: liveDispatchId,
+      runtimeSessionId: "runtime-live-1",
+      instanceId: "instance-codex",
+      startedAt: "2026-09-14T11:50:00.000Z",
+      taskId: "task-a",
+      executionId: "execution-live",
+      agentId: "terra",
+      agentName: "Terra",
+      squadId: "squad-alpha",
+      kindId: "codex",
+      model: "gpt-test",
+    });
+    appendRuntimeWorkerRecord(rootDir, liveDispatchId, metrics(400, 0, 100, 2));
+    rows.push({
+      event: {
+        schema: "agent-runtime-event/v1",
+        eventId: liveDispatchId,
+        workspaceRevision: settledCount + 1,
+        opId: liveDispatchId,
+        actor: { principal: { personId: "person-local" }, executor: null },
+        source: "local",
+        occurredAt: "2026-09-14T11:50:00.000Z",
+        type: "runtime_dispatch_requested",
+        payload: {
+          dispatchId: liveDispatchId,
+          runtimeSessionId: "runtime-live-1",
+          instanceId: "instance-codex",
+          installationId: "install-test",
+          kindId: "codex",
+          dispatchKey: liveDispatchId,
+          definitionSnapshotRef: "artifact:runtime-definition/test",
+          startedAt: "2026-09-14T11:50:00.000Z",
+          taskId: "task-a",
+          executionId: "execution-live",
+          agentId: "terra",
+          agentName: "Terra",
+          squadId: "squad-alpha",
+          definitionSnapshot: {
+            schema: "agent-definition-snapshot/v1",
+            configVersion: 1,
+            instanceId: "instance-codex",
+            installationId: "install-test",
+            kindId: "codex",
+            providerId: "openai",
+            model: "gpt-test",
+            reasoningEffort: null,
+            endpointKind: "official",
+            baseUrlHash: null,
+            authMode: "subscription",
+          },
+        },
+      },
+      metrics: null,
+      endedAt: null,
+      outcome: null,
+    });
+    lifecycleEntries.push({
+      dispatchId: liveDispatchId,
+      runtimeSessionId: "runtime-live-1",
+      attemptSettled: false,
+      process: "alive",
+      outcome: null,
+    });
+
+    const baseLifecycle = lifecycleReadForSync(lifecycleEntries);
+    let lifecycleCalls = 0;
+    let taskIndexCalls = 0;
+    let getEntityCalls = 0;
+    const projection = {
+      readCut: () => CUT,
+      getEntity: (_kind: string, id: string) => {
+        getEntityCalls += 1;
+        return { value: { name: id === "squad-alpha" ? "Alpha Squad" : "Beta Squad" } };
+      },
+      readRuntimeDispatchPage: () => ({ rows, done: true, nextCursor: null }),
+      readDispatchLifecycle: (query: Parameters<typeof baseLifecycle>[0]) => {
+        lifecycleCalls += 1;
+        return baseLifecycle(query);
+      },
+      readTaskIndex: (query: { readonly taskIds?: readonly string[] }) => {
+        taskIndexCalls += 1;
+        const requested = query.taskIds ?? [];
+        return {
+          rows: requested.flatMap((id) => {
+            const task = TASKS.get(id);
+            return task ? [task] : [];
+          }),
+        };
+      },
+    } as unknown as Parameters<typeof agentRuntimeTokenUsageHandler>[0]["projection"];
+
+    const openedPaths: string[] = [];
+    fs.openSync = ((...args: Parameters<typeof fs.openSync>) => {
+      openedPaths.push(String(args[0]));
+      return originalOpenSync(...args);
+    }) as typeof fs.openSync;
+    syncBuiltinESMExports();
+
+    const usage = agentRuntimeTokenUsageHandler({ rootDir, now: () => NOW, projection, range: "today" });
+    assert.deepEqual(validateAgentRuntimeTokenUsage(usage), []);
+    assert.equal(usage.totals.totalTokens, settledCount * 150 + 500);
+    assert.ok(openedPaths.length > 0, "the unsettled dispatch must read its live stream");
+    assert.ok(
+      openedPaths.every((opened) => opened.includes(liveDispatchId)),
+      `only the 1 unsettled dispatch should open its stream file; got ${JSON.stringify(openedPaths)}`,
+    );
+    assert.equal(lifecycleCalls, 2, "126 dispatches must batch into 2 readDispatchLifecycle chunks of <= 100");
+    assert.equal(taskIndexCalls, 2, "child tasks and work-root parent must preload in 2 batched readTaskIndex calls");
+    assert.equal(getEntityCalls, 2, "squad entity labels must cache per unique squadId");
+
+    lifecycleCalls = 0;
+    openedPaths.length = 0;
+    const detail = readAgentRuntimeTokenUsageDetail({
+      rootDir,
+      now: NOW,
+      range: "today",
+      member: { kind: "agent", agentId: "terra" },
+      entityLabel: () => null,
+      cut: CUT,
+      projection,
+    });
+    assert.deepEqual(validateAgentRuntimeTokenUsageDetail(detail), []);
+    assert.equal(detail.sessions.length, settledCount + 1);
+    assert.ok(openedPaths.length > 0, "unpaginated detail must read the unsettled dispatch stream");
+    assert.ok(
+      openedPaths.every((opened) => opened.includes(liveDispatchId)),
+      `unpaginated detail must skip stream reads for settled rows; got ${JSON.stringify(openedPaths)}`,
+    );
+    assert.equal(lifecycleCalls, 2, "unpaginated detail must also batch readDispatchLifecycle calls");
+  } finally {
+    fs.openSync = originalOpenSync;
+    syncBuiltinESMExports();
     removeTempRepository(rootDir);
   }
 });
