@@ -181,6 +181,7 @@ export type {
   DaemonHomeOverviewResult,
   DaemonHomeRepoOverview,
   DaemonHomeMatter,
+  DaemonHomeAwaitingReply,
 } from "../home/home-overview-types.ts";
 export { validateHomeOverviewResult } from "../home/home-overview-validation.ts";
 /**

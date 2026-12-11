@@ -4,11 +4,15 @@ import { t } from "../i18n/index.tsx";
 import { Region } from "../components/primitives/Region.tsx";
 import type { StatusTone } from "../components/primitives/StatusTag.tsx";
 import { Button } from "../components/primitives/Button.tsx";
-import { groupProjects, repoNeedsAttention, type ProjectGroupId } from "../model/repo-state.ts";
+import {
+  groupProjects,
+  projectActivityFromOverview,
+  repoNeedsAttention,
+  type ProjectGroupId,
+} from "../model/repo-state.ts";
 import { orderProjects } from "../project-order-preferences.ts";
 import { canManageProjects, useAddProject } from "./home/add-project.ts";
 import { ProjectEntry } from "./home/ProjectEntry.tsx";
-import { useProjectActivity } from "./home/project-activity.ts";
 import { useProjectOverviewQuery } from "./home/project-overview-data.ts";
 
 const GROUP_TITLE = {
@@ -40,10 +44,10 @@ export function HomeView({
   /** 打开「加入中心」向导;没有项目时的空状态入口(task_0499bcc75d0f)。 */
   readonly onJoinCenter: () => void;
 }) {
-  const readOf = useProjectActivity(repos),
-    overviewQuery = useProjectOverviewQuery(),
+  const overviewQuery = useProjectOverviewQuery(),
     overviewRepos = overviewQuery.data?.repos ?? [],
     overviewByRepo = new Map(overviewRepos.map((repo) => [repo.repoId, repo] as const)),
+    readOf = (repo: SystemRepoRow) => projectActivityFromOverview(repo, overviewByRepo.get(repo.repoId), overviewQuery),
     groups = groupProjects(repos, currentRepoId, readOf),
     addProject = useAddProject(),
     canManage = canManageProjects(),

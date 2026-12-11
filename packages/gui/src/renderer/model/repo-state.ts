@@ -1,5 +1,5 @@
 import type * as DomainStatus from "../../api/renderer-dto.ts";
-import type { AgendaSuccess } from "../api-client.ts";
+import type { DaemonHomeRepoOverview } from "@harness-anything/daemon/protocol";
 import type { StatusTone } from "../components/primitives/StatusTag.tsx";
 import type { MessageKey } from "../i18n/index.tsx";
 
@@ -39,8 +39,7 @@ export interface ProjectRepo {
 }
 
 /**
- * 一个项目「现在怎么样」的读取结果。数字来自有界读面:议程第一页、工作区摘要
- * (repo.workspace.summary.read,投影里的普查计数)与 runtime 概览(只含未退出的会话)。
+ * 一个项目「现在怎么样」的读取结果。数字来自 daemon 单次跨仓聚合读(daemon.gui.home.read):
  *   - awaitingYou = 已提交待派审的任务 + 待裁的决定,加上议程第一页等待当前人答复的条数;
  *   - awaitingReply.more = 第一页仍有游标，显示 N+，不冒充总数;
  *   - unread = 这个项目没有读(未挂载、远端代理、已停用),页面按 mode 与状态解释原因。
@@ -66,48 +65,36 @@ export function repoReadsActivity(repo: ProjectRepo): boolean {
   return repo.registrationState === "enabled" && repo.cellState === "attached";
 }
 
-export function projectActivityRead(
-  summary: {
-    readonly data?: {
-      readonly tasks: {
-        readonly lastChangedAt: string | null;
-        readonly byStatus: Readonly<Record<"active" | "submitted" | "in_review" | "blocked", number>>;
-      };
-      readonly decisions: { readonly inboxCount: number };
-    };
-    readonly error: unknown;
-  },
-  runtime: {
-    readonly data?: {
-      readonly sessions: ReadonlyArray<
-        Pick<import("@harness-anything/daemon/protocol").AgentRuntimeSessionDto, "lifecycle">
-      >;
-    };
-    readonly error: unknown;
-  },
-  agenda?: AgendaSuccess,
+export function projectActivityFromOverview(
+  repo: ProjectRepo,
+  overview: DaemonHomeRepoOverview | undefined,
+  query: { readonly isPending: boolean; readonly error: unknown },
 ): ProjectActivityRead {
-  if (summary.data === undefined)
-    return summary.error === null || summary.error === undefined
-      ? { state: "loading" }
-      : { state: "failed", reason: summary.error instanceof Error ? summary.error.message : String(summary.error) };
-  if (runtime.data === undefined && (runtime.error === null || runtime.error === undefined))
-    return { state: "loading" };
-  const { byStatus } = summary.data.tasks;
+  if (!repoReadsActivity(repo)) return { state: "unread" };
+  if (overview === undefined) {
+    if (query.error !== null && query.error !== undefined) {
+      return {
+        state: "failed",
+        reason: query.error instanceof Error ? query.error.message : String(query.error),
+      };
+    }
+    return query.isPending ? { state: "loading" } : { state: "unread" };
+  }
+  if (overview.status === "unavailable") {
+    return { state: "failed", reason: overview.unavailableReason ?? "unavailable" };
+  }
+  if (overview.status !== "online" || overview.active === null) {
+    return { state: "unread" };
+  }
   return {
     state: "ready",
-    lastChangedAt: summary.data.tasks.lastChangedAt,
-    active: byStatus.active,
-    awaitingYou: byStatus.submitted + summary.data.decisions.inboxCount + (agenda?.awaitingYou.length ?? 0),
-    ...(agenda === undefined
-      ? {}
-      : { awaitingReply: { count: agenda.awaitingYou.length, more: agenda.page.nextCursor !== null } }),
-    inReview: byStatus.in_review,
-    blocked: byStatus.blocked,
-    liveAgents:
-      runtime.data === undefined
-        ? null
-        : runtime.data.sessions.filter(({ lifecycle }) => lifecycle?.displayStatus === "running").length,
+    lastChangedAt: overview.lastChangedAt,
+    active: overview.active,
+    awaitingYou: overview.awaitingYou ?? 0,
+    ...(overview.awaitingReply === null ? {} : { awaitingReply: overview.awaitingReply }),
+    inReview: overview.inReview ?? 0,
+    blocked: overview.blocked ?? 0,
+    liveAgents: overview.liveAgents,
   };
 }
 

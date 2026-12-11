@@ -33,3 +33,7 @@ test("storage read policy declares daemon watermark read-cache limits (dec_25C40
   assert.equal(storageReadPolicy.defaultValue.watermarkReadCache.maxEntries, 512);
   assert.equal(storageReadPolicy.defaultValue.watermarkReadCache.maxEntryBytes, 4 * 1024 * 1024);
 });
+
+test("storage read policy declares home overview per-repo bounded concurrency (dec_25C40712521008951E7EBDF56B/CH1)", () => {
+  assert.equal(storageReadPolicy.defaultValue.homeOverview.maxConcurrency, 6);
+});

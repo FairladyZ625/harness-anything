@@ -218,6 +218,9 @@ function executeRead(request: RepoWriterRequestV1, reader: ReturnType<typeof mak
         args[0] as import("./node-auto-claim-basis.ts").NodeAutoClaimTaskBasisQuery,
       );
       break;
+    case "readHomeSummary":
+      value = reader.readHomeSummary(args[0] as import("./home/home-overview-types.ts").RepoHomeSummaryQuery, binding);
+      break;
     case "readNodeAutoDispatchCandidates":
       value = reader.readNodeAutoDispatchCandidates(args[0] as import("./node-auto-dispatch.ts").NodeAutoDispatchQuery);
       break;

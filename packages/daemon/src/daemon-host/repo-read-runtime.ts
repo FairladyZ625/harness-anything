@@ -51,6 +51,8 @@ import { makeRepoCellSettingsState } from "./repo-cell-settings-state.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
 import type { RepoCell, RepoCellBinding, RepoCellStatus, RepoTaskAction } from "./repo-cell-types.ts";
 import { repoCellTaskQueryJudgmentsFor } from "./repo-cell.ts";
+import { readRepoHomeSummaryFromProjection } from "./home/home-summary-read.ts";
+import type { RepoHomeSummaryQuery } from "./home/home-overview-types.ts";
 import { readRepoInFlightWork } from "./repo-in-flight-work.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
 import { readEdgeViewBlob, readEdgeViewBlobRange } from "./runtime-result-read.ts";
@@ -617,6 +619,28 @@ export function makeRepoReadRuntime(
     },
     readNodeAutoClaimTaskBasis: (basisQuery: NodeAutoClaimTaskBasisQuery) =>
       query((projection) => readNodeAutoClaimTaskBasisFromProjection(projection, basisQuery)),
+    readHomeSummary: (summaryQuery: RepoHomeSummaryQuery, binding?: RepoCellBinding) => {
+      const readSummary = (projection: TaskProjectionQueries) =>
+        readRepoHomeSummaryFromProjection({
+          projection,
+          readAgenda: (payload, readBinding) =>
+            readAtCut(projection, "repo.agenda.read", payload, readBinding) as never,
+          readSessionGroups: (selector) =>
+            (
+              readAtCut(
+                projection,
+                "repo.projection.read",
+                { name: "runtime-session-groups", facet: "groups", ...selector },
+                binding,
+              ) as { readonly projection: import("./agent-runtime-contract.ts").AgentRuntimeSessionGroupsResult }
+            ).projection,
+          query: summaryQuery,
+          binding,
+        });
+      return input.mode === "remote-edge"
+        ? edgeReplicaRead(binding, (projection) => readSummary(projection))
+        : query(readSummary);
+    },
     readNodeAutoDispatchCandidates: (dispatchQuery: NodeAutoDispatchQuery) =>
       query((projection) => {
         const cell = readRuntime(projection).actionContext,

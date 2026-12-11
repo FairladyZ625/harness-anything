@@ -537,7 +537,7 @@ export function createDaemonHostRepositoryApi(
           );
           context.cells.set(prepared.repoId, cell);
           context.unavailable.delete(prepared.repoId);
-          await context.scheduleScheduler.refresh();
+          await context.scheduleScheduler.refresh(prepared.repoId);
         } catch (error) {
           await cell.close();
           throw error;
@@ -1316,7 +1316,7 @@ export function createDaemonHostRepositoryApi(
             getExecutableEntityAction(action.kind)?.target.kind === "schedule") ||
           action.kind === "task-submit"
         )
-          void context.scheduleScheduler.refresh();
+          void context.scheduleScheduler.refresh(repoId);
         if (
           ["applied", "no_changes", "pending"].includes(receipt.outcome) &&
           (action.kind === "task-submit" ||

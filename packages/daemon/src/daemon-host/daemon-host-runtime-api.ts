@@ -182,7 +182,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           : undefined,
     });
     if (receipt) {
-      await context.scheduleScheduler.refresh();
+      await context.scheduleScheduler.refresh(repoId);
     }
     return receipt;
   };
@@ -1234,7 +1234,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           },
           observeRecovery: (failures) =>
             context.runtimeRecoveryWatch.observe(syncRequest.repoId, failures, context.now()),
-          triggers: [() => context.scheduleScheduler.refresh()],
+          triggers: [() => context.scheduleScheduler.refresh(syncRequest.repoId)],
         });
         residentCeoRuntime.restoreResidentCeos({
           repoId: syncRequest.repoId,

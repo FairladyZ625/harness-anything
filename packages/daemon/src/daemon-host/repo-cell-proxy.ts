@@ -116,6 +116,17 @@ export async function openRepoCellProxy(
     if (viewDir !== null) requireReplicaRead(viewDir);
   };
   let runtimeSignalVersion = 0;
+  const liveRuntimeStates = new Map<string, { readonly processAlive: boolean; readonly outputAtMs: number }>();
+  const mapDelete = Map.prototype.delete;
+  const recordLiveRuntimeState = (runtimeSessionId: string, processAlive: boolean): void => {
+    liveRuntimeStates.set(runtimeSessionId, { processAlive, outputAtMs: Date.now() });
+    if (liveRuntimeStates.size > 256) {
+      for (const [sid, state] of liveRuntimeStates) {
+        if (!state.processAlive) mapDelete.call(liveRuntimeStates, sid);
+        if (liveRuntimeStates.size <= 128) break;
+      }
+    }
+  };
   let replicaOnly = false;
   let lastPublishedReplicaStatus: ReturnType<RepoCell["status"]> | null = null;
   let refreshReplicaStatusFn: (() => ReturnType<RepoCell["status"]>) | undefined;
@@ -127,13 +138,20 @@ export async function openRepoCellProxy(
         ...input,
         userRoot,
         onRuntimeOutcome: (event) => {
+          if (typeof event.payload.runtimeSessionId === "string")
+            recordLiveRuntimeState(event.payload.runtimeSessionId, false);
           pokeOutcomeWaiters(event.payload.runtimeSessionId);
           input.onRuntimeOutcome?.(event);
         },
         onRuntimeSignal: (runtimeSessionId, signal) => {
+          recordLiveRuntimeState(runtimeSessionId, signal.type !== "exit");
           relayRuntimeSignal(runtimeSessionId, signal);
           if (signal.type === "exit") pokeOutcomeWaiters(runtimeSessionId);
           input.onRuntimeSignal?.(runtimeSessionId, signal);
+        },
+        onAttemptTerminal: (terminal) => {
+          if (typeof terminal.runtimeSessionId === "string") recordLiveRuntimeState(terminal.runtimeSessionId, false);
+          input.onAttemptTerminal?.(terminal);
         },
       },
       {
@@ -280,6 +298,7 @@ export async function openRepoCellProxy(
       ((method === "read" && args[0] !== "repo.agent.skills.list") ||
         method === "explainBasis" ||
         method === "readNodeAutoClaimAssignments" ||
+        method === "readHomeSummary" ||
         observeEvents ||
         (method === "run" &&
           commandDescriptorForAction((args[0] as { kind: string }).kind).admission["remote-edge"] === "edge-replica"));
@@ -550,6 +569,14 @@ export async function openRepoCellProxy(
     readNodeAutoClaimAssignments: (binding, signal) => query("readNodeAutoClaimAssignments", [], binding, signal),
     readNodeAutoClaimTaskBasis: (basisQuery, signal) =>
       query("readNodeAutoClaimTaskBasis", [basisQuery], undefined, signal),
+    readHomeSummary: (summaryQuery, binding, signal) => query("readHomeSummary", [summaryQuery], binding, signal),
+    liveRuntimeActivity: (runtimeSessionId) => liveRuntimeStates.get(runtimeSessionId) ?? null,
+    liveRuntimeSessions: () =>
+      [...liveRuntimeStates.entries()].map(([runtimeSessionId, state]) => ({
+        runtimeSessionId,
+        processAlive: state.processAlive,
+        outputAtMs: state.outputAtMs,
+      })),
     readNodeAutoDispatchCandidates: (dispatchQuery, signal) =>
       query("readNodeAutoDispatchCandidates", [dispatchQuery], undefined, signal),
     workspaceSummary: () => query("read", ["repo.workspace.summary.read", {}]),

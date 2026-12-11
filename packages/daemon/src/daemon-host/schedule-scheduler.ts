@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { observeDaemonOperation } from "./daemon-operation.ts";
 import {
   consumeKnownError,
@@ -6,6 +6,7 @@ import {
   nextScheduleOccurrence,
   readSettingsFacet,
   resolveHarnessLayout,
+  type DaemonRepoMode,
   type ScheduleMissedReason,
   type ScheduleActiveRunV1,
 } from "@harness-anything/kernel";
@@ -47,8 +48,31 @@ type MissedOccurrences = {
   readonly reason: ScheduleMissedReason;
   readonly definitionRevision: number;
 };
+interface CachedAdmissionWindow {
+  readonly configPath: string;
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly admissionWindowMs: number;
+}
+interface CachedRepoScheduleState {
+  readonly repoId: string;
+  readonly mode: DaemonRepoMode | null;
+  readonly rootDir: string;
+  readonly target: ScheduleTarget;
+  readonly schedules: readonly ScheduleListRow[];
+  readonly admissionWindowMs: number;
+  readonly pending: boolean;
+  readonly unreachable: ReadonlyMap<string, number>;
+  readonly sessionBlockedUntil: number | null;
+}
+interface EvaluationScope {
+  readonly dirtyAll: boolean;
+  readonly dirtyRepoIds: ReadonlySet<string>;
+  readonly includeDueAt?: string;
+}
 
 const HUMAN_BLOCK_RETRY_MS = 60_000;
+const mapDelete = Map.prototype.delete;
 
 function isHumanSessionBlockCode(code: string | null | undefined): boolean {
   return (
@@ -79,20 +103,75 @@ export function makeScheduleScheduler(input: {
   readonly now?: () => string;
   readonly setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
   readonly clearTimer?: (timer: TimerHandle) => void;
+  readonly readConfigText?: (configPath: string) => string;
 }) {
   const now = input.now ?? (() => new Date().toISOString()),
     setTimer = input.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs)),
     clearTimer = input.clearTimer ?? clearTimeout,
+    readConfigText = input.readConfigText ?? ((configPath: string) => readFileSync(configPath, "utf8")),
     attempted = new Set<string>(),
     humanBlocked = new Map<string, number>(),
     sessionBlocked = new Map<string, number>(),
-    runtimeIneligibleLogged = new Set<string>();
+    runtimeIneligibleLogged = new Set<string>(),
+    repoStates = new Map<string, CachedRepoScheduleState>(),
+    admissionWindowCache = new Map<string, CachedAdmissionWindow>(),
+    dirtyRepoIds = new Set<string>();
   // Consecutive unanswered Schedule reads per remote-edge repository; cleared by the first answer.
   let unreachable: ReadonlyMap<string, number> = new Map();
   let started = false,
     closed = false,
     timer: TimerHandle | null = null,
-    tail = Promise.resolve();
+    dirtyAll = false,
+    pendingTick = false,
+    flushScheduled = false,
+    activePass: Promise<void> | null = null,
+    pendingWaiters: Array<() => void> = [];
+
+  const resolveAllWaiters = (): void => {
+    const waiters = pendingWaiters.splice(0);
+    for (const resolve of waiters) resolve();
+  };
+
+  const scheduleFlush = (): void => {
+    if (flushScheduled || activePass !== null || closed) return;
+    flushScheduled = true;
+    queueMicrotask(() => {
+      flushScheduled = false;
+      if (closed || activePass !== null) {
+        if (closed) resolveAllWaiters();
+        return;
+      }
+      if (!dirtyAll && dirtyRepoIds.size === 0 && !pendingTick) {
+        resolveAllWaiters();
+        return;
+      }
+      activePass = drainPasses().finally(() => {
+        activePass = null;
+        if (closed) {
+          resolveAllWaiters();
+        } else if (dirtyAll || dirtyRepoIds.size > 0 || pendingTick) {
+          scheduleFlush();
+        }
+      });
+    });
+  };
+
+  const enqueueWork = (mode: "refresh" | "tick", repoIds?: readonly string[] | "all"): Promise<void> => {
+    if (!started || closed) return Promise.resolve();
+    if (mode === "tick") {
+      pendingTick = true;
+    } else if (repoIds === "all" || repoIds === undefined) {
+      dirtyAll = true;
+      dirtyRepoIds.clear();
+    } else if (!dirtyAll) {
+      for (const id of repoIds) dirtyRepoIds.add(id);
+    }
+    const waiter = new Promise<void>((resolve) => {
+      pendingWaiters.push(resolve);
+    });
+    scheduleFlush();
+    return waiter;
+  };
 
   const start = async (): Promise<void> => {
     if (started || closed) return;
@@ -100,29 +179,52 @@ export function makeScheduleScheduler(input: {
     await refresh();
   };
 
-  const refresh = (): Promise<void> => {
-    if (!started || closed) return Promise.resolve();
-    const run = () => observeDaemonOperation({ method: "schedule.reconcile", actor: "daemon" }, reconcile);
-    const pending = tail.then(run, run);
-    tail = pending.then(
-      () => undefined,
-      () => undefined,
-    );
-    return pending;
-  };
+  const refresh = (repoId?: string): Promise<void> => enqueueWork("refresh", repoId === undefined ? "all" : [repoId]);
 
   const close = (): Promise<void> => {
     closed = true;
     if (timer) clearTimer(timer);
     timer = null;
-    return tail;
+    dirtyAll = false;
+    dirtyRepoIds.clear();
+    pendingTick = false;
+    const settling = activePass ?? Promise.resolve();
+    return settling.finally(() => {
+      resolveAllWaiters();
+    });
   };
 
-  async function reconcile(): Promise<void> {
+  async function drainPasses(): Promise<void> {
+    while (!closed && (dirtyAll || dirtyRepoIds.size > 0 || pendingTick)) {
+      const batchDirtyAll = dirtyAll,
+        batchDirtyRepos = new Set(dirtyRepoIds),
+        batchTick = pendingTick,
+        batchWaiters = pendingWaiters;
+      dirtyAll = false;
+      dirtyRepoIds.clear();
+      pendingTick = false;
+      pendingWaiters = [];
+      try {
+        if (batchTick) {
+          await observeDaemonOperation({ method: "schedule.tick", actor: "daemon" }, () =>
+            tick({ dirtyAll: batchDirtyAll, dirtyRepoIds: batchDirtyRepos }),
+          );
+        } else {
+          await observeDaemonOperation({ method: "schedule.reconcile", actor: "daemon" }, () =>
+            reconcile({ dirtyAll: batchDirtyAll, dirtyRepoIds: batchDirtyRepos }),
+          );
+        }
+      } finally {
+        for (const resolve of batchWaiters) resolve();
+      }
+    }
+  }
+
+  async function reconcile(scope: EvaluationScope): Promise<void> {
     if (closed) return;
     if (timer) clearTimer(timer);
     timer = null;
-    const plan = await evaluationPlan();
+    const plan = await evaluationPlan(scope);
     let retryAfterMs = plan.pending ? Math.min(1_000, plan.retryAfterMs) : plan.retryAfterMs;
     if (plan.missed.length) {
       const settlement = await applyMissed(plan.missed, humanBlocked, Date.parse(now()));
@@ -135,47 +237,48 @@ export function makeScheduleScheduler(input: {
       // A changed plan re-evaluates at once. A receipt rejection is the cell's final verdict
       // on that interval — recorded, never retried on a timer — and the due batch below still
       // arms, so one repository's verdict cannot freeze every other schedule.
-      if (settlement === "changed") return reconcile();
+      if (settlement === "changed") {
+        const settledRepos = new Set(plan.missed.map((entry) => entry.target.repoId));
+        return reconcile({ dirtyAll: false, dirtyRepoIds: settledRepos });
+      }
     }
     const first = plan.due.sort((left, right) => left.wakeAt.localeCompare(right.wakeAt))[0],
       delayMs = first ? Math.max(0, Date.parse(first.wakeAt) - Date.parse(now())) : Infinity;
     if (retryAfterMs < delayMs) {
-      armRetry(retryAfterMs);
+      armRetry(retryAfterMs, plan.retryRepoIds);
       return;
     }
     if (!first) return;
     timer = setTimer(
       () => {
         timer = null;
-        const run = () => observeDaemonOperation({ method: "schedule.tick", actor: "daemon" }, tick);
-        const pending = tail.then(run, run);
-        tail = pending.then(
-          () => undefined,
-          () => undefined,
-        );
+        void enqueueWork("tick");
       },
       Math.min(delayMs, 2_147_483_647),
     );
     timer.unref?.();
   }
 
-  async function tick(): Promise<void> {
+  async function tick(scope: EvaluationScope): Promise<void> {
     if (closed) return;
-    const plan = await evaluationPlan();
+    const plan = await evaluationPlan({ ...scope, includeDueAt: now() });
     if (plan.missed.length) {
       const settlement = await applyMissed(plan.missed, humanBlocked, Date.parse(now()));
       if (settlement === "changed") {
-        await reconcile();
+        const settledRepos = new Set(plan.missed.map((entry) => entry.target.repoId));
+        await reconcile({ dirtyAll: false, dirtyRepoIds: settledRepos });
         return;
       }
     }
     const observedAt = now(),
-      due = plan.due.filter(({ wakeAt }) => wakeAt <= observedAt);
+      due = plan.due.filter(({ wakeAt }) => wakeAt <= observedAt),
+      firedRepoIds = new Set<string>();
     await Promise.all(
       due.map(async (occurrence) => {
         const key = occurrenceKey(occurrence);
         if (attempted.has(key)) return;
         attempted.add(key);
+        firedRepoIds.add(occurrence.target.repoId);
         try {
           await observeDaemonOperation(
             { method: "schedule.run", repoId: occurrence.target.repoId, actor: "daemon", phase: occurrence.scheduleId },
@@ -197,150 +300,289 @@ export function makeScheduleScheduler(input: {
         }
       }),
     );
-    await reconcile();
+    await reconcile({ dirtyAll: false, dirtyRepoIds: firedRepoIds });
   }
 
-  function armRetry(delayMs = 1_000): void {
+  function armRetry(delayMs = 1_000, retryRepoIds?: ReadonlySet<string>): void {
+    const targets = retryRepoIds?.size ? [...retryRepoIds] : ("all" as const);
     timer = setTimer(() => {
       timer = null;
-      void refresh();
+      void enqueueWork("refresh", targets);
     }, delayMs);
     timer.unref?.();
   }
 
-  async function evaluationPlan(): Promise<{
+  async function evaluationPlan(scope: EvaluationScope): Promise<{
     readonly due: DueOccurrence[];
     readonly missed: MissedOccurrences[];
     readonly pending: boolean;
     readonly retryAfterMs: number;
+    readonly retryRepoIds: ReadonlySet<string>;
   }> {
     const observedAt = now(),
+      observedMs = Date.parse(observedAt),
       due: DueOccurrence[] = [],
       missed: MissedOccurrences[] = [],
       currentOccurrences = new Set<string>(),
-      stillUnreachable = new Map<string, number>();
+      stillUnreachable = new Map<string, number>(),
+      retryRepoIds = new Set<string>();
     let pending = false;
+
+    // Clean up cached state for detached or unavailable repositories.
+    for (const [repoId, cached] of [...repoStates.entries()]) {
+      const cell = input.cells.get(repoId);
+      if (!cell || cell.status().state !== "attached") {
+        mapDelete.call(repoStates, repoId);
+        mapDelete.call(admissionWindowCache, cached.rootDir);
+        mapDelete.call(sessionBlocked, repoId);
+      }
+    }
+
     for (const [repoId, cell] of input.cells) {
-      const { mode, state } = cell.status();
+      const { mode, state, rootDir } = cell.status();
       if (state !== "attached") continue;
       const target = targetFor(repoId, cell);
       if (!target) continue;
-      let schedules: readonly ScheduleListRow[], admissionWindowMs: number;
-      try {
-        schedules = await listSchedules(target);
-        sessionBlocked.delete(repoId);
-        admissionWindowMs = scheduleAdmissionWindowMs(cell.status().rootDir);
-      } catch (error) {
-        consumeKnownError(error);
-        if (cellErrorCode(error) === "projection_pending") {
-          pending = true;
-          continue;
-        }
-        if (cell.status().state !== "attached") {
-          console.warn(`[schedule-scheduler] ${repoId} skipped: ${errorMessage(error)}`);
-          continue;
-        }
-        if (mode === "remote-edge") {
-          if (isHumanSessionBlockCode(cellErrorCode(error))) {
-            const retryAt = Date.parse(observedAt) + HUMAN_BLOCK_RETRY_MS;
-            if (!sessionBlocked.has(repoId))
-              console.warn(
-                `[schedule-scheduler] ${repoId} paused: ${errorMessage(error)} ` +
-                  "Run `ha bootstrap --operation login` on this edge, then wait for the next refresh.",
-              );
-            sessionBlocked.set(repoId, retryAt);
+
+      const cached = repoStates.get(repoId);
+      const needsFetch =
+        scope.dirtyAll ||
+        scope.dirtyRepoIds.has(repoId) ||
+        cached === undefined ||
+        cached.mode !== mode ||
+        cached.rootDir !== rootDir ||
+        cached.pending ||
+        cached.unreachable.size > 0 ||
+        (cached.sessionBlockedUntil !== null && cached.sessionBlockedUntil <= observedMs) ||
+        hasActiveRun(cached.schedules) ||
+        (scope.includeDueAt !== undefined && hasCachedDueOrMissed(cached, scope.includeDueAt));
+
+      let repoState: CachedRepoScheduleState;
+      if (needsFetch) {
+        let schedules: readonly ScheduleListRow[], admissionWindowMs: number;
+        try {
+          schedules = await listSchedules(target);
+          sessionBlocked.delete(repoId);
+          admissionWindowMs = scheduleAdmissionWindowMs(rootDir, admissionWindowCache, readConfigText);
+        } catch (error) {
+          consumeKnownError(error);
+          if (cellErrorCode(error) === "projection_pending") {
+            pending = true;
+            retryRepoIds.add(repoId);
+            repoStates.set(repoId, {
+              repoId,
+              mode,
+              rootDir,
+              target,
+              schedules: [],
+              admissionWindowMs: cached?.admissionWindowMs ?? INITIAL_SETTINGS_V1.schedule.admissionWindowMs,
+              pending: true,
+              unreachable: new Map(),
+              sessionBlockedUntil: null,
+            });
             continue;
           }
-          // The center answers every remote-edge read, so an unanswered one is retried on the edge's
-          // own backoff; nothing else would wake this node again. One warning per outage.
-          const failures = (unreachable.get(repoId) ?? 0) + 1;
-          stillUnreachable.set(repoId, failures);
-          if (failures === 1)
-            console.warn(`[schedule-scheduler] ${repoId} refresh failed, retrying: ${errorMessage(error)}`);
+          if (cell.status().state !== "attached") {
+            mapDelete.call(repoStates, repoId);
+            mapDelete.call(admissionWindowCache, rootDir);
+            console.warn(`[schedule-scheduler] ${repoId} skipped: ${errorMessage(error)}`);
+            continue;
+          }
+          if (mode === "remote-edge") {
+            if (isHumanSessionBlockCode(cellErrorCode(error))) {
+              const retryAt = observedMs + HUMAN_BLOCK_RETRY_MS;
+              if (!sessionBlocked.has(repoId))
+                console.warn(
+                  `[schedule-scheduler] ${repoId} paused: ${errorMessage(error)} ` +
+                    "Run `ha bootstrap --operation login` on this edge, then wait for the next refresh.",
+                );
+              sessionBlocked.set(repoId, retryAt);
+              retryRepoIds.add(repoId);
+              repoStates.set(repoId, {
+                repoId,
+                mode,
+                rootDir,
+                target,
+                schedules: [],
+                admissionWindowMs: cached?.admissionWindowMs ?? INITIAL_SETTINGS_V1.schedule.admissionWindowMs,
+                pending: false,
+                unreachable: new Map(),
+                sessionBlockedUntil: retryAt,
+              });
+              continue;
+            }
+            // The center answers every remote-edge read, so an unanswered one is retried on the edge's
+            // own backoff; nothing else would wake this node again. One warning per outage.
+            const failures = (unreachable.get(repoId) ?? 0) + 1;
+            const repoUnreachable = new Map([[repoId, failures]]);
+            stillUnreachable.set(repoId, failures);
+            retryRepoIds.add(repoId);
+            if (failures === 1)
+              console.warn(`[schedule-scheduler] ${repoId} refresh failed, retrying: ${errorMessage(error)}`);
+            repoStates.set(repoId, {
+              repoId,
+              mode,
+              rootDir,
+              target,
+              schedules: [],
+              admissionWindowMs: cached?.admissionWindowMs ?? INITIAL_SETTINGS_V1.schedule.admissionWindowMs,
+              pending: false,
+              unreachable: repoUnreachable,
+              sessionBlockedUntil: null,
+            });
+            continue;
+          }
+          console.warn(`[schedule-scheduler] ${repoId} refresh failed: ${errorMessage(error)}`);
+          repoStates.set(repoId, {
+            repoId,
+            mode,
+            rootDir,
+            target,
+            schedules: [],
+            admissionWindowMs: cached?.admissionWindowMs ?? INITIAL_SETTINGS_V1.schedule.admissionWindowMs,
+            pending: false,
+            unreachable: new Map(),
+            sessionBlockedUntil: null,
+          });
           continue;
         }
-        console.warn(`[schedule-scheduler] ${repoId} refresh failed: ${errorMessage(error)}`);
-        continue;
-      }
-      for (let schedule of schedules) {
-        if (schedule.state !== "invalid") {
-          const active = schedule.status.activeRun as ScheduleActiveRunV1 | null;
-          if (
-            active?.runtimeSessionId &&
-            (await cell.scheduleOccurrenceSettlementOwner(active.dispatchId)) === "runtime-attempt"
-          ) {
-            let runtime: AgentRuntimeSessionResult | null = null;
-            try {
-              runtime = await target.readRuntimeSession(active.runtimeSessionId);
-            } catch (error) {
-              consumeKnownError(error);
-              if (cellErrorCode(error) === "projection_pending") {
-                pending = true;
-                continue;
-              }
-              console.warn(
-                `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} runtime read failed: ${errorMessage(error)}`,
-              );
-            }
-            if (runtime?.settlement) {
-              const terminal = runtime.settlement;
-              let rejectionCode: string | null;
+
+        let repoPending = false;
+        const resolvedSchedules: ScheduleListRow[] = [];
+        for (let schedule of schedules) {
+          if (schedule.state !== "invalid") {
+            const active = schedule.status.activeRun as ScheduleActiveRunV1 | null;
+            if (
+              active?.runtimeSessionId &&
+              (await cell.scheduleOccurrenceSettlementOwner(active.dispatchId)) === "runtime-attempt"
+            ) {
+              let runtime: AgentRuntimeSessionResult | null = null;
               try {
-                const settlement = makeDaemonCommandReceipt(
-                  "schedule-settle",
-                  await target.execute({
-                    kind: "schedule-settle",
-                    scheduleId: schedule.scheduleId,
-                    claimFence: active.claimFence,
-                    outcome: scheduleOutcomeFromRuntime(terminal.outcome, runtime.result?.text ?? null),
-                    endedAt: runtime.session.activity.lastObservedAt,
-                    ...(terminal.reason ? { detail: terminal.reason } : {}),
-                    idempotencyKey: `${active.runtimeSessionId}:schedule-terminal-recovery`,
-                  }),
-                );
-                rejectionCode = daemonCommandReceiptRejectionCode(settlement);
+                runtime = await target.readRuntimeSession(active.runtimeSessionId);
               } catch (error) {
                 consumeKnownError(error);
+                if (cellErrorCode(error) === "projection_pending") {
+                  repoPending = true;
+                  continue;
+                }
                 console.warn(
-                  `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement failed: ${errorMessage(error)}`,
+                  `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} runtime read failed: ${errorMessage(error)}`,
                 );
-                pending = true;
-                continue;
               }
-              if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
-                let refreshed: readonly ScheduleListRow[];
+              if (runtime?.settlement) {
+                const terminal = runtime.settlement;
+                let rejectionCode: string | null;
                 try {
-                  refreshed = await listSchedules(target);
+                  const settlement = makeDaemonCommandReceipt(
+                    "schedule-settle",
+                    await target.execute({
+                      kind: "schedule-settle",
+                      scheduleId: schedule.scheduleId,
+                      claimFence: active.claimFence,
+                      outcome: scheduleOutcomeFromRuntime(terminal.outcome, runtime.result?.text ?? null),
+                      endedAt: runtime.session.activity.lastObservedAt,
+                      ...(terminal.reason ? { detail: terminal.reason } : {}),
+                      idempotencyKey: `${active.runtimeSessionId}:schedule-terminal-recovery`,
+                    }),
+                  );
+                  rejectionCode = daemonCommandReceiptRejectionCode(settlement);
                 } catch (error) {
                   consumeKnownError(error);
-                  pending = true;
+                  console.warn(
+                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement failed: ${errorMessage(error)}`,
+                  );
+                  repoPending = true;
                   continue;
                 }
-                const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
-                if (!current) {
-                  pending = true;
+                if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
+                  let refreshed: readonly ScheduleListRow[];
+                  try {
+                    refreshed = await listSchedules(target);
+                  } catch (error) {
+                    consumeKnownError(error);
+                    repoPending = true;
+                    continue;
+                  }
+                  const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
+                  if (!current) {
+                    repoPending = true;
+                    continue;
+                  }
+                  schedule = current;
+                  const activeClaimFence =
+                    schedule.state === "invalid"
+                      ? null
+                      : ((schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
+                  if (activeClaimFence === active.claimFence) {
+                    // A Fleet edge can see the center's applied receipt before its replica cut
+                    // includes that settlement. Never record single-flight against that stale claim.
+                    repoPending = true;
+                    continue;
+                  }
+                } else {
+                  console.warn(
+                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
+                  );
+                  repoPending = true;
                   continue;
                 }
-                schedule = current;
-                if (
-                  schedule.state !== "invalid" &&
-                  (schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence === active.claimFence
-                ) {
-                  // A Fleet edge can see the center's applied receipt before its replica cut
-                  // includes that settlement. Never record single-flight against that stale claim.
-                  pending = true;
-                  continue;
-                }
-              } else {
-                console.warn(
-                  `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
-                );
-                pending = true;
-                continue;
               }
             }
           }
+          if (schedule.state !== "invalid" && mode !== "remote-edge") {
+            const builtin = schedule.spec.target.kind === "builtin";
+            if (
+              builtin &&
+              schedule.status.activeRun &&
+              !(await cell.hasBuiltinExecutor((schedule.status.activeRun as ScheduleActiveRunV1).claimFence))
+            ) {
+              const active = schedule.status.activeRun as ScheduleActiveRunV1;
+              await target.execute({
+                kind: "schedule-settle",
+                scheduleId: schedule.scheduleId,
+                claimFence: active.claimFence,
+                outcome: "unknown",
+                endedAt: observedAt,
+                detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
+                idempotencyKey: `builtin-recovery:${active.claimFence}`,
+              });
+              repoPending = true;
+              continue;
+            }
+          }
+          resolvedSchedules.push(schedule);
         }
+
+        repoState = {
+          repoId,
+          mode,
+          rootDir,
+          target,
+          schedules: resolvedSchedules,
+          admissionWindowMs,
+          pending: repoPending,
+          unreachable: new Map(),
+          sessionBlockedUntil: null,
+        };
+        repoStates.set(repoId, repoState);
+      } else {
+        repoState = cached;
+        if (repoState.sessionBlockedUntil !== null) {
+          retryRepoIds.add(repoId);
+          continue;
+        }
+      }
+
+      if (repoState.pending) {
+        pending = true;
+        retryRepoIds.add(repoId);
+      }
+      for (const [failureKey, count] of repoState.unreachable) {
+        stillUnreachable.set(failureKey, count);
+        retryRepoIds.add(repoId);
+      }
+
+      for (const schedule of repoState.schedules) {
         if (schedule.state === "invalid") continue;
         // Builtins execute on the node holding the canonical cell. Agent assignments can select
         // which remote-edge mirror is allowed to claim the occurrence.
@@ -356,6 +598,7 @@ export function makeScheduleScheduler(input: {
             const failureKey = `assignment:${key}:${schedule.assignedNodeId}`,
               failures = (unreachable.get(failureKey) ?? 0) + 1;
             stillUnreachable.set(failureKey, failures);
+            retryRepoIds.add(repoId);
             if (failures === 1) {
               console.warn(
                 `[schedule-scheduler] ${key} not routed: assigned edge node ${schedule.assignedNodeId} is offline ` +
@@ -369,47 +612,34 @@ export function makeScheduleScheduler(input: {
           mode === "remote-edge" &&
           schedule.spec.target.kind === "agent" &&
           schedule.assignedNodeId &&
-          input.nodeId?.(repoId, cell.status().rootDir) !== schedule.assignedNodeId
+          input.nodeId?.(repoId, rootDir) !== schedule.assignedNodeId
         )
           continue;
-        if (
-          builtin &&
-          schedule.status.activeRun &&
-          !(await cell.hasBuiltinExecutor((schedule.status.activeRun as ScheduleActiveRunV1).claimFence))
-        ) {
-          const active = schedule.status.activeRun as ScheduleActiveRunV1;
-          await target.execute({
-            kind: "schedule-settle",
-            scheduleId: schedule.scheduleId,
-            claimFence: active.claimFence,
-            outcome: "unknown",
-            endedAt: observedAt,
-            detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
-            idempotencyKey: `builtin-recovery:${active.claimFence}`,
-          });
-          pending = true;
-          continue;
-        }
         if (
           schedule.spec.target.kind === "agent" &&
           !agentRuntimeEligible(repoId, cell.status().rootDir, schedule.scheduleId, schedule.spec.target.agentId)
         )
           continue;
         runtimeIneligibleLogged.delete(`${repoId}:${schedule.scheduleId}`);
-        const evaluated = evaluateSchedule(target, schedule, observedAt, admissionWindowMs);
+        const evaluated = evaluateSchedule(repoState.target, schedule, observedAt, repoState.admissionWindowMs);
         if (evaluated.due) {
-          const key = occurrenceKey(evaluated.due);
-          currentOccurrences.add(key);
+          const occKey = occurrenceKey(evaluated.due);
+          currentOccurrences.add(occKey);
           due.push(
-            attempted.has(key) && evaluated.due.scheduledFor <= observedAt
+            attempted.has(occKey) && evaluated.due.scheduledFor <= observedAt
               ? {
                   ...evaluated.due,
-                  wakeAt: new Date(Date.parse(evaluated.due.scheduledFor) + admissionWindowMs + 1).toISOString(),
+                  wakeAt: new Date(
+                    Date.parse(evaluated.due.scheduledFor) + repoState.admissionWindowMs + 1,
+                  ).toISOString(),
                 }
               : evaluated.due,
           );
         }
-        if (evaluated.missed) missed.push(evaluated.missed);
+        if (evaluated.missed) {
+          missed.push(evaluated.missed);
+          if (humanBlocked.has(missedKey(evaluated.missed))) retryRepoIds.add(repoId);
+        }
       }
     }
     for (const key of attempted) if (!currentOccurrences.has(key)) attempted.delete(key);
@@ -418,9 +648,9 @@ export function makeScheduleScheduler(input: {
     unreachable = stillUnreachable;
     const retryAfterMs = Math.min(
       ...[...unreachable.values()].map((failures) => fleetEdgeBackoffMs(failures - 1)),
-      ...[...sessionBlocked.values()].map((at) => Math.max(0, at - Date.parse(observedAt))),
+      ...[...sessionBlocked.values()].map((at) => Math.max(0, at - observedMs)),
     );
-    return { due, missed, pending, retryAfterMs };
+    return { due, missed, pending, retryAfterMs, retryRepoIds };
   }
 
   // Yielding is neither a claim nor a settlement: the occurrence stays open for a capable node.
@@ -472,11 +702,45 @@ export function makeScheduleScheduler(input: {
   return { start, refresh, close };
 }
 
-/** Every node reads the same Settings: an edge's materialized harness.yaml is the center's facet. */
-function scheduleAdmissionWindowMs(rootDir: string): number {
+function hasActiveRun(schedules: readonly ScheduleListRow[]): boolean {
+  return schedules.some((schedule) => schedule.state !== "invalid" && schedule.status.activeRun !== null);
+}
+
+function hasCachedDueOrMissed(cached: CachedRepoScheduleState, observedAt: string): boolean {
+  return cached.schedules.some((schedule) => {
+    const evaluated = evaluateSchedule(cached.target, schedule, observedAt, cached.admissionWindowMs);
+    return evaluated.missed !== null || (evaluated.due !== null && evaluated.due.wakeAt <= observedAt);
+  });
+}
+
+/**
+ * Every node reads the same Settings: an edge's materialized harness.yaml is the center's facet.
+ * Caches parsed admissionWindowMs by (configPath, mtimeMs, size) so unchanged harness.yaml files
+ * are not re-read on subsequent refreshes (dec_25C40712521008951E7EBDF56B/CH1).
+ */
+function scheduleAdmissionWindowMs(
+  rootDir: string,
+  cache: Map<string, CachedAdmissionWindow>,
+  readConfigText: (configPath: string) => string,
+): number {
   const { configPath } = resolveHarnessLayout(rootDir);
-  return (configPath ? readSettingsFacet(readFileSync(configPath, "utf8")) : INITIAL_SETTINGS_V1).schedule
-    .admissionWindowMs;
+  if (!configPath) {
+    mapDelete.call(cache, rootDir);
+    return INITIAL_SETTINGS_V1.schedule.admissionWindowMs;
+  }
+  const fileStat = statSync(configPath);
+  const cached = cache.get(rootDir);
+  if (
+    cached !== undefined &&
+    cached.configPath === configPath &&
+    cached.mtimeMs === fileStat.mtimeMs &&
+    cached.size === fileStat.size
+  ) {
+    return cached.admissionWindowMs;
+  }
+  const admissionWindowMs = readSettingsFacet(readConfigText(configPath)).schedule.admissionWindowMs;
+  cache.set(rootDir, { configPath, mtimeMs: fileStat.mtimeMs, size: fileStat.size, admissionWindowMs });
+  return admissionWindowMs;
 }
 
 async function listSchedules(target: ScheduleTarget): Promise<readonly ScheduleListRow[]> {

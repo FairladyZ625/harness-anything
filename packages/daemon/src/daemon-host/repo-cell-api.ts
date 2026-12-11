@@ -121,6 +121,8 @@ import {
 import { admitRepoMode } from "./repo-mode.ts";
 import { makeTaskQueryReadModel } from "./task-query-read.ts";
 import { chainRepoCellWrite, repoCellTaskQueryJudgmentsFor } from "./repo-cell.ts";
+import { readRepoHomeSummaryFromProjection } from "./home/home-summary-read.ts";
+import type { RepoHomeSummaryQuery } from "./home/home-overview-types.ts";
 import { workspaceSummaryFromProjection } from "@harness-anything/application/internal/queries/workspace-summary-read.ts";
 import { workspaceScopeFromProjection } from "@harness-anything/application/internal/queries/workspace-scope-read.ts";
 import { workIndexFromProjection } from "@harness-anything/application/internal/queries/work-read.ts";
@@ -1401,6 +1403,14 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       }));
     },
     readNodeAutoClaimTaskBasis: async (query) => readNodeAutoClaimTaskBasisFromProjection(context.projection, query),
+    readHomeSummary: async (query: RepoHomeSummaryQuery, binding?: RepoCellBinding) =>
+      readRepoHomeSummaryFromProjection({
+        projection: context.projection,
+        readAgenda: readHandlers["repo.agenda.read"],
+        readSessionGroups: (selector) => context.runtimeReads.sessionGroups(selector),
+        query,
+        binding,
+      }),
     [repoCellSynchronousRead]: readNow,
     workspaceSummary: async () => workspaceSummaryFromProjection(context.projection),
     workspaceScope: async (payload) => workspaceScopeFromProjection(context.projection, payload),

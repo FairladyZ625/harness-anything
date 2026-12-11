@@ -23,7 +23,7 @@ export async function closeCell(context: DaemonHostRegistryContext, repoId: stri
   if (closing) await closing;
   context.cells.delete(repoId);
   context.watermarkReadCache?.invalidateRepo(repoId);
-  await context.scheduleScheduler.refresh();
+  await context.scheduleScheduler.refresh(repoId);
 }
 
 // Registry hygiene: a registered root that no longer exists on disk (an OS-cleaned temp
@@ -227,7 +227,7 @@ export async function performOpenRegistered(
           }
         : {}),
       onAttemptTerminal: (terminal: RuntimeAttemptTerminal) => {
-        void context.scheduleScheduler.refresh();
+        void context.scheduleScheduler.refresh(repo.repoId);
         // Settlement closes the task's slot before this attempt's detached session wait returns:
         // a finished runtime must not keep holding maxConcurrent against its successor.
         context.onAutoClaimTrigger?.(
@@ -253,7 +253,7 @@ export async function performOpenRegistered(
         else context.publishRepoStatus?.(repo.repoId, status);
         context.input.onRepoStatusChange?.();
         if (context.cells.has(repo.repoId) && previousState !== "attached" && status.state === "attached")
-          void context.scheduleScheduler.refresh();
+          void context.scheduleScheduler.refresh(repo.repoId);
       },
       // Live getter: cells attach at daemon boot, before the fleet center may be
       // admitted, so the schedule read resolves the roster at read time.
@@ -301,7 +301,7 @@ export async function performOpenRegistered(
     });
     // Schedule reconciliation can call into the cell's writer worker (e.g. hasBuiltinExecutor);
     // never block attach publication or repo_attach_completed on unrelated scheduler work.
-    void context.scheduleScheduler.refresh();
+    void context.scheduleScheduler.refresh(repo.repoId);
   } catch (error) {
     // The publication re-read and the discard close are new throw sites downstream of a live
     // Cell, so an open that never reaches `cells` still gets torn down instead of leaking its
