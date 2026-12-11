@@ -1750,6 +1750,7 @@ export function openRuntimeInstanceStore(input: {
     refreshAccount,
     warmAuthReadiness: authWarmup.warmAll,
     closeAuthWarmup: authWarmup.close,
+    discover: input.discover,
     prepareAuthCommand,
     rejectActiveAuthSession,
     beginAuthSession,

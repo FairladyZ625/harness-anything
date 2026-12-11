@@ -127,6 +127,30 @@ export function resolveRuntimeAccountProbeTarget(
   );
 }
 
+export async function ensureRuntimeAuthInstallations(input: {
+  readonly config: Pick<RuntimeInstanceConfig, "kindId" | "installationId" | "auth"> | null | undefined;
+  readonly discover: () => readonly RuntimeInstallationWitness[];
+  readonly refreshInstallations: () => Promise<readonly RuntimeInstallationWitness[]>;
+}): Promise<void> {
+  const { config } = input;
+  if (!config || config.auth.mode !== "subscription") return;
+  const cached = input.discover();
+  const hasOwn = cached.some(
+    (entry) => entry.installationId === config.installationId && entry.kindId === config.kindId,
+  );
+  if (!hasOwn) {
+    await input.refreshInstallations();
+    return;
+  }
+  const credentialCommand = runtimeKindForId(config.kindId).executable.credentialCommand;
+  if (
+    credentialCommand &&
+    !cached.some((entry) => runtimeKindForId(entry.kindId).executable.command === credentialCommand)
+  ) {
+    await input.refreshInstallations();
+  }
+}
+
 export function createRuntimeInstanceAccountProbe(
   platform: NodeJS.Platform,
   maxConcurrent = cliOperationalPolicy.defaultValue.batch.defaultConcurrency,
