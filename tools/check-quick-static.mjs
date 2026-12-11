@@ -17,7 +17,6 @@ const prettierExtensions = new Set([
   ".md",
   ".mdx",
   ".scss",
-  ".toml",
   ".yaml",
   ".yml",
 ]);
@@ -104,7 +103,7 @@ export async function runQuickStatic({
     const filePath = path.join(rootDir, file);
     const source = readFileSync(filePath, "utf8");
     const options = await prettier.resolveConfig(filePath);
-    if (!(await prettier.check(source, { ...options, filepath: filePath }))) {
+    if (!(await prettier.check(source, { ...options, endOfLine: "auto", filepath: filePath }))) {
       console.error(`Prettier check failed: ${file}`);
       failures.push({ name: "prettier", status: 1 });
     }

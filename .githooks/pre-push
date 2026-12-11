@@ -18,5 +18,25 @@ fi
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
+
+head_sha=$(git rev-parse HEAD)
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main) continue ;;
+    refs/heads/*)
+      if [ "$local_sha" != "$head_sha" ]; then
+        printf 'Cannot verify pushed commit %s for %s from the current checkout at %s. Check out the pushed commit and retry.\n' "$local_sha" "$remote_ref" "$head_sha" >&2
+        exit 1
+      fi
+      ;;
+    *) continue ;;
+  esac
+done
+
+if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+  printf 'Cannot verify the pushed commit while the worktree has uncommitted or untracked changes. Commit or remove those changes and retry.\n' >&2
+  exit 1
+fi
+
 printf 'Running the local quick static checks before pushing a non-main branch.\n'
 npm run check:quick-static

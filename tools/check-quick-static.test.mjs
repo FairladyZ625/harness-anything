@@ -38,11 +38,15 @@ it("resolves each required gate from the manifest and pins ontology closure to t
 });
 
 it("selects existing changed files once for ESLint and Prettier", () => {
-  const files = selectChangedFiles(["src\\changed.ts", "src/changed.ts", "docs/guide.md", "removed.ts", "image.png"], {
-    exists: (file) => file !== "removed.ts",
-  });
+  const files = selectChangedFiles(
+    ["src\\changed.ts", "src/changed.ts", "docs/guide.md", "skills/example.toml", "removed.ts", "image.png"],
+    {
+      exists: (file) => file !== "removed.ts",
+    },
+  );
 
   assert.deepEqual(files.eslint, ["src/changed.ts"]);
+  assert.deepEqual(files.prettier, ["docs/guide.md", "src/changed.ts"]);
   assert.deepEqual(files.prettier, ["docs/guide.md", "src/changed.ts"]);
 });
 
