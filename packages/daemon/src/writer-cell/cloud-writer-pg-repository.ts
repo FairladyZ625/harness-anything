@@ -81,15 +81,24 @@ export function openPgCloudWriterRepository(options: {
               epoch: lease.epoch,
               now: new Date().toISOString(),
             });
+            let operationFailed = false;
             try {
               return await operation();
+            } catch (error) {
+              operationFailed = true;
+              throw error;
             } finally {
-              await current.epoch({
+              const endPromise = current.epoch({
                 operation: "end",
                 repoId: options.repoId,
                 holderId: lease.holderId,
                 now: new Date().toISOString(),
               });
+              if (operationFailed) {
+                await Promise.allSettled([endPromise]);
+              } else {
+                await endPromise;
+              }
             }
           } finally {
             release();

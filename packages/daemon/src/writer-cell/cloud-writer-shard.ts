@@ -234,10 +234,6 @@ async function executeWriteYielding(
       executeWrite(repository, repoId, action, binding, opId, now, acceptedFingerprints),
     );
   }
-  const snapshot: FingerprintCache = {
-    active: new Map(acceptedFingerprints.active),
-    previous: new Map(acceptedFingerprints.previous),
-  };
   const staged = new Map<string, CanonicalEventV1>();
   let bundle: CanonicalWriteBundle | undefined;
   const recording: CloudWriterRepository = {
@@ -267,20 +263,17 @@ async function executeWriteYielding(
     }),
     withAppendFence: (operation) => operation(),
   };
-  try {
-    return await native.withFence(async () => {
-      const prepared = executeWrite(recording, repoId, action, binding, opId, now, acceptedFingerprints);
-      if (bundle) {
-        await native.commit(bundle);
-        repository.projection.apply(bundle.event, bundle.plan);
+  return await native.withFence(async () => {
+    const prepared = executeWrite(recording, repoId, action, binding, opId, now, acceptedFingerprints, true);
+    if (bundle) {
+      await native.commit(bundle);
+      if (prepared.fingerprint !== undefined) {
+        rememberFingerprint(acceptedFingerprints, opId, prepared.fingerprint);
       }
-      return prepared;
-    });
-  } catch (error) {
-    acceptedFingerprints.active = snapshot.active;
-    acceptedFingerprints.previous = snapshot.previous;
-    throw error;
-  }
+      repository.projection.apply(bundle.event, bundle.plan);
+    }
+    return { receipt: prepared.receipt, appended: prepared.appended };
+  });
 }
 
 function executeWrite(
@@ -291,7 +284,12 @@ function executeWrite(
   opId: string,
   now: () => string,
   acceptedFingerprints: FingerprintCache,
-): { readonly receipt: CloudWriteReceipt; readonly appended: Omit<CloudOutboxRecord, "repoId"> | null } {
+  deferFingerprint = false,
+): {
+  readonly receipt: CloudWriteReceipt;
+  readonly appended: Omit<CloudOutboxRecord, "repoId"> | null;
+  readonly fingerprint?: string;
+} {
   const { store, projection } = repository,
     fingerprint = sha256Text(stableStringify(action)),
     existing = store.readEvent(opId);
@@ -391,10 +389,11 @@ function executeWrite(
   }
   const event = store.readEvent(opId);
   if (event === null) throw new CodedError("write_not_accepted", `Write ${opId} was not appended.`);
-  rememberFingerprint(acceptedFingerprints, opId, fingerprint);
+  if (!deferFingerprint) rememberFingerprint(acceptedFingerprints, opId, fingerprint);
   return {
     receipt: receiptFor(event, opId),
     appended: { opId, revision: event.workspaceRevision, cut: store.publication(event).cut },
+    fingerprint,
   };
 }
 
