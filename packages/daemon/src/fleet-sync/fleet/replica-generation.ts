@@ -13,6 +13,7 @@ import {
 } from "@harness-anything/storage";
 import type { BaseBackupMetadata } from "@harness-anything/storage";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
+import { isInterruptedObjectStagingName } from "./object-staging-layout.ts";
 import { ReplicationError } from "./protocol.ts";
 
 export interface ReplicaGeneration {
@@ -587,6 +588,9 @@ function createGenerationReaders(root: string) {
   /**
    * Removes corrupt/unrecognized staging and retired cut/pull artifacts, while preserving valid
    * resumable `<sha256>.staging` directories across daemon restarts unless `preserveResumable` is false.
+   * A reconnect (`preserveResumable`) also keeps `staging/<uuid>-objects` so the next receiver can
+   * reuse objects already fsynced there. Revoke and explicit resync pass `preserveResumable: false`
+   * and delete those directories with the rest of staging.
    */
   const discardStaging = async (options?: { readonly preserveResumable?: boolean }): Promise<void> => {
     const preserveResumable = options?.preserveResumable !== false;
@@ -601,10 +605,22 @@ function createGenerationReaders(root: string) {
           force: true,
         });
       }
-    await /* @gate-identity state-store/task.replica-generation */ rm(path.join(root, "staging"), {
-      recursive: true,
-      force: true,
-    });
+    const receiverStaging = path.join(root, "staging");
+    const retainedObjectDirs =
+      preserveResumable && existsSync(receiverStaging)
+        ? readdirSync(receiverStaging, { withFileTypes: true }).filter(
+            (entry) => entry.isDirectory() && isInterruptedObjectStagingName(entry.name),
+          )
+        : [];
+    if (retainedObjectDirs.length === 0) {
+      await removeStagingDirectory(receiverStaging);
+    } else {
+      const retained = new Set(retainedObjectDirs.map((entry) => entry.name));
+      for (const entry of readdirSync(receiverStaging, { withFileTypes: true })) {
+        if (retained.has(entry.name)) continue;
+        await removeStagingDirectory(path.join(receiverStaging, entry.name));
+      }
+    }
     // Wait for background generation unlinks under `.deleting` before removing `.deleting` itself;
     // on Windows concurrent rmdir of parent and child raises EPERM.
     await pendingDeletion.catch(consumeKnownError);
