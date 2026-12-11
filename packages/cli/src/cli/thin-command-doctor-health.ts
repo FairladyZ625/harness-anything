@@ -21,10 +21,13 @@ export interface CliSourceReport {
 /** Locate the entry the user actually invoked and the other installed candidate. */
 export function detectCliSource(env: NodeJS.ProcessEnv = process.env, argv = process.argv): CliSourceReport {
   const current = argv[1] ? resolvePath(argv[1]) : "unknown";
+  // On Windows, ha.ps1 is the native shim that preserves multiline arguments.
+  // ha.cmd remains the cmd.exe entry and is reported only when ha.ps1 is absent.
+  const shimNames = process.platform === "win32" ? ["ha.ps1", "ha.cmd"] : ["ha"];
   const candidates = (env.PATH ?? "")
     .split(path.delimiter)
     .filter(Boolean)
-    .map((directory) => path.join(directory, process.platform === "win32" ? "ha.cmd" : "ha"))
+    .flatMap((directory) => shimNames.map((name) => path.join(directory, name)))
     .filter((candidate) => existsSync(candidate))
     .map(resolvePath)
     .filter((candidate, index, all) => all.indexOf(candidate) === index)

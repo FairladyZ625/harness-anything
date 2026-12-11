@@ -431,7 +431,7 @@ export const runtimeFleetProtocolCommands = Object.freeze([
         "single",
         false,
         { code: "missing_field" },
-        { pathKind: "non-path", conflictsWith: ["--prompt-file", "--message"] },
+        { pathKind: "non-path", conflictsWith: ["--prompt-file", "--message", "--message-file"] },
       ),
       cliInput(
         "--message",
@@ -442,7 +442,7 @@ export const runtimeFleetProtocolCommands = Object.freeze([
           field: "prompt",
           pathKind: "non-path",
           description: "Alias for --prompt.",
-          conflictsWith: ["--prompt", "--prompt-file"],
+          conflictsWith: ["--prompt", "--prompt-file", "--message-file"],
         },
       ),
       cliInput(
@@ -455,7 +455,21 @@ export const runtimeFleetProtocolCommands = Object.freeze([
           pathKind: "workspace-file",
           zeroHit: "not-a-selection",
           format: workspacePathFormat,
-          conflictsWith: ["--prompt", "--message"],
+          conflictsWith: ["--prompt", "--message", "--message-file"],
+        },
+      ),
+      cliInput(
+        "--message-file",
+        "single",
+        false,
+        { code: "missing_field" },
+        {
+          codec: { kind: "text-file", target: "prompt", maxBytes: 32 * 1024 },
+          pathKind: "workspace-file",
+          zeroHit: "not-a-selection",
+          format: workspacePathFormat,
+          description: "UTF-8 file used as the steer message.",
+          conflictsWith: ["--prompt", "--message", "--prompt-file"],
         },
       ),
       cliInput(

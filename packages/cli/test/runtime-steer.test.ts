@@ -95,7 +95,7 @@ test("runtime steer still takes --prompt directly and rejects ambiguous prompt s
   assert.equal(neither.ok, false);
   if (neither.ok) throw new Error("expected rejection");
   assert.equal(neither.code, "missing_field");
-  assert.match(neither.nextAction, /--prompt or --prompt-file/u);
+  assert.match(neither.nextAction, /--prompt, --prompt-file, --message, or --message-file/u);
   const both = parseThinCommand([
     "runtime",
     "steer",

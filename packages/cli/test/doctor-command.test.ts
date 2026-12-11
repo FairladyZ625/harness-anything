@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,6 +157,30 @@ test("ha doctor defaults to health mode and keeps commands and storage modes exp
   assert.ok(storage.ok);
   if (storage.ok) assert.equal(storage.mode, "storage");
   assert.equal(doctorInvocation(["doctor", "bogus"]).ok, false);
+});
+
+test("doctor prefers the native ha.ps1 shim over ha.cmd on Windows", (t) => {
+  if (process.platform !== "win32") {
+    t.skip("Windows CLI shim names are resolved only on win32");
+    return;
+  }
+  const root = mkdtempSync(path.join(tmpdir(), "ha-cli-source-"));
+  try {
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    const ps1 = path.join(bin, "ha.ps1");
+    const cmd = path.join(bin, "ha.cmd");
+    writeFileSync(ps1, "# shim\n");
+    writeFileSync(cmd, "@echo off\r\n");
+    const current = ["node", path.join(root, "cli.js")];
+    const both = detectCliSource({ PATH: bin }, current);
+    assert.equal(both.other, realpathSync(ps1));
+    rmSync(ps1);
+    const cmdOnly = detectCliSource({ PATH: bin }, current);
+    assert.equal(cmdOnly.other, realpathSync(cmd));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("doctor identifies an App entry and preserves another PATH candidate", () => {
