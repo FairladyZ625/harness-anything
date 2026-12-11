@@ -612,7 +612,7 @@ test("shardedAudit keeps consistent incremental scope across shards when changed
       "tools/affected-tests.mjs",
       "tools/affected-tests.test.mjs",
       "tools/test-tier-manifest.mjs",
-      "tools/stress/core/controller.mjs",
+      "tools/check-cli-path-contract.mjs",
     ],
     { shardCount: 4, concurrency: 2 },
   );
@@ -628,10 +628,8 @@ test("shardedAudit keeps consistent incremental scope across shards when changed
     result.sourceRows.some(
       (row) =>
         row.authority === "technical-port" &&
-        row.evidence.some((line) =>
-          line.includes("tools/stress/core/controller.mjs#runScenario.options.adapter.submit"),
-        ),
+        row.evidence.some((line) => line.includes("node_modules/@types/node/fs.d.ts#fs.writeFileSync")),
     ),
-    "workers resolve the adapter method declared inside the stress controller's JSDoc",
+    "workers resolve the technical-port binding declared for the tooling helper",
   );
 });

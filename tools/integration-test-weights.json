@@ -657,19 +657,5 @@
   "tools/quickstart-demo.test.mjs": 20804,
   "tools/release-installation.integration.test.mjs": 5292,
   "tools/scale/center-bench.integration.test.mjs": 19714,
-  "tools/soak/daemon-soak-fixture.integration.test.mjs": 1801,
-  "tools/stress/campaign.integration.test.mjs": 5902,
-  "tools/stress/daemon-campaign.integration.test.mjs": 45940,
-  "tools/stress/entity-cli-calibration.integration.test.mjs": 45952,
-  "tools/stress/entity-v2-scale.integration.test.mjs": 608,
-  "tools/stress/fleet-campaign.integration.test.mjs": 10938,
-  "tools/stress/fleet-upload.integration.test.mjs": 9186,
-  "tools/stress/fleet/operator-center.integration.test.mjs": 62,
-  "tools/stress/fleet/scale-calibration.integration.test.mjs": 19758,
-  "tools/stress/fleet/scale-seed-1.integration.test.mjs": 282,
-  "tools/stress/fleet/scale-seed-2.integration.test.mjs": 274,
-  "tools/stress/fleet/scale-seed-3.integration.test.mjs": 330,
-  "tools/stress/release-installation.integration.test.mjs": 1054,
-  "tools/stress/storage-campaign.integration.test.mjs": 24138,
-  "tools/stress/storage-matrix.integration.test.mjs": 47316
+  "tools/soak/daemon-soak-fixture.integration.test.mjs": 1801
 }

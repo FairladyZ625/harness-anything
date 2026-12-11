@@ -13,7 +13,7 @@ import { requestDaemonJsonRpcAt } from "../../packages/daemon/src/daemon-host/cl
 import { daemonDiagnosticsEndpoint } from "../../packages/daemon/src/daemon-host/client/local-daemon-target.ts";
 import { readDaemonLifecycleRecords } from "../../packages/daemon/src/daemon-host/lifecycle-log.ts";
 import { generateCenterLedger, ledgerProfile } from "./center-ledger.mjs";
-import { withWatchdog } from "../stress/core/controller.mjs";
+import { withWatchdog } from "./watchdog.mjs";
 import { countRecordedTraffic } from "./center-model.mjs";
 import { waitForArrival } from "../fixtures/event-arrival.ts";
 

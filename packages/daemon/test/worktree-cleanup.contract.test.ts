@@ -41,8 +41,7 @@ function isProductionSource(file: string): boolean {
     ((file.startsWith("packages/") && file.includes("/src/")) || file.startsWith("tools/")) &&
     /\.(?:mjs|js|ts)$/u.test(file) &&
     !file.includes("/test/") &&
-    !/\.test\./u.test(file) &&
-    !file.startsWith("tools/retro/")
+    !/\.test\./u.test(file)
   );
 }
 

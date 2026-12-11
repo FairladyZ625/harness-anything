@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import test from "node:test";
 import { makeTaskEventReader, makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
 import { compileFactWrite, serializeCanonicalEvent, sha256Text } from "@harness-anything/kernel";
@@ -36,7 +37,6 @@ import {
   REPLAY_TASK_GRAPH,
   canonicalizeContractValue,
   compileScheduleDefinitionEvent,
-  createScheduleV1,
   deriveRelationId,
   serializeEventHead,
   serializePersistedCanonicalEvent,

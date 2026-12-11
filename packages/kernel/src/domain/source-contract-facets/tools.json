@@ -722,30 +722,6 @@
         "order": 169
       },
       {
-        "id": "tools/stress/core/oracles.mjs#validateAcceptedRange",
-        "symbol": "tools/stress/core/oracles.mjs#validateAcceptedRange",
-        "explain": "Checks stress-run accepted command outcomes have a revision interval matching the exact expected event set, including empty commands.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/stress/core/oracles.mjs#validateAcceptedRange:60e63358ff29fdd49d16fdc8b4d6e647",
-            "route": "tools/stress/core/oracles.mjs#validateAcceptedRange"
-          }
-        ],
-        "order": 170
-      },
-      {
-        "id": "tools/stress/core/receipt-log.mjs#assertOutside",
-        "symbol": "tools/stress/core/receipt-log.mjs#assertOutside",
-        "explain": "Rejects stress receipt-log paths equal to or nested beneath any campaign target root.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/stress/core/receipt-log.mjs#assertOutside:096407304ffa72d84cf86ae0e943681c",
-            "route": "tools/stress/core/receipt-log.mjs#assertOutside"
-          }
-        ],
-        "order": 171
-      },
-      {
         "id": "tools/sync-runtime-skills.mjs#assertSkillTarget",
         "symbol": "tools/sync-runtime-skills.mjs#assertSkillTarget",
         "explain": "Allows a runtime skill target only when absent or already a symlink to the exact source directory.",

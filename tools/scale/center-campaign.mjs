@@ -13,7 +13,7 @@ import {
 import { replayTraffic } from "./center-replay.mjs";
 import { openSyntheticReplica } from "./center-replica.mjs";
 import { syntheticJson } from "./center-ledger.mjs";
-import { withWatchdog } from "../stress/core/controller.mjs";
+import { withWatchdog } from "./watchdog.mjs";
 import { OPAQUE_TEXTUAL_POLICY_ID } from "../../packages/kernel/src/domain/artifact-text-classification.ts";
 import { waitForArrival } from "../fixtures/event-arrival.ts";
 

@@ -4,7 +4,6 @@
  * negative controls can feed each one a deliberately corrupted copy and require it to fail.
  */
 import { createHash } from "node:crypto";
-import { oracleO2 } from "../stress/core/oracles.mjs";
 
 const verdict = (id, violations) => ({
   id,
@@ -124,12 +123,19 @@ export function rebuildOracle({ beforeRebuild, afterRebuild }) {
   return verdict("B4-rebuild-equivalence", violations);
 }
 
-// B5: the ledger itself is gap-free and duplicate-free (the stress O2 oracle, structural part).
+// B5: the ledger itself is gap-free and duplicate-free.
 export function structureOracle({ store, cut }) {
-  const frozen = cut ?? ledgerCut(store),
-    log = { complete: true, errors: [], records: [{ type: "campaign_started" }, { type: "campaign_completed" }] },
-    observed = oracleO2({ authority: "sqlite", sqliteCut: frozen, receiptLog: log });
-  return verdict("B5-ledger-structure", observed.violations);
+  const frozen = cut ?? ledgerCut(store);
+  const violations = [];
+  const revisions = frozen.events.map((event) => event.workspaceRevision);
+  if (new Set(revisions).size !== revisions.length) violations.push("event revisions are not unique");
+  for (const [index, revision] of [...revisions].sort((left, right) => left - right).entries())
+    if (revision !== index + 1) violations.push(`event revision ${revision} does not equal ${index + 1}`);
+  if (frozen.revision !== revisions.length)
+    violations.push(`ledger head ${frozen.revision} does not equal event count ${revisions.length}`);
+  const outcomeOpIds = frozen.outcomes.map((outcome) => outcome.opId);
+  if (new Set(outcomeOpIds).size !== outcomeOpIds.length) violations.push("command outcomes are not unique");
+  return verdict("B5-ledger-structure", violations);
 }
 
 export const ledgerCut = (store) => {

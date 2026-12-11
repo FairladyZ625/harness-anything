@@ -242,12 +242,7 @@ function withFixture(run) {
     );
     write(root, "packages/kernel/src/domain/entity-kind-registry.ts", "export const entityKindContracts = [];\n");
     const domain = "packages/kernel/src/domain";
-    for (const name of [
-      "action-source-facets",
-      "action-source-facets.ts",
-      "action-source-facets.generated.ts",
-      "ontology-facet-order.ts",
-    ])
+    for (const name of ["action-source-facets", "action-source-facets.ts", "ontology-facet-order.ts"])
       cpSync(new URL(`../${domain}/${name}`, import.meta.url), path.join(root, domain, name), { recursive: true });
     write(
       root,

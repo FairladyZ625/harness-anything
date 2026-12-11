@@ -17,7 +17,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { createScheduleV1, type ScheduleV1 } from "@harness-anything/kernel";
+import type { ScheduleV1 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { dispatchClaimedSchedule } from "../src/daemon-host/schedule-action-runtime.ts";
 import { launchArgs } from "../src/daemon-host/agent-runtime-launch-config.ts";
 import {

@@ -1,7 +1,8 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createScheduleV1, type ScheduleV1 } from "@harness-anything/kernel";
+import type { ScheduleV1 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { executeBuiltinScheduleOccurrence } from "../src/daemon-host/schedule-builtin-executor.ts";
 
 const now = "2026-10-09T00:00:00.000Z";
