@@ -5,6 +5,7 @@
 // an edge that asked only the byte classifier would block the row (mirror) or re-submit it as raw
 // (center: `semantic_policy_changed`). The persisted policy travels with the replica row and decides.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,12 +17,22 @@ import { OPAQUE_TEXTUAL_POLICY_ID, RAW_ARTIFACT_POLICY_ID, sha256Bytes, sha256Te
 import { readEdgeDocWorkspace } from "../src/daemon-host/fleet-edge-doc-read.ts";
 import { makeRepoReadRuntime } from "../src/daemon-host/repo-read-runtime.ts";
 import {
+  applyFleetMirrorCut,
   locateFleetMirrorView,
   scanFleetMirrorWorktree,
   type FleetMirrorView,
 } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
+import { repositoryReadData } from "../src/daemon-host/protocol/repository-read-frame.ts";
+import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { dualSyncFixture } from "./fleet-dual-sync.fixture.ts";
-import { catchUpReplica } from "./replica-catch-up.fixture.ts";
+import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
+import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
+import { waitForState } from "./fleet-replication.fixture.ts";
+import { fleetFixture } from "./fleet-runtime-recovery.fixtures.ts";
+import { fixtureRuntimeProcess } from "./fixtures/runtime-process.ts";
+import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
+import { definition, scheduleRuntimePorts } from "./schedule-actions.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 // Real shape of the row: valid UTF-8 (a NUL byte decodes) written under the opaque textual policy.
@@ -1026,3 +1037,491 @@ test("edge doc sync gives the artifact add command for a new file in a slugged t
   const shown = await fixture.centerRun({ kind: "doc-show", path: logical });
   assert.equal(shown.evidence, "# Rework\n");
 });
+
+test(
+  "GUI documents, binary bytes and workspace events read the same replica cut offline",
+  { timeout: 180_000 },
+  async (t) => {
+    const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = f.owners.keycloak.fetch;
+    t.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    assert.equal(
+      (await f.command("center-node", { kind: "task-create", taskId: "gui-content", title: "GUI content" })).outcome,
+      "applied",
+    );
+    assert.equal((await f.command("center-node", { kind: "task-start", taskId: "gui-content" })).outcome, "applied");
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00]);
+    writeFileSync(path.join(f.repo, "diagram.png"), bytes);
+    const added = await f.host.run(
+      "lease-repo",
+      { kind: "task-artifact-add", taskId: "gui-content", source: "diagram.png", destination: "diagram.png" },
+      localAuthFixture(),
+    );
+    assert.equal(added.outcome, "applied", JSON.stringify(added));
+    assert.equal(
+      (await f.host.run("lease-repo", { kind: "vertical-declaration-migrate" }, localAuthFixture())).outcome,
+      "applied",
+    );
+    const source = path.join(f.repo, "research", "edge-content");
+    mkdirSync(path.join(source, "reserved"), { recursive: true });
+    writeFileSync(path.join(source, "README.md"), "# Owned replica bytes\n");
+    execFileSync("git", ["-C", f.repo, "add", "research/edge-content"]);
+    execFileSync("git", ["-C", f.repo, "commit", "-qm", "add entity source"]);
+    const entityKind = "entity-kind/KND-3b7e2c9a1d5f6e8c0a4b2d3f5e7c9a16";
+    const imported = await f.host.run(
+      "lease-repo",
+      { mode: "snapshot", kind: "entity-import", entityKind, locator: "research/edge-content", expectedVersion: 0 },
+      localAuthFixture(),
+    );
+    assert.equal(imported.outcome, "applied", JSON.stringify(imported));
+    const entityId = JSON.parse(String(imported.evidence)).preview.entityId as string;
+    removeTempRepository(source);
+    const expectedContent = await f.host.read(
+      "lease-repo",
+      "repo.entity.content.read",
+      { entityKind, entityId },
+      localAuthFixture(),
+    );
+    assert.equal(expectedContent.outcome, "directory");
+    assert.ok(expectedContent.entries.some((entry) => entry.path === "reserved" && entry.directory));
+    const e = await fleetEdgeHostFixture(t, f, {
+      oidcPorts: { fetch: (input, init) => globalThis.fetch(input, init) },
+    });
+    await catchUpReplica({ ...f.peer("node-one"), viewRoot: e.viewRoot, diskQuotaBytes: 64 * 1024 * 1024 });
+    const scope = await f.host.read(
+      "lease-repo",
+      "repo.workspace.scope.read",
+      { rootTaskId: "gui-content" },
+      localAuthFixture(),
+    );
+    const events = await f.host.read(
+      "lease-repo",
+      "observe.tail",
+      { kind: "events", direction: "history" },
+      localAuthFixture(),
+    );
+    const documents = await f.host.read(
+      "lease-repo",
+      "repo.tasks.documents.list",
+      { taskId: "gui-content" },
+      localAuthFixture(),
+    );
+    const plan = await f.host.read(
+      "lease-repo",
+      "repo.tasks.document.read",
+      { taskId: "gui-content", path: "task_plan.md" },
+      localAuthFixture(),
+    );
+    const healthy = (await e.host.run(
+      "lease-repo",
+      { kind: "doctor-health" },
+      localAuthFixture(),
+    )) as unknown as Record<string, unknown>;
+    assert.equal(healthy.failureCode, null, JSON.stringify(healthy));
+    assert.equal(healthy.lag, 0);
+    assert.deepEqual(healthy.currentCut, healthy.centerCut);
+    assert.equal(typeof healthy.authorizationShapeDigest, "string");
+    assert.equal(typeof healthy.schemaGeneration, "number");
+    await f.center.close();
+    let id = 10;
+    const read = async (method: string, payload: Record<string, unknown>) => {
+      const response = await e.rpc.handle({
+        jsonrpc: "2.0",
+        id: id++,
+        method,
+        params: { repo: { repoId: "lease-repo" }, payload },
+      });
+      assert.ok(response && !Array.isArray(response) && "result" in response, JSON.stringify(response));
+      assert.notEqual((response.result as { ok?: boolean }).ok, false, JSON.stringify(response));
+      assert.ok((response.result as { cut?: unknown }).cut, `${method} lacks replica cut`);
+      return repositoryReadData(response.result) as Record<string, unknown>;
+    };
+    for (const kind of ["event-show"]) {
+      const raw = await e.command({ kind, opId: "absent" });
+      assert.equal(raw.code, "replica_unavailable", JSON.stringify(raw));
+    }
+    const receiptUnavailable = await e.host.run(
+      "lease-repo",
+      { kind: "receipt-show", opId: "absent" },
+      localAuthFixture(),
+    );
+    assert.equal(receiptUnavailable.code, "replica_unavailable", JSON.stringify(receiptUnavailable));
+    const eventPage = await e.command({ kind: "event-list", limit: 2 });
+    assert.equal(eventPage.ok, true, JSON.stringify(eventPage));
+    const eventData = JSON.parse(String(eventPage.evidence));
+    assert.equal(eventData.rows.length, 2);
+    assert.equal(eventData.hasMore, true);
+    const reviewed = await e.command({ kind: "task-review", taskId: "gui-content" });
+    assert.equal(reviewed.ok, true, JSON.stringify(reviewed));
+    const planPath = plan.repositoryPath.replace(/^harness\//, "");
+    const shown = await e.command({ kind: "doc-show", path: planPath });
+    assert.equal(shown.ok, true, JSON.stringify(shown));
+    assert.equal(shown.evidence, plan.body, JSON.stringify(shown));
+    const firstRange = await e.command({ kind: "doc-show", path: planPath, offset: 0, length: 8 });
+    assert.equal(firstRange.ok, true, JSON.stringify(firstRange));
+    assert.deepEqual(Buffer.from(String(firstRange.evidence), "base64"), Buffer.from(plan.body).subarray(0, 8));
+    const pin = { contentSha256: firstRange.evidenceBlobSha256, contentRevision: firstRange.evidenceWorkspaceRevision };
+    const secondRange = await e.command({ kind: "doc-show", path: planPath, offset: 8, length: 8, ...pin });
+    assert.equal(secondRange.ok, true, JSON.stringify(secondRange));
+    assert.deepEqual(Buffer.from(String(secondRange.evidence), "base64"), Buffer.from(plan.body).subarray(8, 16));
+    const staleRange = await e.command({
+      kind: "doc-show",
+      path: planPath,
+      offset: 8,
+      length: 8,
+      ...pin,
+      contentSha256: "0".repeat(64),
+    });
+    assert.equal(staleRange.ok, false);
+    assert.equal(staleRange.code, "content_changed");
+    const missing = await e.command({
+      kind: "doc-show",
+      path: planPath.replace("task_plan.md", "artifacts/missing.md"),
+    });
+    assert.equal(missing.code, "document_not_found", JSON.stringify(missing));
+    const listed = await read("repo.tasks.documents.list", { taskId: "gui-content" });
+    assert.deepEqual(listed.documents, documents.documents);
+    const binary = await read("repo.tasks.document.read", { taskId: "gui-content", path: "artifacts/diagram.png" });
+    assert.equal(binary.contentKind, "binary");
+    assert.deepEqual(Buffer.from(String(binary.bytes), "base64"), bytes);
+    assert.equal(binary.uncommitted, false);
+    assert.deepEqual(await read("repo.workspace.scope.read", { rootTaskId: "gui-content" }), scope);
+    const observed = await read("observe.tail", { kind: "events", direction: "history" });
+    assert.deepEqual(observed.items, events.items);
+    assert.ok((observed.items as unknown[]).length > 0);
+    const explanation = await read("repo.entity.actions.explain", {
+      schema: "entity-action-explain-request/v1",
+      mode: "object",
+      entityKind: null,
+      refs: ["task/gui-content"],
+    });
+    assert.equal(explanation.mode, "object", JSON.stringify(explanation));
+    assert.equal((explanation.subjects as unknown[]).length, 1);
+    const decisions = await read("repo.decisions.list", { projection: "full" });
+    assert.deepEqual(decisions.decisions, []);
+    await assert.rejects(
+      catchUpReplica({ ...f.peer("node-one"), viewRoot: e.viewRoot, diskQuotaBytes: 64 * 1024 * 1024 }),
+    );
+    const doctor = async () =>
+      (await e.host.run("lease-repo", { kind: "doctor-health" }, localAuthFixture())) as unknown as Record<
+        string,
+        unknown
+      >;
+    await waitForState(
+      async () => (await doctor()).failureCode === "ECONNREFUSED",
+      "the doctor to see the stream down",
+    );
+    const failed = await doctor();
+    assert.deepEqual(failed.currentCut, healthy.currentCut);
+    globalThis.fetch = async () => {
+      throw new Error("Keycloak fixture offline");
+    };
+    const denied = await e.rpc.handle({
+      jsonrpc: "2.0",
+      id: id++,
+      method: "repo.entity.actions.explain",
+      params: {
+        repo: { repoId: "lease-repo" },
+        payload: {
+          schema: "entity-action-explain-request/v1",
+          mode: "object",
+          entityKind: null,
+          refs: ["task/gui-content"],
+        },
+      },
+    });
+    assert.match(JSON.stringify(denied), /keycloak_unavailable/);
+    t.diagnostic(
+      `offline GUI cut=${String(listed.watermark)}, documents=${documents.documents.length}, events=${(observed.items as unknown[]).length}, binaryBytes=${bytes.byteLength}`,
+    );
+  },
+);
+
+test(
+  "settings provenance answers through the edge host after the center disconnects",
+  { timeout: 180_000 },
+  async (t) => {
+    const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+    const viewRoot = path.join(f.root, "edge-view");
+    await catchUpReplica({ ...f.peer("node-one"), viewRoot, diskQuotaBytes: 64 * 1024 * 1024 });
+    const truth = await f.host.run("lease-repo", { kind: "settings-read" }, localAuthFixture());
+    assert.equal(truth.outcome, "applied", JSON.stringify(truth));
+    const updated = await f.host.run(
+      "lease-repo",
+      {
+        kind: "settings-update",
+        defaultProfile: "lightweight",
+        expectedVersion: Number(truth.revision),
+        idempotencyKey: "edge-settings-update",
+      },
+      localAuthFixture(),
+    );
+    assert.equal(updated.outcome, "applied", JSON.stringify(updated));
+    const schedule = await f.host.run(
+      "lease-repo",
+      {
+        kind: "schedule-create",
+        scheduleId: "edge-schedule",
+        name: "Edge schedule",
+        mode: "detect",
+        everyMs: 300_000,
+        agentId: "test-agent",
+        mission: "Inspect the repository",
+        disabled: true,
+        idempotencyKey: "edge-schedule-create",
+      },
+      localAuthFixture(),
+    );
+    assert.equal(schedule.outcome, "applied", JSON.stringify(schedule));
+    const viewDir = path.join(viewRoot, "repos", "lease-repo", "views", "node-one"),
+      generationBefore = readReplicaGeneration(viewDir)!.id;
+    await catchUpReplica({ ...f.peer("node-one"), viewRoot, diskQuotaBytes: 64 * 1024 * 1024 });
+    assert.equal(readReplicaGeneration(viewDir)!.id, generationBefore, "settings update must arrive incrementally");
+    const e = await fleetEdgeHostFixture(t, f, { viewRoot });
+    const updatedTruth = await f.host.run("lease-repo", { kind: "settings-read" }, localAuthFixture());
+    const listTruth = await f.host.run("lease-repo", { kind: "schedule-list" }, localAuthFixture());
+    const showTruth = await f.host.run(
+      "lease-repo",
+      { kind: "schedule-show", scheduleId: "edge-schedule" },
+      localAuthFixture(),
+    );
+    assert.equal(showTruth.outcome, "applied", JSON.stringify(showTruth));
+    const runsTruth = await f.host.run(
+      "lease-repo",
+      { kind: "schedule-runs", scheduleId: "edge-schedule" },
+      localAuthFixture(),
+    );
+    const reckonTruth = await f.host.run("lease-repo", { kind: "schedule-reckon" }, localAuthFixture());
+    await f.center.close();
+    const reckon = await e.command({ kind: "schedule-reckon" });
+    assert.equal(reckon.outcome, "applied", JSON.stringify(reckon));
+    assert.deepEqual(JSON.parse(String(reckon.evidence)).signals, JSON.parse(String(reckonTruth.evidence)).signals);
+    assert.ok(reckon.cut, "reckoning must use the replica query with the center disconnected");
+    const local = await e.command({ kind: "settings-read" });
+    assert.equal(local.outcome, "applied", JSON.stringify(local));
+    const edgeSettings = JSON.parse(String(local.evidence)),
+      centerSettings = JSON.parse(String(updatedTruth.evidence));
+    assert.equal(centerSettings.settings.nodeTaskMaterializationPolicy, "include_done");
+    assert.deepEqual(edgeSettings, {
+      ...centerSettings,
+      settings: { ...centerSettings.settings, nodeTaskMaterializationPolicy: "in_flight" },
+    });
+    assert.deepEqual(local.lastChanged, updatedTruth.lastChanged);
+    assert.ok(local.lastChanged, "settings attribution is present");
+    assert.ok(local.cut, "settings must use the replica cut");
+    const list = await e.command({ kind: "schedule-list" });
+    assert.equal(list.outcome, "applied", JSON.stringify(list));
+    assert.deepEqual(list.schedules, listTruth.schedules);
+    assert.equal((list.schedules as unknown[]).length, 1);
+    const show = await e.command({ kind: "schedule-show", scheduleId: "edge-schedule" });
+    assert.equal(show.outcome, "applied", JSON.stringify(show));
+    assert.deepEqual(show.schedule, showTruth.schedule);
+    assert.ok(show.cut);
+    const runs = await e.command({ kind: "schedule-runs", scheduleId: "edge-schedule" });
+    assert.equal(runs.outcome, "applied", JSON.stringify(runs));
+    assert.deepEqual(JSON.parse(String(runs.evidence)), JSON.parse(String(runsTruth.evidence)));
+    assert.ok(runs.cut, "schedule history must use the replica cut with the center disconnected");
+    assert.equal((await e.command({ kind: "schedule-show", scheduleId: "missing" })).code, "entity_not_found");
+  },
+);
+
+test("failed-spawn release is fenced against a replacement lease on either node", { timeout: 60_000 }, async (t) => {
+  const fixture = await fleetNodeClaimFixture(t),
+    taskId = "task-release-fence";
+  assert.equal(
+    (await fixture.command("node-one", { kind: "task-create", taskId, title: "Lease fence" })).outcome,
+    "applied",
+  );
+  const started = await fixture.command("node-one", { kind: "task-start", taskId });
+  assert.equal(started.outcome, "applied");
+  const context = () =>
+    fixture.host.read("lease-repo", "repo.tasks.runtimeContext.read", { taskId }, localAuthFixture());
+  assert.equal((await context()).snapshot.lease?.phase, "held");
+  const release = { kind: "task-release", taskId, claimOpId: started.receipt?.opId };
+  assert.equal((await fixture.command("node-one", release)).outcome, "applied");
+  for (const nodeId of ["node-one", "node-two"]) {
+    assert.equal((await fixture.command(nodeId, { kind: "task-start", taskId })).outcome, "applied");
+    const current = (await context()).snapshot.lease!;
+    assert.equal((await fixture.command("node-one", release)).code, "runtime_terminal_superseded");
+    assert.deepEqual((await context()).snapshot.lease, current, "late cleanup must leave the successor lease held");
+    assert.equal((await fixture.command(nodeId, { kind: "task-release", taskId })).outcome, "applied");
+  }
+});
+
+test(
+  "edge slot release follows replicated runtime outcome, including terminal replay",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetFixture(t, [], [], "local", undefined, undefined, false);
+    const center = await fixture.center(),
+      workspaceRoot = path.join(fixture.root, "edge"),
+      viewRoot = path.join(fixture.root, "view");
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+    const remote = path.join(fixture.root, "origin.git");
+    git(fixture.root, "clone", "--bare", "-q", fixture.repo, remote);
+    git(fixture.repo, "remote", "add", "origin", remote);
+    git(fixture.repo, "fetch", "-q", "origin");
+    git(fixture.root, "clone", "-q", remote, workspaceRoot);
+    const replica = {
+      port: center.port,
+      ca: fixture.cert,
+      nodeId: fixture.subject.nodeId,
+      credential: "machine-secret",
+      repoId: fixture.subject.repoId,
+      viewRoot,
+      diskQuotaBytes: 64 * 1024 * 1024,
+      readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
+    };
+    await catchUpReplica(replica);
+    applyFleetMirrorCut(viewRoot, fixture.subject.repoId, workspaceRoot, "pull");
+    const sync = startResidentReplicaSync(replica);
+    fixture.track(() => sync.close());
+    let emit: ((text: string) => void) | undefined, exit: ((code: number | null) => void) | undefined;
+    const notified: string[] = [];
+    const runtime = openFleetEdgeRuntime({
+      resolveLocation: () => ({
+        host: "127.0.0.1",
+        port: center.port,
+        caPath: fixture.certFile,
+        nodeId: fixture.subject.nodeId,
+        credential: "machine-secret",
+        repoId: fixture.subject.repoId,
+        viewRoot,
+        quotaBytes: 64 * 1024 * 1024,
+        workspaceRoot,
+        method: "repo.agentRuntime.spawn",
+        action: {},
+      }),
+      readBinding: () => fixture.owners.binding(fixture.subject.nodeId),
+      readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
+      controlBinding: () => fixture.owners.binding(fixture.subject.nodeId),
+      daemonGeneration: 1,
+      daemonRoute: {
+        userRoot: path.join(fixture.root, "edge-user"),
+        daemonId: "edge-outcome",
+        endpoint: path.join(fixture.root, "edge.sock"),
+      },
+      ports: scheduleRuntimePorts(),
+      onTaskSettled: (taskId) => notified.push(taskId),
+      launch: (_prepared, persistence) => ({
+        ...fixtureRuntimeProcess(t, persistence),
+        onOutput: (listener) => {
+          emit = listener;
+        },
+        onErrorOutput: () => undefined,
+        onExit: (listener) => {
+          exit = listener;
+        },
+      }),
+    });
+    fixture.track(() => runtime.close());
+    const started = await runtime.run("repo.agentRuntime.spawn", {
+      taskId: fixture.subject.taskId,
+      runtimeInstanceId: definition.instanceId,
+      dispatchKey: "terminal-outcome-order",
+    });
+    const reported = Promise.withResolvers<void>(),
+      originalError = console.error;
+    t.mock.method(console, "error", (...args: unknown[]) => {
+      originalError(...args);
+      if (args[0] === "[fleet-edge-runtime] Pending runtime work failed:") reported.resolve();
+    });
+    const failed = fixture.failNextRuntimeOutcome();
+    emit?.(
+      `${JSON.stringify({ type: "thread.started", thread_id: "terminal-provider" })}\n${JSON.stringify({ type: "item.completed", item: { id: "message", type: "agent_message", text: "done" } })}\n${JSON.stringify({ type: "turn.completed" })}\n`,
+    );
+    exit?.(0);
+    await failed;
+    await reported.promise;
+    const context = await fixture.host.read(
+      fixture.subject.repoId,
+      "repo.tasks.runtimeContext.read",
+      { taskId: fixture.subject.taskId },
+      fixture.auth,
+    );
+    assert.equal(context.snapshot.lease?.phase, "held", "a rejected outcome must retain the lease atomically");
+    assert.deepEqual(notified, [], "an unaccepted outcome cannot free the edge slot");
+    await runtime.reconcile();
+    assert.deepEqual(notified, [fixture.subject.taskId]);
+    assert.equal(
+      (
+        await fixture.host.read(
+          fixture.subject.repoId,
+          "repo.tasks.runtimeContext.read",
+          { taskId: fixture.subject.taskId },
+          fixture.auth,
+        )
+      ).snapshot.lease,
+      null,
+      "terminal replay releases the lease with the accepted outcome",
+    );
+    const terminal = await runtime.run("repo.agentRuntime.sessions.read", {
+      runtimeSessionId: started.runtimeSessionId,
+    });
+    assert.notEqual((terminal.session as { activity: { outcome: unknown } }).activity.outcome, null);
+  },
+);
+
+test(
+  "a production edge releases its failed spawn claim and preserves a caller's existing lease",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetNodeClaimFixture(t),
+      taskId = "task-spawn-failure";
+    assert.equal(
+      (
+        await fixture.command("node-one", {
+          kind: "task-create",
+          taskId,
+          title: "Failed spawn",
+          surfaces: ["artifacts"],
+          planAppendix:
+            "The test deliberately selects an installation that does not exist, verifies the center releases only the attempted claim, then keeps a later caller's lease unchanged.",
+        })
+      ).outcome,
+      "applied",
+    );
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+    const remote = path.join(fixture.root, "origin.git");
+    git(fixture.root, "clone", "--bare", "-q", fixture.repo, remote);
+    git(fixture.repo, "remote", "add", "origin", remote);
+    git(fixture.repo, "fetch", "-q", "origin");
+    const branch = git(fixture.repo, "branch", "--show-current");
+    const edge = await fleetEdgeHostFixture(t, fixture, {
+      beforeOpen: (root) => {
+        git(root, "remote", "add", "origin", remote);
+        git(root, "fetch", "-q", "origin");
+        git(root, "branch", "--set-upstream-to", `origin/${branch}`);
+        git(root, "reset", "--hard", `origin/${branch}`);
+      },
+    });
+    const sync = () =>
+      catchUpReplica({
+        ...fixture.peer("node-one"),
+        ca: readFileSync(path.join(fixture.root, "tls.crt")),
+        viewRoot: edge.viewRoot,
+        diskQuotaBytes: 64 * 1024 * 1024,
+      });
+    await sync();
+    const context = () =>
+      fixture.host.read("lease-repo", "repo.tasks.runtimeContext.read", { taskId }, localAuthFixture());
+    const spawn = (dispatchKey: string) =>
+      edge.host.spawnRuntime(
+        "lease-repo",
+        { taskId, runtimeInstanceId: "missing-instance", dispatchKey },
+        localAuthFixture(),
+      );
+    await assert.rejects(spawn("failed-new-claim"), { code: "runtime_instance_not_found" });
+    assert.equal((await context()).snapshot.lease, null);
+    assert.equal((await fixture.command("node-one", { kind: "task-start", taskId })).outcome, "applied");
+    await sync();
+    const held = (await context()).snapshot.lease;
+    await assert.rejects(spawn("failed-existing-claim"), { code: "runtime_instance_not_found" });
+    assert.deepEqual((await context()).snapshot.lease, held);
+  },
+);
