@@ -1,11 +1,13 @@
 import { readDaemonRegistry, type DaemonRepoMode } from "@harness-anything/kernel";
 import type { RepoCell } from "../repo-cell-types.ts";
 import type { RepoCellStatus } from "../repo-cell-types.ts";
+import type { RepoWatermarkReadCache } from "../watermark-read-cache.ts";
 export interface HomeOverviewContext {
   readonly input: { readonly userRoot: string };
   readonly cells: ReadonlyMap<string, RepoCell>;
   readonly warming: ReadonlyMap<string, RepoCellStatus>;
   readonly unavailable: ReadonlyMap<string, RepoCellStatus>;
+  readonly watermarkReadCache?: RepoWatermarkReadCache;
 }
 import type { DaemonAuthenticationContext } from "../transport/auth-context.ts";
 import type { DaemonAgendaResult } from "../protocol/daemon-protocol-results.ts";

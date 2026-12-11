@@ -183,6 +183,7 @@ import { readFleetRepositoryMetadataClient, type FleetVersionWarning } from "./f
 import { migrateFleetEdgeWorkspace } from "./fleet-edge-workspace-migration.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
 import { authoritySessionFor, centerCredentialFor } from "./authorization-provider.ts";
+import { createRepoWatermarkReadCache } from "./watermark-read-cache.ts";
 
 export async function openDaemonHost(input: DaemonHostOpenInput): Promise<DaemonHost> {
   const attachTimeoutMs = configuredDaemonAttachTimeoutMs(input.attachTimeoutMs);
@@ -200,6 +201,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     ...(input.skillEvalRunner ? { runner: input.skillEvalRunner } : {}),
   });
   const cells = new Map<string, RepoCell>(),
+    watermarkReadCache = createRepoWatermarkReadCache(),
     warming = new Map<string, RepoCellStatus>(),
     warmingSettlements = new Map<string, ReturnType<typeof makeWarmingSettlement>>(),
     openings = new Map<string, Promise<void>>(),
@@ -774,6 +776,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     forwardRuntime,
     invalidRepoId,
     closeCell,
+    watermarkReadCache,
     unavailableProbes,
     warming,
     latchUnavailable,
@@ -947,6 +950,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     unavailableStatus,
     openCell,
     closeCell,
+    watermarkReadCache,
     publicRegistryRepo,
     admitHostMode,
     rejectHostAction,
@@ -1470,6 +1474,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ],
         ["managed-rbac.stop", () => managedRbac.stop()],
         ["lifecycle.close", () => lifecycle.close()],
+        ["watermark-read-cache.clear", async () => watermarkReadCache.clear()],
       ]);
     },
   };

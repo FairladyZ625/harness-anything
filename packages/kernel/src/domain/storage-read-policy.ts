@@ -4,9 +4,9 @@ import type { OntologyPolicyDeclaration, OntologyJudgmentDeclaration } from "./o
 export const storageReadPolicy = {
   id: "storage-read",
   ownerRef: "host",
-  unit: "rows / milliseconds / revisions / runtimes",
+  unit: "rows / milliseconds / revisions / runtimes / bytes / entries",
   bounds:
-    "Safe integer limits >=1 and revisions >=0; endpoint ceilings remain 64, 500 and 2048 rows; per-worker SQLite read-runtime LRU capacity is 8 repositories (32 total across 4 read workers; dec_25C40712521008951E7EBDF56B/CH1).",
+    "Safe integer limits >=1 and revisions >=0; endpoint ceilings remain 64, 500 and 2048 rows; per-worker SQLite read-runtime LRU capacity is 8 repositories (32 total across 4 read workers); daemon pre-serialized watermark read-cache limits are 64 MiB total, 512 entries, and 4 MiB per entry (dec_25C40712521008951E7EBDF56B/CH1).",
   defaultValue: {
     minimumRows: 1,
     minimumRevision: 0,
@@ -40,6 +40,12 @@ export const storageReadPolicy = {
     // Per-worker SQLite read-runtime LRU capacity (8 repos/worker, 32 max across 4 workers; dec_25C40712521008951E7EBDF56B/CH1).
     readRuntimeCache: {
       sqliteMaxPerWorker: 8,
+    },
+    // Daemon host pre-serialized watermark read-cache limits (dec_25C40712521008951E7EBDF56B/CH1).
+    watermarkReadCache: {
+      maxBytes: 64 * 1024 * 1024,
+      maxEntries: 512,
+      maxEntryBytes: 4 * 1024 * 1024,
     },
   },
   version: 1,

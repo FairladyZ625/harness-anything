@@ -105,6 +105,11 @@ import { removeFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { renderReplicaConfirmFailure, renderStuckRuntimeRecoveries } from "./runtime-recovery-watch.ts";
 import { resolveReviewRoutingBinding } from "./review-routing-node-resolution.ts";
+import {
+  isWatermarkCachedReadMethod,
+  observeRepoStatusForWatermarkCache,
+  readThroughWatermarkCache,
+} from "./watermark-read-cache.ts";
 
 function isRepoCellReadMethod(method: DaemonGuiRpcReadMethod): method is RepoCellReadMethod {
   return (
@@ -464,9 +469,11 @@ export function createDaemonHostRepositoryApi(
         }),
       );
       try {
+        context.watermarkReadCache?.invalidateRepo(bootstrap.repoId);
         await context.cells.get(bootstrap.repoId)?.close();
         context.cells.delete(bootstrap.repoId);
         context.unavailable.delete(bootstrap.repoId);
+        const observeBootstrapStatus = observeRepoStatusForWatermarkCache(context.watermarkReadCache, prepared.repoId);
         let published: RepoBootstrapReceipt | undefined, cell: RepoCell;
         try {
           cell = await context.openCell({
@@ -492,6 +499,7 @@ export function createDaemonHostRepositoryApi(
                 }
               : {}),
             onStatus: (status) => {
+              observeBootstrapStatus(status);
               if (context.warming.has(prepared.repoId)) context.warming.set(prepared.repoId, status);
               else context.publishRepoStatus?.(prepared.repoId, status);
               context.input.onRepoStatusChange?.();
@@ -1270,6 +1278,8 @@ export function createDaemonHostRepositoryApi(
           });
         const previousNodePolicy =
           resolvedAction.kind === "settings-update" ? readPreviousFleetNodeMaterializationPolicy(rootDir!) : undefined;
+        const invalidatesProjection = resolvedAction.kind === "projection-rebuild";
+        if (invalidatesProjection) context.watermarkReadCache?.invalidateRepo(repoId);
         let receipt = edgeRead
           ? ((await runFleetEdgeRepositoryRead(
               {
@@ -1285,6 +1295,7 @@ export function createDaemonHostRepositoryApi(
                 >,
             )) as unknown as Awaited<ReturnType<typeof cell.run>>)
           : await cell.run(resolvedAction, serverBinding, auth.connectionSignal);
+        if (invalidatesProjection) context.watermarkReadCache?.invalidateRepo(repoId);
         if (
           cell.status().mode === "remote-edge" &&
           resolvedAction.kind === "settings-update" &&
@@ -1348,6 +1359,7 @@ export function createDaemonHostRepositoryApi(
         }
         return receipt;
       } catch (error) {
+        if (action.kind === "projection-rebuild") context.watermarkReadCache?.invalidateRepo(repoId);
         return context.rejectHostAction(
           action,
           context.code(error),
@@ -1655,6 +1667,18 @@ export function createDaemonHostRepositoryApi(
       } else {
         if (!isRepoCellReadMethod(method))
           throw context.hostCodedError("invalid_request", `${method} is not a repository read method.`);
+        if (context.watermarkReadCache && isWatermarkCachedReadMethod(method))
+          return await readThroughWatermarkCache({
+            cache: context.watermarkReadCache,
+            repoId,
+            method,
+            payload,
+            auth,
+            binding: readBinding,
+            cell,
+            load: async () =>
+              parseDaemonReadResult(method, await cell.read(method, payload, readBinding, context.closeSignal)),
+          });
         result = await cell.read(
           method,
           method === "repo.task.dispatches" && Array.isArray(payload.taskIds)
