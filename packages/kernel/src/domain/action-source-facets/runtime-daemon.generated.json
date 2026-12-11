@@ -3184,6 +3184,13 @@
           "role": "technical-port",
           "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
           "order": 663
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/walreceiver.ts#tryReuseExistingObject:c012b41837bc598d5e9fb83a17b1b5ed",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+          "order": 1306
         }
       ]
     }
