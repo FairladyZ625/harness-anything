@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { buildPaletteIndex } from "./components/CommandPalette.tsx";
+import { buildPaletteIndex } from "./model/palette-index.ts";
 import { usePaletteFactsQuery } from "./triadic-data.ts";
 import type { GovernedEntityRow } from "./graph/governedEntities.ts";
 

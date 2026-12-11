@@ -7,7 +7,7 @@ import { mockRpcBridge } from "./mock-rpc-bridge.ts";
 //   2. decisionDetail 只发 entity 页读,不再排空全量 relations;
 //   3. TaskRelationsTab / TaskEvidenceTab 按实体读,不发 `{repoId, limit:500}`;
 //   4. 阴性对照:关系图(领地)视图仍发完整图读。
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -314,6 +314,9 @@ describe("详情面按焦点实体读关系", () => {
 
   it("decisionDetail 只发 decision 的 entity 页读,不触发全量 relations", async () => {
     const { calls } = await mountApp("decisionDetail", "decision/dec-1");
+    await vi.waitFor(() => {
+      expect(entityCalls(calls())).toContainEqual({ repoId: REPO_ID, entity: "decision/dec-1", limit: 500 });
+    });
     expect(entityCalls(calls())).toContainEqual({ repoId: REPO_ID, entity: "decision/dec-1", limit: 500 });
     expect(fullGraphCalls(calls())).toEqual([]);
   });

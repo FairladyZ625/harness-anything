@@ -1718,6 +1718,9 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     expect(briefRequests).toContainEqual({ repoId: "repo-test", scopePersonId: "person_alice" });
     expect(briefRequests.every(({ scopePersonId }) => scopePersonId === "person_alice")).toBe(true);
     await clickSidebarNav(nonAdminApp.container, "待办清单");
+    await vi.waitFor(() => {
+      expect(nonAdminApp.container.querySelector<HTMLSelectElement>('[data-testid="todos-scope"]')).not.toBeNull();
+    });
     await flushMicroAndTimers();
     expect(nonAdminApp.container.querySelector<HTMLSelectElement>('[data-testid="todos-scope"]')?.value).toBe("mine");
     expect(todoRequests.at(-1)).toEqual({ repoId: "repo-test", all: true, mine: true });
@@ -1763,6 +1766,11 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
       }),
     );
     await clickSidebarNav(adminApp.container, "现场");
+    await vi.waitFor(() => {
+      expect(floorRequests).toContainEqual(
+        expect.objectContaining({ repoId: "repo-test", floor: "ended", personId: "person_chenyirun" }),
+      );
+    });
     await flushMicroAndTimers();
     expect(floorRequests).toContainEqual(
       expect.objectContaining({
@@ -1773,6 +1781,9 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     );
     await clickSidebarNav(adminApp.container, "研发态势");
     await flushMicroAndTimers();
+    await vi.waitFor(() => {
+      expect(adminApp.container.querySelector('[data-testid="collaborator-filter-node"]')).toBeTruthy();
+    });
     expect(taskListRequests).toContainEqual({
       repoId: "repo-test",
       limit: 500,
@@ -1795,17 +1806,30 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     );
     await clickSidebarNav(adminApp.container, "产物");
     await flushMicroAndTimers();
+    await vi.waitFor(() => {
+      expect(artifactRequests.at(-1)).toEqual(
+        expect.objectContaining({ repoId: "repo-test", scopePersonId: "person_chenyirun" }),
+      );
+    });
     expect(artifactRequests.at(-1)).toEqual(
       expect.objectContaining({ repoId: "repo-test", scopePersonId: "person_chenyirun" }),
     );
     await clickSidebarNav(adminApp.container, "Token 消耗");
     await flushMicroAndTimers();
+    await vi.waitFor(() => {
+      expect(tokenRequests.at(-1)).toEqual(
+        expect.objectContaining({ repoId: "repo-test", groupBy: "person", scopePersonId: "person_chenyirun" }),
+      );
+    });
     expect(tokenRequests.at(-1)).toEqual(
       expect.objectContaining({ repoId: "repo-test", groupBy: "person", scopePersonId: "person_chenyirun" }),
     );
     await changeValue(scopeSelect, "");
 
     await clickSidebarNav(adminApp.container, "看板");
+    await vi.waitFor(() => {
+      expect(adminApp.container.querySelector('[data-testid="board-filter-toggle"]')).toBeTruthy();
+    });
     await click(adminApp.container.querySelector('[data-testid="board-filter-toggle"]'));
     const boardPerson = () =>
       adminApp.container.querySelector<HTMLSelectElement>('[data-testid="board-filter-person"]');
@@ -1817,6 +1841,9 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     );
     await click(aliceCard);
     await flushMicroAndTimers();
+    await vi.waitFor(() => {
+      expect(adminApp.container.querySelector('[data-testid="task-preview-pin-toggle"]')).toBeTruthy();
+    });
     expect(adminApp.container.querySelector('[data-testid="task-preview-pin-toggle"]')).toBeTruthy();
     await changeValue(scopeSelect, "person_bob");
     expect(adminApp.container.querySelector('[data-testid="task-preview-pin-toggle"]')).toBeNull();
@@ -1835,6 +1862,9 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     // Navigate to Work view: strips Alice's subtask from mixed work
     await clickSidebarNav(adminApp.container, "工作");
     await flushMicroAndTimers();
+    await vi.waitFor(() => {
+      expect(adminApp.container.querySelector('[data-testid="work-lineage-toggle-w-app"]')).toBeTruthy();
+    });
     await click(adminApp.container.querySelector('[data-testid="work-lineage-toggle-w-app"]'));
     await flushMicroAndTimers();
     const appWorkText = adminApp.container.querySelector('[data-work-id="w-app"]')?.textContent ?? "";
@@ -1926,6 +1956,9 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     await flushMicroAndTimers();
     await clickSidebarNav(adminApp.container, "协作");
     await flushMicroAndTimers();
+    await vi.waitFor(() => {
+      expect(adminApp.container.querySelector(`[data-testid="collaboration-node-${edgeB}"]`)).toBeTruthy();
+    });
     await click(adminApp.container.querySelector(`[data-testid="collaboration-node-${edgeB}"]`));
     await click(adminApp.container.querySelector('[data-testid="collaboration-node-unregister"]'));
     await flushMicroAndTimers();
