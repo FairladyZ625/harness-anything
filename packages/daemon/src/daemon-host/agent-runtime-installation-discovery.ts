@@ -66,7 +66,7 @@ export async function discoverRuntimeInstallations(
   }
   const discovered = await mapConcurrent(
       candidates,
-      2,
+      6,
       async ({ kindId, executableEntryPath, executablePath, key }) => {
         if (input.signal?.aborted) return null;
         try {

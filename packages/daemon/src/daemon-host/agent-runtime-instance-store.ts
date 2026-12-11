@@ -907,6 +907,22 @@ export function openRuntimeInstanceStore(input: {
   ): Promise<RuntimeSubscriptionProbeResult> {
     return probeAccountModelCatalog(accountProbe, config, installation, env, status, signal);
   }
+  async function ensureAuthInstallations(instanceId: string): Promise<void> {
+    const config = readOne(instanceId);
+    if (!config || config.auth.mode !== "subscription") return;
+    const cached = input.discover();
+    if (!findInstallation(config, cached)) {
+      await refreshInstallations();
+      return;
+    }
+    const credentialCommand = runtimeKindForId(config.kindId).executable.credentialCommand;
+    if (
+      credentialCommand &&
+      !cached.some((entry) => runtimeKindForId(entry.kindId).executable.command === credentialCommand)
+    ) {
+      await refreshInstallations();
+    }
+  }
   function prepareAuthCommand(instanceId: string, action: "login" | "logout"): PreparedRuntimeAuthCommand {
     const config = readOne(instanceId);
     if (!config)
@@ -1750,6 +1766,7 @@ export function openRuntimeInstanceStore(input: {
     refreshAccount,
     warmAuthReadiness: authWarmup.warmAll,
     closeAuthWarmup: authWarmup.close,
+    ensureAuthInstallations,
     prepareAuthCommand,
     rejectActiveAuthSession,
     beginAuthSession,

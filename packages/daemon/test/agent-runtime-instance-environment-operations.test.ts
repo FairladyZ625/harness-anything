@@ -482,6 +482,58 @@ test("subscription auth commands use the witnessed executable and instance-only 
   }
 });
 
+test("ensureAuthInstallations reuses cached witnesses and refreshes only on cold cache", async () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-auth-discovery-cache-"));
+  let current: readonly RuntimeInstallationWitness[] = [observed],
+    refreshCalls = 0;
+  try {
+    const store = openRuntimeInstanceStore({
+      userRoot,
+      discover: () => current,
+      refreshDiscovery: async () => {
+        refreshCalls += 1;
+        current = [observed];
+        return current;
+      },
+    });
+    store.create({
+      schemaVersion: 2,
+      instanceId: "codex-cached",
+      name: "Codex Cached",
+      kindId: "codex",
+      installationId: observed.installationId,
+      providerId: "openai",
+      models: ["gpt-5.6-sol"],
+      defaultModel: "gpt-5.6-sol",
+      enabled: true,
+      isolationState: "enforced",
+      codex: {},
+      auth: { mode: "subscription" },
+    });
+    store.create({
+      schemaVersion: 1,
+      instanceId: "codex-api-cached",
+      name: "Codex API",
+      kindId: "codex",
+      installationId: observed.installationId,
+      providerId: "openai",
+      model: "gpt-5.6-sol",
+      auth: { mode: "api-key", credentialRef: "keychain:harness/codex-api" },
+    });
+    await store.ensureAuthInstallations("codex-cached");
+    await store.ensureAuthInstallations("codex-api-cached");
+    await store.ensureAuthInstallations("missing-instance");
+    assert.equal(refreshCalls, 0, "warm cache and non-subscription/missing instances must not rescan all CLIs");
+
+    current = [];
+    await store.ensureAuthInstallations("codex-cached");
+    assert.equal(refreshCalls, 1, "cold cache must refresh discovery once before prepareAuthCommand");
+    assert.equal(store.prepareAuthCommand("codex-cached", "login").executablePath, observed.executablePath);
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
 test("credential references accept the backend-agnostic grammar and legacy keychain form", async () => {
   const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-credential-grammar-")),
     store = openRuntimeInstanceStore({ userRoot, discover: () => [observed] });

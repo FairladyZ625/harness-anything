@@ -1411,7 +1411,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           actionId: `${actionKind}:${instanceId}`,
           evaluatedAtCut: `repository:${repoId}:current`,
         });
-      await context.instances.refreshInstallations();
+      await context.instances.ensureAuthInstallations(instanceId);
       const command = context.instances.prepareAuthCommand(instanceId, operation as "login" | "logout"),
         env = Object.fromEntries(
           Object.entries(command.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
