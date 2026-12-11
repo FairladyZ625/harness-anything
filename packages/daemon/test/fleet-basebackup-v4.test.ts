@@ -6,7 +6,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmdirSync,
   rmSync,
   utimesSync,
@@ -42,6 +44,7 @@ import {
 } from "../src/fleet-sync/fleet/protocol.ts";
 import {
   collectReplicaContentObjects,
+  collectReplicaContentObjectsInProcess,
   installReplicaGeneration,
   readReplicaGeneration,
   replicaSharedObjectRoot,
@@ -1042,19 +1045,60 @@ test(
     const sharedObjects = replicaSharedObjectRoot(viewDir1),
       staleBytes = Buffer.from("unreferenced shared object"),
       staleSha = sha256(staleBytes),
-      staleObjectPath = path.join(sharedObjects, staleSha.slice(0, 2), staleSha.slice(2)),
-      graceBytes = Buffer.from("recent unreferenced object"),
-      graceSha = sha256(graceBytes),
-      graceObjectPath = path.join(sharedObjects, graceSha.slice(0, 2), graceSha.slice(2));
+      staleObjectPath = path.join(sharedObjects, staleSha.slice(0, 2), staleSha.slice(2));
     mkdirSync(path.dirname(staleObjectPath), { recursive: true });
     writeFileSync(staleObjectPath, staleBytes);
     utimesSync(staleObjectPath, 1_500_000_000, 1_500_000_000);
-    mkdirSync(path.dirname(graceObjectPath), { recursive: true });
-    writeFileSync(graceObjectPath, graceBytes);
-    const gcNow = Date.parse("2026-12-08T00:00:00.000Z");
-    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 1);
-    assert.equal(existsSync(staleObjectPath), false, "unreferenced objects past the grace window are removed");
-    assert.equal(existsSync(graceObjectPath), true, "recent unreferenced objects stay within the grace window");
+    const graceMs = 14 * 24 * 60 * 60 * 1000;
+    const gcNow = Math.ceil(Date.now() + graceMs);
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
+    assert.equal(existsSync(staleObjectPath), false, "unreferenced objects move out of the live CAS into quarantine");
+    const quarantineRoot = path.join(viewDir1, ".quarantine"),
+      quarantineEpoch = readdirSync(quarantineRoot).find((entry) => entry.startsWith("epoch-"));
+    assert.ok(quarantineEpoch, "the first GC phase records a quarantine epoch");
+    assert.equal(
+      existsSync(path.join(quarantineRoot, quarantineEpoch, staleSha.slice(0, 2), staleSha.slice(2))),
+      true,
+      "the unreferenced object remains available in its isolated quarantine epoch",
+    );
+    const currentGeneration = readReplicaGeneration(viewDir1)!;
+    const quarantinedHot = path.join(
+      quarantineRoot,
+      `epoch-${gcNow}-${currentGeneration.metadata.ledgerGeneration}-abcdef`,
+      seeded.hotSha.slice(0, 2),
+      seeded.hotSha.slice(2),
+    );
+    mkdirSync(path.dirname(quarantinedHot), { recursive: true });
+    renameSync(path.join(sharedObjects, seeded.hotSha.slice(0, 2), seeded.hotSha.slice(2)), quarantinedHot);
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow + graceMs - 1 }), 0);
+    assert.equal(
+      existsSync(path.join(quarantineRoot, quarantineEpoch, staleSha.slice(0, 2), staleSha.slice(2))),
+      true,
+      "the quarantined object survives until the full grace period elapses",
+    );
+    assert.equal(
+      await collectReplicaContentObjects(viewDir1, { nowMs: gcNow + graceMs }),
+      1,
+      "after the grace period GC deletes the still-unreferenced quarantined object",
+    );
+    assert.equal(existsSync(staleObjectPath), false, "expired, unreferenced quarantine content is released");
+    assert.equal(
+      existsSync(path.join(sharedObjects, seeded.hotSha.slice(0, 2), seeded.hotSha.slice(2))),
+      true,
+      "second-pass reference verification restores an object adopted by a later ledger cut",
+    );
+
+    const inFlightBytes = Buffer.from("freshly uploaded immutable blob"),
+      inFlightSha = sha256(inFlightBytes),
+      inFlightPath = path.join(sharedObjects, inFlightSha.slice(0, 2), inFlightSha.slice(2)),
+      uploadTemporary = `${inFlightPath}.uploading`;
+    mkdirSync(path.dirname(inFlightPath), { recursive: true });
+    writeFileSync(uploadTemporary, inFlightBytes);
+    utimesSync(uploadTemporary, 1_500_000_000, 1_500_000_000);
+    const uploadAndCollection = collectReplicaContentObjectsInProcess(viewDir1, { nowMs: Date.now() });
+    renameSync(uploadTemporary, inFlightPath);
+    await uploadAndCollection;
+    assert.equal(existsSync(inFlightPath), true, "a just-published upload remains outside quarantine during GC");
     assert.equal(
       existsSync(path.join(sharedObjects, seeded.hotSha.slice(0, 2), seeded.hotSha.slice(2))),
       true,
@@ -1085,6 +1129,20 @@ test(
     assert.equal(existsSync(staleObjectPath), true, "active receiver staging disables GC");
 
     // 7. Shut down Center (go 100% offline): ALL hot & cold reads succeed locally!
+    rmdirSync(receiverStagingPath);
+    rmdirSync(path.dirname(receiverStagingPath));
+    rmdirSync(path.join(viewDir1, "staging"));
+    const noLiveObjectRootEpoch = path.join(
+      quarantineRoot,
+      `epoch-${gcNow}-${currentGeneration.metadata.ledgerGeneration}-fedcba`,
+    );
+    renameSync(sharedObjects, noLiveObjectRootEpoch);
+    await collectReplicaContentObjects(viewDir1, { nowMs: gcNow + graceMs });
+    assert.equal(
+      existsSync(path.join(sharedObjects, seeded.hotSha.slice(0, 2), seeded.hotSha.slice(2))),
+      true,
+      "expired quarantine restores referenced objects when the live CAS tree is empty",
+    );
     await closeCenter();
     assert.deepEqual(Buffer.from(readEdgeViewBlob(edgeView as never, seeded.hotSha)), seeded.hotBody);
     assert.deepEqual(Buffer.from(readEdgeViewBlob(edgeView as never, seeded.coldSha1)), seeded.coldBody1);
