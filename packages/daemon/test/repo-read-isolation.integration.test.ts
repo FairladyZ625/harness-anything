@@ -99,7 +99,10 @@ test(
     const pending: Promise<unknown>[] = [];
     try {
       await host.attachmentsSettled();
-      await rpc(host, auth, "repo.workspace.summary.read", { repo: { repoId } });
+      // Use an uncached cell.read method (repo.settings.read merges local settings.local.json) so
+      // concurrent barrier-saturation probes enter the physical read-worker pool instead of coalescing
+      // in the daemon host watermark read cache.
+      await rpc(host, auth, "repo.settings.read", { repo: { repoId } });
       const doctor = rpc(host, { ...auth, connectionSignal: doctorConnection.signal }, "repo.task.read", {
         repo: { repoId },
         payload: { action: { kind: "doctor-health" } },
@@ -108,7 +111,7 @@ test(
       await Promise.race([doctorInitial.promise, doctor.then((reply) => assert.fail(JSON.stringify(reply)))]);
       Atomics.store(barrier, 0, 1);
       for (let index = 0; index < REPO_READ_WORKERS; index++)
-        pending.push(rpc(host, auth, "repo.workspace.summary.read", { repo: { repoId } }));
+        pending.push(rpc(host, auth, "repo.settings.read", { repo: { repoId } }));
       await waitStarted(barrier, REPO_READ_WORKERS);
       assert.equal(workers, REPO_READ_WORKERS);
       const status: number[] = [],
@@ -245,7 +248,7 @@ test(
           batch = Array.from({ length: REPO_READ_QUEUE_LIMIT + 1 }, (_, index) => ({
             jsonrpc: "2.0" as const,
             id: index + 1,
-            method: "repo.workspace.summary.read",
+            method: "repo.settings.read",
             params: { repo: { repoId } },
           }));
         let written = "";
