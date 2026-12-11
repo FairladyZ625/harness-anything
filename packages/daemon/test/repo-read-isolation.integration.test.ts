@@ -419,18 +419,26 @@ test("closing a real reader releases SQLite handles before reusing its isolate a
       assert.equal(workers.length, 1, "the next client at the same root reuses the isolate");
       assert.ok(workers[0]!.threadId > 0, "the worker remains alive after releasing its connections");
     }
+    // Bounded per-worker SQLite LRU (dec_25C40712521008951E7EBDF56B/CH1): two open clients at
+    // the same root coexist in the isolate; closing `first` releases its native handles via
+    // targeted closeReader even after `second` used the slot, while `second` continues working
+    // on the retained isolate and drains cleanly on `second.close()`.
     const first = openRepoReadClient(input, factory),
       second = openRepoReadClient(input, factory);
     try {
       assert.ok(await first.request("readEventWitness", [1]));
-      const closedBeforeHandoff = Atomics.load(handles, 1);
       assert.ok(await second.request("readEventWitness", [1]));
-      assert.ok(
-        Atomics.load(handles, 1) > closedBeforeHandoff,
-        "a different client at the same root must release the previous client's native handles",
-      );
+      const closedBeforeFirstClose = Atomics.load(handles, 1);
       await first.close();
-      assert.equal(workers.length, 1, "same-root client handoff retains the compatible isolate");
+      assert.ok(
+        Atomics.load(handles, 1) > closedBeforeFirstClose,
+        "closing the first client must release its native handles even after another client used the slot",
+      );
+      assert.ok(
+        await second.request("readEventWitness", [1]),
+        "closing the first client must leave the second open client usable on the retained isolate",
+      );
+      assert.equal(workers.length, 1, "same-root clients retain the compatible isolate");
     } finally {
       await Promise.all([first.close(), second.close()]);
     }

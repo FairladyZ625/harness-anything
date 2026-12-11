@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { validateStorageReadWindow } from "../../src/domain/storage-read-policy.ts";
+import { storageReadPolicy, validateStorageReadWindow } from "../../src/domain/storage-read-policy.ts";
 
 test("storage read windows preserve endpoint ceilings and reject invalid rows and revisions", () => {
   for (const [, maximum] of [
@@ -22,4 +22,8 @@ test("storage read windows preserve endpoint ceilings and reject invalid rows an
     assert.equal(validateStorageReadWindow(1, maximum, 0, 64), true);
   }
   assert.equal(validateStorageReadWindow(Number.MAX_SAFE_INTEGER), true);
+});
+
+test("storage read policy declares per-worker SQLite read-runtime LRU capacity (dec_25C40712521008951E7EBDF56B/CH1)", () => {
+  assert.equal(storageReadPolicy.defaultValue.readRuntimeCache.sqliteMaxPerWorker, 8);
 });
