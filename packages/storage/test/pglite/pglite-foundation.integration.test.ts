@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pgliteIntegrationSuite } from "./pglite-runtime.fixture.ts";
-import { createPgDialectStorageBackend, createPGliteStorage } from "../../src/index.ts";
+import { createPgDialectStorageBackend, createPGliteStorage } from "../../src/pglite/index.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { resolveStorageBackend } from "../../src/storage-backend.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";

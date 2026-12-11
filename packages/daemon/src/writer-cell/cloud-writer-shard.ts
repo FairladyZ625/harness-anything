@@ -4,6 +4,7 @@ import { taskMutation } from "@harness-anything/application/internal/commands/ta
 import { compileTaskMutationWrite } from "@harness-anything/application/internal/commands/task-mutation-write.ts";
 import { isTaskProgressEvent } from "@harness-anything/kernel/internal/domain/task-progress-event.ts";
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import type { CanonicalWriteBundle } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import type {
@@ -25,6 +26,12 @@ import {
 /** A writer with no checkout. Layout discovery starts here and must not assume a task worktree. */
 export const CLOUD_WRITER_ROOT = path.join(path.parse(process.cwd()).root, "harness-cloud-writer");
 
+/** PostgreSQL commit path. The fence and the canonical append are awaited pool calls. */
+export interface CloudNativeCommit {
+  readonly withFence: <T>(operation: () => Promise<T>) => Promise<T>;
+  readonly commit: (bundle: CanonicalWriteBundle) => Promise<void>;
+}
+
 /** One repository this shard owns as its single writer. */
 export interface CloudWriterRepository {
   readonly store: CanonicalEventStore;
@@ -32,6 +39,8 @@ export interface CloudWriterRepository {
   /** Runs one write turn while this shard's writer epoch is current; a successor's epoch makes it
    *  throw `writer_epoch_stale` before the turn reads or appends anything. */
   readonly withAppendFence: <T>(operation: () => T) => T;
+  /** When present, the canonical append waits on the async pool instead of the synchronous bridge. */
+  readonly native?: CloudNativeCommit;
 }
 
 export type CloudWriteAuthorizationResult =
@@ -98,11 +107,12 @@ const OVERLOAD_HEADERS: ReadonlyArray<readonly [string, string]> = [["retry-afte
 const BEARER_CHALLENGE_HEADERS: ReadonlyArray<readonly [string, string]> = [["www-authenticate", "Bearer"]];
 
 /**
- * Stateful single-writer shard for POST /v1/repositories/{repoId}/commands. Each repository write
- * runs synchronously inside its writer-epoch fence, so one shard serializes its own writes and a
- * stale shard is refused once a successor raises the epoch. The operation id derives from the
- * caller's principal and `idempotency-key`, so a retry replays the accepted receipt instead of
- * appending again. Outbox publication runs after the fence is released.
+ * Stateful single-writer shard for POST /v1/repositories/{repoId}/commands. A PostgreSQL repository
+ * commits through its async pool, so one repository's SyncRep wait leaves the event loop free for
+ * another repository. SQLite and embedded repositories still run the write turn synchronously
+ * inside the writer-epoch fence. A successor epoch refuses the stale shard. The operation id
+ * derives from the caller's principal and `idempotency-key`, so a retry replays the accepted
+ * receipt instead of appending again. Outbox publication runs after the fence is released.
  */
 export function createCloudWriterShard(options: CloudWriterShardOptions): CloudWriterShard {
   const authorizationTimeoutMs = options.authorizationTimeoutMs ?? storageReadPolicy.defaultValue.deadlines.query;
@@ -152,9 +162,11 @@ export function createCloudWriterShard(options: CloudWriterShardOptions): CloudW
         ...(actor.authorizationDecision ? { authorizationDecision: actor.authorizationDecision } : {}),
       };
       const opId = `cloud-${sha256Text(stableStringify({ repoId, person: actor.actor.principal, idempotencyKey }))}`;
-      const result = repository.withAppendFence(() =>
-        executeWrite(repository, repoId, action, binding, opId, now, acceptedFingerprints),
-      );
+      const result = repository.native
+        ? await executeWriteYielding(repository, repoId, action, binding, opId, now, acceptedFingerprints)
+        : repository.withAppendFence(() =>
+            executeWrite(repository, repoId, action, binding, opId, now, acceptedFingerprints),
+          );
       if (result.appended) schedulePublication({ repoId, ...result.appended });
       return Response.json(
         { receipt: result.receipt, replayed: result.appended === null },
@@ -207,6 +219,63 @@ type FingerprintCache = {
   previous: Map<string, string>;
 };
 
+async function executeWriteYielding(
+  repository: CloudWriterRepository,
+  repoId: string,
+  action: Readonly<Record<string, unknown>> & { readonly kind: string },
+  binding: CloudBinding,
+  opId: string,
+  now: () => string,
+  acceptedFingerprints: FingerprintCache,
+): Promise<{ readonly receipt: CloudWriteReceipt; readonly appended: Omit<CloudOutboxRecord, "repoId"> | null }> {
+  const native = repository.native;
+  if (!native) {
+    return repository.withAppendFence(() =>
+      executeWrite(repository, repoId, action, binding, opId, now, acceptedFingerprints),
+    );
+  }
+  const staged = new Map<string, CanonicalEventV1>();
+  let bundle: CanonicalWriteBundle | undefined;
+  const recording: CloudWriterRepository = {
+    store: {
+      ...repository.store,
+      readEvent: (id) => staged.get(id) ?? repository.store.readEvent(id),
+      append: (next) => {
+        bundle = next;
+        staged.set(next.event.opId, next.event);
+        for (const member of next.preceding ?? []) staged.set(member.event.opId, member.event);
+        return {
+          status: "applied",
+          event: next.event,
+          revision: next.event.workspaceRevision,
+          commitSha: null,
+          cut: repository.store.publication(next.event).cut,
+          metrics: { gitProcesses: 0, nodeSyncs: 0, changedPaths: [] },
+        };
+      },
+    },
+    projection: new Proxy(repository.projection, {
+      get(target, property, receiver) {
+        if (property === "apply") return () => ({ metrics: { storeTransactions: 1, reducedItems: 1 } });
+        const value: unknown = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }),
+    withAppendFence: (operation) => operation(),
+  };
+  return await native.withFence(async () => {
+    const prepared = executeWrite(recording, repoId, action, binding, opId, now, acceptedFingerprints, true);
+    if (bundle) {
+      await native.commit(bundle);
+      if (prepared.fingerprint !== undefined) {
+        rememberFingerprint(acceptedFingerprints, opId, prepared.fingerprint);
+      }
+      repository.projection.apply(bundle.event, bundle.plan);
+    }
+    return { receipt: prepared.receipt, appended: prepared.appended };
+  });
+}
+
 function executeWrite(
   repository: CloudWriterRepository,
   repoId: string,
@@ -215,7 +284,12 @@ function executeWrite(
   opId: string,
   now: () => string,
   acceptedFingerprints: FingerprintCache,
-): { readonly receipt: CloudWriteReceipt; readonly appended: Omit<CloudOutboxRecord, "repoId"> | null } {
+  deferFingerprint = false,
+): {
+  readonly receipt: CloudWriteReceipt;
+  readonly appended: Omit<CloudOutboxRecord, "repoId"> | null;
+  readonly fingerprint?: string;
+} {
   const { store, projection } = repository,
     fingerprint = sha256Text(stableStringify(action)),
     existing = store.readEvent(opId);
@@ -315,10 +389,11 @@ function executeWrite(
   }
   const event = store.readEvent(opId);
   if (event === null) throw new CodedError("write_not_accepted", `Write ${opId} was not appended.`);
-  rememberFingerprint(acceptedFingerprints, opId, fingerprint);
+  if (!deferFingerprint) rememberFingerprint(acceptedFingerprints, opId, fingerprint);
   return {
     receipt: receiptFor(event, opId),
     appended: { opId, revision: event.workspaceRevision, cut: store.publication(event).cut },
+    fingerprint,
   };
 }
 

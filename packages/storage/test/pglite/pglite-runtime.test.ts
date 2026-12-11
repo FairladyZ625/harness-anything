@@ -1,7 +1,11 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPgDialectStorageBackend, createPGliteStorage, createPGliteStorageBackend } from "../../src/index.ts";
+import {
+  createPgDialectStorageBackend,
+  createPGliteStorage,
+  createPGliteStorageBackend,
+} from "../../src/pglite/index.ts";
 import { createPostgresPool } from "../../src/postgres/transaction.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { makeTaskProjectionReader } from "../../src/projection/rebuildable-task-projection.ts";

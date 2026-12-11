@@ -1,5 +1,17 @@
+import { createRequire } from "node:module";
+import { extname } from "node:path";
 import type { PGliteStorageBackendConfig, StorageBackendConfig } from "./storage-backend.ts";
 import { requirePgliteWorkerContextHandler } from "./sql-backend-adapters.ts";
+
+const loadAdjacent = createRequire(import.meta.url);
+
+/** PGlite registration stays off the SQLite writer graph until an embedded owner is actually prepared. */
+function ensurePgliteWorkerContext(): void {
+  const reader = loadAdjacent(`./pg/sql-task-query-reader${extname(import.meta.filename)}`) as {
+    ensurePgliteWorkerContext: () => void;
+  };
+  reader.ensurePgliteWorkerContext();
+}
 
 export type StorageWorkerContext = import("./pglite/query-owner.ts").PGliteWorkerContext;
 
@@ -24,11 +36,13 @@ export function prepareStorageWorkerContext(
   readonly transferList: import("node:worker_threads").MessagePort[];
   readonly close: () => void;
 } {
-  return requiresStorageWorkerContext(storage)
-    ? requirePgliteWorkerContextHandler().prepare(repoId, storage)
-    : { context: undefined, transferList: [], close: () => undefined };
+  if (!requiresStorageWorkerContext(storage)) return { context: undefined, transferList: [], close: () => undefined };
+  ensurePgliteWorkerContext();
+  return requirePgliteWorkerContextHandler().prepare(repoId, storage);
 }
 
 export function installStorageWorkerContext(context: StorageWorkerContext | undefined): void {
-  if (context) requirePgliteWorkerContextHandler().install(context);
+  if (!context) return;
+  ensurePgliteWorkerContext();
+  requirePgliteWorkerContextHandler().install(context);
 }
