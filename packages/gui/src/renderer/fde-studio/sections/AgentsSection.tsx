@@ -51,7 +51,7 @@ export function AgentsSection({ draft, onChange }: AgentsSectionProps) {
           className="space-y-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
         >
           <div className="grid grid-cols-[1fr_1fr_110px_auto] items-end gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Agent ID
               <input
                 value={agent.id}
@@ -59,11 +59,11 @@ export function AgentsSection({ draft, onChange }: AgentsSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Name
               <input value={agent.name} onChange={(event) => updateAgent(index, { name: event.target.value })} />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Role
               <select
                 value={agent.role}
@@ -86,7 +86,7 @@ export function AgentsSection({ draft, onChange }: AgentsSectionProps) {
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Preset
               <input
                 value={agent.preset}
@@ -94,7 +94,7 @@ export function AgentsSection({ draft, onChange }: AgentsSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Skills (comma-separated)
               <input
                 value={agent.skills.join(", ")}
@@ -111,7 +111,7 @@ export function AgentsSection({ draft, onChange }: AgentsSectionProps) {
             </label>
           </div>
 
-          <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+          <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
             Instructions
             <textarea
               rows={3}

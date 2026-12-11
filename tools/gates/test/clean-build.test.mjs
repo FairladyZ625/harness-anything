@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { resolveBuildCommit } from "../../../packages/gui-fde/scripts/build.mjs";
+import { resolveBuildCommit } from "../../../packages/gui/scripts/resolve-build-commit.mjs";
 import { evaluateCleanBuild } from "../clean-build.mjs";
 import { makeRepo } from "./helpers.mjs";
 
@@ -58,7 +58,7 @@ test("G30 resolves wildcard export targets when an archived source matches", () 
   assert.equal(result.ok, true, result.errors.join("\n"));
 });
 
-test("gui-fde resolveBuildCommit falls back cleanly without .git, honors HARNESS_BUILD_COMMIT, and reads git HEAD", () => {
+test("resolveBuildCommit falls back cleanly without .git, honors HARNESS_BUILD_COMMIT, and reads git HEAD", () => {
   const gitlessDir = mkdtempSync(path.join(tmpdir(), "ha-gui-fde-gitless-"));
   try {
     const cleanEnv = { ...process.env };
@@ -77,8 +77,8 @@ test("gui-fde resolveBuildCommit falls back cleanly without .git, honors HARNESS
   }
 });
 
-test("G30 succeeds when a package build resolves build-id via gui-fde resolveBuildCommit inside a gitless archive tree", () => {
-  const buildScriptUrl = pathToFileURL(path.resolve("packages/gui-fde/scripts/build.mjs")).href;
+test("G30 succeeds when a package build resolves build-id via resolveBuildCommit inside a gitless archive tree", () => {
+  const buildScriptUrl = pathToFileURL(path.resolve("packages/gui/scripts/resolve-build-commit.mjs")).href;
   const { rootDir } = makeRepo({
     "package.json": JSON.stringify({
       private: true,

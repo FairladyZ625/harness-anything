@@ -6,7 +6,9 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { compileStudioDraft, createDefaultFdeDraft, type FdeSimulateReportDto } from "../src/index.ts";
+import { createDefaultFdeDraft } from "@harness-anything/preset/fde-studio-draft";
+import { compileStudioDraft } from "../src/fde-studio/simulator.ts";
+import type { FdeSimulateReportDto } from "../src/fde-studio/studio-api.ts";
 
 const packageRoot = path.resolve(import.meta.dirname, "..");
 
@@ -21,7 +23,7 @@ test("renders split workbench shell, all five builder sections, and all three pr
   t.after(() => vite.close());
 
   const [
-    { App },
+    { FdeStudioApp },
     { EntitiesSection },
     { GatesSection },
     { PresetsSection },
@@ -31,22 +33,22 @@ test("renders split workbench shell, all five builder sections, and all three pr
     { HtmlSandboxPane },
     { GateSimulatorPane },
   ] = await Promise.all([
-    vite.ssrLoadModule("/src/renderer/App.tsx"),
-    vite.ssrLoadModule("/src/renderer/sections/EntitiesSection.tsx"),
-    vite.ssrLoadModule("/src/renderer/sections/GatesSection.tsx"),
-    vite.ssrLoadModule("/src/renderer/sections/PresetsSection.tsx"),
-    vite.ssrLoadModule("/src/renderer/sections/AgentsSection.tsx"),
-    vite.ssrLoadModule("/src/renderer/sections/DossierSection.tsx"),
-    vite.ssrLoadModule("/src/renderer/panes/MaterializedTreePane.tsx"),
-    vite.ssrLoadModule("/src/renderer/panes/HtmlSandboxPane.tsx"),
-    vite.ssrLoadModule("/src/renderer/panes/GateSimulatorPane.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/FdeStudioApp.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/sections/EntitiesSection.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/sections/GatesSection.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/sections/PresetsSection.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/sections/AgentsSection.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/sections/DossierSection.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/panes/MaterializedTreePane.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/panes/HtmlSandboxPane.tsx"),
+    vite.ssrLoadModule("/src/renderer/fde-studio/panes/GateSimulatorPane.tsx"),
   ]);
 
   const draft = createDefaultFdeDraft({ verticalId: "compliance/kyc", title: "KYC Compliance" });
   const compiled = compileStudioDraft(draft, "/tmp/fde-ssr-root");
   const noop = () => undefined;
 
-  const appHtml = renderToStaticMarkup(React.createElement(App));
+  const appHtml = renderToStaticMarkup(React.createElement(FdeStudioApp));
   assert.match(appHtml, /FDE STUDIO/u);
   assert.match(appHtml, /① 实体与关系/u);
   assert.match(appHtml, /② 完成门绑定/u);

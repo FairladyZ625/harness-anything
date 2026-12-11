@@ -114,7 +114,7 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
           className="space-y-3 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
         >
           <div className="grid grid-cols-[1fr_92px_1fr_auto] items-end gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Kind ID
               <input
                 value={entity.id}
@@ -122,7 +122,7 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Prefix
               <input
                 value={entity.idPrefix}
@@ -130,7 +130,7 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Path Template
               <input
                 value={entity.pathTemplate}
@@ -150,14 +150,14 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
           </div>
 
           <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Singular
               <input
                 value={entity.singular}
                 onChange={(event) => updateEntity(entityIndex, { singular: event.target.value })}
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Maturity Vocabulary (comma-separated)
               <input
                 value={entity.maturityVocabulary.join(", ")}
@@ -175,7 +175,7 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] text-[var(--color-text-muted)]">Locators</span>
+            <span className="text-[13px] text-[var(--color-text-muted)]">Locators</span>
             {FDE_LOCATOR_KINDS.map((locator) => {
               const active = entity.locatorKinds.includes(locator);
               return (
@@ -189,7 +189,7 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
                       : [...entity.locatorKinds, locator];
                     if (next.length > 0) updateEntity(entityIndex, { locatorKinds: next });
                   }}
-                  className={`h-6 rounded border px-2 font-mono text-[11px] ${
+                  className={`h-6 rounded border px-2 font-mono text-[13px] ${
                     active
                       ? "border-[var(--color-accent)] bg-[color-mix(in_oklch,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]"
                       : "border-[var(--color-border)] text-[var(--color-text-muted)]"
@@ -203,13 +203,13 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
 
           <div className="space-y-1.5 border-t border-[var(--color-border)] pt-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
+              <span className="text-[13px] font-medium text-[var(--color-text-muted)]">
                 Attributes ({entity.attributes.length})
               </span>
               <button
                 type="button"
                 onClick={() => addAttribute(entityIndex)}
-                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-[11px] hover:border-[var(--color-accent)]"
+                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-[13px] hover:border-[var(--color-accent)]"
               >
                 <Plus size={11} /> Field
               </button>
@@ -248,7 +248,7 @@ export function EntitiesSection({ draft, onChange }: EntitiesSectionProps) {
                   }
                   className="font-mono"
                 />
-                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)]">
+                <label className="inline-flex items-center gap-1 text-[13px] text-[var(--color-text-muted)]">
                   <input
                     type="checkbox"
                     checked={attr.required}

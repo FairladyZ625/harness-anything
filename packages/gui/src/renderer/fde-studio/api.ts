@@ -4,7 +4,7 @@ import type {
   FdeCompiledPackage,
   FdePersistResult,
   FdeSimulationResult,
-} from "../studio/studio-api.ts";
+} from "../../fde-studio/studio-api.ts";
 
 let cachedToken: string | null = null;
 
@@ -14,7 +14,8 @@ function readAccessToken(): string {
   const match = /access_token=([^&]+)/u.exec(hash);
   if (match?.[1]) {
     cachedToken = decodeURIComponent(match[1]);
-    globalThis.history?.replaceState(null, "", globalThis.location.pathname);
+    const loc = globalThis.location;
+    globalThis.history?.replaceState(null, "", `${loc?.pathname ?? "/"}${loc?.search ?? ""}`);
     return cachedToken;
   }
   return "";

@@ -76,6 +76,8 @@ export const devRendererOrigin = devRendererOriginFrom(process.env.ELECTRON_REND
 
 export interface GuiContentSecurityPolicyOptions {
   readonly allowDevRenderer?: boolean;
+  /** FDE studio sandboxes HTML previews in same-origin and data frames. Default CSP omits frame-src. */
+  readonly allowStudioFrames?: boolean;
 }
 
 export interface TrustedRendererUrlOptions {
@@ -89,7 +91,7 @@ export function createGuiContentSecurityPolicy(options: GuiContentSecurityPolicy
     : "connect-src 'self'";
   // Dev only: the Vite dev server injects the react-refresh preamble as an inline script.
   const scriptSrc = options.allowDevRenderer ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'";
-  return [
+  const directives = [
     "default-src 'self'",
     scriptSrc,
     // 两种模式都放开 inline style:xterm 的 DOM renderer 靠运行时注入的 <style> 下发颜色表、
@@ -98,10 +100,10 @@ export function createGuiContentSecurityPolicy(options: GuiContentSecurityPolicy
     "img-src 'self' data:",
     "font-src 'self'",
     connectSrc,
-    "object-src 'none'",
-    "base-uri 'none'",
-    "frame-ancestors 'none'",
-  ].join("; ");
+  ];
+  if (options.allowStudioFrames === true) directives.push("frame-src 'self' data:");
+  directives.push("object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'");
+  return directives.join("; ");
 }
 
 export const guiContentSecurityPolicy = createGuiContentSecurityPolicy();
@@ -196,6 +198,23 @@ export interface AppDocumentUrlOptions {
   readonly packagedRendererUrl?: string;
   /** dev 启动时加载的 renderer 入口(ELECTRON_RENDERER_URL);打包态缺省。 */
   readonly devRendererUrl?: string | undefined;
+  /** Exact loopback FDE studio document (`/?mode=fde`). Absent on the expert console path. */
+  readonly loopbackStudioUrl?: string | undefined;
+}
+
+export function isLoopbackFdeStudioUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "http:" &&
+      parsed.hostname === "127.0.0.1" &&
+      parsed.pathname === "/" &&
+      parsed.search === "?mode=fde" &&
+      /^access_token=[A-Za-z0-9_-]+$/u.test(parsed.hash.slice(1))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -208,6 +227,18 @@ export interface AppDocumentUrlOptions {
 export function isNavigableAppDocumentUrl(url: string, options: AppDocumentUrlOptions = {}): boolean {
   try {
     const parsed = new URL(url);
+    if (options.loopbackStudioUrl) {
+      const studio = new URL(options.loopbackStudioUrl);
+      if (
+        parsed.protocol === "http:" &&
+        parsed.hostname === "127.0.0.1" &&
+        parsed.origin === studio.origin &&
+        parsed.pathname === "/" &&
+        parsed.search === "?mode=fde"
+      ) {
+        return true;
+      }
+    }
     if (options.devRendererUrl !== undefined && options.devRendererUrl !== "") {
       const devUrl = new URL(options.devRendererUrl);
       if (parsed.origin === devUrl.origin) return parsed.pathname === devUrl.pathname;

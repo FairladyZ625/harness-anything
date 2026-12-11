@@ -18,21 +18,37 @@ applyWindowChromePlatformMarker();
 const root = document.getElementById("root");
 if (!root) throw new Error("Renderer root was not found.");
 
-const queryClient = new QueryClient({ defaultOptions: rendererQueryDefaults });
+if (new URLSearchParams(globalThis.location.search).get("mode") === "fde") {
+  void bootFdeStudio(root);
+} else {
+  bootExpertConsole(root);
+}
 
-createRoot(root).render(
-  <StrictMode>
-    <AppMotionConfig>
-      <I18nProvider>
-        <DesktopFirstRunGuide />
-        <QueryClientProvider client={queryClient}>
-          <FactArchiveVisibilityProvider>
-            <IdleMotionGate>
-              <App />
-            </IdleMotionGate>
-          </FactArchiveVisibilityProvider>
-        </QueryClientProvider>
-      </I18nProvider>
-    </AppMotionConfig>
-  </StrictMode>,
-);
+function bootExpertConsole(rootElement: HTMLElement): void {
+  const queryClient = new QueryClient({ defaultOptions: rendererQueryDefaults });
+  createRoot(rootElement).render(
+    <StrictMode>
+      <AppMotionConfig>
+        <I18nProvider>
+          <DesktopFirstRunGuide />
+          <QueryClientProvider client={queryClient}>
+            <FactArchiveVisibilityProvider>
+              <IdleMotionGate>
+                <App />
+              </IdleMotionGate>
+            </FactArchiveVisibilityProvider>
+          </QueryClientProvider>
+        </I18nProvider>
+      </AppMotionConfig>
+    </StrictMode>,
+  );
+}
+
+async function bootFdeStudio(rootElement: HTMLElement): Promise<void> {
+  const { FdeStudioApp } = await import("./fde-studio/FdeStudioApp.tsx");
+  createRoot(rootElement).render(
+    <StrictMode>
+      <FdeStudioApp />
+    </StrictMode>,
+  );
+}
