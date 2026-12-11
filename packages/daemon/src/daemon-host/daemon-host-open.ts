@@ -1102,7 +1102,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         (params.mode === "external" || ["listener", "listener-set"].includes(String(params.operation)))
       )
         return undefined;
-      await ensureRbacResumed();
       if (
         isDaemonSocketOwner(auth) &&
         [
@@ -1142,6 +1141,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           ] === "edge-replica";
       if (!rootDir && methodContract?.requiresRepo)
         throw hostCodedError("oidc_center_required", "Select a repository with a configured center before continuing.");
+      if (!rootDir && !method.startsWith("daemon.skillEval.") && method !== "daemon.rbac.manage") return undefined;
+      await ensureRbacResumed();
       if (!rootDir && !method.startsWith("daemon.skillEval.")) return undefined;
       const bound = await oidc.bind(auth, rootDir ?? undefined, edgeReplicaRead);
       if (edgeReplicaRead && bound.replicaReadDenied)

@@ -253,7 +253,7 @@ function resolveLiveDispatchEntry(
   readonly endedAt: string | null;
   readonly lifecycle: DispatchLifecycleSummary;
 } {
-  if (row.metrics !== null && row.endedAt !== null) {
+  if (row.metrics != null && row.endedAt != null) {
     return {
       header,
       metrics: row.metrics,
@@ -262,11 +262,11 @@ function resolveLiveDispatchEntry(
     };
   }
   const summary = readDispatchStreamSummary(rootDir, header.dispatchId),
-    metrics: EffectiveRuntimeMetrics | null = summary?.runtimeMetrics ?? row.metrics;
+    metrics: EffectiveRuntimeMetrics | null = summary?.runtimeMetrics ?? row.metrics ?? null;
   return {
     header,
     metrics,
-    endedAt: (summary === null ? null : exitOccurredAt(summary)) ?? row.endedAt,
+    endedAt: (summary === null ? null : exitOccurredAt(summary)) ?? row.endedAt ?? null,
     lifecycle,
   };
 }
