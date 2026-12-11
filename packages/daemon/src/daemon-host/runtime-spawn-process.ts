@@ -872,6 +872,7 @@ function observeDispatchProcess(
   const opened = openDispatchStreamWatch(stream, () => drain());
   if (opened.watcher) {
     watcher = opened.watcher;
+    watcher.unref?.();
     watcher.on("error", () => {
       watcher?.close();
       watcher = undefined;

@@ -7,6 +7,7 @@ export type FleetPoolOptions = Omit<FleetPeerOptions, "repoId">;
 export interface FleetConnectionPool {
   acquire(options: FleetPoolOptions): Promise<FleetPeer>;
   readonly handshakeCount: number;
+  drainIdle(): void;
   close(): void;
 }
 
@@ -244,6 +245,13 @@ export function createFleetConnectionPool(
       const entry = await dialEntry(key, options);
       entry.refs += 1;
       return facade(key, entry, options);
+    },
+    drainIdle(): void {
+      for (const [key, list] of [...sockets.entries()]) {
+        for (const entry of [...list]) {
+          if (!entry.dead && entry.active === 0) evict(key, entry);
+        }
+      }
     },
     close(): void {
       closed = true;

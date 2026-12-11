@@ -124,6 +124,7 @@ export function watchLedgerFiles(
       }
       onChange();
     });
+    watcher.unref?.();
     watcher.on("error", () => {
       watcher.close();
       if (walWatcher === watcher) walWatcher = null;
@@ -132,6 +133,7 @@ export function watchLedgerFiles(
   };
   const attach = (target: string, onEvent: () => void): void => {
     const watcher = watchFn(target, () => onEvent());
+    watcher.unref?.();
     watcher.on("error", () => {
       close();
       onError?.();
