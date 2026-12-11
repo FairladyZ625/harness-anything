@@ -1,0 +1,94 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#main:12ea86b0f41600cca67ae39d01ac3942",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#main:1c95f138b5d88bc043570e07277bd1cd",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#main:5116e1b2445866d6cc4d830f9cfc42a1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#makeInstrumentedWorkerFactory.factory:78d194492ee4d87642e65257a69e9380",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#makeInstrumentedWorkerFactory.factory:c84781e38fd8cbd972e0ee4ac8ba7b0c",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#makeInstrumentedWorkerFactory.factory:c84781e38fd8cbd972e0ee4ac8ba7b0c:2",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#runLocalReadSloBenchmark:c25d858e06db3805bd7f4a906a1273b1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:4c9aec8f8e85b4fb5c3cfae1a795ae5e",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:4ca8b22077947ffe5d21770034e9b701",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:874468c39e95cd848c5fc4fdecdf9ed7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedRepoTasks:907365d6e36604ef7cb9cd9bfc31232e",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateDecisions:00b6359f472ac77a4d71d6af90906a62",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateRepository.pushBundle:535ee2d871cfe3c1a980735d58dfb22d",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateRepository:4070d0bf72096f3abc8bd8bcd1ac9b70",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateRepository:932ac1f9d6f3ce79c036bfc4e9f60936",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+      },
+      {
+        "candidateId": "action:tools:tools/bench-local-read-slo/run.mjs#seedTemplateRepository:d8a37ca79746a86d3db96999007f5102",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+      }
+    ]
+  }
+}
