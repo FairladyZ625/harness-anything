@@ -71,7 +71,11 @@ export interface FleetCenterOptions {
   readonly replicationSnapshotWarmIntervalMs?: number;
   /** Revision lag past the latest warm snapshot that triggers a background rolling refresh (default 10,000). */
   readonly replicationSnapshotWarmLagRevisions?: number;
-  /** Byte threshold at or above which archived terminal-task blobs are deferred as cold in v4 (default 64 KiB). */
+  /**
+   * Positive byte floor for cold-eligible terminal-task payloads in v4.
+   * Omit or set 0 (the default) to defer every such payload regardless of size.
+   * Live document heads and shared ledger documents stay hot either way.
+   */
   readonly replicationHotSetThresholdBytes?: number;
   /** Number of replication log commits retained for incremental receivers. */
   readonly replicationRetentionWindowCommits?: number;
