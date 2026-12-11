@@ -6,7 +6,7 @@ export const storageReadPolicy = {
   ownerRef: "host",
   unit: "rows / milliseconds / revisions / runtimes / bytes / entries",
   bounds:
-    "Safe integer limits >=1 and revisions >=0; endpoint ceilings remain 64, 500 and 2048 rows; per-worker SQLite read-runtime LRU capacity is 8 repositories (32 total across 4 read workers); daemon pre-serialized watermark read-cache limits are 64 MiB total, 512 entries, and 4 MiB per entry (dec_25C40712521008951E7EBDF56B/CH1).",
+    "Safe integer limits >=1 and revisions >=0; endpoint ceilings remain 64, 500 and 2048 rows; per-worker SQLite read-runtime LRU capacity is 8 repositories (32 total across 4 read workers); daemon pre-serialized watermark read-cache limits are 64 MiB total, 512 entries, and 4 MiB per entry; home overview per-repo bounded concurrency is 6 (dec_25C40712521008951E7EBDF56B/CH1).",
   defaultValue: {
     minimumRows: 1,
     minimumRevision: 0,
@@ -47,6 +47,12 @@ export const storageReadPolicy = {
       maxEntries: 512,
       maxEntryBytes: 4 * 1024 * 1024,
     },
+    // Home overview per-repo bounded concurrency and page limits (dec_25C40712521008951E7EBDF56B/CH1).
+    homeOverview: {
+      maxConcurrency: 6,
+      agendaPageLimit: 100,
+      deliveredLimit: 100,
+    },
   },
   version: 1,
   scope: "Canonical store and projection reads across SQLite, PostgreSQL and PGlite",
@@ -67,6 +73,9 @@ export const storageReadPolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/storage-read-policy.ts#storageReadPolicy.defaultValue.recovery.worktreeDocumentBatchLimit:c6da8087a6c8f5df80dc91060f3a6976",
     "policy:packages/kernel:packages/kernel/src/domain/storage-read-policy.ts#storageReadPolicy.defaultValue.cachePurgeRetry:57746726f7504c5d9f4ad2767a149e71",
     "policy:packages/kernel:packages/kernel/src/domain/storage-read-policy.ts#storageReadPolicy.defaultValue.cachePurgeRetry.retryDelayMs:744254044a70bba9acf6abae0555428c",
+    "policy:packages/kernel:packages/kernel/src/domain/storage-read-policy.ts#storageReadPolicy.defaultValue.homeOverview.maxConcurrency:b99aa6c1883ac57b6b2abeccc9a8bdd5",
+    "policy:packages/kernel:packages/kernel/src/domain/storage-read-policy.ts#storageReadPolicy.defaultValue.homeOverview.agendaPageLimit:1177df095a480ab86793bd100526c920",
+    "policy:packages/kernel:packages/kernel/src/domain/storage-read-policy.ts#storageReadPolicy.defaultValue.homeOverview.deliveredLimit:553d0a7c96a8a2f484a7266fad014139",
     "policy:packages/daemon:packages/daemon/src/daemon-host/artifacts-gui-read.ts#readArtifactsGui.requested:c3b19c97fb9a2d6c51967ed9ddb6c71b",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-api.ts#createRepoCellApi.readHandlers.repo.reckoning.signals.read:05343817f7422dcd69b9d1e227424a91",
     "policy:packages/application:packages/application/src/queries/repo-cell-graph-view.ts#graphView.neighborhood.allowTruncation:6052554b2fa22ca756cf496958282915",

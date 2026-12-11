@@ -1768,7 +1768,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               meta?.heartbeatOnly === true
                 ? []
                 : [
-                    () => scheduleScheduler.refresh(),
+                    () => scheduleScheduler.refresh(repo.repoId),
                     () => {
                       extracted.onAutoClaimTrigger("replica-confirmed");
                       return Promise.resolve();

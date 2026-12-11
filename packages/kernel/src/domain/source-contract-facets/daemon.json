@@ -795,7 +795,7 @@
         "explain": "Daemon GUI wire-response validator for `daemon.gui.home-overview/v1` multi-repository quietness and top-matters overview DTOs.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/home/home-overview-validation.ts#validateHomeOverviewResult:86eb9b8948ed5bdd835e971fddd2d94f",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/home/home-overview-validation.ts#validateHomeOverviewResult:5b5b70f4674ba685a447d71d4e8b048b",
             "route": "packages/daemon/src/daemon-host/home/home-overview-validation.ts#validateHomeOverviewResult"
           }
         ],

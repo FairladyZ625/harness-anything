@@ -490,6 +490,18 @@ export interface RepoCell {
   readonly liveRuntimeActivity?: (
     runtimeSessionId: string,
   ) => { readonly processAlive: boolean; readonly outputAtMs: number } | null;
+  /** In-memory snapshot of live runtime sessions observed on this host; never hits SQLite. */
+  readonly liveRuntimeSessions?: () => readonly {
+    readonly runtimeSessionId: string;
+    readonly processAlive: boolean;
+    readonly outputAtMs: number;
+  }[];
+  /** Single-transaction SQLite projection summary for Home overview (dec_25C40712521008951E7EBDF56B/CH1). */
+  readonly readHomeSummary: (
+    payload: import("./home/home-overview-types.ts").RepoHomeSummaryQuery,
+    binding?: RepoCellBinding,
+    signal?: AbortSignal,
+  ) => Promise<import("./home/home-overview-types.ts").RepoHomeSummary>;
   /** Canonical actor witness for an event revision; used by local policy decisions. */
   readonly readEventWitness: (
     revision: number,

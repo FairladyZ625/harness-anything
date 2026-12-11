@@ -78,9 +78,14 @@ test(
           },
         });
         cellForFleet = cell;
-        const { read, run } = cell;
+        const { read, readHomeSummary, run } = cell;
         const trackedRead: typeof read = (...args) => {
           const result = read(...args);
+          onReadIssued?.();
+          return result;
+        };
+        const trackedReadHomeSummary: typeof readHomeSummary = (...args) => {
+          const result = readHomeSummary(...args);
           onReadIssued?.();
           return result;
         };
@@ -92,7 +97,7 @@ test(
           }
           return receipt;
         };
-        return Object.assign(cell, { read: trackedRead, run: trackedRun });
+        return Object.assign(cell, { read: trackedRead, readHomeSummary: trackedReadHomeSummary, run: trackedRun });
       },
     });
     const auth = { transportKind: "unix-socket" as const };
@@ -168,24 +173,27 @@ test(
           onReadIssued = undefined;
         }
       });
-      await t.test("a disconnected home overview frees its three reads before a reader becomes idle", async () => {
-        const disconnected = new AbortController(),
-          issued = Promise.withResolvers<void>();
-        let remaining = 3;
-        onReadIssued = () => {
-          if (--remaining === 0) issued.resolve();
-        };
-        try {
-          pending.push(rpc(host, { ...auth, connectionSignal: disconnected.signal }, "daemon.gui.home.read", {}));
-          await issued.promise;
-          disconnected.abort();
-          await assertFullQueueAvailable(repoId, root);
-          assert.equal(Atomics.load(barrier, 1), REPO_READ_WORKERS);
-        } finally {
-          onReadIssued = undefined;
-          disconnected.abort();
-        }
-      });
+      await t.test(
+        "a disconnected home overview frees its single summary read before a reader becomes idle",
+        async () => {
+          const disconnected = new AbortController(),
+            issued = Promise.withResolvers<void>();
+          let remaining = 1;
+          onReadIssued = () => {
+            if (--remaining === 0) issued.resolve();
+          };
+          try {
+            pending.push(rpc(host, { ...auth, connectionSignal: disconnected.signal }, "daemon.gui.home.read", {}));
+            await issued.promise;
+            disconnected.abort();
+            await assertFullQueueAvailable(repoId, root);
+            assert.equal(Atomics.load(barrier, 1), REPO_READ_WORKERS);
+          } finally {
+            onReadIssued = undefined;
+            disconnected.abort();
+          }
+        },
+      );
       await t.test("Fleet operational reads release queue slots on client disconnect", async () => {
         const realCell = cellForFleet!;
         const nodePrincipal = { personId: "person-owner", nodeId: "node-one" };
