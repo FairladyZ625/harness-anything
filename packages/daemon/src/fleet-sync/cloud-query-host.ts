@@ -12,14 +12,17 @@ import { workspaceSummaryFromProjectionRead } from "@harness-anything/applicatio
 import { localSettings, SETTINGS_ID, type AssignmentRelationLike } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import { withPgProjectionReadSession } from "@harness-anything/storage/pg/read-only";
-import type { ContentBlobStoreConfig } from "@harness-anything/storage/pg";
-import type { PgTaskQueryReader } from "../../../storage/src/pg/pg-task-query-reader.ts";
+import {
+  openReadOnlyContentBlobStore,
+  withPgProjectionReadSession,
+  type ContentBlobStore,
+  type ContentBlobStoreConfig,
+  type PgProjectionReadSession,
+} from "@harness-anything/storage/pg/read-only";
 import { createCloudDomainRoutes } from "./cloud-domain-routes.ts";
-import { createCloudQueryWorkerPool } from "./cloud-query-worker-pool.ts";
 
 type ReadSession = Parameters<typeof withPgProjectionReadSession>[1];
-type Projection = Parameters<Parameters<typeof withPgProjectionReadSession>[2]>[0];
+type Projection = PgProjectionReadSession;
 type QueryContext = {
   readonly search: URLSearchParams;
   readonly personId: string;
@@ -39,13 +42,6 @@ export interface CloudTaskClaimGrant {
 
 /** A node with no checkout. Layout discovery starts here and must not assume a task worktree exists. */
 const STATELESS_ROOT = path.join(path.parse(process.cwd()).root, "harness-stateless-query");
-const DEFAULT_MAX_READERS = 64;
-const DEFAULT_MAX_WORKERS = 4;
-const POISONED_READER_CODES = new Set([
-  "pg_query_worker_timeout",
-  "pg_query_worker_exited",
-  "pg_query_worker_protocol_error",
-]);
 
 export type CloudQueryAuthorizationResult =
   | { readonly outcome: "allowed"; readonly personId: string }
@@ -120,11 +116,11 @@ export interface CloudQueryHostOptions {
   readonly repositories: ReadonlyMap<string, ReadSession["scope"]>;
   /** Optional per-repository external S3 content blob store configuration for dual-read routes. */
   readonly repositoryBlobStores?: ReadonlyMap<string, ContentBlobStoreConfig>;
-  /** Optional reader factory for embedded PG/PGlite or test hosts without a TCP connection string. */
-  readonly openQueryReader?: (input: {
-    readonly repoId: string;
-    readonly scope: ReadSession["scope"];
-  }) => PgTaskQueryReader;
+  /** Optional read-session runner for unit/contract tests without a PostgreSQL pool. */
+  readonly runReadSession?: <Result>(
+    input: ReadSession,
+    read: (projection: Projection) => Promise<Result>,
+  ) => Promise<Result>;
   /** Task-start authority. Absent means claimable reads fail closed; repository-read is not task-start. */
   readonly authorizeTaskClaim?: (input: {
     readonly token: string;
@@ -134,9 +130,6 @@ export interface CloudQueryHostOptions {
   }) => Promise<CloudTaskClaimGrant>;
   /** A replica sheds overload before OIDC and PG receive work. */
   readonly maxInFlight: number;
-  readonly maxReaders?: number;
-  readonly maxWorkers?: number;
-  readonly idleTimeoutMs?: number;
   readonly timeoutMs?: number;
   readonly onError?: (error: unknown) => void;
 }
@@ -153,42 +146,43 @@ const BEARER_CHALLENGE_HEADERS: ReadonlyArray<readonly [string, string]> = [["ww
 /** Independent Fetch handler for GET /v1/repositories/{repoId}/{route}. The caller owns the pool and listener. */
 export function createCloudQueryHost(options: CloudQueryHostOptions): CloudQueryHost {
   const timeoutMs = options.timeoutMs ?? storageReadPolicy.defaultValue.deadlines.query;
-  const maxReaders = options.maxReaders ?? DEFAULT_MAX_READERS;
-  const maxWorkers = options.maxWorkers ?? Math.min(options.maxInFlight, DEFAULT_MAX_WORKERS);
-  const idleTimeoutMs = options.idleTimeoutMs ?? storageReadPolicy.defaultValue.deadlines.query * 2;
   const minimumLimit = storageReadPolicy.defaultValue.minimumRows;
   if (
     !isWithinBounds(timeoutMs, minimumLimit, INT32_CEILING) ||
-    !isWithinBounds(options.maxInFlight, minimumLimit, Number.MAX_SAFE_INTEGER) ||
-    !isWithinBounds(maxReaders, minimumLimit, Number.MAX_SAFE_INTEGER) ||
-    !isWithinBounds(maxWorkers, minimumLimit, Number.MAX_SAFE_INTEGER) ||
-    !isWithinBounds(idleTimeoutMs, minimumLimit, INT32_CEILING)
+    !isWithinBounds(options.maxInFlight, minimumLimit, Number.MAX_SAFE_INTEGER)
   )
     throw new RangeError("Cloud query admission requires positive, bounded limits.");
   const repositories = new Map(options.repositories);
-  const readers = new Map<string, PgTaskQueryReader>();
-  const readerRoutes = createCloudDomainRoutes((status, code) => new QueryFault(status, code));
-  const workerPool = createCloudQueryWorkerPool({
-    maxWorkers,
-    maxReadersPerWorker: maxReaders,
-    idleTimeoutMs,
-    makeFault: (status, code) => new QueryFault(status, code),
-    onError: options.onError,
-  });
+  const blobStoreConfigs = options.repositoryBlobStores ? new Map(options.repositoryBlobStores) : null;
+  const blobStores = new Map<string, ContentBlobStore>();
+  const domainRoutes = createCloudDomainRoutes((status, code) => new QueryFault(status, code));
+  const executeSession =
+    options.runReadSession ??
+    (<Result>(input: ReadSession, read: (projection: Projection) => Promise<Result>) =>
+      withPgProjectionReadSession(options.pool, input, read));
   let inFlight = 0;
   let closed = false;
   let closing: Promise<void> | undefined;
 
+  const blobStoreFor = (repoId: string): ContentBlobStore | undefined => {
+    const existing = blobStores.get(repoId);
+    if (existing) return existing;
+    const config = blobStoreConfigs?.get(repoId);
+    if (!config) return undefined;
+    const store = openReadOnlyContentBlobStore(config);
+    blobStores.set(repoId, store);
+    return store;
+  };
+
   const close = (): Promise<void> =>
     (closing ??= (async () => {
       closed = true;
-      const cachedReaders = [...readers.values()];
-      readers.clear();
-      for (const reader of cachedReaders) {
-        const result = closeReaderQuietly(reader);
-        if (!result.closed) options.onError?.(result.error);
+      const openStores = [...blobStores.values()];
+      blobStores.clear();
+      const results = await Promise.allSettled(openStores.map((store) => store.close?.()));
+      for (const result of results) {
+        if (result.status === "rejected") options.onError?.(result.reason);
       }
-      await workerPool.close();
     })());
 
   const attach = (fn: (request: Request) => Promise<Response>): CloudQueryHost => {
@@ -201,8 +195,8 @@ export function createCloudQueryHost(options: CloudQueryHostOptions): CloudQuery
     const match = /^\/v1\/repositories\/([A-Za-z0-9._-]{1,256})\/([a-z-]+)$/u.exec(url.pathname);
     const routeName = match?.[2];
     const route = routeName === undefined ? undefined : routes.get(routeName);
-    const readerRoute = routeName === undefined ? undefined : readerRoutes.get(routeName);
-    if (!match || (route === undefined && readerRoute === undefined)) return fault(404, "route_not_found");
+    const domainRoute = routeName === undefined ? undefined : domainRoutes.get(routeName);
+    if (!match || (route === undefined && domainRoute === undefined)) return fault(404, "route_not_found");
     if (request.method !== "GET") return fault(405, "method_not_allowed", READ_ONLY_HEADERS);
     const repoId = match[1]!;
     const token = /^Bearer ([^\s,]+)$/iu.exec(request.headers.get("authorization") ?? "")?.[1];
@@ -227,57 +221,19 @@ export function createCloudQueryHost(options: CloudQueryHostOptions): CloudQuery
             ? await options.authorizeTaskClaim({ token, repoId, personId, signal })
             : null;
         const context = { search: url.searchParams, personId, claim };
-        let value: unknown;
-        if (readerRoute) {
-          if (options.openQueryReader) {
-            const reader = acquireCachedReader(
-              readers,
-              maxReaders,
-              repoId,
-              scope,
-              options.openQueryReader,
-              options.onError,
-            );
-            try {
-              value = readerRoute(reader, {
-                repoId,
-                statelessRoot: STATELESS_ROOT,
-                search: url.searchParams,
-                personId,
-              });
-              if (isReaderClosed(reader)) evictCachedReader(readers, repoId, reader, options.onError);
-            } catch (error) {
-              if (isReaderClosed(reader) || isPoisonedReaderError(error))
-                evictCachedReader(readers, repoId, reader, options.onError);
-              throw error;
-            }
-          } else {
-            const connectionString = options.pool.options?.connectionString;
-            if (typeof connectionString !== "string" || connectionString.length === 0)
-              throw new QueryFault(503, "query_store_unavailable");
-            const blobStore = options.repositoryBlobStores?.get(repoId);
-            value = await workerPool.query(
-              {
-                routeName: routeName!,
-                repoId,
-                scope,
-                connectionString,
-                ...(blobStore === undefined ? {} : { blobStore }),
-                search: url.searchParams.toString(),
-                personId,
-                statelessRoot: STATELESS_ROOT,
-                timeoutMs,
-              },
-              signal,
-            );
-          }
-        } else {
-          value = await withPgProjectionReadSession(
-            options.pool,
-            { scope, repoId, signal, deadlineAt },
-            (projection: Projection) => route!(projection, context),
-          );
-        }
+        const blobStore = blobStoreFor(repoId);
+        const value = await executeSession(
+          { scope, repoId, signal, deadlineAt, ...(blobStore === undefined ? {} : { blobStore }) },
+          (projection: Projection) =>
+            domainRoute
+              ? domainRoute(projection, {
+                  repoId,
+                  statelessRoot: STATELESS_ROOT,
+                  search: url.searchParams,
+                  personId,
+                })
+              : route!(projection, context),
+        );
         signal.throwIfAborted();
         return Response.json(value, { headers: { "cache-control": "no-store" } });
       } catch (error) {
@@ -307,17 +263,10 @@ export function createCloudQueryHost(options: CloudQueryHostOptions): CloudQuery
           code === "projection_pending" ||
           code === "claim_authorization_unavailable" ||
           code === "query_store_unavailable" ||
-          code === "replica_unavailable" ||
-          code === "pg_query_worker_exited" ||
-          code === "pg_query_worker_protocol_error"
+          code === "replica_unavailable"
         )
-          return fault(
-            503,
-            code === "pg_query_worker_exited" || code === "pg_query_worker_protocol_error"
-              ? "query_store_unavailable"
-              : code,
-          );
-        if (code === "57014" || code === "pg_query_worker_timeout") return fault(504, "query_timeout");
+          return fault(503, code);
+        if (code === "57014") return fault(504, "query_timeout");
         if (code === "identity_unavailable" || code === "daemon_error") return fault(503, "identity_unavailable");
         options.onError?.(error);
         return fault(500, "query_failed");
@@ -385,75 +334,6 @@ class QueryFault extends Error {
 
 function aborted(request: Request): Response {
   return request.signal.aborted ? fault(499, "request_cancelled") : fault(504, "query_timeout");
-}
-
-function isReaderClosed(reader: PgTaskQueryReader): boolean {
-  return typeof reader.isClosed === "function" && reader.isClosed();
-}
-
-function isPoisonedReaderError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (("code" in error && typeof error.code === "string" && POISONED_READER_CODES.has(error.code)) ||
-      error.message.includes("PostgreSQL task query reader is closed"))
-  );
-}
-
-function closeReaderQuietly(reader: PgTaskQueryReader): { readonly closed: boolean; readonly error?: unknown } {
-  if (typeof reader.close !== "function") return { closed: true };
-  try {
-    reader.close();
-    return { closed: true };
-  } catch (error) {
-    return { closed: false, error };
-  }
-}
-
-function dropCachedReader(readers: Map<string, PgTaskQueryReader>, repoId: string): void {
-  readers.delete(repoId);
-}
-
-function evictCachedReader(
-  readers: Map<string, PgTaskQueryReader>,
-  repoId: string,
-  expected?: PgTaskQueryReader,
-  onError?: (error: unknown) => void,
-): void {
-  const cached = readers.get(repoId);
-  if (!cached) return;
-  if (expected !== undefined && cached !== expected) return;
-  dropCachedReader(readers, repoId);
-  const result = closeReaderQuietly(cached);
-  if (!result.closed) onError?.(result.error);
-}
-
-function acquireCachedReader(
-  readers: Map<string, PgTaskQueryReader>,
-  maxReaders: number,
-  repoId: string,
-  scope: ReadSession["scope"],
-  openQueryReader: NonNullable<CloudQueryHostOptions["openQueryReader"]>,
-  onError?: (error: unknown) => void,
-): PgTaskQueryReader {
-  const cached = readers.get(repoId);
-  if (cached) {
-    if (!isReaderClosed(cached)) {
-      dropCachedReader(readers, repoId);
-      readers.set(repoId, cached);
-      return cached;
-    }
-    dropCachedReader(readers, repoId);
-    const result = closeReaderQuietly(cached);
-    if (!result.closed) onError?.(result.error);
-  }
-  while (readers.size >= maxReaders) {
-    const oldestRepoId = readers.keys().next().value;
-    if (oldestRepoId === undefined) break;
-    evictCachedReader(readers, oldestRepoId, undefined, onError);
-  }
-  const reader = openQueryReader({ repoId, scope });
-  readers.set(repoId, reader);
-  return reader;
 }
 
 function assignmentRelations(page: {

@@ -226,6 +226,40 @@ describe("原位展开(图场景 2026-10-02:展开节点成卡片,尺寸随内�
       }
   });
 
+  it("clears the vertical gap below a card capped at 330.55 px", () => {
+    const cardHeightCap = 330.55;
+    const issueDelta = (34 + cardHeightCap) / 2 + 18;
+    expect(100 + issueDelta - 100).toBeLessThan(issueDelta);
+
+    const tasks = [
+      task({ taskId: "focus" }),
+      task({ taskId: "a" }),
+      task({ taskId: "b", title: "Long title ".repeat(200) }),
+    ];
+    const relations: RelationEdge[] = ["a", "b"].map((id) => ({
+      from: "task/focus",
+      to: `task/${id}`,
+      kind: "produces",
+      provenance: "local-document",
+    }));
+    const graph = buildEgoGraph(tasks, [], [], relations);
+    const input = {
+      focusId: "focus",
+      graph,
+      relations,
+      filters,
+      shown: bfsShownFromFocus(graph, "focus", HOPS_1, filters.axes),
+      expanded: new Set(["b"]),
+      cardHeightCap,
+    };
+    const layout = layoutEgoCanvas(input);
+    const card = layout.nodes.find(({ id }) => id === "b")!;
+    const chip = layout.nodes.find(({ id }) => id === "a")!;
+    expect(card.height).toBe(cardHeightCap);
+    expect(chip.position.y - (card.position.y + cardHeightCap)).toBeGreaterThanOrEqual(36 - 1e-6);
+    expect(layoutEgoCanvas(input)).toEqual(layout);
+  });
+
   it("连续展开三张卡片(两 FACT + 一 DECISION)后两两包围盒不相交,收起后布局回收", () => {
     // 业主截图场景:任务焦点周围两张 FACT、一张 DECISION 依次展开。
     const tasks = [task({ taskId: "t0", title: "焦点任务" })];

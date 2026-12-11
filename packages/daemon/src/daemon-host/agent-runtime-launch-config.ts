@@ -16,7 +16,7 @@ import type {
   RuntimeInstallationWitness,
   RuntimeAuthReadiness,
 } from "./agent-runtime-instance-types.ts";
-import { runExecutable } from "./agent-runtime-installation-discovery.ts";
+import { runExecutable, runExecutableResult } from "./agent-runtime-installation-discovery.ts";
 import { providerConfigDirectory, tomlString } from "./agent-runtime-instance-storage.ts";
 import {
   isRuntimeInstanceRecord,
@@ -431,7 +431,11 @@ export function launchArgs(
             : {}),
         }),
       ];
-    if (token === "$model") return [model];
+    if (token === "$model") return config.kindId === "pi" ? [`${config.providerId}/${model}`] : [model];
+    if (token === "$pi-tools")
+      return config.kindId === "pi"
+        ? ["--tools", platform === "win32" ? "read,powershell,edit,write" : "read,bash,edit,write"]
+        : [];
     if (token === "$prompt") return [prompt];
     // A CLI --sandbox override selects Codex's legacy policy and discards named profiles.
     // The callback profile replaces that block for both fresh and resumed launches.
@@ -521,6 +525,7 @@ export async function providerSubscriptionReadiness(
     readonly installation: RuntimeInstallationWitness;
     readonly env: NodeJS.ProcessEnv;
     readonly isolationState: RuntimeIsolationState;
+    readonly providerId?: string;
   },
   platform: NodeJS.Platform,
 ): Promise<RuntimeAuthReadiness> {
@@ -545,6 +550,45 @@ export async function providerSubscriptionReadiness(
         return new RegExp(probe.readyPattern, "mu").test(output)
           ? available("metadata")
           : unavailable("runtime_subscription_required", hint);
+      }
+      if (probe.kind === "json-command") {
+        const providerId = input.providerId ?? declaration.defaultProviderId;
+        if (!providerId)
+          return unavailable(
+            "runtime_auth_probe_failed",
+            "Provider authentication probe could not determine readiness.",
+          );
+        const result = await runExecutableResult(
+          platform,
+          input.installation.executablePath,
+          probe.args.map((argument) => (argument === "$providerId" ? providerId : argument)),
+          { env: input.env, timeoutMs: declaration.auth.subscriptionProbeTimeoutMs },
+        );
+        const state: unknown = JSON.parse(result.stdout.trim());
+        if (typeof state !== "object" || state === null || Array.isArray(state))
+          return unavailable("runtime_auth_probe_failed", "Provider authentication state is not an object.");
+        const record = state as Record<string, unknown>;
+        const providerField = "providerIdField" in probe ? probe.providerIdField : undefined;
+        const authTypeField = "authTypeField" in probe ? probe.authTypeField : undefined;
+        if (providerField !== undefined && record[providerField] !== providerId)
+          return unavailable(
+            "runtime_auth_probe_failed",
+            "Provider authentication verdict names a different provider.",
+          );
+        if (
+          result.exitCode === 0 &&
+          record.status === probe.readyStatus &&
+          (authTypeField === undefined || (typeof record[authTypeField] === "string" && record[authTypeField] !== ""))
+        )
+          return available("metadata");
+        if (result.exitCode === 1 && record.status === "not_ready")
+          return unavailable("runtime_subscription_required", hint);
+        if (result.exitCode === probe.invalidExitCode && record.status === "invalid")
+          return unavailable("runtime_subscription_invalid", "Provider subscription authentication is invalid.");
+        return unavailable(
+          "runtime_auth_probe_failed",
+          "Provider authentication probe returned an unexpected verdict.",
+        );
       }
       if (probe.kind === "file-key") {
         const authFile = declaration.executable.authFile,

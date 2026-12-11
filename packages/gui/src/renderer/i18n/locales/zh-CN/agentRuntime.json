@@ -697,6 +697,8 @@
   "agentRuntime.modelHint_agy-acp": "只接受 gemini 系模型；强度随会话模型选择器下发。",
   "agentRuntime.plane_opencode": "只有 OpenCode 登录态;经 ACP 协议接入。",
   "agentRuntime.modelHint_opencode": "开放模型名,按实例自填;模型目录随会话建立下发。",
+  "agentRuntime.plane_pi": "使用已安装的 Pi CLI 中配置的登录态。",
+  "agentRuntime.modelHint_pi": "填写所选提供商的模型 ID。Harness 会在启动时加上提供商前缀。",
   "agentRuntime.plane_deepseek-harness": "可复用桌面 App 登录态,也可通过 ACP 使用独立 API key。",
   "agentRuntime.modelHint_deepseek-harness": "App 登录态使用会话路由值;API-key 模式使用本实例配置的模型 ID。",
   "agentRuntime.filterSearchLabel": "搜索 Agent 与 Squad",

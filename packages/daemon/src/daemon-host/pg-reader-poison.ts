@@ -1,5 +1,5 @@
 /**
- * Same poisoned-reader classification as `fleet-sync/cloud-query-worker.ts`.
+ * Poisoned-reader classification for synchronous PostgreSQL task query workers.
  * A timed-out or exited PostgreSQL query worker sets `closed` permanently; callers must drop that handle.
  */
 const POISONED_READER_CODES = new Set([

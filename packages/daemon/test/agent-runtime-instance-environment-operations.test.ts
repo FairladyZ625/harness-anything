@@ -775,6 +775,57 @@ test("DeepSeek Harness retains distinct PATH and bundle installations", async ()
   }
 });
 
+test("Pi auth exit codes distinguish missing and invalid provider credentials", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pi-auth-exit-"));
+  t.after(() => removeTempRepository(root));
+  const executablePath = writeProviderExecutable(
+    path.join(root, "pi-auth"),
+    `const code = Number(process.env.PI_AUTH_EXIT_CODE);
+console.log(JSON.stringify({ status: code === 0 ? "ready" : process.env.PI_AUTH_STATUS ?? (code === 2 ? "invalid" : "not_ready"), provider: "google-ai-ultra", authType: "oauth" }));
+process.exitCode = code;
+`,
+  );
+  const installation = { ...observed, kindId: "pi" as const, executablePath };
+  const probe = (exitCode: number, status?: string) =>
+    providerSubscriptionReadiness(
+      {
+        installation,
+        env: { PATH: process.env.PATH, HOME: root, PI_AUTH_EXIT_CODE: String(exitCode), PI_AUTH_STATUS: status },
+        isolationState: "operator-environment",
+        providerId: "google-ai-ultra",
+      },
+      process.platform,
+    );
+
+  assert.equal((await probe(0)).status, "ready");
+  assert.equal((await probe(1)).code, "runtime_subscription_required");
+  assert.equal((await probe(2)).code, "runtime_subscription_invalid");
+  assert.equal((await probe(1, "invalid")).code, "runtime_auth_probe_failed");
+  assert.equal((await probe(2, "not_ready")).code, "runtime_auth_probe_failed");
+});
+
+test("Pi auth probe reports malformed command output instead of masking its exit code", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pi-auth-invalid-json-"));
+  t.after(() => removeTempRepository(root));
+  const executablePath = writeProviderExecutable(
+    path.join(root, "pi-auth"),
+    `console.log("not JSON");
+process.exitCode = Number(process.env.PI_AUTH_EXIT_CODE);
+`,
+  );
+  const result = await providerSubscriptionReadiness(
+    {
+      installation: { ...observed, kindId: "pi", executablePath },
+      env: { PATH: process.env.PATH, HOME: root, PI_AUTH_EXIT_CODE: "2" },
+      isolationState: "operator-environment",
+      providerId: "google-ai-ultra",
+    },
+    process.platform,
+  );
+
+  assert.equal(result.code, "runtime_auth_probe_failed");
+});
+
 test(
   "DeepSeek Harness deduplicates a PATH symlink to its bundle and keeps the PATH identity",
   { skip: process.platform === "win32" ? "requires POSIX file-symbolic-link semantics" : false },
@@ -1076,6 +1127,63 @@ process.exit(2);
       );
       assert.equal(unauthenticated.status, "not-ready");
       assert.equal(unauthenticated.code, "runtime_subscription_required");
+
+      writeProviderExecutable(
+        path.join(bin, "pi"),
+        `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("1.9.1"); process.exitCode = 0; return; }
+if (args[0] === "auth" && args[1] === "check" && args[2] === "--provider" && args[4] === "--json") {
+  console.log(JSON.stringify({ status: process.env.PROBE_READY === "1" ? "ready" : "not_ready", provider: args[3], authType: "oauth" }));
+  process.exitCode = process.env.PROBE_READY === "2" ? 2 : process.env.PROBE_READY === "0" ? 1 : 0;
+  return;
+}
+`,
+      );
+      const piWitness = (
+        await discoverRuntimeInstallations({
+          env: { ...mixedCaseEnv, Path: `${bin}${path.delimiter}${mixedCaseEnv.Path}` },
+          platform: "win32",
+        })
+      ).find((entry) => entry.kindId === "pi");
+      assert.ok(piWitness, "Pi .cmd discovery should follow PATHEXT on Windows");
+      assert.equal(piWitness.version, "1.9.1");
+      const piReady = await providerSubscriptionReadiness(
+        {
+          installation: piWitness,
+          env: { ...mixedCaseEnv, PROBE_READY: "1" },
+          isolationState: "operator-environment",
+          providerId: "google-ai-ultra",
+        },
+        "win32",
+      );
+      assert.equal(piReady.status, "ready", JSON.stringify(piReady));
+      const piMissing = await providerSubscriptionReadiness(
+        {
+          installation: piWitness,
+          env: { ...mixedCaseEnv, PROBE_READY: "0" },
+          isolationState: "operator-environment",
+          providerId: "google-ai-ultra",
+        },
+        "win32",
+      );
+      assert.equal(piMissing.code, "runtime_subscription_required");
+
+      const piInvalidExecutable = writeProviderExecutable(
+        path.join(bin, "pi-invalid"),
+        `console.log(JSON.stringify({ status: "invalid", provider: "google-ai-ultra" }));
+process.exitCode = 2;
+`,
+      );
+      const piInvalid = await providerSubscriptionReadiness(
+        {
+          installation: { ...piWitness, executablePath: piInvalidExecutable },
+          env: { ...mixedCaseEnv, PROBE_READY: "2" },
+          isolationState: "operator-environment",
+          providerId: "google-ai-ultra",
+        },
+        "win32",
+      );
+      assert.equal(piInvalid.code, "runtime_subscription_invalid");
 
       const okFixture = probeSuccessExecutable(root);
       const fixtureReady = await providerSubscriptionReadiness(

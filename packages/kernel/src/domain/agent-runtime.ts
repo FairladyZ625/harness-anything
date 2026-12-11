@@ -154,6 +154,7 @@ export const runtimeKindIds = Object.freeze([
   "agy-acp",
   "opencode",
   "deepseek-harness",
+  "pi",
 ] as const);
 export type RuntimeKindId = (typeof runtimeKindIds)[number];
 export interface RuntimeResultClaim {

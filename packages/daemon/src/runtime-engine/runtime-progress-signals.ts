@@ -231,6 +231,43 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
     }
   }
 
+  if (kindId === "pi") {
+    if (type === "message_update") {
+      const event = isRecord(value.assistantMessageEvent) ? value.assistantMessageEvent : null,
+        content = nonEmptyString(event?.delta) ?? nonEmptyString(event?.content);
+      return content ? { ...empty, wholeMessages: [content] } : { ...empty, isNonProgressMeta: true };
+    }
+    if (type === "tool_execution_start") {
+      const name = nonEmptyString(value.toolName) ?? "tool",
+        input = isRecord(value.args) ? value.args : null,
+        command = commandFromInput(input),
+        invocationKey = nonEmptyString(value.toolCallId) ? `pi:${value.toolCallId}` : null;
+      return COMMAND_TOOL_NAME.test(name) || command !== null
+        ? { ...empty, commands: [{ invocationKey, command: command ?? name, completed: false }] }
+        : WRITE_TOOL_NAME.test(name)
+          ? { ...empty, hasWrite: true }
+          : {
+              ...empty,
+              nonCommandToolSignatures: [
+                { invocationKey, signature: toolSignature(`pi:${name}`, input), completed: false },
+              ],
+            };
+    }
+    if (type === "tool_execution_end") {
+      const invocationKey = nonEmptyString(value.toolCallId) ? `pi:${value.toolCallId}` : null;
+      return {
+        ...empty,
+        commands: COMMAND_TOOL_NAME.test(String(value.toolName ?? ""))
+          ? [{ invocationKey, command: String(value.toolName), completed: true }]
+          : [],
+        nonCommandToolSignatures: COMMAND_TOOL_NAME.test(String(value.toolName ?? ""))
+          ? []
+          : [{ invocationKey, signature: `pi:${String(value.toolName ?? "tool")}`, completed: true }],
+      };
+    }
+    return { ...empty, isNonProgressMeta: true };
+  }
+
   // AGY dialect
   if (kindId === "agy" || (!kindId && typeof value.event === "string")) {
     if (value.event === "init") return { ...empty, isNonProgressMeta: true };

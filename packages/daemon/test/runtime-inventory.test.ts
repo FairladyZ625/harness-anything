@@ -9,7 +9,7 @@ import test from "node:test";
 import { openRuntimeInstanceStore } from "../src/daemon-host/agent-runtime-instances.ts";
 import { launchArgs } from "../src/daemon-host/agent-runtime-launch-config.ts";
 import { providerConfigDirectory } from "../src/daemon-host/agent-runtime-instance-storage.ts";
-import { runtimeAuthArgs, runtimeKinds } from "../src/runtime-engine/runtime-inventory.ts";
+import { runtimeAuthArgs, runtimeKindForId, runtimeKinds } from "../src/runtime-engine/runtime-inventory.ts";
 import { prepareBoundRuntimeLaunch } from "../src/daemon-host/runtime-spawn-context.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -17,6 +17,71 @@ test("runtime executable commands are bare names; platform paths belong in bundl
   for (const { kindId, executable } of runtimeKinds) {
     assert.notEqual(executable.command, "", `${kindId} executable.command`);
     assert.doesNotMatch(executable.command, /[/\\]/u, `${kindId} executable.command must resolve through PATH`);
+  }
+});
+
+test("Pi declares its headless JSON launch, provider auth probe, and PATH executable", () => {
+  const pi = runtimeKindForId("pi");
+  assert.equal(pi.protocolFamily, "pi");
+  assert.equal(pi.executable.command, "pi");
+  assert.equal(pi.executable.configHomeEnvironment, "PI_CODING_AGENT_DIR");
+  assert.deepEqual(pi.auth.subscriptionProbe, {
+    kind: "json-command",
+    args: ["auth", "check", "--provider", "$providerId", "--json"],
+    providerIdField: "provider",
+    authTypeField: "authType",
+    readyStatus: "ready",
+    invalidExitCode: 2,
+  });
+  assert.deepEqual(pi.launch.argumentTemplate, [
+    "-p",
+    "--no-session",
+    "--no-mcp",
+    "--mode",
+    "json",
+    "$pi-tools",
+    "--model",
+    "$model",
+    "--",
+  ]);
+  assert.equal(pi.launch.input, "stdin");
+  assert.equal(pi.capabilities.resume, "unsupported");
+  assert.equal(pi.steerSupported, false);
+});
+
+test("Pi launch selects provider-qualified models and platform shell tools", () => {
+  const config = {
+    schemaVersion: 2,
+    instanceId: "pi-worker",
+    name: "Pi Worker",
+    kindId: "pi",
+    installationId: "pi-installation",
+    providerId: "google-ai-ultra",
+    models: ["gemini-4-hydrogen"],
+    defaultModel: "gemini-4-hydrogen",
+    enabled: true,
+    isolationState: "operator-environment",
+    auth: { mode: "subscription" },
+  } as never;
+  for (const [platform, shellTool] of [
+    ["win32", "powershell"],
+    ["linux", "bash"],
+  ] as const) {
+    assert.deepEqual(
+      launchArgs(config, "gemini-4-hydrogen", "mission", undefined, null, "bypass", false, undefined, platform),
+      [
+        "-p",
+        "--no-session",
+        "--no-mcp",
+        "--mode",
+        "json",
+        "--tools",
+        `read,${shellTool},edit,write`,
+        "--model",
+        "google-ai-ultra/gemini-4-hydrogen",
+        "--",
+      ],
+    );
   }
 });
 

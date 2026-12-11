@@ -66,7 +66,7 @@ export async function assertCloudDocSyncSquadSchedulePg(fixture: {
     const packagePath = `tasks/${taskId}-stateless-reads`;
     const planPath = `${packagePath}/task_plan.md`;
     const planBody = "# Stateless PG Cloud Plan\n\nVerified directly from PostgreSQL.\n";
-    const presetValue = { schema: "preset-snapshot/v1", id: "cloud-slice3" };
+    const presetValue = { schema: "preset-snapshot/v1", id: "cloud-slice3", completion: {} };
     const presetDigest = `sha256:${sha256Text(stableStringify(presetValue))}` as const;
     const presetBody = `${stableStringify({ ...presetValue, digest: presetDigest })}\n`;
     const bootstrapEvent: TaskBootstrapEventV1 = {
@@ -526,6 +526,9 @@ export async function assertCloudDocSyncSquadSchedulePg(fixture: {
       },
       repositories: new Map([[repoId, scope]]),
       maxInFlight: 8,
+      onError: (error) => {
+        console.error("cloud-query-host unexpected error:", error);
+      },
     });
 
     const get = (route: string, token = "valid-token") =>
@@ -649,10 +652,27 @@ export async function assertCloudDocSyncSquadSchedulePg(fixture: {
     assert.equal((await get("doc-list?limit=99999")).status, 400);
     assert.equal((await get("schedule-runs?scheduleId=cloud-nightly&limit=999")).status, 400);
 
-    // 5. Concurrent non-blocking reads across task-list + doc-list through worker pool
-    const [concurrentTasks, concurrentDocs] = await Promise.all([get("task-list"), get("doc-list?limit=50")]);
+    // 5. Concurrent non-blocking native async reads across task-list, tasks, task-show, task-completion, and doc-list
+    const [concurrentTasks, concurrentDocs, guiTasksRes, taskShowRes, taskCompletionRes] = await Promise.all([
+      get("task-list"),
+      get("doc-list?limit=50"),
+      get("tasks?limit=10"),
+      get(`task-show?taskId=${taskId}`),
+      get(`task-completion?taskId=${taskId}`),
+    ]);
     assert.equal(concurrentTasks.status, 200);
     assert.equal(concurrentDocs.status, 200);
+    assert.equal(guiTasksRes.status, 200);
+    const guiTasks = (await guiTasksRes.json()) as { rows: Array<{ taskId: string }> };
+    assert.ok(guiTasks.rows.some((row) => row.taskId === taskId));
+    assert.equal(taskShowRes.status, 200);
+    const taskShow = (await taskShowRes.json()) as { outcome: string; evidence: string };
+    assert.equal(taskShow.outcome, "applied");
+    assert.equal((JSON.parse(taskShow.evidence) as { task?: { taskId?: string } }).task?.taskId, taskId);
+    assert.equal(taskCompletionRes.status, 200);
+    const taskCompletion = (await taskCompletionRes.json()) as { completion: { ok: boolean; taskId: string } };
+    assert.equal(taskCompletion.completion.ok, true);
+    assert.equal(taskCompletion.completion.taskId, taskId);
   } finally {
     await host?.close();
   }

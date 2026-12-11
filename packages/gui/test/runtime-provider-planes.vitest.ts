@@ -358,6 +358,7 @@ describe("provider planes (2026-08-20 adjudication)", () => {
       "minimax-code",
       "mistral-vibe",
       "opencode",
+      "pi",
       "qwen-code",
       "zcode",
     ]);
