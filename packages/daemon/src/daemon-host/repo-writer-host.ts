@@ -1,38 +1,84 @@
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { prepareStorageWorkerContext, daemonWriterSupportsCommitPhase } from "@harness-anything/storage";
 import { MessageChannel, Worker } from "node:worker_threads";
 import type { RepoWriterBootstrapV1 } from "./repo-writer-protocol.ts";
 
-let host: Worker | undefined;
-let connections = 0;
+interface SharedOrchestrationHostEntry {
+  readonly host: Worker;
+  connections: number;
+}
 
-/** SQLite shares preparation; a SQL COMMIT that can wait indefinitely owns a separate host turn. */
+const SQLITE_ORCHESTRATION_SHARD_COUNT = daemonRuntimePolicy.defaultValue.daemon.sqliteOrchestrationShardCount;
+const sharedShards: (SharedOrchestrationHostEntry | undefined)[] = Array.from({
+  length: SQLITE_ORCHESTRATION_SHARD_COUNT,
+});
+
+/** Deterministic shard mapping by repoId so each SQLite repository retains single-owner thread affinity
+ * while independent repositories attach and orchestrate concurrently across the bounded shard pool
+ * (dec_25C40712521008951E7EBDF56B/CH3). */
+export function repoOrchestrationShardIndex(
+  repoId: string,
+  shardCount: number = SQLITE_ORCHESTRATION_SHARD_COUNT,
+): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < repoId.length; index += 1) {
+    hash ^= repoId.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b);
+  hash ^= hash >>> 13;
+  return (hash >>> 0) % shardCount;
+}
+
+/** SQLite shares a bounded repoId-sharded orchestration pool; a SQL COMMIT that can wait indefinitely owns a separate host turn. */
 export function connectRepoWriterHost(
   writer: Worker,
   bootstrap: RepoWriterBootstrapV1,
   options: { readonly createHost?: () => Worker } = {},
 ): void {
-  const createHost =
-    options.createHost ??
-    (() =>
-      new Worker(
-        new URL(`./repo-orchestration-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
-        {
-          name: "repo-orchestration",
-          execArgv: process.execArgv.filter(
-            (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
-          ),
-        },
-      ));
   // A PG SyncRep wait cannot block preparation, runtime callbacks or writes for
-  // other repositories. SQLite acceptance is bounded in-process WAL work.
+  // other repositories. SQLite acceptance is bounded in-process WAL work, sharded
+  // across a bounded pool keyed by repoId so one repo's open/Atomics.wait does not
+  // freeze unrelated SQLite repos.
   const dedicated = daemonWriterSupportsCommitPhase(bootstrap.config.storage),
-    currentHost = dedicated ? createHost() : (host ??= createHost()),
-    channel = new MessageChannel(),
+    shardIndex = dedicated ? -1 : repoOrchestrationShardIndex(bootstrap.config.repoId),
+    createHost =
+      options.createHost ??
+      (() =>
+        new Worker(
+          new URL(`./repo-orchestration-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
+          {
+            name: dedicated ? "repo-orchestration" : `repo-orchestration-${shardIndex}`,
+            execArgv: process.execArgv.filter(
+              (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
+            ),
+          },
+        )),
+    context = prepareStorageWorkerContext(bootstrap.config.storage, bootstrap.config.repoId);
+  let sharedEntry: SharedOrchestrationHostEntry | undefined;
+  let currentHost: Worker;
+  try {
+    if (dedicated) {
+      currentHost = createHost();
+    } else {
+      let existing = sharedShards[shardIndex];
+      if (!existing) {
+        existing = { host: createHost(), connections: 0 };
+        sharedShards[shardIndex] = existing;
+      }
+      existing.connections += 1;
+      sharedEntry = existing;
+      currentHost = existing.host;
+    }
+  } catch (error) {
+    context.close();
+    throw error;
+  }
+  const channel = new MessageChannel(),
     nativePost = writer.postMessage.bind(writer),
     commitState = new Int32Array(new SharedArrayBuffer(8));
   Atomics.store(commitState, 1, 1);
-  const context = prepareStorageWorkerContext(bootstrap.config.storage, bootstrap.config.repoId);
-  if (!dedicated) connections++;
   channel.port1.on("message", (message: { schema?: string; response?: import("node:worker_threads").MessagePort }) => {
     if (message.schema === "canonical-commit/v1") nativePost(message, [message.response!]);
     else if (message.schema === "canonical-writer-crash/v1") nativePost(message);
@@ -48,7 +94,7 @@ export function connectRepoWriterHost(
     Atomics.store(commitState, 1, 0);
     Atomics.store(commitState, 0, -1);
     Atomics.notify(commitState, 0);
-    if (!dedicated && host === currentHost) host = undefined;
+    if (sharedEntry && sharedShards[shardIndex] === sharedEntry) sharedShards[shardIndex] = undefined;
     cleanupHostListeners();
     writer.emit("error", error);
     void writer.terminate?.();
@@ -71,10 +117,14 @@ export function connectRepoWriterHost(
     channel.port1.close();
     context.close();
     cleanupHostListeners();
-    if (dedicated) void currentHost.terminate();
-    else if (--connections === 0) {
-      if (host === currentHost) host = undefined;
+    if (dedicated) {
       void currentHost.terminate();
+    } else if (sharedEntry) {
+      sharedEntry.connections -= 1;
+      if (sharedEntry.connections === 0) {
+        if (sharedShards[shardIndex] === sharedEntry) sharedShards[shardIndex] = undefined;
+        void currentHost.terminate();
+      }
     }
   });
   writer.postMessage = (message: unknown, transferList) => {

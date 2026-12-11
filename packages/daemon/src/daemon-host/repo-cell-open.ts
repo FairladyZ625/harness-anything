@@ -66,7 +66,7 @@ import {
 } from "./repo-cell-settings-state.ts";
 import { makePersonActionRuntime } from "./person-action-runtime.ts";
 import { authorizeRuntimeRepoAction, evaluateRepoCellAction } from "./repo-cell-authorization.ts";
-import { commitRuntimeSettlement } from "./repo-cell-runtime-settlement.ts";
+import { commitRuntimeSettlement, prepareRuntimeSettlement } from "./repo-cell-runtime-settlement.ts";
 import { failed, rejected, requiredCellText } from "./repo-cell-settlement.ts";
 import type {
   RepoCell,
@@ -331,6 +331,7 @@ export async function openRepoWriterCell(
       return result;
     },
   );
+  writeQueue.exitRecovery = recoveryWork.queued;
   const schedule = (work: () => void | Promise<void>, binding?: RuntimeAttemptTerminal["binding"]): Promise<void> => {
     const releaseAuthorization = binding?.retainAuthorization?.();
     queueDepth += 1;
@@ -374,7 +375,7 @@ export async function openRepoWriterCell(
   const trackBackground = (work: () => Promise<unknown>): void => {
     if (state === "closed") return;
     const pending = Promise.resolve()
-      .then(work)
+      .then(() => recoveryWork.queued(work))
       .then(
         () => undefined,
         (error: unknown) => {
@@ -385,6 +386,17 @@ export async function openRepoWriterCell(
         backgroundWork.delete(pending);
       });
     backgroundWork.add(pending);
+  };
+  const runOutsideWriteQueue = recoveryWork.run,
+    commitInsideWriteQueue = recoveryWork.write;
+  // Settlement preparation (process probes, git push, OIDC auth, completion context) runs outside
+  // the exclusive write queue while each durable commit enters the queue via commitInsideWriteQueue.
+  const runSettlement = (work: () => void | Promise<void>, binding?: RuntimeAttemptTerminal["binding"]): void => {
+    if (state === "closed") return;
+    const releaseAuthorization = binding?.retainAuthorization?.();
+    trackBackground(() =>
+      runOutsideWriteQueue(() => Promise.resolve().then(work)).finally(() => releaseAuthorization?.()),
+    );
   };
   const scheduleBackgroundImmediate = (work: () => Promise<unknown>): void => {
     if (state === "closed") return;
@@ -489,6 +501,16 @@ export async function openRepoWriterCell(
       projection,
     });
   };
+  const deferredScheduleTerminals: Record<string, RuntimeAttemptTerminal> = {};
+  const dispatchScheduledOutcome = (terminal: RuntimeAttemptTerminal): void => {
+    if (projection.readRuntimeSession(terminal.runtimeSessionId)?.outcome !== null) {
+      runSettlement(() => settleScheduledOutcome(terminal), terminal.binding);
+      return;
+    }
+    // settleFallback invokes onAttemptTerminal before publishTerminalOutcome commits
+    // runtime_session_outcome_observed; park until onRuntimeOutcome confirms causal order.
+    deferredScheduleTerminals[terminal.runtimeSessionId] = terminal;
+  };
   const runtimeSpawner = makeRuntimeSpawner({
     repoId: input.repoId,
     rootDir,
@@ -500,6 +522,7 @@ export async function openRepoWriterCell(
     stream: runtimeStream,
     now,
     schedule,
+    runSettlement,
     writeRuntime: recoveryWork.write,
     ...(input.identitySession
       ? {
@@ -547,8 +570,15 @@ export async function openRepoWriterCell(
         verticalId: verticalId ?? projectedRepositorySettings(projection)?.defaultVertical,
       }),
     onRuntimeOutcome: (event) => {
-      outcomeWaiters.notify();
-      input.onRuntimeOutcome?.(event);
+      const deferred = deferredScheduleTerminals[event.payload.runtimeSessionId];
+      if (deferred !== undefined) {
+        Reflect.deleteProperty(deferredScheduleTerminals, event.payload.runtimeSessionId);
+        runSettlement(() => settleScheduledOutcome(deferred), deferred.binding);
+      }
+      recoveryWork.queued(() => {
+        outcomeWaiters.notify();
+        input.onRuntimeOutcome?.(event);
+      });
     },
     onStalledReviewer: (continuation) => {
       if (mode !== "local" || state === "closed") return;
@@ -602,9 +632,11 @@ export async function openRepoWriterCell(
       // A squad-owned scheduled dispatch settles its occurrence with the run, not with its
       // first leader session; the coordinator's terminal settlement owns the claim.
       if (terminal.schedule && scheduleOccurrenceSettlementOwner(projection, terminal.dispatchId) === "runtime-attempt")
-        schedule(() => settleScheduledOutcome(terminal), terminal.binding);
-      outcomeWaiters.notify();
-      return input.onAttemptTerminal?.(terminal);
+        dispatchScheduledOutcome(terminal);
+      return recoveryWork.queued(() => {
+        outcomeWaiters.notify();
+        return input.onAttemptTerminal?.(terminal);
+      });
     },
     handoffTaskLease: (handoff) => handoffTaskLease(handoff),
     releaseParentTaskLease: (taskId, reason, binding) => releaseParentTaskLease(taskId, reason, binding),
@@ -649,7 +681,7 @@ export async function openRepoWriterCell(
         (payload as { readonly controlRequest?: { readonly action?: unknown } }).controlRequest !== null
           ? (payload as { readonly controlRequest: { readonly action?: unknown } }).controlRequest.action
           : null;
-      return await authorizeRuntimeAction(
+      const authorized = await authorizeRuntimeAction(
         {
           kind:
             type === "runtime_cancel_requested" || livenessControlAction === "cancel"
@@ -665,6 +697,11 @@ export async function openRepoWriterCell(
         binding,
         `runtime-event:${opId}`,
       );
+      if (type === "runtime_session_outcome_observed") {
+        const preparedRuntimeSettlement = await prepareRuntimeSettlement(extracted, { opId, payload }, authorized);
+        if (preparedRuntimeSettlement) return { ...authorized, preparedRuntimeSettlement };
+      }
+      return authorized;
     },
     authorizeRuntimeArchive: async (archive, binding) =>
       await authorizeRuntimeAction(
@@ -974,11 +1011,15 @@ export async function openRepoWriterCell(
   settleScheduledOutcome = (terminal) =>
     settleScheduledRuntime(runtimeContext, terminal, async (action, actionId) => {
       const binding = await authorizeRuntimeAction(action, terminal.binding, actionId);
-      return entityActionExecutor.run(
-        action,
+      return commitInsideWriteQueue(
+        () =>
+          entityActionExecutor.run(
+            action,
+            binding,
+            operationId(action, binding, input.repoId, 0),
+            entityActionRuntimes,
+          ),
         binding,
-        operationId(action, binding, input.repoId, 0),
-        entityActionRuntimes,
       );
     });
   let restoringRuntimes = true;

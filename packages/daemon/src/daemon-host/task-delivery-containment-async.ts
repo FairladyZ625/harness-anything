@@ -86,6 +86,105 @@ export function createEmptyMutableGitFacts(): MutableSerializedGitFacts {
 }
 
 /**
+ * Non-throwing counterpart to `withGitReadFacts` for async host preparation paths: collects missing
+ * Git facts without throwing so callers can resolve them asynchronously via `resolveGitQuestionsAsync`.
+ */
+export function tryWithGitReadFacts<T>(
+  facts: SerializedGitFacts | undefined,
+  read: () => T,
+): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly questions: SerializedGitQuestions } {
+  const hasCommitFacts = facts?.hasCommit ?? {};
+  const isAncestorFacts = facts?.isAncestor ?? {};
+  const rebaseFacts = facts?.rebaseEquivalentDelivery ?? {};
+  const containmentFacts = facts?.deliveryContainment ?? {};
+  const missingHasCommit = new Map<string, { readonly rootDir: string; readonly sha: string }>();
+  const missingIsAncestor = new Map<
+    string,
+    { readonly rootDir: string; readonly ancestor: string; readonly descendant: string }
+  >();
+  const missingRebase = new Map<
+    string,
+    {
+      readonly rootDir: string;
+      readonly frozenBase: string;
+      readonly frozenCommit: string;
+      readonly rebasedBase: string;
+      readonly rebasedHead: string;
+    }
+  >();
+  const missingContainment = new Map<
+    string,
+    {
+      readonly rootDir: string;
+      readonly baseline: string | null;
+      readonly deliveryCommit: string;
+      readonly mergeCommit: string;
+    }
+  >();
+  const lookup = <V, Q>(table: Readonly<Record<string, V>>, missing: Map<string, Q>, key: string, q: Q, miss: V): V => {
+    if (Object.hasOwn(table, key)) return table[key]!;
+    missing.set(key, q);
+    return miss;
+  };
+  const probe: ReadWorkerGitProbe = {
+    hasCommit: (rootDir, sha) =>
+      lookup(hasCommitFacts, missingHasCommit, factKey(rootDir, sha), { rootDir, sha }, false),
+    isAncestor: (rootDir, ancestor, descendant) =>
+      lookup(
+        isAncestorFacts,
+        missingIsAncestor,
+        factKey(rootDir, ancestor, descendant),
+        { rootDir, ancestor, descendant },
+        false,
+      ),
+    rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) =>
+      lookup(
+        rebaseFacts,
+        missingRebase,
+        factKey(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead),
+        { rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead },
+        false,
+      ),
+    deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) =>
+      lookup(
+        containmentFacts,
+        missingContainment,
+        factKey(rootDir, baseline, deliveryCommit, mergeCommit),
+        { rootDir, baseline, deliveryCommit, mergeCommit },
+        "unavailable",
+      ),
+    collectQuestions: (judgments) => {
+      for (const judgment of judgments) judgment(probe);
+    },
+  };
+  const previous = activeReadGitProbe;
+  activeReadGitProbe = probe;
+  let value: T;
+  try {
+    value = read();
+  } finally {
+    activeReadGitProbe = previous;
+  }
+  if (
+    missingHasCommit.size > 0 ||
+    missingIsAncestor.size > 0 ||
+    missingRebase.size > 0 ||
+    missingContainment.size > 0
+  ) {
+    return {
+      ok: false,
+      questions: {
+        hasCommit: [...missingHasCommit.values()],
+        isAncestor: [...missingIsAncestor.values()],
+        rebaseEquivalentDelivery: [...missingRebase.values()],
+        deliveryContainment: [...missingContainment.values()],
+      },
+    };
+  }
+  return { ok: true, value };
+}
+
+/**
  * Runs a DB read worker query with a pure in-memory TaskGitProbe.
  * Never spawns synchronous `git` subprocesses inside the DB read worker thread;
  * any missing git fact throws MissingGitFactsError so the worker releases its DB

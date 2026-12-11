@@ -180,6 +180,7 @@ export function serializableRepoCellBinding(binding: RepoCellBinding): Serializa
   const {
     withWriterEpochFence: _fence,
     retainAuthorization: _retain,
+    preparedRuntimeSettlement: _preparedRuntimeSettlement,
     identityAuthorization,
     ...serializable
   } = binding;
