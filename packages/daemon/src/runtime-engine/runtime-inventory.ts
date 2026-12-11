@@ -1213,7 +1213,7 @@ export const runtimeKinds = withRuntimeSteering([
     launch: {
       input: "stdin",
       streamFormat: "jsonl",
-      argumentTemplate: ["-p", "--no-session", "--no-mcp", "--mode", "json", "$pi-tools", "$model", "--"],
+      argumentTemplate: ["-p", "--no-session", "--no-mcp", "--mode", "json", "$pi-tools", "--model", "$model", "--"],
       permissionArgs: { bypass: [], "workspace-write": [], "read-only": [] },
     },
     sessionIdentity: {

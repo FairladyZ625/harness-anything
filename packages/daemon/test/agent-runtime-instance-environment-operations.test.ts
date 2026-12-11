@@ -781,16 +781,16 @@ test("Pi auth exit codes distinguish missing and invalid provider credentials", 
   const executablePath = writeProviderExecutable(
     path.join(root, "pi-auth"),
     `const code = Number(process.env.PI_AUTH_EXIT_CODE);
-console.log(JSON.stringify({ status: code === 0 ? "ready" : code === 2 ? "invalid" : "missing", provider: "google-ai-ultra", authType: "oauth" }));
+console.log(JSON.stringify({ status: code === 0 ? "ready" : process.env.PI_AUTH_STATUS ?? (code === 2 ? "invalid" : "not_ready"), provider: "google-ai-ultra", authType: "oauth" }));
 process.exitCode = code;
 `,
   );
   const installation = { ...observed, kindId: "pi" as const, executablePath };
-  const probe = (exitCode: number) =>
+  const probe = (exitCode: number, status?: string) =>
     providerSubscriptionReadiness(
       {
         installation,
-        env: { PATH: process.env.PATH, HOME: root, PI_AUTH_EXIT_CODE: String(exitCode) },
+        env: { PATH: process.env.PATH, HOME: root, PI_AUTH_EXIT_CODE: String(exitCode), PI_AUTH_STATUS: status },
         isolationState: "operator-environment",
         providerId: "google-ai-ultra",
       },
@@ -800,6 +800,29 @@ process.exitCode = code;
   assert.equal((await probe(0)).status, "ready");
   assert.equal((await probe(1)).code, "runtime_subscription_required");
   assert.equal((await probe(2)).code, "runtime_subscription_invalid");
+  assert.equal((await probe(1, "invalid")).code, "runtime_subscription_invalid");
+});
+
+test("Pi auth probe reports malformed command output instead of masking its exit code", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pi-auth-invalid-json-"));
+  t.after(() => removeTempRepository(root));
+  const executablePath = writeProviderExecutable(
+    path.join(root, "pi-auth"),
+    `console.log("not JSON");
+process.exitCode = Number(process.env.PI_AUTH_EXIT_CODE);
+`,
+  );
+  const result = await providerSubscriptionReadiness(
+    {
+      installation: { ...observed, kindId: "pi", executablePath },
+      env: { PATH: process.env.PATH, HOME: root, PI_AUTH_EXIT_CODE: "2" },
+      isolationState: "operator-environment",
+      providerId: "google-ai-ultra",
+    },
+    process.platform,
+  );
+
+  assert.equal(result.code, "runtime_auth_probe_failed");
 });
 
 test(
@@ -1109,7 +1132,7 @@ process.exit(2);
         `const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("1.9.1"); process.exitCode = 0; return; }
 if (args[0] === "auth" && args[1] === "check" && args[2] === "--provider" && args[4] === "--json") {
-  console.log(JSON.stringify({ status: process.env.PROBE_READY === "1" ? "ready" : "missing", provider: args[3], authType: "oauth" }));
+  console.log(JSON.stringify({ status: process.env.PROBE_READY === "1" ? "ready" : "not_ready", provider: args[3], authType: "oauth" }));
   process.exitCode = process.env.PROBE_READY === "2" ? 2 : process.env.PROBE_READY === "0" ? 1 : 0;
   return;
 }
@@ -1146,7 +1169,8 @@ if (args[0] === "auth" && args[1] === "check" && args[2] === "--provider" && arg
 
       const piInvalidExecutable = writeProviderExecutable(
         path.join(bin, "pi-invalid"),
-        `process.exitCode = 2;
+        `console.log(JSON.stringify({ status: "invalid", provider: "google-ai-ultra" }));
+process.exitCode = 2;
 `,
       );
       const piInvalid = await providerSubscriptionReadiness(

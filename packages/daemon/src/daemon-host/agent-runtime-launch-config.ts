@@ -564,23 +564,32 @@ export async function providerSubscriptionReadiness(
           probe.args.map((argument) => (argument === "$providerId" ? providerId : argument)),
           { env: input.env, timeoutMs: declaration.auth.subscriptionProbeTimeoutMs },
         );
-        if (result.exitCode !== 0)
-          return result.exitCode === probe.invalidExitCode
-            ? unavailable("runtime_subscription_invalid", "Provider subscription authentication is invalid.")
-            : result.exitCode === 1
-              ? unavailable("runtime_subscription_required", hint)
-              : unavailable("runtime_auth_probe_failed", "Provider authentication probe exited unexpectedly.");
         const state: unknown = JSON.parse(result.stdout.trim());
         if (typeof state !== "object" || state === null || Array.isArray(state))
           return unavailable("runtime_auth_probe_failed", "Provider authentication state is not an object.");
         const record = state as Record<string, unknown>;
         const providerField = "providerIdField" in probe ? probe.providerIdField : undefined;
         const authTypeField = "authTypeField" in probe ? probe.authTypeField : undefined;
-        return record.status === probe.readyStatus &&
-          (providerField === undefined || record[providerField] === providerId) &&
+        if (providerField !== undefined && record[providerField] !== providerId)
+          return unavailable(
+            "runtime_auth_probe_failed",
+            "Provider authentication verdict names a different provider.",
+          );
+        if (
+          result.exitCode === 0 &&
+          record.status === probe.readyStatus &&
           (authTypeField === undefined || (typeof record[authTypeField] === "string" && record[authTypeField] !== ""))
-          ? available("metadata")
-          : unavailable("runtime_subscription_required", hint);
+        )
+          return available("metadata");
+        if (result.exitCode === 1 || result.exitCode === probe.invalidExitCode) {
+          if (record.status === "invalid")
+            return unavailable("runtime_subscription_invalid", "Provider subscription authentication is invalid.");
+          if (record.status === "not_ready") return unavailable("runtime_subscription_required", hint);
+        }
+        return unavailable(
+          "runtime_auth_probe_failed",
+          "Provider authentication probe returned an unexpected verdict.",
+        );
       }
       if (probe.kind === "file-key") {
         const authFile = declaration.executable.authFile,

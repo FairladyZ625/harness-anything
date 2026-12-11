@@ -40,6 +40,7 @@ test("Pi declares its headless JSON launch, provider auth probe, and PATH execut
     "--mode",
     "json",
     "$pi-tools",
+    "--model",
     "$model",
     "--",
   ]);
@@ -76,6 +77,7 @@ test("Pi launch selects provider-qualified models and platform shell tools", () 
         "json",
         "--tools",
         `read,${shellTool},edit,write`,
+        "--model",
         "google-ai-ultra/gemini-4-hydrogen",
         "--",
       ],
