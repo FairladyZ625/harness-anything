@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe as suite, test as runtimeTest } from "node:test";
-import { createPgDialectStorageBackend, createPGliteStorage, createPGliteStorageBackend } from "../../src/index.ts";
+import {
+  createPgDialectStorageBackend,
+  createPGliteStorage,
+  createPGliteStorageBackend,
+} from "../../src/pglite/index.ts";
 
 /** Node 24 exercises refusal; the Node 26 CI lane executes every database assertion. */
 export function pgliteIntegrationSuite(name: string, databaseTests: () => void): void {

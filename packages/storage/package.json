@@ -35,10 +35,6 @@
         "types": "./dist/pg/pg-projection-read-session.d.ts",
         "default": "./dist/pg/pg-projection-read-session.js"
       },
-      "./pglite": {
-        "types": "./dist/pglite/index.d.ts",
-        "default": "./dist/pglite/index.js"
-      },
       "./projection": {
         "types": "./dist/projection/index.d.ts",
         "default": "./dist/projection/index.js"
@@ -83,10 +79,6 @@
       "types": "./src/pg/pg-projection-read-session.ts",
       "default": "./src/pg/pg-projection-read-session.ts"
     },
-    "./pglite": {
-      "types": "./src/pglite/index.ts",
-      "default": "./src/pglite/index.ts"
-    },
     "./projection": {
       "types": "./src/projection/index.ts",
       "default": "./src/projection/index.ts"
@@ -98,7 +90,6 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1183.0",
-    "@electric-sql/pglite": "^0.5.14",
     "@harness-anything/kernel": "0.1.0",
     "pg": "^8.23.1",
     "tar": "^8.0.5",
@@ -106,6 +97,7 @@
   },
   "devDependencies": {
     "@harness-anything/authorization": "0.1.0",
-    "@types/pg": "^8.15.5"
+    "@types/pg": "^8.15.5",
+    "@electric-sql/pglite": "^0.5.14"
   }
 }

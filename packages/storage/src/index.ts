@@ -2,7 +2,6 @@ import "./pg/sql-task-query-reader.ts";
 export * from "./store/index.ts";
 export * from "./postgres/index.ts";
 export * from "./pg/index.ts";
-export * from "./pglite/index.ts";
 export {
   resolveStorageBackend,
   unsupportedStorageBackendError,

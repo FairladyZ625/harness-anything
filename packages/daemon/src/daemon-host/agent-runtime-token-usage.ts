@@ -5,7 +5,12 @@ import {
 } from "@harness-anything/kernel/internal/domain/runtime-public-query.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import type { TaskProjection } from "@harness-anything/kernel";
-import { dispatchLifecycleSummary, type DispatchLifecycleSummary } from "@harness-anything/kernel";
+import {
+  DISPATCH_LIFECYCLE_PAGE_LIMIT,
+  dispatchLifecycleSummary,
+  type DispatchLifecycleSummary,
+  type DispatchLifecycleView,
+} from "@harness-anything/kernel";
 import {
   agentRuntimeTokenUsageRanges,
   buildTokenUsageBucketLadder,
@@ -201,31 +206,73 @@ function compareSessionOrder(
   );
 }
 
+type TaskLookup = ((taskId: string) => WorkRuleTask | undefined) & {
+  readonly preload?: (taskIds: Iterable<string>) => void;
+};
+
+function resolveDispatchLifecycles(
+  projection: Pick<TaskProjection, "readDispatchLifecycle">,
+  dispatchIds: readonly string[],
+): ReadonlyMap<string, DispatchLifecycleSummary> {
+  const summaries = new Map<string, DispatchLifecycleSummary>();
+  for (let offset = 0; offset < dispatchIds.length; offset += DISPATCH_LIFECYCLE_PAGE_LIMIT) {
+    const chunk = dispatchIds.slice(offset, offset + DISPATCH_LIFECYCLE_PAGE_LIMIT),
+      read = projection.readDispatchLifecycle({ by: "dispatch", dispatchIds: chunk });
+    if (read.status === "pending") {
+      const pendingSummary = dispatchLifecycleSummary(read);
+      for (const dispatchId of chunk) summaries.set(dispatchId, pendingSummary);
+      continue;
+    }
+    const viewsByDispatch = new Map<string, DispatchLifecycleView>();
+    for (const view of read.rows) viewsByDispatch.set(view.attempt.dispatchId, view);
+    for (const dispatchId of chunk) {
+      const view = viewsByDispatch.get(dispatchId);
+      summaries.set(
+        dispatchId,
+        dispatchLifecycleSummary({
+          status: "ready",
+          watermark: read.watermark,
+          sourceRevision: read.sourceRevision,
+          rows: view === undefined ? [] : [view],
+          nextCursor: null,
+        }),
+      );
+    }
+  }
+  return summaries;
+}
+
 function resolveLiveDispatchEntry(
   rootDir: string,
-  projection: TokenUsageProjection,
   row: DispatchProjectionRow,
+  header: DispatchStreamHeader,
+  lifecycle: DispatchLifecycleSummary,
 ): {
   readonly header: DispatchStreamHeader;
   readonly metrics: EffectiveRuntimeMetrics | null;
   readonly endedAt: string | null;
   readonly lifecycle: DispatchLifecycleSummary;
 } {
-  const header = projectedHeader(rootDir, row),
-    summary = readDispatchStreamSummary(rootDir, header.dispatchId),
+  if (row.metrics !== null && row.endedAt !== null) {
+    return {
+      header,
+      metrics: row.metrics,
+      endedAt: row.endedAt,
+      lifecycle,
+    };
+  }
+  const summary = readDispatchStreamSummary(rootDir, header.dispatchId),
     metrics: EffectiveRuntimeMetrics | null = summary?.runtimeMetrics ?? row.metrics;
   return {
     header,
     metrics,
     endedAt: (summary === null ? null : exitOccurredAt(summary)) ?? row.endedAt,
-    lifecycle: dispatchLifecycleSummary(
-      projection.readDispatchLifecycle({ by: "dispatch", dispatchIds: [header.dispatchId] }),
-    ),
+    lifecycle,
   };
 }
 
 /** Stream window dispatches from the indexed canonical runtime dispatch page; only in-window
- * matching dispatches are visited with O(1) cursor progression. */
+ * matching dispatches are visited with O(1) cursor progression and batched lifecycle lookups. */
 function windowDispatches(
   rootDir: string,
   projection: TokenUsageProjection,
@@ -239,7 +286,7 @@ function windowDispatches(
     readonly maxRevision?: number;
   },
   pick: (header: DispatchStreamHeader) => boolean,
-  visit: (row: DispatchProjectionRow, header: DispatchStreamHeader) => void,
+  visit: (row: DispatchProjectionRow, header: DispatchStreamHeader, lifecycle: DispatchLifecycleSummary) => void,
 ): void {
   const minMs = Date.parse(query.startedAtGte),
     maxMs = query.startedAtLte === undefined ? null : Date.parse(query.startedAtLte),
@@ -259,6 +306,7 @@ function windowDispatches(
       ...(cursor ? { cursor } : {}),
       limit: 200,
     });
+    const matched: Array<{ readonly row: DispatchProjectionRow; readonly header: DispatchStreamHeader }> = [];
     for (const row of page.rows) {
       const header = projectedHeader(rootDir, row),
         startedMs = Date.parse(header.startedAt);
@@ -270,7 +318,14 @@ function windowDispatches(
         !pick(header)
       )
         continue;
-      visit(row, header);
+      matched.push({ row, header });
+    }
+    if (matched.length > 0) {
+      const lifecycles = resolveDispatchLifecycles(
+        projection,
+        matched.map(({ header }) => header.dispatchId),
+      );
+      for (const { row, header } of matched) visit(row, header, lifecycles.get(header.dispatchId)!);
     }
     if (page.done) break;
     if (!page.nextCursor || (cursor !== undefined && compareKeys(page.nextCursor, cursor) <= 0))
@@ -307,7 +362,7 @@ export function readAgentRuntimeTokenUsage(input: {
   readonly now: string;
   readonly range: AgentRuntimeTokenUsageRange;
   readonly entityLabel: (squadId: string) => string | null;
-  readonly taskOf: (taskId: string) => WorkRuleTask | undefined;
+  readonly taskOf: TaskLookup;
   readonly projection: TokenUsageProjection;
   readonly cut: {
     readonly status: ProjectionStatus.ReadSetProjectionCut["status"];
@@ -332,8 +387,13 @@ export function readAgentRuntimeTokenUsage(input: {
     input.projection,
     { startedAtGte: new Date(previousSinceMs).toISOString() },
     (candidate) => startedMs(candidate) < previousUntilMs || startedMs(candidate) >= sinceMs,
-    (row) => {
-      const { header, metrics, endedAt, lifecycle } = resolveLiveDispatchEntry(input.rootDir, input.projection, row);
+    (row, matchedHeader, matchedLifecycle) => {
+      const { header, metrics, endedAt, lifecycle } = resolveLiveDispatchEntry(
+        input.rootDir,
+        row,
+        matchedHeader,
+        matchedLifecycle,
+      );
       pending ||= lifecycle.status === "pending";
       if (startedMs(header) < sinceMs) {
         accumulate(previous, "", "", header, metrics, lifecycle);
@@ -363,6 +423,11 @@ export function readAgentRuntimeTokenUsage(input: {
       });
     },
   );
+  if (input.taskOf.preload) {
+    const taskIds = new Set<string>();
+    for (const fact of facts) if (fact.taskId !== null) taskIds.add(fact.taskId);
+    if (taskIds.size > 0) input.taskOf.preload(taskIds);
+  }
   const { sessionOutcome, ...insights } = tokenUsageInsights({
       facts,
       bucketCount: buckets.length,
@@ -472,13 +537,18 @@ export function readAgentRuntimeTokenUsageDetail(input: {
       maxRevision: input.cut.watermark,
     },
     pickMember,
-    (row) => {
+    (row, matchedHeader, matchedLifecycle) => {
       if (sessionCeiling !== undefined && sessions.length >= sessionCeiling)
         throw coded(
           "resource_exhausted",
           `Unpaginated token usage detail exceeds ${sessionCeiling} sessions; request paged results with limit and cursor.`,
         );
-      const { header, metrics, endedAt, lifecycle } = resolveLiveDispatchEntry(input.rootDir, input.projection, row);
+      const { header, metrics, endedAt, lifecycle } = resolveLiveDispatchEntry(
+        input.rootDir,
+        row,
+        matchedHeader,
+        matchedLifecycle,
+      );
       pending ||= lifecycle.status === "pending";
       if (memberName === null && member.kind === "agent") memberName = header.agentName ?? member.agentId;
       accumulate(totals, "", "", header, metrics, lifecycle);
@@ -737,22 +807,48 @@ function entityLabelOf(
   cut: { readonly status: string },
   projection: Pick<TaskProjection, "getEntity">,
 ): (squadId: string) => string | null {
+  const labels = new Map<string, string | null>();
   return (squadId) => {
-    const value = cut.status === "ready" ? projection.getEntity("squad", squadId)?.value : undefined;
-    return typeof value?.name === "string" && value.name ? value.name : null;
+    if (cut.status !== "ready") return null;
+    if (!labels.has(squadId)) {
+      const value = projection.getEntity("squad", squadId)?.value;
+      labels.set(squadId, typeof value?.name === "string" && value.name ? value.name : null);
+    }
+    return labels.get(squadId) ?? null;
   };
 }
 
-function taskOf(
-  cut: { readonly status: string },
-  projection: Pick<TaskProjection, "readTaskIndex">,
-): (taskId: string) => WorkRuleTask | undefined {
-  const tasks = new Map<string, WorkRuleTask | undefined>();
-  return (taskId) => {
+function taskOf(cut: { readonly status: string }, projection: Pick<TaskProjection, "readTaskIndex">): TaskLookup {
+  const tasks = new Map<string, WorkRuleTask | undefined>(),
+    batchLimit = storageReadPolicy.defaultValue.pageSizes.standard;
+  const preload = (taskIds: Iterable<string>): void => {
+    if (cut.status !== "ready") return;
+    let pendingIds = [...new Set(taskIds)].filter((taskId) => !tasks.has(taskId));
+    while (pendingIds.length > 0) {
+      const nextParents = new Set<string>();
+      for (let offset = 0; offset < pendingIds.length; offset += batchLimit) {
+        const batch = pendingIds.slice(offset, offset + batchLimit),
+          rows = projection.readTaskIndex({ taskIds: batch }).rows,
+          byId = new Map(rows.map((row) => [row.taskId, row]));
+        for (const taskId of batch) {
+          const task = byId.get(taskId);
+          tasks.set(taskId, task);
+          if (task && task.taskClass !== "work" && task.parentTaskId !== null && !tasks.has(task.parentTaskId))
+            nextParents.add(task.parentTaskId);
+        }
+      }
+      pendingIds = [...nextParents];
+    }
+  };
+  const lookup: ((taskId: string) => WorkRuleTask | undefined) & {
+    preload?: (taskIds: Iterable<string>) => void;
+  } = (taskId: string): WorkRuleTask | undefined => {
     if (cut.status !== "ready") return undefined;
     if (!tasks.has(taskId)) tasks.set(taskId, projection.readTaskIndex({ taskIds: [taskId] }).rows[0]);
     return tasks.get(taskId);
   };
+  lookup.preload = preload;
+  return lookup;
 }
 
 type MutableBucket = ReturnType<typeof buildTokenUsageBucketLadder>[number];
