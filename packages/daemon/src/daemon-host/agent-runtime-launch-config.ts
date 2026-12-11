@@ -581,11 +581,10 @@ export async function providerSubscriptionReadiness(
           (authTypeField === undefined || (typeof record[authTypeField] === "string" && record[authTypeField] !== ""))
         )
           return available("metadata");
-        if (result.exitCode === 1 || result.exitCode === probe.invalidExitCode) {
-          if (record.status === "invalid")
-            return unavailable("runtime_subscription_invalid", "Provider subscription authentication is invalid.");
-          if (record.status === "not_ready") return unavailable("runtime_subscription_required", hint);
-        }
+        if (result.exitCode === 1 && record.status === "not_ready")
+          return unavailable("runtime_subscription_required", hint);
+        if (result.exitCode === probe.invalidExitCode && record.status === "invalid")
+          return unavailable("runtime_subscription_invalid", "Provider subscription authentication is invalid.");
         return unavailable(
           "runtime_auth_probe_failed",
           "Provider authentication probe returned an unexpected verdict.",

@@ -800,7 +800,8 @@ process.exitCode = code;
   assert.equal((await probe(0)).status, "ready");
   assert.equal((await probe(1)).code, "runtime_subscription_required");
   assert.equal((await probe(2)).code, "runtime_subscription_invalid");
-  assert.equal((await probe(1, "invalid")).code, "runtime_subscription_invalid");
+  assert.equal((await probe(1, "invalid")).code, "runtime_auth_probe_failed");
+  assert.equal((await probe(2, "not_ready")).code, "runtime_auth_probe_failed");
 });
 
 test("Pi auth probe reports malformed command output instead of masking its exit code", async (t) => {
