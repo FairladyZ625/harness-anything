@@ -109,7 +109,13 @@ test(
   { timeout: 60_000 },
   async (t) => {
     const root = mkdtempSync(path.join(tmpdir(), "ha-v4-dochead-cas-"));
-    t.after(() => removeTempRepository(root));
+    const opened: { center?: Awaited<ReturnType<typeof listenFleetTls>> } = {};
+    // Close the listener before deleting the tree. A separate after hook can run while the
+    // TLS server and its sqlite handles are still open, and Windows then refuses the remove.
+    t.after(async () => {
+      await opened.center?.close();
+      removeTempRepository(root);
+    });
 
     const repoId = "repo-dochead-cas";
     const actor = { principal: { personId: "owner" }, executor: { kind: "agent" as const, id: "neon" } };
@@ -314,7 +320,7 @@ test(
 
     // 3. Fresh Edge joins via real TLS fleet-basebackup/v4.
     const tls = makeSelfSignedTls(path.join(root, "tls"));
-    const center = await listenFleetTls({
+    const center = (opened.center = await listenFleetTls({
       stateRoot: path.join(root, "center-state"),
       key: tls.key,
       cert: tls.cert,
@@ -387,9 +393,7 @@ test(
           throw new Error("unused");
         },
       },
-    });
-    t.after(() => center.close());
-
+    }));
     const edgeViewRoot = path.join(root, "edge-views");
     const edgeWorkspaceRoot = path.join(root, "edge-workspace");
     mkdirSync(path.join(edgeWorkspaceRoot, ".harness"), { recursive: true });

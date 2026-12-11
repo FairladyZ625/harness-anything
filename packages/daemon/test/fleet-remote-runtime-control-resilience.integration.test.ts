@@ -14,7 +14,7 @@ import {
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-target.ts";
 import { steerReceiptOpId } from "../src/daemon-host/dispatch-steer-state.ts";
-import { runFleetRuntimeEventClient } from "../src/daemon-host/fleet/peer.ts";
+import { runFleetRuntimeEventClient, sharedFleetConnectionPool } from "../src/daemon-host/fleet/peer.ts";
 import { waitForFleetReplicaReady } from "../src/daemon-host/fleet/replica-sync.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-principal-store.ts";
@@ -659,13 +659,16 @@ test(
         git(root, "reset", "--hard", `origin/${branch}`);
       },
     });
-    // Wait until Edge B's resident replication stream is live, then freeze ONLY its TCP socket(s);
-    // new CLI RPC connections opened afterwards will pass straight through to Center.
+    // Wait until Edge B's resident replication stream is live, evict any idle pooled RPC sockets
+    // opened during Edge B bootstrap, then freeze ONLY its replication TCP socket(s); new CLI RPC
+    // connections opened afterwards will pass straight through to Center.
     assert.equal(
       await waitForFleetReplicaReady({ viewRoot: pausedEdgeB.viewRoot, repoId, nodeId: "node-two" }),
       true,
       "Edge B resident replication stream must become ready before pausing",
     );
+    sharedFleetConnectionPool().drainIdle();
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
     assert.ok(openUpstreams.size >= 1, "Edge B must hold an active resident replication TCP connection");
     const pausedUpstreams = [...openUpstreams];
     for (const sock of pausedUpstreams) sock.pause();

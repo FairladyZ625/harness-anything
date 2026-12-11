@@ -252,7 +252,17 @@ test("listenFleetTls propagates connectionSignal to writerAuth and host writes o
   );
   const key = readFileSync(keyFile);
   const cert = readFileSync(certFile);
-  t.after(() => removeTempRepository(root));
+  const opened: {
+    center?: Awaited<ReturnType<typeof listenFleetTls>>;
+    socket?: ReturnType<typeof connect>;
+  } = {};
+  // Close the listener before deleting the tree. A separate after hook can run while the
+  // TLS server is still open, and Windows then refuses the remove and leaves the process up.
+  t.after(async () => {
+    opened.socket?.destroy();
+    await opened.center?.close();
+    removeTempRepository(root);
+  });
 
   const seenSignals: { readonly method: string; readonly signal: AbortSignal | undefined }[] = [];
   const entered = Promise.withResolvers<void>();
@@ -288,7 +298,7 @@ test("listenFleetTls propagates connectionSignal to writerAuth and host writes o
     readNodeAutoDispatchCandidates: async () => [],
   };
 
-  const center = await listenFleetTls({
+  const center = (opened.center = await listenFleetTls({
     host: host as never,
     stateRoot,
     key,
@@ -308,11 +318,14 @@ test("listenFleetTls propagates connectionSignal to writerAuth and host writes o
         authority: { url: "http://127.0.0.1:8080", realm: "harness", clientId: "harness-center" },
       },
     }),
-  });
-  t.after(() => center.close());
+  }));
 
-  const socket = connect({ host: "127.0.0.1", port: center.port, ca: cert, servername: "localhost" });
-  t.after(() => socket.destroy());
+  const socket = (opened.socket = connect({
+    host: "127.0.0.1",
+    port: center.port,
+    ca: cert,
+    servername: "localhost",
+  }));
   await new Promise<void>((resolve, reject) => {
     socket.once("secureConnect", resolve);
     socket.once("error", reject);

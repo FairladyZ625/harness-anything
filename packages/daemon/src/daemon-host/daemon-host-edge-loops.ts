@@ -318,7 +318,10 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
       return candidates.filter((candidate) => {
         if (candidate.edgeDispatchFailed) return true;
         const nodeId = candidate.requiredNodeId;
-        if (!online.has(nodeId)) online.set(nodeId, center.inspectNode(nodeId).online);
+        if (!online.has(nodeId)) {
+          const inspected = center.inspectNode(nodeId);
+          online.set(nodeId, inspected.replicationOnline ?? inspected.online);
+        }
         return online.get(nodeId) === false;
       });
     },
@@ -326,7 +329,8 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
       const cell = centerReviewTarget(candidate),
         binding = await ctx.binding(cell.status().rootDir, { transportKind: "unix-socket" }, null, candidate.repoId);
       signal.throwIfAborted();
-      if (!candidate.edgeDispatchFailed && ctx.fleetCenter()?.inspectNode(candidate.requiredNodeId).online !== false)
+      const inspected = ctx.fleetCenter()?.inspectNode(candidate.requiredNodeId);
+      if (!candidate.edgeDispatchFailed && (inspected?.replicationOnline ?? inspected?.online) !== false)
         throw hostCodedError("execution_scope_mismatch", "The implementation node became available before fallback.");
       const receipt = await cell.spawnCenterReview(candidate.payload, binding),
         runtimeSessionId = typeof receipt.runtimeSessionId === "string" ? receipt.runtimeSessionId : null;

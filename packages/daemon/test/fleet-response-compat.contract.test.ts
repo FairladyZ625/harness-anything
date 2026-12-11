@@ -183,7 +183,13 @@ test(
   { timeout: 15_000 },
   async (t) => {
     const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-cap-neg-"));
-    t.after(() => removeTempRepository(root));
+    const opened: { center?: Awaited<ReturnType<typeof listenFleetTls>> } = {};
+    // Close the listener before deleting the tree. A separate after hook can run while the
+    // TLS server is still open, and Windows then refuses the remove and leaves the process up.
+    t.after(async () => {
+      await opened.center?.close();
+      removeTempRepository(root);
+    });
     const repoRoot = path.join(root, "repo");
     const stateRoot = path.join(root, "center-state");
     mkdirSync(path.join(repoRoot, "harness"), { recursive: true });
@@ -215,7 +221,7 @@ test(
       settleMaterialization: async () => undefined,
     };
 
-    const center = await listenFleetTls({
+    const center = (opened.center = await listenFleetTls({
       host: fakeHost as unknown as Parameters<typeof listenFleetTls>[0]["host"],
       stateRoot,
       key,
@@ -234,8 +240,7 @@ test(
           accessToken: "token-owner",
         },
       }),
-    });
-    t.after(() => center.close());
+    }));
 
     // Simulate legacy peer (e.g. 4c9a7a7da) that sends hello WITHOUT delivery-bundle-v1 capability.
     let legacyRawReply: FleetFrameV1 | null = null;

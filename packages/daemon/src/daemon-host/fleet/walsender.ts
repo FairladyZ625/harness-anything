@@ -45,8 +45,12 @@ export interface ReplicationSource {
     readonly done: boolean;
     readonly head: ReplicationPosition;
   } | null;
-  /** Register the waiter and recheck sequence under the same owner; never lose a commit between read and wait. */
-  readonly wait: (after: ReplicationPosition, signal: AbortSignal) => Promise<void>;
+  /**
+   * Register the waiter and recheck sequence under the same owner; never lose a commit between read and wait.
+   * `"keepalive"` means the shared cursor did not advance, so the sender can emit `replica.progress`
+   * without another head read. Any other result falls through to the next page read.
+   */
+  readonly wait: (after: ReplicationPosition, signal: AbortSignal) => Promise<unknown>;
   /** The slot advanced; retention may release the log below the slowest slot. */
   readonly acknowledged: (sequence?: number) => Promise<void>;
   readonly backup: (
@@ -484,10 +488,20 @@ export async function runWalSender(input: {
   const wireChunkBytes = supportsBinaryWire ? REPLICATION_BINARY_CHUNK_BYTES : REPLICATION_CHUNK_BYTES;
   let position = start.position;
   let pendingResumeSnapshot = supportsSnapshotResume ? start.resumeSnapshot : undefined;
+  let idleKeepalive = false;
   for (;;) {
     assertOwner();
     input.onActivity?.("authorizing");
     await source.authorize?.();
+    if (idleKeepalive) {
+      idleKeepalive = false;
+      await peer.send({ type: "replica.progress", head: position! });
+      await acknowledge(position!, "awaiting_ack", true);
+      input.onActivity?.("waiting_for_commit");
+      const wake = await source.wait(position!, signal);
+      if (wake === "keepalive") idleKeepalive = true;
+      continue;
+    }
     const read = readReplicationPage(source, position),
       page = read.page,
       reason = read.reason;
@@ -623,7 +637,8 @@ export async function runWalSender(input: {
     // S advances on every commit, including eventless outcomes. Only the reader's done terminates a page walk.
     if (page.done) {
       input.onActivity?.("waiting_for_commit");
-      await source.wait(position!, signal);
+      const wake = await source.wait(position!, signal);
+      if (wake === "keepalive") idleKeepalive = true;
     }
   }
 }

@@ -13,6 +13,7 @@ import {
 } from "@harness-anything/kernel";
 import { realizedDecisionBody } from "../../../tools/fixtures/task-plan.mjs";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
+import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { probeSuccessExecutable } from "./fixtures/runtime-stub.ts";
 import { registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -460,7 +461,7 @@ test(
     const edgeHolder: { current?: Awaited<ReturnType<typeof fleetEdgeHostFixture>> } = {};
     const edge = (edgeHolder.current = await fleetEdgeHostFixture(t, f, {
       runtimeDiscover: () => [installation],
-      runtimeLaunch: (prepared) => {
+      runtimeLaunch: (prepared, persistence) => {
         launchCount += 1;
         let output: ((chunk: string) => void) | undefined,
           exit: ((code: number | null) => void) | undefined,
@@ -552,6 +553,9 @@ test(
                   child.kill("SIGTERM");
                   await closed;
                 }
+                // Windows stop proof is the witnessed job. The launcher double has no Job Object;
+                // a missing name means every member is already gone.
+                recordStoppedFixtureContainment(persistence, child.pid!);
                 exit?.(0);
               } catch (error) {
                 if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");

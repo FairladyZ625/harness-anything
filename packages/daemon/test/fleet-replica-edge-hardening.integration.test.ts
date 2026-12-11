@@ -1017,9 +1017,14 @@ test(
       "first diverged round",
       30_000,
     );
-    await pressure(fixture, 2);
+    for (let commit = 0; commit < 2; commit += 1) {
+      const scansBeforeCommit = fullMirrorScans;
+      await pressure(fixture);
+      await waitForFleetReplicaSequence(viewKey(viewRootDet), centerSequence(fixture), AbortSignal.timeout(20_000));
+      await waitForState(() => fullMirrorScans > scansBeforeCommit, "the committed cut to be confirmed", 15_000);
+    }
     await waitForState(
-      () => fullMirrorScans >= 2 && heartbeatSkips >= 2 && autoDispatchTriggers >= 4,
+      () => heartbeatSkips >= 2 && autoDispatchTriggers >= 4,
       "commits and keepalive heartbeats while diverged",
       30_000,
     );

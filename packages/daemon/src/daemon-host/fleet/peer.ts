@@ -3,6 +3,7 @@ import { CANONICAL_EVENT_WAIT_MAX_MS } from "@harness-anything/kernel/internal/p
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { uploadFleetChange, uploadFleetFile } from "./upload-client.ts";
 import { encodeFleetFrames, FleetTransferAssembler } from "./command-transfer.ts";
+import { createFleetConnectionPool, type FleetConnectionPool } from "./fleet-connection-pool.ts";
 import { tlsPeerIdentityOptions } from "../tls-ca-certificate.ts";
 import { checkServerIdentity, connect, type TLSSocket } from "node:tls";
 import { createHash, hash, X509Certificate } from "node:crypto";
@@ -92,6 +93,11 @@ export interface FleetPeerOptions {
   readonly commandResourceBudget?: ResourceBudget;
   /** Protocol fixture override; normal callers use this daemon's build stamp. */
   readonly buildCommit?: string | null;
+  /**
+   * When set, RPCs reuse one post-hello TLS session instead of handshaking per call.
+   * Replication sockets stay on `openDedicatedPeer` and must not use this pool.
+   */
+  readonly connectionPool?: FleetConnectionPool;
 }
 export interface FleetWriteClientOptions extends FleetPeerOptions {
   readonly taskId?: string;
@@ -116,6 +122,7 @@ export class FleetRemoteError extends Error {
   };
   constructor(frame: Extract<FleetFrameV1, { schema: "fleet.error/v1" }>, versionWarning?: string | null) {
     super(`${frame.code}: ${frame.message}${versionWarning ? ` ${versionWarning}` : ""}`);
+    this.name = "FleetRemoteError";
     this.code = frame.code;
     this.retryable = frame.retryable;
     this.resumeOffset = frame.resumeOffset;
@@ -123,7 +130,8 @@ export class FleetRemoteError extends Error {
   }
 }
 
-export type FleetPeer = Awaited<ReturnType<typeof openPeer>>;
+export type FleetPeer = Awaited<ReturnType<typeof openDedicatedPeer>>;
+type FleetRequestContext = Pick<FleetPeerOptions, "readAccessToken" | "onFrame" | "signal" | "commandResourceBudget">;
 
 /** Three missed center keepalives (REPLICATION_KEEPALIVE_MS, center-listener.ts). */
 const REPLICATION_IDLE_TIMEOUT_MS = daemonProtocolFleetPolicy.defaultValue.fleet.replicationIdleTimeoutMs;
@@ -1077,10 +1085,25 @@ export async function runFleetScheduleCommandClient(
     session.close();
   }
 }
-export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
+let sharedPool: FleetConnectionPool | undefined;
+
+/** Process-wide edge RPC pool. Replication and one-shot admission probes do not use it. */
+export function sharedFleetConnectionPool(): FleetConnectionPool {
+  sharedPool ??= createFleetConnectionPool((options) => openDedicatedPeer(options));
+  return sharedPool;
+}
+
+export async function openPeer(options: Omit<FleetPeerOptions, "repoId">): Promise<FleetPeer> {
+  if (options.connectionPool) return options.connectionPool.acquire(options);
+  return openDedicatedPeer(options);
+}
+
+let peerSessionSeq = 0;
+
+export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId">) {
   const socket = await peerSocket(options),
     budget = options.commandResourceBudget ?? edgeCommandResourceBudget,
-    prefix = `${options.nodeId}_${Date.now().toString(36)}`;
+    prefix = `${options.nodeId}_${Date.now().toString(36)}_${++peerSessionSeq}`;
   const peer = peerFor(socket, options.timeoutMs ?? 5_000, {
     commandResourceBudget: budget,
     nodeId: options.nodeId,
@@ -1089,36 +1112,52 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
   let sequence = 0;
   let versionWarning: string | null = null;
   const messageId = () => `${prefix}_${sequence++}`,
-    next = async (responseTimeoutMs?: number | null, signal?: AbortSignal) => {
+    next = async (responseTimeoutMs?: number | null, signal?: AbortSignal, context: FleetRequestContext = options) => {
       const frame = await peer.next(responseTimeoutMs, signal);
-      options.onFrame?.(frame);
+      context.onFrame?.(frame);
       if (frame.schema === "fleet.session.ready/v1") versionWarning = frame.versionWarning ?? null;
       if (frame.schema === "fleet.error/v1") throw new FleetRemoteError(frame, versionWarning);
       return frame;
     },
-    send = async (frame: FleetFrameV1, signal?: AbortSignal, rejectedAccessToken?: string) => {
+    resolveAccessToken = async (
+      frame: FleetFrameV1,
+      rejectedAccessToken?: string,
+      context: FleetRequestContext = options,
+    ) =>
+      frame.schema === "fleet.session.hello/v1" ||
+      frame.schema === "fleet.device.login/v1" ||
+      frame.schema === "fleet.device.sessions.revoke/v1"
+        ? undefined
+        : await context.readAccessToken?.(rejectedAccessToken),
+    send = async (
+      frame: FleetFrameV1,
+      signal?: AbortSignal,
+      rejectedAccessToken?: string,
+      context: FleetRequestContext = options,
+      resolvedToken?: string,
+    ) => {
       const token =
-        frame.schema === "fleet.session.hello/v1" ||
-        frame.schema === "fleet.device.login/v1" ||
-        frame.schema === "fleet.device.sessions.revoke/v1"
-          ? undefined
-          : await options.readAccessToken?.(rejectedAccessToken);
+        resolvedToken !== undefined ? resolvedToken : await resolveAccessToken(frame, rejectedAccessToken, context);
       for await (const encoded of encodeFleetFrames(
         { ...frame, ...(token ? { accessToken: token } : {}) },
         "request",
         "repoId" in frame && typeof frame.repoId === "string" ? frame.repoId : "transport",
         (repoId, bytes) =>
-          budget.acquire(
+          (context.commandResourceBudget ?? budget).acquire(
             { nodeId: options.nodeId, sessionId: prefix, repoId },
             { memoryBytes: bytes, bulkTransfers: 1 },
-            signal ?? options.signal,
+            signal ?? context.signal,
           ),
       )) {
-        if (!socket.write(`${JSON.stringify(encoded)}\n`)) await waitForSocketDrain(socket, signal ?? options.signal);
+        if (!socket.write(`${JSON.stringify(encoded)}\n`)) await waitForSocketDrain(socket, signal ?? context.signal);
       }
       return token;
     },
-    request = async (frame: FleetFrameV1, responseTimeoutMs?: number | null) => {
+    request = async (
+      frame: FleetFrameV1,
+      responseTimeoutMs?: number | null,
+      context: FleetRequestContext = options,
+    ) => {
       const timeout = responseTimeoutMs === undefined ? (options.timeoutMs ?? 5_000) : responseTimeoutMs,
         controller = new AbortController(),
         startedAt = Date.now(),
@@ -1127,11 +1166,12 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
             ? undefined
             : setTimeout(() => controller.abort(new Error("Fleet response timeout")), timeout);
       try {
-        const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-        const token = await send(frame, signal),
+        const signal = context.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal;
+        signal.throwIfAborted();
+        const token = await send(frame, signal, undefined, context),
           remaining = () => (timeout === null ? null : Math.max(1, timeout - (Date.now() - startedAt)));
         try {
-          return await next(remaining(), signal);
+          return await next(remaining(), signal, context);
         } catch (error) {
           if (
             !(error instanceof FleetRemoteError) ||
@@ -1139,9 +1179,10 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
             token === undefined
           )
             throw error;
-          const refreshed = await send(frame, signal, token);
+          const refreshed = await resolveAccessToken(frame, token, context);
           if (!refreshed || refreshed === token) throw error;
-          return await next(remaining(), signal);
+          await send(frame, signal, token, context, refreshed);
+          return await next(remaining(), signal, context);
         }
       } finally {
         if (timer) clearTimeout(timer);
@@ -1171,6 +1212,12 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
       centerBuildCommit: ready.centerBuildCommit ?? null,
       versionWarning,
       peerCertificatePem,
+      ref: () => {
+        socket.ref();
+      },
+      unref: () => {
+        socket.unref();
+      },
       close: peer.close,
     };
   } catch (error) {

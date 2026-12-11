@@ -572,13 +572,6 @@
         "order": 560
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.handle:6e106db80b61c316175c4a366028f16e",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
-        "order": 562
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.handle:c741955cb710b3129d6379354eedf09f",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -1104,7 +1097,7 @@
         "order": 10017
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#openPeer.send:af93db67dc59cb2fc8c517440de98f74",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#openDedicatedPeer.send:af93db67dc59cb2fc8c517440de98f74",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/net.d.ts#net.Socket.write",

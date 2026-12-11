@@ -542,6 +542,12 @@ test("runtime cancel settles a live projection whose recorded process already ex
       fast: false,
     });
     appendRuntimeWorkerRecord(rootDir, dispatchId, { kind: "process_started", pid: 2_147_483_647 });
+    // Windows stop proof is the witnessed job, not the exit line. A missing job means every member is gone.
+    appendRuntimeWorkerRecord(rootDir, dispatchId, {
+      kind: "process_containment",
+      pid: 2_147_483_647,
+      containmentId: "Global\\ha-cancel-exited-missing",
+    });
     appendRuntimeWorkerRecord(rootDir, dispatchId, { kind: "process_exit", exitCode: 1, signal: null });
     const settled: string[] = [],
       context = {

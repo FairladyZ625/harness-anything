@@ -81,6 +81,11 @@ export interface FleetCenterOptions {
   readonly replicationRetentionWindowCommits?: number;
   /** An idle replication stream sends `replica.progress` this often, so a dead peer is noticed. */
   readonly replicationKeepaliveMs?: number;
+  /**
+   * Optional cross-process wake. Payloads are raw hint strings. Event JSON is parsed and dropped.
+   * The listener always rereads the replication head; the hint is not the cursor.
+   */
+  readonly subscribeReplicationHints?: (onPayload: (payload: string) => void) => () => void;
   /** Bounded keepalive probe timeout when a competing replica.start challenges an existing connection. */
   readonly replicationProbeTimeoutMs?: number;
   /** Steady-state ACK timeout for replica.progress/commit acknowledgements on center. */
@@ -187,6 +192,7 @@ export interface FleetTlsCenter {
   readonly disconnectNode: (nodeId: string) => void;
   readonly inspectNode: (nodeId: string) => {
     readonly online: boolean;
+    readonly replicationOnline?: boolean;
     readonly inFlight: number;
     readonly slots: readonly ReplicationSlotKey[];
   };

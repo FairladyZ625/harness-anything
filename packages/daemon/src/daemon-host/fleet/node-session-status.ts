@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { toAgentRuntimeInstanceView } from "../agent-entities.ts";
 import type { FleetRuntimeInstanceSummary } from "./command-protocol.ts";
-import { writeCenterDurableJson } from "./center-transport.ts";
+import { writeCenterDurableJsonAsync } from "./center-transport.ts";
 
 export interface FleetNodeSessionFact {
   readonly nodeId: string;
@@ -49,26 +49,89 @@ export function createNodeSessionStatus(input: {
   readonly file: string;
   readonly now: () => string;
   readonly host?: object;
+  readonly writeDurable?: (file: string, value: readonly FleetNodeSessionFact[]) => Promise<void>;
 }) {
   const rows = new Map<string, FleetNodeSessionFact>(
       (existsSync(input.file) ? (JSON.parse(readFileSync(input.file, "utf8")) as FleetNodeSessionFact[]) : []).map(
         (row) => [row.nodeId, row],
       ),
     ),
+    writeDurable = input.writeDurable ?? writeCenterDurableJsonAsync,
     empty = (nodeId: string): FleetNodeSessionFact => ({
       nodeId,
       buildCommit: null,
       lastRepoId: null,
       lastOnlineAt: null,
       lastFailure: null,
-    }),
-    write = (nodeId: string, patch: Partial<FleetNodeSessionFact>): void => {
-      rows.set(nodeId, { ...(rows.get(nodeId) ?? empty(nodeId)), ...patch });
-      writeCenterDurableJson(input.file, [...rows.values()]);
-    },
-    runtimeInstances = (): readonly FleetRuntimeInstanceSummary[] =>
-      [...rows.values()].flatMap((row) => row.runtimeInstances ?? []),
-    unregister = input.host ? registerHostFleetRuntimeReader(input.host, runtimeInstances) : () => undefined;
+    });
+  let revision = 0;
+  let settledRevision = 0;
+  let pumping = false;
+  let idle: Promise<void> = Promise.resolve();
+  let wakeIdle: (() => void) | undefined;
+  const markBusy = (): void => {
+    if (wakeIdle) return;
+    idle = new Promise((resolve) => {
+      wakeIdle = resolve;
+    });
+  };
+  const markIdle = (): void => {
+    const wake = wakeIdle;
+    wakeIdle = undefined;
+    wake?.();
+  };
+  const startDurableWrite = (
+    snapshot: readonly FleetNodeSessionFact[],
+  ): { readonly promise: Promise<void> } | { readonly failed: true } => {
+    try {
+      return { promise: Promise.resolve(writeDurable(input.file, snapshot)) };
+    } catch {
+      // The next hello schedules another flush. A full disk must not wedge the session table.
+      return { failed: true };
+    }
+  };
+  // A second hello during an in-flight write must not chain the next flush onto the
+  // promise that is still waiting for that write: the callback would wait on itself.
+  const writeSnapshot = (): void => {
+    const ticket = revision;
+    const snapshot = [...rows.values()];
+    const started = startDurableWrite(snapshot);
+    const promise = "promise" in started ? started.promise : Promise.resolve();
+    void promise
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .then(() => {
+        if (revision !== ticket) {
+          writeSnapshot();
+          return;
+        }
+        settledRevision = ticket;
+        pumping = false;
+        if (revision !== settledRevision) {
+          pumping = true;
+          writeSnapshot();
+          return;
+        }
+        markIdle();
+      });
+  };
+  const queueFlush = (): void => {
+    revision += 1;
+    if (pumping) return;
+    pumping = true;
+    markBusy();
+    queueMicrotask(writeSnapshot);
+  };
+  const flush = (): Promise<void> => idle;
+  const write = (nodeId: string, patch: Partial<FleetNodeSessionFact>): void => {
+    rows.set(nodeId, { ...(rows.get(nodeId) ?? empty(nodeId)), ...patch });
+    queueFlush();
+  };
+  const runtimeInstances = (): readonly FleetRuntimeInstanceSummary[] =>
+    [...rows.values()].flatMap((row) => row.runtimeInstances ?? []);
+  const unregister = input.host ? registerHostFleetRuntimeReader(input.host, runtimeInstances) : () => undefined;
   return {
     hello: (
       nodeId: string,
@@ -90,9 +153,10 @@ export function createNodeSessionStatus(input: {
     },
     removeNode(nodeId: string): void {
       rows.delete(nodeId);
-      writeCenterDurableJson(input.file, [...rows.values()]);
+      queueFlush();
     },
     runtimeInstances,
+    flush,
     close: unregister,
     snapshot(knownNodes: readonly string[], connectedNodes: ReadonlySet<string>): readonly FleetNodeSessionStatus[] {
       return [...new Set([...rows.keys(), ...knownNodes])].map((nodeId) => ({

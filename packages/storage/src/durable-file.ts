@@ -32,6 +32,7 @@ import {
   link,
   lstat,
   mkdir,
+  open,
   readdir,
   readlink,
   realpath,
@@ -247,6 +248,47 @@ export async function writeFileDurablyStream(
   }
 }
 
+/**
+ * Async sibling of {@link writeFileDurably}. The body is flushed with `FileHandle.sync`
+ * before the rename, so a hello or chunk path does not call `fsyncSync` on the main thread.
+ * Directory fsync stays on the synchronous helper: Windows has no writable directory handle,
+ * and this helper is for transport telemetry and staging bytes rather than the L1 ledger.
+ */
+function durableTempPath(file: string): string {
+  return `${file}.${process.pid}.${randomUUID()}.tmp`;
+}
+
+export async function writeFileDurablyAsync(file: string, body: string | Uint8Array, mode?: number): Promise<void> {
+  const directory = path.dirname(file);
+  await /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdir(directory, {
+    recursive: true,
+  });
+  const temp = durableTempPath(file);
+  const handle = await /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ open(
+    temp,
+    "wx",
+    mode ?? 0o600,
+  );
+  try {
+    const stageBody = handle.writeFile.bind(handle);
+    await stageBody(body);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    renameReplacingSync(temp, file);
+  } catch (error) {
+    await /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ rmAsync(temp, {
+      force: true,
+    }).then(
+      () => undefined,
+      () => undefined,
+    );
+    throw error;
+  }
+}
+
 /** Publish incrementally-produced bytes with the same atomic replacement as a complete body. */
 export function writeFileDurablyFrom(
   file: string,
@@ -258,7 +300,7 @@ export function writeFileDurablyFrom(
   /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdirSync(directory, {
     recursive: true,
   });
-  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  const temp = durableTempPath(file);
   let created = false;
   // The temp name carries this process's pid, so no second party will ever reclaim it.
   // A throw between the open and the rename therefore has to take its own leftover with it,

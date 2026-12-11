@@ -12,7 +12,7 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import type { FleetRuntimeInstanceSummary } from "./command-protocol.ts";
 import type { FleetPeerOptions } from "./peer.ts";
-import { unregisterFleetNodeClient } from "./peer.ts";
+import { sharedFleetConnectionPool, unregisterFleetNodeClient } from "./peer.ts";
 import { text } from "../access-admin-utils.ts";
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
 import type { DaemonAuthenticationContext } from "../transport/auth-context.ts";
@@ -351,6 +351,7 @@ export function runtimeForwardingContext(
       credential: request.credential,
       repoId: request.repoId,
       readAccessToken,
+      connectionPool: sharedFleetConnectionPool(),
     };
   return {
     request,
