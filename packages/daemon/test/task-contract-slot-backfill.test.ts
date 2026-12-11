@@ -116,13 +116,13 @@ test("backfill appends only the descriptors the contract predates and keeps decl
   );
 });
 
-test("contract migrate upgrades a current verdict to a repair that backfills missing compiler slots", () => {
+test("contract migrate upgrades a current verdict to a repair that backfills missing compiler slots", async () => {
   const rootDir = slotFixture();
   try {
     const current = compileCurrentContract(rootDir),
       task = legacyTask(current.digest),
       legacyBody = legacyContractBody(current.body),
-      row = withBackfilledContractDocuments(
+      row = await withBackfilledContractDocuments(
         cellHolding(rootDir, task, legacyBody),
         task.taskId,
         { taskId: task.taskId, status: "current" },
@@ -131,14 +131,14 @@ test("contract migrate upgrades a current verdict to a repair that backfills mis
     assert.equal(row.status, "repair");
     assert.equal(row.disposition, "document-slots-backfilled");
     assert.deepEqual(row.addedSlots, ["task.explainer"]);
-    const upToDate = withBackfilledContractDocuments(
+    const upToDate = await withBackfilledContractDocuments(
       cellHolding(rootDir, task, current.body),
       task.taskId,
       { taskId: task.taskId, status: "current" },
       new Map(),
     );
     assert.equal(upToDate.status, "current", "a contract that declares every compiled slot stays current");
-    const drifted = withBackfilledContractDocuments(
+    const drifted = await withBackfilledContractDocuments(
       cellHolding(rootDir, legacyTask(`sha256:${"0".repeat(64)}`), legacyBody),
       task.taskId,
       { taskId: task.taskId, status: "current" },
@@ -150,7 +150,7 @@ test("contract migrate upgrades a current verdict to a repair that backfills mis
   }
 });
 
-test("contract restatement preserves the risk-tier explainer materialization decision", () => {
+test("contract restatement preserves the risk-tier explainer materialization decision", async () => {
   const rootDir = slotFixture();
   try {
     const compiled = compileRepoTaskPackage({
@@ -172,7 +172,7 @@ test("contract restatement preserves the risk-tier explainer materialization dec
           riskTierFlowVersion: 1,
         },
       } as unknown as TaskV2,
-      row = withBackfilledContractDocuments(
+      row = await withBackfilledContractDocuments(
         cellHolding(rootDir, task, legacyContractBody(contract.body)),
         task.taskId,
         { taskId: task.taskId, status: "current" },

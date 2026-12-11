@@ -14,3 +14,7 @@ export {
 export function readTaskDeliveryDiff(rootDir: string, projection: Pick<TaskProjection, "read">, taskId: string) {
   return readApplicationTaskDeliveryDiff(rootDir, projection, taskId, daemonTaskCoreQueryPorts.gitDiff);
 }
+
+export function readTaskDeliveryDiffBasis(rootDir: string, projection: Pick<TaskProjection, "read">, taskId: string) {
+  return readApplicationTaskDeliveryDiff(rootDir, projection, taskId, () => "");
+}

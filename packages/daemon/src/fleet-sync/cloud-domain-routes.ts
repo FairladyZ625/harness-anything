@@ -277,39 +277,35 @@ export function createCloudDomainRoutes(
         } catch {
           throw fault(400, "invalid_command");
         }
-        const blobSha =
-          offset === undefined
-            ? null
-            : reader.withSession((queries: PgTaskQueryMethods) => {
-                const active = queries.readDocument(logical);
-                const doc = active.document ?? queries.readDocumentHistory?.(logical).document ?? null;
-                return doc?.blobSha256 ?? null;
-              });
-        const blobs = blobSha === null ? new Map<string, Uint8Array>() : prefetchBlobs(reader, [blobSha]);
         const store = {
           currentCut: () => currentCut,
-          ...blobStoreOf(blobs),
+          readContentBlob: () => null,
+          readEventAtRevision: () => null,
+          readContentBlobRange: reader.readContentBlobRange,
+          readContentBlobSize: reader.readContentBlobSize,
         };
-        return reader.withSession((queries: PgTaskQueryMethods) =>
-          readDocAction({
-            action: {
-              kind: "doc-show",
-              path: logical,
-              ...(raw === true ? { raw: true } : {}),
-              ...(offset === undefined ? {} : { offset, length }),
-              ...(contentSha256 === undefined ? {} : { contentSha256, contentRevision }),
-            },
-            binding: {
-              actor: { principal: { personId }, executor: null },
-              source: "remote_direct",
-              repositoryReadAuthorized: true,
-            },
-            rootDir: statelessRoot,
-            store,
-            projection: queries,
-            nodeTaskMaterializationPolicy: "none",
-            now: () => new Date().toISOString(),
-          }),
+        return reader.withSession(
+          (queries: PgTaskQueryMethods) =>
+            readDocAction({
+              action: {
+                kind: "doc-show",
+                path: logical,
+                ...(raw === true ? { raw: true } : {}),
+                ...(offset === undefined ? {} : { offset, length }),
+                ...(contentSha256 === undefined ? {} : { contentSha256, contentRevision }),
+              },
+              binding: {
+                actor: { principal: { personId }, executor: null },
+                source: "remote_direct",
+                repositoryReadAuthorized: true,
+              },
+              rootDir: statelessRoot,
+              store,
+              projection: queries,
+              nodeTaskMaterializationPolicy: "none",
+              now: () => new Date().toISOString(),
+            }),
+          { omitDocumentBody: offset !== undefined },
         );
       },
     ],

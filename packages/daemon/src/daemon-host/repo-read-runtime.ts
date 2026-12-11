@@ -59,6 +59,7 @@ import { scheduleOccurrenceSettlementOwner } from "./schedule-runtime-outcome.ts
 import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-runtime.ts";
 import { explainAuthenticationRequired } from "./task-action-explanation-read.ts";
 import { makeTaskQueryReadModel } from "./task-query-read.ts";
+import { readTaskDeliveryDiffBasis } from "./task-delivery-diff-read.ts";
 
 /** Query-only runtime. Created exclusively inside the bounded reader workers. */
 export function makeRepoReadRuntime(
@@ -514,6 +515,17 @@ export function makeRepoReadRuntime(
             "Repository cut changed while resolving live action permissions; retry the explanation.",
           );
       };
+      if (method === "repo.tasks.deliveryDiff.read") {
+        const readBasis = (projection: TaskProjectionQueries) => {
+          checkRevision(projection);
+          return readTaskDeliveryDiffBasis(input.rootDir, projection, requiredCellText(payload.taskId, "taskId"));
+        };
+        return (
+          input.mode === "remote-edge"
+            ? edgeReplicaRead(binding, (projection, frame) => ({ ...readBasis(projection), ...frame }))
+            : query(readBasis)
+        ) as never;
+      }
       if (input.mode === "remote-edge" && method !== "repo.agent.skills.list")
         return edgeReplicaRead(binding, (projection, frame) => {
           checkRevision(projection);

@@ -280,6 +280,7 @@ export {
   prepareStorageWorkerContext,
   installStorageWorkerContext,
   requiresStorageWorkerContext,
+  supportsPooledReadRuntimeCache,
 } from "./storage-worker-context.ts";
 export type { StorageWorkerContext } from "./storage-worker-context.ts";
 

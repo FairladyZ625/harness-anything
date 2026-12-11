@@ -208,11 +208,11 @@ function requirePreparedCreate(value: WriteReceipt | PreparedTaskCreate): Prepar
   return value;
 }
 
-export function migrateTaskContracts(
+export async function migrateTaskContracts(
   cell: RepoCellOperationalContext,
   action: RepoTaskAction,
   binding: RepoCellBinding,
-): WriteReceipt {
+): Promise<WriteReceipt> {
   if (action.toPresetId !== undefined) return migrateTaskPreset(cell, action, binding);
   const projectedTaskIds = cell.projection.readTaskIdsForTaskContractMigration(),
     migratedTaskIds = new Set(
@@ -322,7 +322,7 @@ export function migrateTaskContracts(
         return { taskId, status: "current" };
       }
       return (task.contractVersion ?? 0) >= 1
-        ? withBackfilledContractDocuments(migrationCell, taskId, { taskId, status: "current" }, repairs)
+        ? backfillContractDocuments(migrationCell, taskId, { taskId, status: "current" }, repairs)
         : !task.metadata || !task.presetSnapshotDigest || !current.packagePath
           ? {
               taskId,
@@ -450,7 +450,16 @@ function taskContractMigrationRead(cell: RepoCellOperationalContext, taskId: str
  * longer matches the compile (preset drift) is the preset-upgrade route's concern and keeps the
  * current verdict.
  */
-export function withBackfilledContractDocuments(
+export async function withBackfilledContractDocuments(
+  cell: RepoCellOperationalContext,
+  taskId: string,
+  row: ContractMigrationRow,
+  repairs: Map<string, ContractRepair>,
+): Promise<ContractMigrationRow> {
+  return backfillContractDocuments(cell, taskId, row, repairs);
+}
+
+function backfillContractDocuments(
   cell: RepoCellOperationalContext,
   taskId: string,
   row: ContractMigrationRow,

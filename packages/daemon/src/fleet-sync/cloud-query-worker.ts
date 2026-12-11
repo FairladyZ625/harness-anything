@@ -21,6 +21,7 @@ export type CloudQueryWorkerRequest =
       readonly personId: string;
       readonly statelessRoot: string;
       readonly timeoutMs: number;
+      readonly cancelled: Int32Array;
     }
   | {
       readonly id: number;
@@ -47,6 +48,10 @@ class WorkerQueryFault extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+class CloudQueryCancelled extends Error {
+  readonly code = "57014";
 }
 
 interface CachedReaderEntry {
@@ -110,13 +115,18 @@ function cacheKeyOf(
   ]);
 }
 
-if (!isMainThread && parentPort) {
-  const port = parentPort;
-  const config = workerData as Partial<CloudQueryWorkerConfig> | undefined;
+export function createCloudQueryWorkerHandler(options?: {
+  readonly maxReaders?: number;
+  readonly createReader?: typeof createPgTaskQueryReader;
+}): {
+  readonly handleRequest: (request: CloudQueryWorkerRequest) => CloudQueryWorkerResponse;
+  readonly closeAllReaders: () => void;
+} {
   const maxReaders =
-    typeof config?.maxReaders === "number" && Number.isSafeInteger(config.maxReaders) && config.maxReaders >= 1
-      ? config.maxReaders
+    typeof options?.maxReaders === "number" && Number.isSafeInteger(options.maxReaders) && options.maxReaders >= 1
+      ? options.maxReaders
       : DEFAULT_MAX_READERS;
+  const openReader = options?.createReader ?? createPgTaskQueryReader;
   const routes = createCloudDomainRoutes((status, code) => new WorkerQueryFault(status, code));
   const readers = new Map<string, CachedReaderEntry>();
 
@@ -146,13 +156,14 @@ if (!isMainThread && parentPort) {
       if (oldestKey === undefined) break;
       evictReader(oldestKey);
     }
-    const reader = createPgTaskQueryReader({
+    const reader = openReader({
       connectionString: request.connectionString,
       blobStore: request.blobStore,
       scope: request.scope,
       repoId: request.repoId,
       startupTimeoutMs: clampedTimeout,
       queryTimeoutMs: clampedTimeout,
+      statementTimeoutMs: Math.max(1, Math.floor(clampedTimeout * 0.8)),
     });
     readers.set(request.repoId, { key, reader });
     return reader;
@@ -179,13 +190,54 @@ if (!isMainThread && parentPort) {
     }
     let reader: PgTaskQueryReader | undefined;
     try {
-      reader = acquireReader(request);
-      const value = route(reader, {
-        repoId: request.repoId,
-        statelessRoot: request.statelessRoot,
-        search: new URLSearchParams(request.search),
-        personId: request.personId,
-      });
+      const checkCancelled = () => {
+        if (Atomics.load(request.cancelled, 0) !== 0) throw new CloudQueryCancelled("Cloud query cancelled");
+      };
+      checkCancelled();
+      const current = acquireReader(request);
+      reader = current;
+      const value = route(
+        {
+          ...current,
+          executeCanonical: (operation) => {
+            checkCancelled();
+            return current.executeCanonical(operation);
+          },
+          readContentBlobRange: (sha256, offset, maxBytes) => {
+            checkCancelled();
+            return current.readContentBlobRange(sha256, offset, maxBytes);
+          },
+          readContentBlobSize: (sha256) => {
+            checkCancelled();
+            return current.readContentBlobSize(sha256);
+          },
+          withSession: (read, sessionOptions) => {
+            checkCancelled();
+            return current.withSession(
+              (queries) =>
+                read(
+                  new Proxy(queries, {
+                    get(target, key, receiver) {
+                      const method: unknown = Reflect.get(target, key, receiver);
+                      if (typeof method !== "function") return method;
+                      return (...args: unknown[]) => {
+                        checkCancelled();
+                        return Reflect.apply(method, target, args);
+                      };
+                    },
+                  }),
+                ),
+              sessionOptions,
+            );
+          },
+        },
+        {
+          repoId: request.repoId,
+          statelessRoot: request.statelessRoot,
+          search: new URLSearchParams(request.search),
+          personId: request.personId,
+        },
+      );
       if (reader.isClosed()) evictReader(request.repoId, reader);
       return { id: request.id, ok: true, value };
     } catch (error) {
@@ -195,6 +247,14 @@ if (!isMainThread && parentPort) {
       return { id: request.id, ok: false, error: serializeWorkerError(error) };
     }
   };
+
+  return { handleRequest, closeAllReaders };
+}
+
+if (!isMainThread && parentPort) {
+  const port = parentPort;
+  const config = workerData as Partial<CloudQueryWorkerConfig> | undefined;
+  const { handleRequest } = createCloudQueryWorkerHandler({ maxReaders: config?.maxReaders });
 
   port.on("message", (request: CloudQueryWorkerRequest) => {
     port.postMessage(handleRequest(request));

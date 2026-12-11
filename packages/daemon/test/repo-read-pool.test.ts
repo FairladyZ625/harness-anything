@@ -4,6 +4,9 @@ import { EventEmitter, getEventListeners } from "node:events";
 import test from "node:test";
 import type { Worker } from "node:worker_threads";
 import { openRepoReadClient } from "../src/daemon-host/repo-read-pool.ts";
+import { closeAllRepoReadRuntimes, executeRepoReadRequest } from "../src/daemon-host/repo-read-worker.ts";
+import { daemonTaskCoreQueryPorts } from "../src/daemon-host/task-core-query-ports.ts";
+import { isGitFactsNeeded } from "../src/daemon-host/task-delivery-containment-async.ts";
 import { REPO_WRITER_PROTOCOL_VERSION, type RepoWriterRequestV1 } from "../src/daemon-host/repo-writer-protocol.ts";
 
 class Reader extends EventEmitter {
@@ -44,6 +47,39 @@ class Reader extends EventEmitter {
 }
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("one reader handles repeated switches among ten PostgreSQL repositories", async () => {
+  const workers: Reader[] = [];
+  const factory = () => {
+    const worker = new Reader();
+    workers.push(worker);
+    queueMicrotask(() => worker.ready());
+    return worker as unknown as Worker;
+  };
+  const clients = Array.from({ length: 10 }, (_, index) =>
+    openRepoReadClient(
+      {
+        repoId: `repo-${index}` as never,
+        rootDir: "/unused" as never,
+        ownerId: "test",
+        storage: {
+          backend: "postgres",
+          connectionString: "postgres://fixture",
+          scope: { tenantId: "tenant", projectId: `repo-${index}` },
+        },
+      },
+      factory,
+    ),
+  );
+  try {
+    for (const client of [...clients, ...clients]) await client.request("probe", []);
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0]!.stopped, false);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    workers.forEach((worker) => worker.emit("exit", 0));
+  }
+});
 
 test("a free ready reader serves queued work while another reader is still starting", async () => {
   const workers: Reader[] = [],
@@ -316,5 +352,176 @@ test("a failed repository handoff quarantines the reader until termination relea
     worker.release();
     await Promise.all([first.close(), second.close()]);
     worker.emit("exit", 0);
+  }
+});
+
+test("executeRepoReadRequest caches PostgreSQL runtimes across >4 repos with zero teardown/respawn cycles", async () => {
+  const created: string[] = [];
+  const closed: string[] = [];
+  const createRuntime = (input: { readonly repoId: string }) => {
+    created.push(input.repoId);
+    return {
+      read: (method: string) => ({ repoId: input.repoId, method }),
+      close: async () => {
+        closed.push(input.repoId);
+      },
+    } as never;
+  };
+  const makeRequest = (repoId: string, method = "read"): RepoWriterRequestV1 => ({
+    schema: "harness-repo-writer-request/v1",
+    protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
+    requestId: `req-${repoId}-${method}`,
+    method: "read",
+    payload: {
+      readerId: `reader-${repoId}`,
+      config: {
+        repoId: repoId as never,
+        rootDir: "/unused" as never,
+        storage: {
+          backend: "postgres",
+          connectionString: "postgres://fixture",
+          scope: { tenantId: "tenant", projectId: repoId },
+        },
+      },
+      method,
+      args: ["repo.tasks.list", {}],
+    },
+    writerEpoch: null,
+  });
+
+  try {
+    const repoIds = Array.from({ length: 8 }, (_, index) => `pg-repo-${index}`);
+    for (const round of [1, 2, 3]) {
+      for (const repoId of repoIds) {
+        const result = (await executeRepoReadRequest(makeRequest(repoId), createRuntime)) as {
+          repoId: string;
+          method: string;
+        };
+        assert.deepEqual(result, { repoId, method: "repo.tasks.list" }, `round ${round} mismatch for ${repoId}`);
+      }
+    }
+    assert.equal(created.length, 8, "each distinct PG repo should be created exactly once");
+    assert.equal(closed.length, 0, "switching across 8 PG repos must trigger 0 teardown/respawn cycles");
+
+    // LRU eviction when maxPgRuntimes is exceeded closes only the least-recently-used PG runtime.
+    await executeRepoReadRequest(makeRequest("pg-repo-extra"), createRuntime, 8);
+    assert.equal(created.length, 9);
+    assert.deepEqual(closed, ["pg-repo-0"], "LRU eviction must close the oldest PG runtime");
+
+    // Closing the worker cleanly closes all remaining cached PG runtimes.
+    await executeRepoReadRequest(makeRequest("pg-repo-extra", "close"), createRuntime);
+    assert.equal(closed.length, 9, "close must tear down every cached PG runtime");
+  } finally {
+    await closeAllRepoReadRuntimes();
+  }
+});
+
+test("executeRepoReadRequest never invokes synchronous git inside DB read workers and returns git-facts-needed sentinel", async () => {
+  const createRuntime = () =>
+    ({
+      read: () => {
+        const present = daemonTaskCoreQueryPorts.git!.hasCommit("/nonexistent-git-root", "0".repeat(40));
+        return { present };
+      },
+      close: async () => {},
+    }) as never;
+  const baseRequest: RepoWriterRequestV1 = {
+    schema: "harness-repo-writer-request/v1",
+    protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
+    requestId: "req-git-facts",
+    method: "read",
+    payload: {
+      readerId: "reader-git-facts",
+      config: {
+        repoId: "repo-git-facts" as never,
+        rootDir: "/nonexistent-git-root" as never,
+        storage: {
+          backend: "postgres",
+          connectionString: "postgres://fixture",
+          scope: { tenantId: "tenant", projectId: "repo-git-facts" },
+        },
+      },
+      method: "read",
+      args: ["repo.tasks.list", {}],
+    },
+    writerEpoch: null,
+  };
+  try {
+    const first = await executeRepoReadRequest(baseRequest, createRuntime);
+    assert.equal(isGitFactsNeeded(first), true, "missing git fact must yield sentinel instead of calling execFileSync");
+    if (isGitFactsNeeded(first)) {
+      assert.deepEqual(first.questions.hasCommit, [{ rootDir: "/nonexistent-git-root", sha: "0".repeat(40) }]);
+    }
+    const second = await executeRepoReadRequest(
+      {
+        ...baseRequest,
+        payload: {
+          ...(baseRequest.payload as Record<string, unknown>),
+          gitFacts: {
+            hasCommit: {
+              [JSON.stringify(["/nonexistent-git-root", "0".repeat(40)])]: true,
+            },
+          },
+        } as never,
+      },
+      createRuntime,
+    );
+    assert.deepEqual(second, { present: true });
+  } finally {
+    await closeAllRepoReadRuntimes();
+  }
+});
+
+test("client.close awaits in-flight async deliveryDiff git completion before resolving", async () => {
+  let worker!: Reader;
+  const factory = () => {
+    worker = new Reader();
+    worker.reply = (request: RepoWriterRequestV1) => {
+      const payload = request.payload as { method: string; args: readonly unknown[] };
+      if (payload.method === "close") {
+        queueMicrotask(() => worker.emit("message", { requestId: request.requestId, outcome: "ok", value: undefined }));
+        return;
+      }
+      queueMicrotask(() =>
+        worker.emit("message", {
+          requestId: request.requestId,
+          outcome: "ok",
+          value: {
+            ok: true,
+            status: "ready",
+            taskId: "task-1",
+            baseline: "a".repeat(40),
+            commitSha: "b".repeat(40),
+            files: [],
+            truncated: false,
+            watermark: 1,
+            sourceRevision: 1,
+          },
+        }),
+      );
+    };
+    queueMicrotask(() => worker.ready());
+    return worker as unknown as Worker;
+  };
+  const client = openRepoReadClient(
+    { repoId: "delivery-diff-close" as never, rootDir: "/nonexistent-repo-root" as never, ownerId: "test" },
+    factory,
+  );
+  try {
+    let diffSettled = false;
+    const readPromise = client
+      .request("read", ["repo.tasks.deliveryDiff.read", { taskId: "task-1" }])
+      .catch(() => {})
+      .finally(() => {
+        diffSettled = true;
+      });
+    await turn();
+    const closePromise = client.close();
+    await closePromise;
+    assert.equal(diffSettled, true, "client.close() must await in-flight completeTaskDeliveryDiff before returning");
+    await readPromise;
+  } finally {
+    await client.close();
+    worker?.emit("exit", 0);
   }
 });

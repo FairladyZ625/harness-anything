@@ -1,7 +1,8 @@
 import { observeWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
 import { parentPort, workerData } from "node:worker_threads";
+import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { installStorageWorkerContext } from "@harness-anything/storage";
-import { executeRepoReadRequest } from "./repo-read-worker.ts";
+import { closeAllRepoReadRuntimes, executeRepoReadRequest } from "./repo-read-worker.ts";
 import {
   REPO_WRITER_PROTOCOL_VERSION,
   serializeWriterError,
@@ -17,6 +18,9 @@ installStorageWorkerContext(bootstrap.storageContext);
 parentPort!.on("message", async (request: RepoWriterRequestV1) => {
   if (request.schema !== "harness-repo-writer-request/v1") return;
   parentPort!.postMessage(await readReceipt(request));
+});
+parentPort!.on("close", () => {
+  void closeAllRepoReadRuntimes().catch(consumeKnownError);
 });
 
 async function readReceipt(request: RepoWriterRequestV1): Promise<RepoWriterReceiptV1> {

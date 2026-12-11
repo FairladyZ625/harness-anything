@@ -1,12 +1,21 @@
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { localGitObjectRefStore } from "@harness-anything/storage";
 import { runProcessText } from "./process-port.ts";
+
+const gitQueryTimeoutMs = () => storageReadPolicy.defaultValue.deadlines.query;
 
 export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // The legacy tooling shard also appears in review proofs frozen before the split.
 const toolingFacetPath = /^packages\/kernel\/src\/domain\/action-source-facets\/tools(?:--[a-z0-9_-]+)?\.json$/u;
 
 function regularFileOrAbsent(rootDir: string, tree: string, target: string): boolean {
-  const entry = runProcessText("git", ["ls-tree", "-z", tree, "--", target], rootDir).trim();
+  const entry = runProcessText(
+    "git",
+    ["ls-tree", "-z", tree, "--", target],
+    rootDir,
+    undefined,
+    gitQueryTimeoutMs(),
+  ).trim();
   if (entry.length === 0) return true;
   const metadata = entry.split("\0", 1)[0]?.split("\t", 1)[0]?.split(" ");
   return metadata?.[1] === "blob" && metadata[0] === "100644";
@@ -18,6 +27,8 @@ function rebaseEquivalentTreesAllowed(rootDir: string, replayedTree: string, hea
     "git",
     ["diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", replayedTree, headTree, "--"],
     rootDir,
+    undefined,
+    gitQueryTimeoutMs(),
   )
     .split("\0")
     .filter((target) => target.length > 0);
@@ -87,14 +98,29 @@ export function rebaseEquivalentDelivery(
     // The proved target base is immutable. Comparing against it keeps older cuts reproducible
     // even if the target moves again between preflight and completion.
     const comparisonBase =
-      frozenBase || runProcessText("git", ["merge-base", "--all", frozenCommit, rebasedBase], rootDir).trim();
+      frozenBase ||
+      runProcessText(
+        "git",
+        ["merge-base", "--all", frozenCommit, rebasedBase],
+        rootDir,
+        undefined,
+        gitQueryTimeoutMs(),
+      ).trim();
     if (!/^[0-9a-f]{40}$/u.test(comparisonBase) || !facts.hasCommit(rootDir, comparisonBase)) return false;
     const replayedTree = runProcessText(
         "git",
         ["merge-tree", "--write-tree", "--merge-base", comparisonBase, rebasedBase, frozenCommit],
         rootDir,
+        undefined,
+        gitQueryTimeoutMs(),
       ).trim(),
-      headTree = runProcessText("git", ["rev-parse", `${rebasedHead}^{tree}`], rootDir).trim();
+      headTree = runProcessText(
+        "git",
+        ["rev-parse", `${rebasedHead}^{tree}`],
+        rootDir,
+        undefined,
+        gitQueryTimeoutMs(),
+      ).trim();
     return rebaseEquivalentTreesAllowed(rootDir, replayedTree, headTree);
   } catch {
     return false;
@@ -118,6 +144,8 @@ export function deliveryContainment(
     "git",
     ["diff", "--no-renames", "--name-only", "-z", baseline, deliveryCommit, "--"],
     rootDir,
+    undefined,
+    gitQueryTimeoutMs(),
   )
     .split("\0")
     .filter((target) => target.length > 0);

@@ -39,6 +39,7 @@ import { cellErrorCode, cellErrorMessage } from "./repo-cell-errors.ts";
 import { readEffectiveCloseoutGates, readRepositorySettings } from "./repo-cell-settings-state.ts";
 import { readCompletionDeliveryStatus } from "./task-completion-read.ts";
 import { requestGitFacts } from "./task-git-fact-batch.ts";
+import { currentReadGitProbe } from "./task-delivery-containment-async.ts";
 import { observeProjectionCommitForCollectWaiters } from "./runtime-report-collect-action.ts";
 import type { DaemonLifecycleRecorder } from "./lifecycle-log.ts";
 import type {
@@ -80,7 +81,8 @@ const coldAttachCatchUpLimit = storageReadPolicy.defaultValue.recovery.coldAttac
  * Its delivery evidence comes from one read's Git facts, so a page of rows asks Git in batches.
  */
 export function repoCellTaskQueryJudgmentsFor(projection: TaskProjectionQueries): TaskQueryJudgments {
-  const git = requestGitFacts(),
+  const readGit = currentReadGitProbe(),
+    git = readGit ? null : requestGitFacts(),
     delivery = deliveryReadsAtCut(projection);
   return {
     closeout: (snapshot, availability, _gates, _delivery, rootDir) =>
@@ -88,12 +90,16 @@ export function repoCellTaskQueryJudgmentsFor(projection: TaskProjectionQueries)
         snapshot,
         availability,
         readEffectiveCloseoutGates(projection, snapshot),
-        readCompletionDeliveryStatus(delivery, snapshot, rootDir, git.probe),
+        readCompletionDeliveryStatus(delivery, snapshot, rootDir, readGit ?? git!.probe),
       ),
-    prepareCloseout: (snapshots, rootDir) =>
-      git.prefetch(
-        snapshots.map((snapshot) => (probe) => readCompletionDeliveryStatus(delivery, snapshot, rootDir, probe)),
-      ),
+    prepareCloseout: (snapshots, rootDir) => {
+      const judgments = snapshots.map(
+        (snapshot) => (probe: Parameters<typeof readCompletionDeliveryStatus>[3]) =>
+          readCompletionDeliveryStatus(delivery, snapshot, rootDir, probe),
+      );
+      if (readGit) readGit.collectQuestions(judgments);
+      else git!.prefetch(judgments);
+    },
     blocking: (tasks, relations, state) => blockingOf(tasks, relations, state),
   };
 }
