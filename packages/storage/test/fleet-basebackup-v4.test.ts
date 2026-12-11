@@ -528,7 +528,11 @@ test("terminal task history under 64 KiB is cold; live heads and shared hot refs
       revision: 3,
       changes: [
         { path: "tasks/task_hist-slug/task_plan.md", sha256: supersededDonePlan, size: small },
-        { path: "tasks/task_hist-slug/closeout.md", sha256: supersededCloseout, size: COLD_BLOB_SIZE_THRESHOLD_BYTES - 1 },
+        {
+          path: "tasks/task_hist-slug/closeout.md",
+          sha256: supersededCloseout,
+          size: COLD_BLOB_SIZE_THRESHOLD_BYTES - 1,
+        },
         { path: "tasks/task_open-slug/task_plan.md", sha256: activePlan, size: small },
         { path: "decisions/dec_keep.md", sha256: decisionBody, size: small },
       ],
