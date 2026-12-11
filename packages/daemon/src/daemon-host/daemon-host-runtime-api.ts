@@ -1285,12 +1285,24 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       });
       const needsInstallationWitness =
         !readOnlyExecution &&
-        (payload.probe === true ||
+        ((payload.probe === true && actionKind !== "runtime-instance-show") ||
           actionKind === "runtime-instance-create" ||
           (actionKind === "runtime-instance-update" &&
             (payload.installationId !== undefined || context.instances.recordedInstallations() === null)) ||
           (actionKind === "runtime-instance-list" && context.instances.recordedInstallations() === null));
       if (needsInstallationWitness) await context.instances.refreshInstallations();
+      else if (
+        !readOnlyExecution &&
+        actionKind === "runtime-instance-show" &&
+        payload.probe === true &&
+        typeof payload.instanceId === "string"
+      )
+        await ensureRuntimeAuthInstallations({
+          config: context.instances.read(payload.instanceId),
+          discover: context.instances.discover,
+          refreshInstallations: context.instances.refreshInstallations,
+          requireSubscription: false,
+        });
       const commandPayload = parsedReadOnlyList ?? payload;
       const clearFreezeOnly =
         operation === "update" &&

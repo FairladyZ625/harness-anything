@@ -20,17 +20,18 @@ export function decisionFullListRows(input: {
   readonly rootDir: string;
   readonly projection: TaskProjection;
   readonly decisions: readonly DecisionProjectionRow[];
-  readonly readiness: readonly NonNullable<DecisionProjectionRow["readiness"]>[];
+  readonly readiness?: readonly NonNullable<DecisionProjectionRow["readiness"]>[];
   readonly requirement: DecisionReviewRequirement;
 }): readonly DecisionFullListRow[] {
   const dispatches = decisionReviewDispatches(input.projection, input.decisions);
   return input.decisions.map((decision, index) => {
     const { listReview: _listReview, ...row } = decision;
+    const readiness = input.readiness?.[index];
     return {
       ...row,
       body: null,
       ...decisionReviewState(decision, input.requirement),
-      readiness: input.readiness[index]!,
+      ...(readiness === undefined ? {} : { readiness }),
       reviewDispatches: dispatches.get(decision.decisionId) ?? [],
     };
   });

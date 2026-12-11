@@ -99,13 +99,6 @@
         "order": 385
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-api.ts#createRepoCellApi.decisionListFromPayload.projectHead:78c8ad42b0163516a8ba746e704de3aa",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/daemon-host/process-port.ts#makeGitReadinessSource.run",
-        "order": 380
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-api.ts#createRepoCellApi.handoffRuntime.command:c9eba7fcb2d44311378e88ee62903e07",
         "route": "daemon-local-state",
         "role": "technical-port",

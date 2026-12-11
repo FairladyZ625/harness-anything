@@ -15,6 +15,7 @@ import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import { replicaGenerationReaders } from "../fleet-sync/fleet/replica-generation.ts";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
+import { completeDecisionListReadiness } from "./decision-readiness-async.ts";
 import { completeTaskDeliveryDiff } from "./task-delivery-diff-async.ts";
 import {
   createEmptyMutableGitFacts,
@@ -248,6 +249,14 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
             return (await completeTaskDeliveryDiff(
               input.rootDir,
               value as DaemonGuiReadResultMap["repo.tasks.deliveryDiff.read"],
+              signal,
+            )) as T;
+          }
+          if (method === "read" && args[0] === "repo.decisions.list") {
+            return (await completeDecisionListReadiness(
+              input.repoId,
+              input.rootDir,
+              value as DaemonGuiReadResultMap["repo.decisions.list"],
               signal,
             )) as T;
           }

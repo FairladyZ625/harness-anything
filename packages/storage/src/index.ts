@@ -44,7 +44,11 @@ export {
 } from "./migration/legacy-relation-normalization.ts";
 export { readMarkdownSource, taskEntryToRow } from "./projection/sqlite-task-source.ts";
 export type { TaskSourceEntry } from "./projection/sqlite-task-source.ts";
-export { projectDecisionReadiness } from "./projection/decision-readiness-projection.ts";
+export {
+  projectDecisionReadiness,
+  projectDecisionReadinessAsync,
+  type AsyncDecisionReadinessSource,
+} from "./projection/decision-readiness-projection.ts";
 export {
   CANONICAL_PROJECTION_TABLES,
   InMemoryAlgebraicProjectionStore,
