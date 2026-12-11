@@ -634,6 +634,8 @@ test("non-FleetRemoteError failures evict the pooled socket while FleetRemoteErr
       centerBuildCommit: null,
       versionWarning: null,
       peerCertificatePem: null,
+      ref: () => undefined,
+      unref: () => undefined,
       close: () => {
         closedPeers.push(id);
       },
@@ -810,4 +812,103 @@ test("failed token refresh does not write an unconsumed retry frame onto a poole
   assert.equal(reply.schema, "fleet.operational.read.result/v1");
   assert.deepEqual("result" in reply ? reply.result : null, { inReplyTo: m3, accessToken: "good-token" });
   p3.close();
+});
+
+test("idle pooled sockets are unref'd when idle, ref'd while active, capped by maxIdlePerKey, and evicted after idleTtlMs", async () => {
+  const events: string[] = [];
+  const closedPeers: number[] = [];
+  let created = 0;
+  let blockPeer1 = false;
+  let releasePeer1: (() => void) | undefined;
+  let peer1Started: (() => void) | undefined;
+  const peer1InFlight = new Promise<void>((resolve) => {
+    peer1Started = resolve;
+  });
+  const peer1Gate = new Promise<void>((resolve) => {
+    releasePeer1 = resolve;
+  });
+  const pool = createFleetConnectionPool(
+    async () => {
+      const id = ++created;
+      return {
+        messageId: () => `msg-${id}`,
+        next: async () => ({
+          schema: "fleet.operational.read.result/v1",
+          messageId: `res-${id}`,
+          result: { peerId: id },
+        }),
+        send: async () => undefined,
+        request: async () => {
+          if (id === 1 && blockPeer1) {
+            peer1Started?.();
+            await peer1Gate;
+          }
+          return {
+            schema: "fleet.operational.read.result/v1",
+            messageId: `res-${id}`,
+            result: { peerId: id },
+          };
+        },
+        loginAuthority: undefined,
+        centerBuildCommit: null,
+        versionWarning: null,
+        peerCertificatePem: null,
+        ref: () => {
+          events.push(`ref:${id}`);
+        },
+        unref: () => {
+          events.push(`unref:${id}`);
+        },
+        close: () => {
+          closedPeers.push(id);
+        },
+      };
+    },
+    { idleTtlMs: 60, maxIdlePerKey: 1 },
+  );
+  const options: Omit<FleetPeerOptions, "repoId"> = {
+    hostname: "127.0.0.1",
+    port: 1,
+    ca: "ca",
+    servername: "localhost",
+    nodeId: "node-idle",
+    credential: "secret-idle",
+    timeoutMs: 5_000,
+    buildCommit: "a".repeat(40),
+  };
+  const frame: Parameters<Awaited<ReturnType<typeof pool.acquire>>["request"]>[0] = {
+    schema: "fleet.repo.metadata.get/v1",
+    messageId: "m",
+    repoId: "repo-pool",
+  };
+  try {
+    const p1 = await pool.acquire(options);
+    // Freshly dialed idle entry is immediately unref'd.
+    assert.deepEqual(events, ["unref:1"]);
+
+    // While an RPC is active, socket is ref'd; after completion, it is unref'd again.
+    blockPeer1 = true;
+    const inflight = p1.request(frame);
+    await peer1InFlight;
+    assert.deepEqual(events, ["unref:1", "ref:1"]);
+
+    // A second concurrent caller dials a 2nd socket; when both finish, maxIdlePerKey=1 evicts one.
+    const p2 = await pool.acquire(options);
+    const second = await p2.request(frame);
+    assert.deepEqual("result" in second ? second.result : null, { peerId: 2 });
+    releasePeer1?.();
+    await inflight;
+    assert.ok(events.includes("unref:1"));
+    assert.ok(events.includes("unref:2"));
+    assert.equal(closedPeers.length, 1, "maxIdlePerKey=1 must evict the excess idle socket");
+
+    p1.close();
+    p2.close();
+
+    // Waiting past idleTtlMs evicts the remaining idle socket automatically.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(closedPeers.length, 2, "idleTtlMs must evict and close the remaining idle socket");
+  } finally {
+    pool.close();
+  }
 });

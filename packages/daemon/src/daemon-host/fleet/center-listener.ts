@@ -1884,7 +1884,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       pendingDeliveries: deliveries.pending(),
     }),
     inspectNode: (nodeId) => ({
-      online: connectedReplicationNodeIds(replicationOwners).has(nodeId),
+      online: (sessions.get(nodeId)?.size ?? 0) > 0,
+      replicationOnline: connectedReplicationNodeIds(replicationOwners).has(nodeId),
       inFlight: nodeAdmission.inFlight(nodeId),
       slots: replicationSlots.list().filter((slot) => slot.nodeId === nodeId),
     }),

@@ -1212,6 +1212,12 @@ export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId"
       centerBuildCommit: ready.centerBuildCommit ?? null,
       versionWarning,
       peerCertificatePem,
+      ref: () => {
+        socket.ref();
+      },
+      unref: () => {
+        socket.unref();
+      },
       close: peer.close,
     };
   } catch (error) {

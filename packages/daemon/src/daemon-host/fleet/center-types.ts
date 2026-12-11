@@ -192,6 +192,7 @@ export interface FleetTlsCenter {
   readonly disconnectNode: (nodeId: string) => void;
   readonly inspectNode: (nodeId: string) => {
     readonly online: boolean;
+    readonly replicationOnline?: boolean;
     readonly inFlight: number;
     readonly slots: readonly ReplicationSlotKey[];
   };

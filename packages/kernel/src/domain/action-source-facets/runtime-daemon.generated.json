@@ -2696,18 +2696,6 @@
           "order": 615
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-connection-pool.ts#createFleetConnectionPool.facade.guard:973c6c969683351bc4fdb5c8534d57f0",
-          "route": "daemon-local-state",
-          "role": "support",
-          "order": 10037
-        },
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-connection-pool.ts#createFleetConnectionPool.facade.runSerial.runCall:9b2aada91fc936e4018132e7160069c5",
-          "route": "daemon-local-state",
-          "role": "support",
-          "order": 10036
-        },
-        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/forwarding-port.ts#forward.receipt:651cc4390de729a41dbc3d3629c7cd3f",
           "route": "daemon-local-state",
           "role": "technical-port",

@@ -10,12 +10,21 @@ export interface FleetConnectionPool {
   close(): void;
 }
 
+export interface FleetConnectionPoolOptions {
+  readonly idleTtlMs?: number;
+  readonly maxIdlePerKey?: number;
+}
+
+const DEFAULT_IDLE_TTL_MS = 30_000;
+const DEFAULT_MAX_IDLE_PER_KEY = 8;
+
 interface PoolEntry {
   readonly peer: FleetPeer;
   refs: number;
   dead: boolean;
   active: number;
   chain: Promise<void>;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 function poolKey(options: FleetPoolOptions): string {
@@ -55,15 +64,26 @@ function connectionDead(error: unknown): boolean {
  */
 export function createFleetConnectionPool(
   connect: (options: FleetPoolOptions) => Promise<FleetPeer>,
+  poolOptions: FleetConnectionPoolOptions = {},
 ): FleetConnectionPool {
+  const idleTtlMs = poolOptions.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+  const maxIdlePerKey = poolOptions.maxIdlePerKey ?? DEFAULT_MAX_IDLE_PER_KEY;
   const sockets = new Map<string, PoolEntry[]>();
   const inflight = new Map<string, Promise<PoolEntry>>();
   let handshakeCount = 0;
   let closed = false;
 
+  const clearIdleTimer = (entry: PoolEntry): void => {
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+  };
+
   const evict = (key: string, entry: PoolEntry): void => {
     if (entry.dead) return;
     entry.dead = true;
+    clearIdleTimer(entry);
     const list = sockets.get(key);
     if (list) {
       const kept = list.filter((item) => item !== entry);
@@ -71,6 +91,36 @@ export function createFleetConnectionPool(
       else sockets.set(key, kept);
     }
     entry.peer.close();
+  };
+
+  const markBusy = (entry: PoolEntry): void => {
+    clearIdleTimer(entry);
+    entry.peer.ref?.();
+  };
+
+  const markIdle = (key: string, entry: PoolEntry): void => {
+    if (entry.dead || entry.active > 0) return;
+    entry.peer.unref?.();
+    const idleList = (sockets.get(key) ?? []).filter((item) => !item.dead && item.active === 0);
+    let excess = idleList.length - maxIdlePerKey;
+    if (excess > 0) {
+      for (const candidate of idleList) {
+        if (excess <= 0) break;
+        if (candidate === entry) continue;
+        evict(key, candidate);
+        excess -= 1;
+      }
+      if (excess > 0) {
+        evict(key, entry);
+        return;
+      }
+    }
+    if (entry.dead || idleTtlMs <= 0 || entry.idleTimer !== undefined) return;
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = undefined;
+      if (!entry.dead && entry.active === 0) evict(key, entry);
+    }, idleTtlMs);
+    entry.idleTimer.unref?.();
   };
 
   const pickIdle = (key: string): PoolEntry | undefined =>
@@ -92,10 +142,18 @@ export function createFleetConnectionPool(
           peer.close();
           throw new Error("Fleet connection pool is closed");
         }
-        const created: PoolEntry = { peer, refs: 0, dead: false, active: 0, chain: Promise.resolve() };
+        const created: PoolEntry = {
+          peer,
+          refs: 0,
+          dead: false,
+          active: 0,
+          chain: Promise.resolve(),
+          idleTimer: undefined,
+        };
         const list = sockets.get(key);
         if (list) list.push(created);
         else sockets.set(key, [created]);
+        markIdle(key, created);
         return created;
       });
       inflight.set(key, pending);
@@ -117,13 +175,15 @@ export function createFleetConnectionPool(
   const facade = (key: string, entry: PoolEntry, options: FleetPoolOptions): FleetPeer => {
     let spent = false;
     let bound = entry;
-    const runSerial = <T>(run: (held: PoolEntry) => Promise<T>): Promise<T> => {
-      if (bound.dead) return followLive(run);
+    const runSerial = <T>(operation: (held: PoolEntry) => Promise<T>): Promise<T> => {
+      if (bound.dead) return followLive(operation);
       const current = bound;
       current.active += 1;
-      const runCall = (): Promise<T> => (current.dead ? followLive(run) : run(current));
-      const result = current.chain.then(runCall, runCall).finally(() => {
+      markBusy(current);
+      const invoke = (): Promise<T> => (current.dead ? followLive(operation) : operation(current));
+      const result = current.chain.then(invoke, invoke).finally(() => {
         current.active -= 1;
+        if (current.active === 0 && !current.dead) markIdle(key, current);
       });
       current.chain = result.then(
         () => undefined,
@@ -131,18 +191,18 @@ export function createFleetConnectionPool(
       );
       return result;
     };
-    const followLive = <T>(run: (held: PoolEntry) => Promise<T>): Promise<T> =>
+    const followLive = <T>(operation: (held: PoolEntry) => Promise<T>): Promise<T> =>
       dialEntry(key, options).then((fresh) => {
         if (fresh !== bound) {
           bound.refs = Math.max(0, bound.refs - 1);
           fresh.refs += 1;
           bound = fresh;
         }
-        return runSerial(run);
+        return runSerial(operation);
       });
-    const guard = async <T>(held: PoolEntry, run: () => Promise<T>): Promise<T> => {
+    const guard = async <T>(held: PoolEntry, operation: () => Promise<T>): Promise<T> => {
       try {
-        return await run();
+        return await operation();
       } catch (error) {
         if (connectionDead(error)) evict(key, held);
         throw error;
@@ -190,6 +250,7 @@ export function createFleetConnectionPool(
       for (const list of sockets.values()) {
         for (const entry of list) {
           entry.dead = true;
+          clearIdleTimer(entry);
           entry.peer.close();
         }
       }
