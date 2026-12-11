@@ -232,16 +232,17 @@ function parseRuntimeControl(
       },
       route.method,
     );
-  // Like agent run, --prompt-file rides the action and is materialized into
+  // Like agent run, file inputs ride the action and are materialized into
   // prompt client-side before the RPC; the daemon only ever sees prompt.
   const prompt =
       promptInput(flags.one) ?? (flags.one.get("--message")?.trim() ? { prompt: flags.one.get("--message")! } : null),
     promptFile = flags.one.get("--prompt-file"),
+    messageFile = flags.one.get("--message-file"),
     mode = flags.one.get("--mode");
-  if (!prompt && !promptFile)
+  if (!prompt && !promptFile && !messageFile)
     return rejected(
       "missing_field",
-      `Use one non-empty value for --prompt or --prompt-file (or --message). Run ${inputs.get(kind)?.helpCommand ?? `ha ${kind} --help`} for accepted inputs.`,
+      `Use one non-empty value for --prompt, --prompt-file, --message, or --message-file. Run ${inputs.get(kind)?.helpCommand ?? `ha ${kind} --help`} for accepted inputs.`,
       json,
     );
   const expected = steerExpectation(flags);
@@ -260,6 +261,7 @@ function parseRuntimeControl(
       ...target,
       ...prompt,
       ...(promptFile ? { promptFile } : {}),
+      ...(messageFile ? { messageFile } : {}),
       ...(mode ? { mode } : {}),
       ...(expected ? { expected } : {}),
       ...(flags.one.has("--idempotency-key") ? { idempotencyKey: flags.one.get("--idempotency-key") } : {}),

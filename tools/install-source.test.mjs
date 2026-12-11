@@ -339,80 +339,127 @@ test("installer supports root-level npm prefix entries produced on Windows", { s
 });
 
 test(
-  "PowerShell installer completes offline source flow and prints prefix root PATH",
+  "PowerShell installer completes offline source flow and prefers the native ha.ps1 shim",
   { skip: powershellShell ? false : "PowerShell source installer test runs on Windows" },
   () => {
-    const root = mkdtempSync(path.join(tmpdir(), "ha-ps-install-source-"));
-    try {
-      const installRoot = path.join(root, "install");
-      const binDir = path.join(root, "bin");
-      const npmPrefix = path.join(root, "npm");
-      mkdirSync(path.join(installRoot, ".git"), { recursive: true });
-      mkdirSync(path.join(installRoot, "packages", "cli"), { recursive: true });
-      mkdirSync(path.join(installRoot, "scripts"), { recursive: true });
-      mkdirSync(binDir, { recursive: true });
-      copyFileSync(
-        path.join(repoRoot, "scripts", "install-source-dependency-digest.mjs"),
-        path.join(installRoot, "scripts", "install-source-dependency-digest.mjs"),
-      );
-      copyFileSync(
-        path.join(repoRoot, "scripts", "install-source-windows-preflight.psm1"),
-        path.join(installRoot, "scripts", "install-source-windows-preflight.psm1"),
-      );
-      writeFileSync(path.join(installRoot, "package.json"), '{"name":"fixture","private":true}\n');
-      writeFileSync(
-        path.join(installRoot, "package-lock.json"),
-        '{"name":"fixture","lockfileVersion":3,"requires":true,"packages":{}}\n',
-      );
-      writeFileSync(path.join(installRoot, "packages/cli/package.json"), '{"name":"@fixture/cli"}\n');
-      const electronRoot = path.join(installRoot, "node_modules", "electron");
-      mkdirSync(path.join(electronRoot, "dist"), { recursive: true });
-      writeFileSync(path.join(electronRoot, "package.json"), '{"name":"electron","version":"0.0.0"}\n');
-      writeFileSync(path.join(electronRoot, "path.txt"), "electron.exe\n");
-      writeFileSync(path.join(electronRoot, "install.js"), "process.exit(0);\n");
-      writeFileSync(path.join(electronRoot, "dist", "electron.exe"), "stub");
-      writeFileSync(path.join(binDir, "git.cmd"), '@echo off\r\nif "%1"=="-C" shift\r\nexit /b 0\r\n');
-      writeFileSync(
-        path.join(binDir, "npm.cmd"),
-        [
-          "@echo off",
-          'echo npm %*>> "%STUB_NPM_LOG%"',
-          'if "%1"=="ci" if not exist node_modules mkdir node_modules',
-          'if "%1"=="link" (',
-          '  if not exist "%STUB_NPM_PREFIX%" mkdir "%STUB_NPM_PREFIX%"',
-          '  echo @echo off> "%STUB_NPM_PREFIX%\\ha.cmd"',
-          '  echo echo fixture ps ha: %*>> "%STUB_NPM_PREFIX%\\ha.cmd"',
-          ")",
-          "exit /b 0",
-          "",
-        ].join("\r\n"),
-      );
-      const npmLog = path.join(root, "npm.log");
-      const result = spawnSync(
-        powershellShell,
-        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psInstallScript, "--offline"],
-        {
-          cwd: repoRoot,
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
-            HARNESS_INSTALL_ROOT: installRoot,
-            HARNESS_NPM_PREFIX: npmPrefix,
-            STUB_NPM_LOG: npmLog,
-            STUB_NPM_PREFIX: npmPrefix,
-          },
-        },
-      );
+    withPowerShellFixture((fixture) => {
+      const result = runPowerShellInstall(fixture);
       assert.equal(result.status, 0, result.stderr);
-      const entry = path.join(npmPrefix, "ha.cmd");
-      assert.equal(lineWithPrefix(result.stdout, "CLI entry: "), `CLI entry: ${entry}`);
-      assert.equal(lineWithPrefix(result.stdout, "$env:PATH = "), `$env:PATH = "${npmPrefix};$env:PATH"`);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+      const ps1 = path.join(fixture.npmPrefix, "ha.ps1");
+      const cmd = path.join(fixture.npmPrefix, "ha.cmd");
+      assert.equal(existsSync(cmd), true);
+      assert.equal(existsSync(ps1), true);
+      assert.equal(lineWithPrefix(result.stdout, "CLI entry: "), `CLI entry: ${ps1}`);
+      assert.equal(lineWithPrefix(result.stdout, "cmd.exe entry: "), `cmd.exe entry: ${cmd}`);
+      assert.equal(lineWithPrefix(result.stdout, "$env:PATH = "), `$env:PATH = "${fixture.npmPrefix};$env:PATH"`);
+      assert.equal(lineWithPrefix(result.stdout, "function ha "), `function ha { & "${ps1}" @args }`);
+      const shim = readFileSync(ps1, "utf8").replace(/^\uFEFF/u, "");
+      assert.match(shim, /\$LASTEXITCODE/u);
+      assert.match(shim, /HA_NATIVE_ARGV_FILE/u);
+      assert.match(shim, /& \$node \$bootstrap/u);
+      assert.doesNotMatch(shim, /%\*/u);
+      assert.doesNotMatch(shim, /cmd\.exe/u);
+    });
   },
 );
+
+test(
+  "ha.ps1 forwards multiline arguments into process.argv and preserves the exit code",
+  { skip: powershellShell ? false : "PowerShell source installer test runs on Windows" },
+  () => {
+    withPowerShellFixture((fixture) => {
+      const installed = runPowerShellInstall(fixture);
+      assert.equal(installed.status, 0, installed.stderr);
+      const ps1 = path.join(fixture.npmPrefix, "ha.ps1");
+      const payload = 'line1\nline2\r\nsay "hello" \'tick\'\n中文\n```js\nconst value = "ok";\n```\n';
+      const payloadFile = path.join(fixture.root, "payload.txt");
+      const capture = path.join(fixture.root, "argv.json");
+      writeFileSync(payloadFile, payload, "utf8");
+      const probe = [
+        "$ErrorActionPreference = 'Stop'",
+        "$utf8 = New-Object System.Text.UTF8Encoding $false",
+        `$payload = [System.IO.File]::ReadAllText('${payloadFile.replaceAll("'", "''")}', $utf8)`,
+        `$env:HA_ARGV_CAPTURE = '${capture.replaceAll("'", "''")}'`,
+        "$env:HA_STUB_EXIT = '0'",
+        `& '${ps1.replaceAll("'", "''")}' --prompt $payload 123 true`,
+        "exit $LASTEXITCODE",
+        "",
+      ].join("\r\n");
+      const probePath = path.join(fixture.root, "probe.ps1");
+      writeFileSync(probePath, `\uFEFF${probe}`, "utf8");
+      const forwarded = spawnSync(powershellShell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", probePath], {
+        encoding: "utf8",
+      });
+      assert.equal(forwarded.status, 0, forwarded.stderr);
+      const argv = JSON.parse(readFileSync(capture, "utf8"));
+      assert.deepEqual(argv.slice(1), ["--prompt", payload, "123", "true"]);
+      assert.equal(Buffer.from(argv[2], "utf8").equals(Buffer.from(payload, "utf8")), true);
+
+      const failed = spawnSync(
+        powershellShell,
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "--prompt", "single"],
+        {
+          encoding: "utf8",
+          env: { ...process.env, HA_ARGV_CAPTURE: capture, HA_STUB_EXIT: "17" },
+        },
+      );
+      assert.equal(failed.status, 17, failed.stderr);
+      const zero = spawnSync(
+        powershellShell,
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "--prompt", "single"],
+        {
+          encoding: "utf8",
+          env: { ...process.env, HA_ARGV_CAPTURE: capture, HA_STUB_EXIT: "0" },
+        },
+      );
+      assert.equal(zero.status, 0, zero.stderr);
+    });
+  },
+);
+
+test("native argv bootstrap rehydrates multiline process.argv and removes the argument file", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-argv-bootstrap-"));
+  try {
+    const entry = path.join(root, "entry.mjs");
+    const argFile = path.join(root, "args.json");
+    const capture = path.join(root, "argv.json");
+    const payload = 'line1\nline2\r\nsay "hello" \'tick\'\n中文\n```js\nconst value = "ok";\n```\n';
+    const args = ["--prompt", payload, "123", "true"];
+    writeFileSync(entry, argvEntrySource);
+    writeFileSync(argFile, JSON.stringify(args));
+    const forwarded = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "ha-ps-native-bootstrap.mjs")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HA_NATIVE_ARGV_FILE: argFile,
+        HA_NATIVE_ENTRY: entry,
+        HA_ARGV_CAPTURE: capture,
+        HA_STUB_EXIT: "9",
+      },
+    });
+    assert.equal(forwarded.status, 9, forwarded.stderr);
+    assert.equal(existsSync(argFile), false);
+    const argv = JSON.parse(readFileSync(capture, "utf8"));
+    assert.deepEqual(argv.slice(1), args);
+    assert.equal(Buffer.from(argv[2], "utf8").equals(Buffer.from(payload, "utf8")), true);
+
+    writeFileSync(argFile, JSON.stringify({ prompt: payload }));
+    const rejected = spawnSync(process.execPath, [path.join(repoRoot, "scripts", "ha-ps-native-bootstrap.mjs")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HA_NATIVE_ARGV_FILE: argFile,
+        HA_NATIVE_ENTRY: entry,
+        HA_ARGV_CAPTURE: capture,
+      },
+    });
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /JSON array of strings/u);
+    assert.equal(existsSync(argFile), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test(
   "installer fails before printing hints when npm link creates no executable CLI entry",
@@ -426,6 +473,97 @@ test(
     });
   },
 );
+
+const argvEntrySource = `import { writeFileSync } from "node:fs";
+writeFileSync(process.env.HA_ARGV_CAPTURE, JSON.stringify(process.argv.slice(1)));
+process.exit(Number(process.env.HA_STUB_EXIT || "0"));
+`;
+
+function withPowerShellFixture(fn) {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-ps-install-source-"));
+  try {
+    fn(createPowerShellFixture(root));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function createPowerShellFixture(root) {
+  const installRoot = path.join(root, "install");
+  const binDir = path.join(root, "bin");
+  const npmPrefix = path.join(root, "npm");
+  mkdirSync(path.join(installRoot, ".git"), { recursive: true });
+  mkdirSync(path.join(installRoot, "packages", "cli", "dist", "cli", "src"), { recursive: true });
+  mkdirSync(path.join(installRoot, "scripts"), { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  copyFileSync(
+    path.join(repoRoot, "scripts", "install-source-dependency-digest.mjs"),
+    path.join(installRoot, "scripts", "install-source-dependency-digest.mjs"),
+  );
+  copyFileSync(
+    path.join(repoRoot, "scripts", "install-source-windows-preflight.psm1"),
+    path.join(installRoot, "scripts", "install-source-windows-preflight.psm1"),
+  );
+  copyFileSync(
+    path.join(repoRoot, "scripts", "ha-ps-native-bootstrap.mjs"),
+    path.join(installRoot, "scripts", "ha-ps-native-bootstrap.mjs"),
+  );
+  writeFileSync(path.join(installRoot, "package.json"), '{"name":"fixture","private":true}\n');
+  writeFileSync(
+    path.join(installRoot, "package-lock.json"),
+    '{"name":"fixture","lockfileVersion":3,"requires":true,"packages":{}}\n',
+  );
+  writeFileSync(path.join(installRoot, "packages/cli/package.json"), '{"name":"@fixture/cli","type":"module"}\n');
+  writeFileSync(path.join(installRoot, "packages/cli/dist/cli/src/index.js"), argvEntrySource);
+  const electronRoot = path.join(installRoot, "node_modules", "electron");
+  mkdirSync(path.join(electronRoot, "dist"), { recursive: true });
+  writeFileSync(path.join(electronRoot, "package.json"), '{"name":"electron","version":"0.0.0"}\n');
+  writeFileSync(path.join(electronRoot, "path.txt"), "electron.exe\n");
+  writeFileSync(path.join(electronRoot, "install.js"), "process.exit(0);\n");
+  writeFileSync(path.join(electronRoot, "dist", "electron.exe"), "stub");
+  writeFileSync(path.join(binDir, "git.cmd"), '@echo off\r\nif "%1"=="-C" shift\r\nexit /b 0\r\n');
+  writeFileSync(
+    path.join(binDir, "npm.cmd"),
+    [
+      "@echo off",
+      'echo npm %*>> "%STUB_NPM_LOG%"',
+      'if "%1"=="ci" if not exist node_modules mkdir node_modules',
+      'if "%1"=="link" (',
+      '  if not exist "%STUB_NPM_PREFIX%" mkdir "%STUB_NPM_PREFIX%"',
+      '  echo @echo off> "%STUB_NPM_PREFIX%\\ha.cmd"',
+      '  echo echo fixture ps ha: %*>> "%STUB_NPM_PREFIX%\\ha.cmd"',
+      ")",
+      "exit /b 0",
+      "",
+    ].join("\r\n"),
+  );
+  return {
+    root,
+    binDir,
+    installRoot,
+    npmPrefix,
+    npmLog: path.join(root, "npm.log"),
+  };
+}
+
+function runPowerShellInstall(fixture) {
+  return spawnSync(
+    powershellShell,
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", psInstallScript, "--offline"],
+    {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fixture.binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+        HARNESS_INSTALL_ROOT: fixture.installRoot,
+        HARNESS_NPM_PREFIX: fixture.npmPrefix,
+        STUB_NPM_LOG: fixture.npmLog,
+        STUB_NPM_PREFIX: fixture.npmPrefix,
+      },
+    },
+  );
+}
 
 function withFixture(fn) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-install-source-"));
