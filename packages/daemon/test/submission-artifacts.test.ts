@@ -3,13 +3,11 @@ import { completionSnapshot } from "../../kernel/test/domain/completion.fixtures
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { sha256Bytes, submissionDigest, type MigrationImportEventV1 } from "@harness-anything/kernel";
 import {
   MIGRATION_DOCUMENT_POLICY_ID,
-  sha256Bytes,
-  submissionDigest,
   validateMigrationImportEvent,
-  type MigrationImportEventV1,
-} from "@harness-anything/kernel";
+} from "@harness-anything/kernel/internal/domain/migration-import-event.ts";
 import { validateGuiSubmission } from "../src/daemon-host/protocol/daemon-protocol-validate-entities.ts";
 import {
   createSubmissionArtifactReader,

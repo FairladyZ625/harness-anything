@@ -200,7 +200,7 @@ export const KERNEL_ENTITY_CONTRACT = Object.freeze({
     schemaId: "migration/v1",
     refTemplate: "migration/{id}",
     statuses: [],
-    actions: ["import", "pin", "unpin"],
+    actions: ["pin", "unpin"],
   },
   "peer-request": {
     schemaId: "PeerRequest/v1",

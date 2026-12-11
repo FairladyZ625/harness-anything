@@ -32,17 +32,6 @@ const IMPORT_ALLOWLIST = new Map([
     ]),
   ],
   [
-    "packages/storage/src/store/index.ts",
-    new Set([
-      "legacyGenerationSnapshotPath",
-      "createImmutableLegacyGenerationSnapshot",
-      "createImmutableLegacyGenerationSnapshotFromStoppedRepository",
-      "planLegacyGenerationSnapshotConversion",
-      "planLegacyGenerationConversion",
-      "convertLegacyGeneration",
-    ]),
-  ],
-  [
     "packages/storage/src/projection/index.ts",
     new Set(["readLegacyMigrationSource", "legacyRelationManualReason", "normalizeLegacyRelationMigrationEvent"]),
   ],
@@ -50,29 +39,8 @@ const IMPORT_ALLOWLIST = new Map([
     "packages/storage/src/projection/cold-rebuild-source.ts",
     new Set(["legacyRelationManualReason", "normalizeLegacyRelationMigrationEvent", "normalizeLegacyRelationRecord"]),
   ],
-  ["packages/storage/src/store/ledger-backup.ts", new Set(["decodeLegacyEventBytes", "readStoppedLegacyGeneration"])],
-  ["packages/storage/src/store/sqlite-ledger-reconcile.ts", new Set(["planLegacyGenerationSnapshotConversion"])],
-  [
-    "packages/storage/src/store/legacy-generation-conversion.ts",
-    new Set(["decodeLegacyEventBytes", "readStoppedLegacyGeneration", "planLegacyGenerationConversion"]),
-  ],
 ]);
 const IMPLEMENTATION_ALLOWLIST = new Map([
-  [
-    "packages/storage/src/store/legacy-generation-conversion.ts",
-    new Set([
-      "legacyGenerationSnapshotPath",
-      "createImmutableLegacyGenerationSnapshot",
-      "createImmutableLegacyGenerationSnapshotFromStoppedRepository",
-      "planLegacyGenerationSnapshotConversion",
-      "convertLegacyGeneration",
-    ]),
-  ],
-  [
-    "packages/storage/src/store/legacy-generation-source.ts",
-    new Set(["decodeLegacyEventBytes", "readStoppedLegacyGeneration"]),
-  ],
-  ["packages/storage/src/store/event-shape-migration.ts", new Set(["planLegacyGenerationConversion"])],
   ["packages/storage/src/projection/cold-rebuild-source.ts", new Set(["readLegacyMigrationSource"])],
   [
     "packages/storage/src/writer-epoch.ts",

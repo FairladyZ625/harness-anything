@@ -1,36 +1,38 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { makeTaskEventReader, makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
 import {
-  createImmutableLegacyGenerationSnapshot,
-  convertLegacyGeneration,
-  createLedgerBackup,
-  runCompletionGenerationConversion,
-  legacyGenerationSnapshotPath,
-  makeTaskEventReader,
-  makeTaskEventStore,
-  makeTaskProjection,
-  sqliteLedgerPath,
-} from "@harness-anything/storage";
-import { decideDocWrite, docSyncWritePlan, parseDocWriteIntent, sha256Bytes } from "@harness-anything/kernel";
-import { preflightConvertedGenerationActivation } from "../../storage/test/store/canonical-generation.fixtures.ts";
+  decideDocWrite,
+  DOC_SYNC_INLINE_MAX_BYTES,
+  docSyncWritePlan,
+  documentPath,
+  OPAQUE_TEXTUAL_POLICY_ID,
+  parseDocWriteIntent,
+  RAW_ARTIFACT_MAX_BYTES,
+  RAW_ARTIFACT_MEDIA_TYPE,
+  RAW_ARTIFACT_POLICY_ID,
+  sha256Bytes,
+} from "@harness-anything/kernel";
+import { readSubmissionArtifact } from "@harness-anything/application/commands";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
-import { truncateSync } from "node:fs";
-import { readSubmissionArtifact } from "@harness-anything/application/commands";
-import {
-  documentPath,
-  DOC_SYNC_INLINE_MAX_BYTES,
-  RAW_ARTIFACT_MAX_BYTES,
-  RAW_ARTIFACT_POLICY_ID,
-} from "@harness-anything/kernel";
 
 const PROSE_POLICY_ID = "markdown-body-replaceable/v1",
   OPAQUE_POLICY_ID = "opaque-textual-whole-file/v1";
@@ -358,12 +360,10 @@ test("authored architecture C4 files travel from dry-run through opaque submit",
 
 test("a historical opaque Markdown claim is restamped through the prose channel", async () => {
   const parent = mkdtempSync(path.join(tmpdir(), "ha-opaque-prose-restamp-"));
-  let rootDir = path.join(parent, "source");
-  mkdirSync(rootDir);
-  initRepo(rootDir);
-  const sourceRoot = path.join(rootDir, "inactive-source");
+  const sourceRoot = path.join(parent, "source");
   mkdirSync(sourceRoot);
   initRepo(sourceRoot);
+  const rootDir = sourceRoot;
   const repoId = workspaceId("opaque-prose-restamp"),
     binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
     logical = "context/architecture/Architecture-SSoT.md",
@@ -417,24 +417,7 @@ test("a historical opaque Markdown claim is restamped through the prose channel"
     return;
   }
   store.append({ event: historic.event, plan: docSyncWritePlan(historic.event), blobs: historic.blobs });
-  const snapshotPath = legacyGenerationSnapshotPath(rootDir);
-  createImmutableLegacyGenerationSnapshot({ repoId, source: store, snapshotPath });
   await store.drain();
-  const converted = convertLegacyGeneration({ rootDir, snapshotPath });
-  assert.equal(converted.migratedEvents, 1);
-  preflightConvertedGenerationActivation({
-    repoId,
-    rootDir,
-    snapshotPath,
-    databasePath: sqliteLedgerPath(rootDir, 1),
-  });
-  const backupDir = path.join(parent, "backup"),
-    destinationRoot = path.join(parent, "current");
-  createLedgerBackup({ rootInput: rootDir, generation: 1, backupDir });
-  const conversion = { backupDir, destinationRoot, invalidateDerivedState: () => {} };
-  runCompletionGenerationConversion({ ...conversion, mode: "convert" });
-  runCompletionGenerationConversion({ ...conversion, mode: "activate" });
-  rootDir = destinationRoot;
   const cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "opaque-prose-restamp" });
   try {
     const firstBody = `${legacy}Current state.\n`;
@@ -725,9 +708,7 @@ function git(rootDir: string, ...args: readonly string[]): string {
   return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
 }
 
-const OPAQUE_TEXTUAL_POLICY_ID = "opaque-textual-whole-file/v1",
-  OPAQUE_TEXTUAL_MEDIA_TYPE = "text/x-harness-opaque",
-  RAW_ARTIFACT_MEDIA_TYPE = "application/octet-stream";
+const OPAQUE_TEXTUAL_MEDIA_TYPE = "text/x-harness-opaque";
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x0a]),
   pdf = Buffer.concat([
     Buffer.from("%PDF-1.7\n"),
@@ -1186,3 +1167,225 @@ function initRawBytesRepo(rootDir: string): void {
   git(rootDir, "add", "README.md");
   git(rootDir, "commit", "-qm", "base");
 }
+
+const imageFixtures = [
+  {
+    destination: "screenshots/diagram.png",
+    bytes: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32, 0xab)]),
+  },
+  {
+    destination: "photos/sample.jpg",
+    bytes: Buffer.concat([
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]),
+      Buffer.alloc(32, 0xcd),
+    ]),
+  },
+  {
+    destination: "assets/sample.webp",
+    bytes: Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4, 0x00), Buffer.from("WEBPVP8 "), Buffer.alloc(32, 0xef)]),
+  },
+  { destination: "icons/sample.gif", bytes: Buffer.concat([Buffer.from("GIF89a"), Buffer.alloc(32, 0x12)]) },
+];
+
+test("doc sync publishes PNG, JPG, WebP and GIF task artifacts byte-exactly and reads them back", async () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-image-sync-"));
+  initRawBytesRepo(rootDir);
+  const repoId = workspaceId("image-sync"),
+    binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
+    cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "image-sync" });
+  try {
+    const created = await cell.run({ kind: "task-create", taskId: "task-images", title: "Image Sync" }, binding);
+    assert.equal(created.outcome, "applied", JSON.stringify(created));
+    await waitForFixturePublication(cell, created.opId, binding);
+    const packagePath = "tasks/task-images-image-sync",
+      logicalPaths = imageFixtures.map(({ destination }) => `${packagePath}/artifacts/${destination}`),
+      targets = new Map(
+        imageFixtures.map(({ destination }) => [
+          destination,
+          path.join(rootDir, "harness", packagePath, "artifacts", destination),
+        ]),
+      );
+    await realizeTaskPlanFixture(rootDir, packagePath, (planPath) =>
+      cell.run({ kind: "doc-submit", paths: [planPath] }, binding),
+    );
+    assert.equal((await cell.run({ kind: "task-start", taskId: "task-images" }, binding)).outcome, "applied");
+    for (const { destination, bytes } of imageFixtures) {
+      const target = targets.get(destination)!;
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, bytes);
+    }
+
+    const status = (await cell.run({ kind: "doc-status", paths: logicalPaths }, binding)) as { evidence: string },
+      scanned = JSON.parse(status.evidence.slice("doc-scan:".length)) as {
+        readonly rows: readonly { readonly path: string; readonly state: string; readonly reason: string | null }[];
+      };
+    for (const logical of logicalPaths) {
+      const row = scanned.rows.find((candidate) => candidate.path === logical);
+      assert.deepEqual([row?.state, row?.reason ?? null], ["eligible", null], `${logical}: ${status.evidence}`);
+    }
+
+    const submitted = (await cell.run({ kind: "doc-submit", paths: logicalPaths }, binding)) as {
+      readonly outcome: string;
+      readonly opId: string;
+    };
+    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+    await waitForFixturePublication(cell, submitted.opId, binding);
+
+    const reader = makeTaskEventReader({ repoId, rootDir }),
+      event = reader.readEvent(submitted.opId);
+    assert.equal(event?.schema, "doc-event/v1");
+    if (event?.schema !== "doc-event/v1") return;
+    assert.equal(event.payload.changes.length, imageFixtures.length);
+    for (const { destination, bytes } of imageFixtures) {
+      const logical = `${packagePath}/artifacts/${destination}`,
+        change = event.payload.changes.find((candidate) => candidate.path === logical);
+      assert.ok(change, `the event must carry ${logical}`);
+      assert.deepEqual(
+        [change.policyId, change.candidate.mediaType, change.candidate.sha256, change.candidate.size],
+        [RAW_ARTIFACT_POLICY_ID, RAW_ARTIFACT_MEDIA_TYPE, sha256Bytes(bytes), bytes.byteLength],
+        `${destination}: raw claim identity`,
+      );
+      assert.deepEqual(Buffer.from(reader.readContentBlob(change.candidate.sha256) ?? []), bytes, destination);
+      assert.deepEqual(execFileSync("git", ["-C", rootDir, "show", `HEAD:harness/${logical}`]), bytes, destination);
+    }
+
+    for (const target of targets.values()) rmSync(target);
+    assert.equal((await cell.run({ kind: "doc-materialize", paths: [], all: true }, binding)).outcome, "applied");
+    for (const { destination, bytes } of imageFixtures)
+      assert.deepEqual(readFileSync(targets.get(destination)!), bytes, `${destination}: materialized bytes`);
+
+    const settled = (await cell.run({ kind: "doc-status", paths: logicalPaths }, binding)) as { evidence: string },
+      after = JSON.parse(settled.evidence.slice("doc-scan:".length)) as {
+        readonly rows: readonly { readonly path: string; readonly state: string }[];
+      };
+    for (const logical of logicalPaths)
+      assert.equal(
+        after.rows.find((candidate) => candidate.path === logical)?.state,
+        "clean",
+        `${logical}: ${settled.evidence}`,
+      );
+  } finally {
+    await cell.close();
+    removeTempRepository(rootDir);
+  }
+});
+
+test("an artifact persisted under the opaque policy at a binary name stays doc-sync writable", async () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-legacy-opaque-artifact-"));
+  initRawBytesRepo(rootDir);
+  const repoId = workspaceId("legacy-opaque-artifact"),
+    binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
+    OPAQUE_MEDIA_TYPE = "text/x-harness-opaque";
+  let cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "legacy-opaque" });
+  try {
+    const created = await cell.run({ kind: "task-create", taskId: "task-legacy", title: "Legacy Opaque" }, binding);
+    assert.equal(created.outcome, "applied", JSON.stringify(created));
+    await waitForFixturePublication(cell, created.opId, binding);
+    await cell.close();
+    const packagePath = "tasks/task-legacy-legacy-opaque",
+      logical = `${packagePath}/artifacts/ceo-preview/test.pdf`,
+      legacy = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n",
+      store = makeTaskEventStore({ repoId, rootDir }),
+      bytes = Buffer.from(legacy),
+      sha = sha256Bytes(bytes),
+      base = store.currentCut(),
+      historic = decideDocWrite({
+        intent: parseDocWriteIntent(
+          {
+            schema: "doc-write-intent/v1",
+            executionId: null,
+            baseLedgerSha: base,
+            changes: [
+              {
+                path: logical,
+                baseBlobSha256: null,
+                policyId: OPAQUE_TEXTUAL_POLICY_ID,
+                candidate: {
+                  ref: `doc-sync-claims/${sha}`,
+                  sha256: sha,
+                  size: bytes.byteLength,
+                  mediaType: OPAQUE_MEDIA_TYPE,
+                },
+              },
+            ],
+          },
+          repoId,
+        ),
+        opId: "op_legacy_opaque_binary_name",
+        eventId: "event-legacy-opaque-binary-name",
+        workspaceRevision: store.read().revision + 1,
+        actor,
+        source: "local",
+        occurredAt: "2026-08-30T00:00:00.000Z",
+        currentLedgerSha: base,
+        lease: null,
+        authorizationDecision: null,
+        documents: [null],
+        claims: [bytes],
+      });
+    assert.equal(historic.accepted, true, JSON.stringify(historic));
+    if (!historic.accepted) return;
+    store.append({ event: historic.event, plan: docSyncWritePlan(historic.event), blobs: historic.blobs });
+    await store.drain();
+    cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "legacy-opaque-next" });
+    const target = path.join(rootDir, "harness", ...logical.split("/")),
+      edited = `${legacy}% reviewed\n`;
+    writeFileSync(target, edited);
+    const status = (await cell.run({ kind: "doc-status", paths: [logical] }, binding)) as { evidence: string },
+      row = JSON.parse(status.evidence.slice("doc-scan:".length)).rows[0] as
+        | { readonly state: string; readonly reason: string | null }
+        | undefined;
+    assert.deepEqual([row?.state, row?.reason ?? null], ["eligible", null], status.evidence);
+    const submitted = (await cell.run({ kind: "doc-submit", paths: [logical] }, binding)) as Record<string, unknown>;
+    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+    await waitForFixturePublication(cell, String(submitted.opId), binding);
+    const event = makeTaskEventReader({ repoId, rootDir }).readEvent(String(submitted.opId));
+    assert.equal(event?.schema, "doc-event/v1");
+    if (event?.schema !== "doc-event/v1") return;
+    const change = event.payload.changes[0]!;
+    assert.deepEqual(
+      [change.policyId, change.candidate.mediaType, change.candidate.sha256],
+      [OPAQUE_TEXTUAL_POLICY_ID, OPAQUE_MEDIA_TYPE, sha256Bytes(Buffer.from(edited))],
+    );
+    assert.equal("policyUpgrade" in change, false);
+    assert.deepEqual(readFileSync(target), Buffer.from(edited));
+  } finally {
+    await cell.close();
+    removeTempRepository(rootDir);
+  }
+});
+
+test("task artifact add refuses a source that already sits inside a task package", async () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-artifact-add-narrow-"));
+  initRawBytesRepo(rootDir);
+  const repoId = workspaceId("artifact-add-narrow"),
+    binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
+    cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "artifact-add-narrow" });
+  try {
+    const created = await cell.run(
+      { kind: "task-create", taskId: "task-narrow", title: "Narrow Artifact Add" },
+      binding,
+    );
+    assert.equal(created.outcome, "applied", JSON.stringify(created));
+    await waitForFixturePublication(cell, created.opId, binding);
+    const packagePath = "tasks/task-narrow-narrow-artifact-add",
+      target = path.join(rootDir, "harness", packagePath, "artifacts", "sample.png");
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]));
+    const rejected = (await cell.run(
+      {
+        kind: "task-artifact-add",
+        taskId: "task-narrow",
+        source: `harness/${packagePath}/artifacts/sample.png`,
+        destination: "sample.png",
+      },
+      binding,
+    )) as { readonly code: string; readonly rejectionExplanation: string };
+    assert.equal(rejected.code, "artifact_source_in_task_package");
+    assert.match(rejected.rejectionExplanation, /ha doc sync --submit --path/u);
+    assert.equal(existsSync(target), true, "the refused add must not consume the worktree file");
+  } finally {
+    await cell.close();
+    removeTempRepository(rootDir);
+  }
+});

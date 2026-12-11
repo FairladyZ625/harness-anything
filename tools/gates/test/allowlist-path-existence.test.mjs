@@ -136,6 +136,19 @@ test("B13 audits integration over-budget exceptions as live test paths", () => {
   // file within the 180s per-file budget, so overBudgetFiles is now empty.
   assert.equal(refs.length, 0);
   assert.deepEqual(auditAllowlistRefReachability(EVIDENCE_INDEX, refs).findings, []);
+
+  // G2-Pilot (dec_D4E17008698EDF708A9FB1CFF7/CH1, task_ac22e12694a9c5b10949c86d0d) intentional
+  // consolidation deletions resolve cleanly against the evidence index.
+  assert.ok(EVIDENCE_INDEX.tasks.includes("task_ac22e12694a9c5b10949c86d0d"));
+  assert.ok(EVIDENCE_INDEX.decisions.includes("dec_D4E17008698EDF708A9FB1CFF7"));
+  const pilotDeletions = allowlist.entries.intentionalTestDeletions
+    .filter((entry) => entry.ref === "task_ac22e12694a9c5b10949c86d0d")
+    .map((entry, index) => ({
+      source: `check-integration-test-shards.json:entries.intentionalTestDeletions[pilot:${index}].ref`,
+      ref: entry.ref,
+    }));
+  assert.equal(pilotDeletions.length, 19);
+  assert.deepEqual(auditAllowlistRefReachability(EVIDENCE_INDEX, pilotDeletions).findings, []);
 });
 
 test("B13 audits check-windows-portability frozen baseline paths and task citation", () => {

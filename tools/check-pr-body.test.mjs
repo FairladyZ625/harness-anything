@@ -314,21 +314,21 @@ test("accepted canonical-event sample changes require an Event-Migration declara
 });
 
 test("an existing ha migrate command satisfies an accepted-sample refresh", () => {
-  const result = checkPrBody([filledBody(), "Event-Migration: ha migrate import", ""].join("\n"), {
+  const result = checkPrBody([filledBody(), "Event-Migration: ha migrate storage", ""].join("\n"), {
     eventMigration: { files: ["packages/kernel/fixtures/canonical-events/relation-event-v1/accepted.json"] },
   });
 
   assert.equal(result.ok, true, result.issues.join("\n"));
-  assert.equal(result.eventMigration.migrationName, "import");
+  assert.equal(result.eventMigration.migrationName, "storage");
 });
 
 test("Event-Migration command names come from the ha migrate protocol catalog", () => {
   const commands = eventMigrationCommandNames();
-  assert.ok(commands.includes("import"));
+  assert.ok(commands.includes("storage"));
   assert.ok(commands.includes("vertical-declaration"));
-  assert.ok(commands.includes("ledger"));
+  assert.ok(commands.includes("pg"));
   assert.equal(
-    checkEventMigrationDeclaration("Event-Migration: ha migrate ledger", {
+    checkEventMigrationDeclaration("Event-Migration: ha migrate pg", {
       files: ["packages/kernel/fixtures/canonical-events/task-event-v1/accepted.json"],
     }).ok,
     true,

@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { emptyCompletionContract, retiredHostedCiSource } from "../domain/completion.fixtures.ts";
 import test from "node:test";
-import { makeOfflineCompletionChain } from "../../../storage/src/store/offline-completion-chain.ts";
 import { claimGateRun } from "../../src/domain/gate-run.ts";
 import {
   REPLAY_TASK_GRAPH,
@@ -1105,26 +1104,58 @@ function legacyCompletion() {
       documentClaims: [],
     },
   };
-  const converter = makeOfflineCompletionChain({
-    generation: 2,
-    snapshots: new Map(),
-    missingSnapshots: new Set([snapshot.task!.presetSnapshotDigest!]),
-    readContent: () => null,
-  });
-  const converted = fixture.events
-    .map((event) => converter.convert(event).event as TaskEventV1)
-    .reduce(reduceTaskEvent, emptyTaskLifecycleSnapshot());
-  const witnessEvent = converter.convert({
+  const snapshotDigest = snapshot.task!.presetSnapshotDigest!;
+  const gap = { reason: "snapshot-bytes-unavailable" as const, sourceGeneration: 2 as const, sourceRevision: 1 };
+  let activeSubmissionContract: Record<string, unknown> | null = null;
+  let activeSubmissionDigest: `sha256:${string}` | null = null;
+  const liftHistorical = (event: TaskEventV1): TaskEventV1 => {
+    const payload = structuredClone(event.payload) as Record<string, unknown>;
+    if (payload.task && typeof payload.task === "object") {
+      (payload.task as Record<string, unknown>).presetSnapshotGap = gap;
+    }
+    const execution = payload.execution as Record<string, unknown> | undefined;
+    if (execution?.submission && typeof execution.submission === "object") {
+      const submission = execution.submission as Record<string, unknown>;
+      activeSubmissionContract ??= {
+        presetSnapshotDigest: snapshotDigest,
+        gates: [],
+        closeoutGates: { review: true, consent: true, factDisposition: true },
+        historicalAcceptance: { sourceGeneration: 2, sourceRevision: event.workspaceRevision, snapshotGap: true },
+      };
+      submission.completionContract = structuredClone(activeSubmissionContract);
+      activeSubmissionDigest = submissionDigest(submission as never);
+    }
+    if (event.type === "review_consent_recorded" && payload.consent && typeof payload.consent === "object") {
+      const consent = payload.consent as Record<string, unknown>;
+      if (consent.submissionDigest !== undefined && activeSubmissionDigest) {
+        consent.submissionDigest = activeSubmissionDigest;
+      }
+    }
+    if (event.type === "completion_gate_verified" && payload.witness && typeof payload.witness === "object") {
+      const witness = payload.witness as Record<string, unknown>;
+      witness.schema = "completion-gate-acceptance/v1";
+      witness.historicalAcceptance = {
+        sourceGeneration: 2,
+        sourceRevision: event.workspaceRevision,
+        submissionDigest: activeSubmissionDigest!,
+      };
+    }
+    if (event.type === "task_completed") {
+      payload.historicalAcceptance = { sourceGeneration: 2, sourceRevision: event.workspaceRevision };
+    }
+    return { ...event, payload } as TaskEventV1;
+  };
+  const converted = fixture.events.map(liftHistorical).reduce(reduceTaskEvent, emptyTaskLifecycleSnapshot());
+  const witnessEvent = liftHistorical({
     ...completed,
     opId: "op-legacy-ci",
     occurredAt: "2026-08-11T00:04:30.000Z",
     type: "completion_gate_verified",
     payload: { task: snapshot.task!, execution: current, witness: snapshot.gateWitnesses[0]!, documentClaims: [] },
-  } as TaskEventV1).event as TaskEventV1;
+  } as TaskEventV1);
   return {
     snapshot: reduceTaskEvent(converted, witnessEvent),
-    completed: converter.convert({ ...completed, workspaceRevision: completed.workspaceRevision + 1 })
-      .event as TaskEventV1,
+    completed: liftHistorical({ ...completed, workspaceRevision: completed.workspaceRevision + 1 }),
     current: witnessEvent.payload.execution,
   };
 }
@@ -1255,23 +1286,50 @@ test("offline conversion freezes pre-freeze submissions before replaying histori
     });
 
   assert.throws(() => reduceTaskEvent(snapshot, verify({})), /completionContract|Submission/);
-  const converter = makeOfflineCompletionChain({
-    generation: 2,
-    snapshots: new Map(),
-    missingSnapshots: new Set([snapshot.task!.presetSnapshotDigest!]),
-    readContent: () => null,
-  });
-  const carrier = converter.convert({
-    ...verify({}),
-    type: "execution_submitted",
-    payload: { task: snapshot.task!, execution: legacyExecution, documentClaims: [] },
-  } as TaskEventV1).event as TaskEventV1;
+  const frozenSubmission = {
+    ...legacySubmission,
+    completionContract: {
+      presetSnapshotDigest: snapshot.task!.presetSnapshotDigest!,
+      gates: [],
+      closeoutGates: { review: true, consent: true, factDisposition: true },
+      historicalAcceptance: {
+        sourceGeneration: 2 as const,
+        sourceRevision: snapshot.revision,
+        snapshotGap: true as const,
+      },
+    },
+  };
+  const frozenExecution = { ...legacyExecution, submission: frozenSubmission };
   const convertedSnapshot = {
     ...snapshot,
-    task: carrier.payload.task,
-    executions: [carrier.payload.execution],
+    task: {
+      ...snapshot.task!,
+      presetSnapshotGap: {
+        reason: "snapshot-bytes-unavailable" as const,
+        sourceGeneration: 2 as const,
+        sourceRevision: 1,
+      },
+    },
+    executions: [frozenExecution],
   } as TaskLifecycleSnapshot;
-  const convertedWitness = converter.convert(verify({})).event as TaskEventV1;
+  const rawWitness = verify({}) as Extract<TaskEventV1, { type: "completion_gate_verified" }>;
+  const convertedWitness = {
+    ...rawWitness,
+    payload: {
+      ...rawWitness.payload,
+      task: convertedSnapshot.task!,
+      execution: frozenExecution,
+      witness: {
+        ...rawWitness.payload.witness,
+        schema: "completion-gate-acceptance/v1" as const,
+        historicalAcceptance: {
+          sourceGeneration: 2 as const,
+          sourceRevision: rawWitness.workspaceRevision,
+          submissionDigest: submissionDigest(frozenSubmission),
+        },
+      },
+    },
+  } as TaskEventV1;
   const bound = reduceTaskEvent(convertedSnapshot, convertedWitness);
   assert.equal(bound.gateWitnesses.length, 1);
   assert.equal(bound.gateWitnesses[0]?.gateId, "ci");

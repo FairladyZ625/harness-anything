@@ -1182,11 +1182,11 @@ test(
       (error: unknown) => error instanceof FleetRemoteError && error.code === "node_owner_unregistered",
     );
 
-    // F4: local doctor-health remains available, while Fleet repo.task.read rejects doctor-health & ledger-reconcile
+    // F4: local doctor-health remains available, while Fleet repo.task.read rejects doctor-health
     // deterministically before entering host.run.
     const localDoctor = await fixture.host.run(repoId, { kind: "doctor-health" }, localAuthFixture());
     assert.equal(localDoctor.outcome, "applied", JSON.stringify(localDoctor));
-    for (const action of [{ kind: "doctor-health" }, { kind: "ledger-reconcile" }] as const) {
+    for (const action of [{ kind: "doctor-health" }] as const) {
       await assert.rejects(
         readFleetOperationalClient({
           ...limitedPeerOptions,

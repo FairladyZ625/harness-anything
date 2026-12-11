@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type WriteReceipt } from "@harness-anything/kernel";
+import type { WriteReceipt } from "@harness-anything/kernel";
 import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import type { RepoCellRuntimeContext } from "../src/daemon-host/repo-cell-types.ts";
 import type { RuntimeAttemptTerminal, TrustedScheduleRuntime } from "../src/daemon-host/runtime-spawn.ts";

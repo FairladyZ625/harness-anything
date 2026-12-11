@@ -795,7 +795,8 @@ test("non-read protocol, Policy, receipt, residency, and entity catalogs close o
   // task_4e9b55c24da575cbf64ec8d3c9 adds admin task authority transfer (205 -> 206).
   // task_bf961d768b4b3113b588f24b2f retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (206 -> 205).
   // task_734306f7d3c266e1a88aa81388 adds controlled PR hosting write actions task-pr-rerun-failed, task-pr-update-branch, task-land (205 -> 208).
-  assert.equal(actionDeclarations.length, 208);
+  // task_5736bc7f854923aed2336ff1ee (dec_7AA16C3758FA4E0C4C177CEBBA/CH1, Slice D1) retires migrate-import (208 -> 207).
+  assert.equal(actionDeclarations.length, 207);
   assert.equal(
     actionDeclarations.some(({ kind }) => kind === "agent-run"),
     false,
@@ -1149,7 +1150,6 @@ test("non-read protocol, Policy, receipt, residency, and entity catalogs close o
 
 test("protocol descriptors preserve topology metadata without authorizing actions", () => {
   const expected = {
-    "migrate-import": "repo-write",
     "projection-rebuild": "repo-write",
     "task-create": "repo-write",
     "preset-list": "repo-read",

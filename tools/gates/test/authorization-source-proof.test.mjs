@@ -1599,85 +1599,9 @@ test("a scheduler callback that is no longer invoked cannot prove a repository r
   assert.equal(repoReadServiceEvidence(graph, node, source, action, inputs.descriptors), null);
 });
 
-test("migration callback proof requires its invoked binding and a green owning route", async () => {
+test("scheduler proofs reject calls retained only in unused closures", async () => {
   const inputs = await baselineAuthorizationInputs(),
-    action = inputs.constants.actionDeclarations.find((entry) => entry.kind === "migrate-import"),
-    descriptor = inputs.descriptors.find((entry) => entry.id === "migrate-import"),
-    route = { id: "migrate-import", kind: "migrate-import", ok: true };
-  for (const [id, file, from, to] of [
-    [
-      "f68abf5f098fbd135b616c70ef93c661",
-      "packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts",
-      "stage: (bundle) => stageAuthored(bundle, authoredRoot)",
-      "stage: (bundle) => undefined",
-    ],
-    [
-      "f68abf5f098fbd135b616c70ef93c661",
-      "packages/daemon/src/daemon-host/migration-import.ts",
-      "stagePrepared: staged.accept",
-      "stagePrepared: () => undefined",
-    ],
-    [
-      "f68abf5f098fbd135b616c70ef93c661",
-      "packages/daemon/src/daemon-host/migration-import.ts",
-      'if (property === "append")',
-      'if (false && property === "append")',
-    ],
-    [
-      "87c6fe90a713fc3ebb2c99fc3b53de3c",
-      "packages/daemon/src/daemon-host/migration-import.ts",
-      "matchesRestatedFact(context, row, mappedTaskId, occurredAt, event)",
-      "true",
-    ],
-  ]) {
-    const source = action.ontology.sources.find((entry) => entry.candidateId.endsWith(id)),
-      original = baselineFlowGraph(),
-      node = sourceWitnesses(original, [source]).get(source.candidateId);
-    assert.ok(delegatedServiceEntryEvidence(original, node, source, action, descriptor, route, undefined), id);
-    assert.equal(
-      delegatedServiceEntryEvidence(original, node, source, action, descriptor, { ...route, ok: false }, undefined),
-      null,
-    );
-    const mutated = mutatedDaemonGraph(source, file, from, to),
-      detached = sourceWitnesses(mutated, [source]).get(source.candidateId);
-    assert.ok(detached);
-    assert.equal(delegatedServiceEntryEvidence(mutated, detached, source, action, descriptor, route, undefined), null);
-  }
-});
-
-test("migration and scheduler proofs reject calls retained only in unused closures", async () => {
-  const inputs = await baselineAuthorizationInputs(),
-    migrate = inputs.constants.actionDeclarations.find((entry) => entry.kind === "migrate-import"),
-    migrateSource = migrate.ontology.sources.find((entry) =>
-      entry.candidateId.endsWith("f68abf5f098fbd135b616c70ef93c661"),
-    ),
-    migrateDescriptor = inputs.descriptors.find((entry) => entry.id === "migrate-import"),
-    migrateRoute = { id: "migrate-import", kind: "migrate-import", ok: true },
-    migrated = mutatedDaemonGraph(
-      migrateSource,
-      "packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts",
-      "stage: (bundle) => stageAuthored(bundle, authoredRoot)",
-      `stage: (bundle) => {
-        const unused = () => stageAuthored(bundle, authoredRoot);
-        return undefined;
-      }`,
-    ),
-    migratedNode = sourceWitnesses(migrated, [migrateSource]).get(migrateSource.candidateId);
-  assert.ok(migratedNode);
-  assert.equal(
-    delegatedServiceEntryEvidence(
-      migrated,
-      migratedNode,
-      migrateSource,
-      migrate,
-      migrateDescriptor,
-      migrateRoute,
-      undefined,
-    ),
-    null,
-  );
-
-  const read = inputs.constants.actionDeclarations.find((entry) => entry.kind === "repository-read"),
+    read = inputs.constants.actionDeclarations.find((entry) => entry.kind === "repository-read"),
     readSource = read.ontology.sources.find((entry) => entry.candidateId.endsWith("053357f862e586963fdcff86efcf4395")),
     scheduler = mutatedDaemonGraph(
       readSource,
@@ -1946,37 +1870,4 @@ test("host authority binds repository and authentication to the ingress and witn
       assert.equal(hostServiceEntryEvidence(graph, witness, source, action, route), null, to);
     }
   }
-});
-
-// dec_7E44897ECDCAEF2B92EC66A260/CH1: an unpassed callback body cannot own a migration source.
-test("restatement authority starts at the migration entry's actual callback arguments", async () => {
-  const inputs = await baselineAuthorizationInputs(),
-    action = inputs.constants.actionDeclarations.find((entry) => entry.kind === "migrate-import"),
-    source = action.ontology.sources.find((entry) => entry.candidateId.endsWith("87c6fe90a713fc3ebb2c99fc3b53de3c")),
-    descriptor = inputs.descriptors.find((entry) => entry.id === "migrate-import"),
-    route = { id: action.kind, kind: action.kind, ok: true },
-    file = "packages/daemon/src/daemon-host/migration-import.ts",
-    original = readFileSync(path.join(repoRoot, file), "utf8");
-  for (const callback of ["() => undefined", "(context, row) => { const unused = () => addFact(context, row); }"]) {
-    const detached = replaceSourceOnce(
-        replaceSourceOnce(original, "}, addFact);", `}, ${callback});`, file),
-        "        addFact,\n      );",
-        `        ${callback},\n      );`,
-        file,
-      ),
-      graph = mutatedDaemonGraph(source, file, original, detached),
-      witness = sourceWitnesses(graph, [source]).get(source.candidateId);
-    assert.match(detached, /function addFact\(context:/u);
-    assert.ok(witness);
-    assert.equal(delegatedServiceEntryEvidence(graph, witness, source, action, descriptor, route, undefined), null);
-  }
-  const graph = mutatedDaemonGraph(
-      source,
-      "packages/daemon/src/daemon-host/migration-import-run.ts",
-      "return addFactImpl(extracted, row);",
-      "return undefined;",
-    ),
-    witness = sourceWitnesses(graph, [source]).get(source.candidateId);
-  assert.ok(witness);
-  assert.equal(delegatedServiceEntryEvidence(graph, witness, source, action, descriptor, route, undefined), null);
 });

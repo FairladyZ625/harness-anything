@@ -11,7 +11,9 @@ import {
   stageLedgerBackup,
   type LedgerBackupCapture,
 } from "../../src/store/ledger-backup.ts";
-import { flatLedgerFixture } from "./task-event-store.fixtures.ts";
+import { activateEmptyCanonicalGeneration, openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
+import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { event } from "./task-event-store.fixtures.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 
 // The scheduled backup holds the single writer queue only for its capture. A capture that re-copies
@@ -44,7 +46,7 @@ test("a staged capture copies only changed sources and yields the same payload a
 
     let capture: LedgerBackupCapture | undefined;
     const staged = createLedgerBackup({
-      generation: 1,
+      generation: 3,
       rootInput: root,
       backupDir: stagedDir,
       stage,
@@ -56,7 +58,7 @@ test("a staged capture copies only changed sources and yields the same payload a
     writeFileSync(path.join(authored, "edited.md"), "after stage, before cut\n");
     let singleCapture: LedgerBackupCapture | undefined;
     const single = createLedgerBackup({
-      generation: 1,
+      generation: 3,
       rootInput: root,
       backupDir: singleDir,
       onSnapshotCaptured: (captured) => {
@@ -89,7 +91,7 @@ test("a stage is bound to its own backup directory", () => {
   try {
     const stage = stageLedgerBackup({ rootInput: root, backupDir: path.join(root, "backup-a") });
     assert.throws(
-      () => createLedgerBackup({ generation: 1, rootInput: root, backupDir: path.join(root, "backup-b"), stage }),
+      () => createLedgerBackup({ generation: 3, rootInput: root, backupDir: path.join(root, "backup-b"), stage }),
       /backup stage belongs to another directory/u,
     );
   } finally {
@@ -105,7 +107,8 @@ function commitAll(cwd: string, message: string): void {
 function fixture(): string {
   const root = mkdtempSync(path.join(os.tmpdir(), "ha-ledger-backup-stage-")),
     cwd = path.join(root, "harness");
-  flatLedgerFixture(root, 1);
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(path.join(cwd, "harness.yaml"), "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n");
   execFileSync("git", ["init", "-q"], { cwd });
   execFileSync("git", ["config", "user.name", "Store Test"], { cwd });
   execFileSync("git", ["config", "user.email", "store@example.invalid"], { cwd });
@@ -113,5 +116,16 @@ function fixture(): string {
   commitAll(cwd, "tracked authored backup fixture");
   const parent = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
   execFileSync("git", ["update-ref", "refs/ha/canonical", parent], { cwd });
+  activateEmptyCanonicalGeneration({ repoId: "backup-stage-test", rootInput: root });
+  const store = openSqliteEventStore({ repoId: "backup-stage-test", rootInput: root, generation: 3 });
+  try {
+    store.appendCommand({
+      fence: { repoId: "backup-stage-test", holder: "test", epoch: 1 },
+      intent: { opId: event.opId, intentDigest: `sha256:${sha256Text(JSON.stringify(event))}`, summary: event.type },
+      events: [event],
+    });
+  } finally {
+    store.close();
+  }
   return root;
 }

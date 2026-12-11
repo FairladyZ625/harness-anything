@@ -906,11 +906,6 @@ export const daemonResidentCeoPolicySources = [
     "Single-source daemon command risk catalog classifies migrate-storage.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.migrate-import:8615e3939adda21f585380fc12ba0624",
-    "residentCeoTieredActions",
-    "Single-source daemon command risk catalog classifies migrate-import.",
-  ],
-  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.assignment-migrate:c22e1ddcbcd8191f7bdcbae0db943ab4",
     "residentCeoTieredActions",
     "Single-source daemon command risk catalog classifies assignment-migrate.",

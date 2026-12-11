@@ -9,8 +9,9 @@ import path from "node:path";
 import test, { after, before } from "node:test";
 import { writeProviderExecutable } from "../../daemon/test/fixtures/runtime-stub.ts";
 import { requestDaemonJsonRpcAt } from "@harness-anything/daemon/client";
-import { compileScheduleDefinitionEvent, deriveUseCaseProjectionInputs } from "@harness-anything/kernel";
+import { deriveUseCaseProjectionInputs } from "@harness-anything/kernel";
 import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
+import { compileScheduleDefinitionEvent } from "@harness-anything/kernel/internal/domain/schedule-event.ts";
 import { makeTaskEventStore } from "@harness-anything/storage";
 import { daemonReadRoutes, type DaemonGuiRpcReadMethod } from "@harness-anything/daemon/client";
 import {

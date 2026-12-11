@@ -7,10 +7,12 @@ import {
   getEntityKindContract,
   getExecutableEntityAction,
   relationEventWritePlan,
-  validateMigrationImportEvent,
   type MigrationImportEventV1,
 } from "../../src/index.ts";
-import { validateCurrentMigrationImportEvent } from "../../src/domain/migration-import-event.ts";
+import {
+  validateCurrentMigrationImportEvent,
+  validateMigrationImportEvent,
+} from "../../src/domain/migration-import-event.ts";
 import {
   isAllowedRelationKindTriple,
   type EntityRelationRecord,

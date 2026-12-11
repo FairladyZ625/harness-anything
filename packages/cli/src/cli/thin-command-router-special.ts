@@ -71,17 +71,6 @@ export function parseRoutedSpecial(
   }
   if (route.id === "migrate-storage")
     return parseProjected(route.id, args.slice(2), rootDir, repoId, json, inputs, {}, {}, route.method);
-  if (route.id === "migrate-import") {
-    const f = readFlags(route.id, args.slice(2), inputs);
-    return f.ok
-      ? accepted(rootDir, repoId, json, {
-          kind: "migrate-import",
-          sourceRoots: f.many.get("--source") ?? [],
-          ...(f.many.get("--resolve")?.length ? { resolutions: f.many.get("--resolve") } : {}),
-          ...(f.booleans.has("--dry-run") ? { dryRun: true } : {}),
-        })
-      : rejected(f.code, f.nextAction, json);
-  }
   if (route.id === "assignment-migrate") {
     const f = readFlags(route.id, args.slice(2), inputs);
     return f.ok

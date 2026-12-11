@@ -122,29 +122,19 @@ test("the full repository passes the classified closure gate", (t) => {
 // projection-readiness.ts and unique-id-prefix.ts are re-exports; their candidates live in application/queries.
 test("daemon host migration and observation slice has zero frozen ontology debt", () => {
   const scope =
-    /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|edge-loops|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|migration-import(?:-(?:authored-audit|backfill|dispositions|entities|legacy|oracle-rebuild|projection-restatement|relations|run|task-restatement|tasks))?|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|unique-id-prefix)\.ts)$/u;
+    /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|edge-loops|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|task-contract-restatement|unique-id-prefix)\.ts)$/u;
   const baseline = loadGateAllowlist("ontology-closure", { report: false }).candidates;
   assertEmpty(baseline.filter((row) => scope.test(row.path)));
   const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
   const classified = result.classified.filter((row) => scope.test(row.file));
-  assert.equal(new Set(classified.map((row) => row.file)).size, 49);
-  // dec_89D06D7360CBEC09795F7B12EC/CH4 moves two migration scratch removals to the host I/O port.
-  // task_211789c20aee8c48a40535b9ac adds three registered actions and four policy scopes;
-  // task_0c21f32136a93ca9edd13b16e5 adds the repo.residentCeo.history limit policy scope (56 -> 57);
-  // task_547856174bf4ab2670bfc901a5 extracts resident-ceo-runtime.ts into this zero-debt slice (47 -> 48 files)
-  // and registers restoreResidentCeos (181 -> 182 actions) and WATCHER_RETRY_DELAY_MS (57 -> 58 policies).
-  // task_204f69de81190a1cfe94bc04aa consolidates four inline fleetVersionWarnings updates in startReplicaSyncs
-  // into setFleetVersionWarning (182 -> 179 actions).
-  // task_7dbdbb6423729f9254710e0f4e tracks concurrent auto-dispatches in inFlight/tracks sets and per-candidate
-  // dispatch controllers (179 -> 186 actions).
-  // Connection-log aggregation registers appendRequest and summary map effects (186 -> 188 actions).
-  assert.equal(classified.filter((row) => row.category === "action").length, 188);
-  // origin/main@431ef7e053 adds two Resident CEO session policy sources (58 -> 60).
-  assert.equal(classified.filter((row) => row.category === "policy").length, 60);
+  // dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires migration-import*.ts (keeping task-contract-restatement.ts):
+  // 49 -> 38 files, 188 -> 157 actions, 60 -> 52 policies.
+  assert.equal(new Set(classified.map((row) => row.file)).size, 38);
+  assert.equal(classified.filter((row) => row.category === "action").length, 157);
+  assert.equal(classified.filter((row) => row.category === "policy").length, 52);
   assertRegistered(classified); // Includes the node-local replica settlement branch.
   assertEmpty(result.findings.filter((row) => scope.test(row.file)));
   for (const [symbol, owner] of [
-    ["runMigrationImport", "migrate-import"],
     ["createDaemonHostRuntimeApi.terminalAction", "terminal-"],
     ["openDaemonHostEdgeLoops.autoDispatchLoop.spawn", "runtime-run"],
   ]) {

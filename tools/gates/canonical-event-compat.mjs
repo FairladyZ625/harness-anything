@@ -1,6 +1,5 @@
-import { completionGenerationFixtures, convertFrozenCompletionSample } from "./completion-generation-fixtures.mjs";
+import { completionGenerationFixtures, verifyFrozenCompletionSample } from "./completion-generation-fixtures.mjs";
 import { readOnlyGenerationOneFixtures } from "./canonical-event-generations.mjs";
-import { decodeLegacyEventBytes } from "../../packages/storage/src/store/legacy-generation-source.ts";
 import { validateCurrentCanonicalEvent } from "../../packages/kernel/src/domain/doc-sync-canonical-events.ts";
 import { validateRetiredCiRunObservationEvent } from "../../packages/kernel/src/domain/ci-run-observation-retired-event.ts";
 import { createHash } from "node:crypto";
@@ -218,8 +217,6 @@ export function validateFrozenCanonicalEvents(rootDir, schemas, parseCanonicalEv
       if (retainedDigest !== undefined) {
         try {
           if (sha256Text(body) !== retainedDigest) throw new Error("retained generation 1 bytes changed");
-          if (decodeLegacyEventBytes(body, relativePath).bytes !== body)
-            throw new Error("historical reader changed bytes");
           if (validateCurrentCanonicalEvent(value).length === 0)
             throw new Error("historical-only shape entered live admission");
         } catch (error) {
@@ -230,11 +227,11 @@ export function validateFrozenCanonicalEvents(rootDir, schemas, parseCanonicalEv
       }
       if (completionGenerationFixtures.has(relativePath)) {
         try {
-          convertFrozenCompletionSample(body, relativePath);
+          verifyFrozenCompletionSample(body, relativePath);
         } catch (error) {
           consumeKnownError(error);
           errors.push(
-            `${relativePath}: offline completion conversion failed: ${error instanceof Error ? error.message : String(error)}`,
+            `${relativePath}: retained completion sample check failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
         continue;

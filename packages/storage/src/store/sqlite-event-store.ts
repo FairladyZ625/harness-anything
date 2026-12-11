@@ -15,7 +15,6 @@ import type {
   SqliteDocumentHead,
   SqliteCommandOutcome,
   SqliteEventStore,
-  GenerationTwoActivationV2,
   SqliteEventStoreOpenOptions,
 } from "./sqlite-event-store-types.ts";
 export type {
@@ -106,47 +105,6 @@ function firstContentObject<T>(roots: readonly string[], read: (root: string) =>
   }
   return null;
 }
-export function generationTwoActivationPath(input: HarnessLayoutInput): string {
-  return `${sqliteLedgerPath(input, 2)}.activation.json`;
-}
-export function generationActivationCertificatePath(input: HarnessLayoutInput): string {
-  return `${sqliteLedgerPath(input, 1)}.activation.json`;
-}
-export function preflightCanonicalGeneration(input: {
-  readonly rootInput: HarnessLayoutInput;
-  readonly repoId: string;
-}): void {
-  const layout = resolveHarnessLayout(input.rootInput),
-    databasePath = sqliteLedgerPath(input.rootInput, 1),
-    certificatePath = generationActivationCertificatePath(layout.rootDir),
-    markerPath = `${databasePath}.import-source.json`;
-  if (
-    !localRuntimeStateFileSystem.exists(databasePath) ||
-    !localRuntimeStateFileSystem.exists(markerPath) ||
-    !localRuntimeStateFileSystem.exists(certificatePath)
-  )
-    throw new TaskEventStoreError(
-      "invalid_store",
-      "canonical generation is not activated; run operator conversion before attaching this repository",
-    );
-  const marker = JSON.parse(localRuntimeStateFileSystem.readText(markerPath)),
-    certificate = JSON.parse(localRuntimeStateFileSystem.readText(certificatePath));
-  if (
-    certificate.schema !== "generation-activation/v1" ||
-    certificate.repoId !== input.repoId ||
-    certificate.sourceDigest !== marker.sourceDigest ||
-    !Number.isSafeInteger(certificate.importedPrefixRevision) ||
-    certificate.importedPrefixRevision < 0
-  )
-    throw new TaskEventStoreError("invalid_store", "generation activation certificate differs");
-  const store = openSqliteEventStore({ repoId: input.repoId, databasePath, generation: 1, readOnly: true });
-  try {
-    if (store.revision() < certificate.importedPrefixRevision)
-      throw new TaskEventStoreError("invalid_store", "generation revision precedes its activation certificate");
-  } finally {
-    store.close();
-  }
-}
 export function activateEmptyCanonicalGeneration(input: {
   readonly rootInput: HarnessLayoutInput;
   readonly repoId: string;
@@ -164,54 +122,12 @@ export function activateEmptyCanonicalGeneration(input: {
     acceptedCut: canonicalLedgerCut(input.repoId, null),
   });
 }
-/** Online attachment has exactly one accepted format. Old generations are offline inputs. */
+/** Online attachment has exactly one accepted format. Legacy generations are retired; use an archive tag offline. */
 export function resolveActiveGeneration(input: {
   readonly rootInput: HarnessLayoutInput;
   readonly repoId?: string;
 }): 3 {
   return selectGenerationThree(input);
-}
-export function readGenerationTwoActivation(input: {
-  readonly rootInput: HarnessLayoutInput;
-  readonly repoId?: string;
-}): GenerationTwoActivationV2 | null {
-  const certificatePath = generationTwoActivationPath(input.rootInput);
-  if (!localRuntimeStateFileSystem.exists(certificatePath)) return null;
-  const certificate = JSON.parse(localRuntimeStateFileSystem.readText(certificatePath)) as GenerationTwoActivationV2;
-  if (
-    certificate.schema !== "generation-activation/v2" ||
-    certificate.generation !== 2 ||
-    typeof certificate.repoId !== "string" ||
-    typeof certificate.sourceDigest !== "string" ||
-    !Number.isSafeInteger(certificate.importedPrefixRevision) ||
-    certificate.importedPrefixRevision < 0 ||
-    (input.repoId !== undefined && certificate.repoId !== input.repoId)
-  )
-    throw new TaskEventStoreError("invalid_store", "generation 2 activation certificate differs");
-  if (!localRuntimeStateFileSystem.exists(sqliteLedgerPath(input.rootInput, 2)))
-    throw new TaskEventStoreError("invalid_store", "generation 2 activation names a missing ledger");
-  return certificate;
-}
-/** Writer-side depth check; the ledger must still carry the imported prefix the certificate names. */
-export function preflightGenerationTwoActivation(input: {
-  readonly rootInput: HarnessLayoutInput;
-  readonly repoId: string;
-}): GenerationTwoActivationV2 | null {
-  const certificate = readGenerationTwoActivation(input);
-  if (certificate === null) return null;
-  const store = openSqliteEventStore({
-    repoId: certificate.repoId,
-    databasePath: sqliteLedgerPath(input.rootInput, 2),
-    generation: 2,
-    readOnly: true,
-  });
-  try {
-    if (store.revision() < certificate.importedPrefixRevision)
-      throw new TaskEventStoreError("invalid_store", "generation 2 revision precedes its activation certificate");
-  } finally {
-    store.close();
-  }
-  return certificate;
 }
 
 export function sqliteContentObjectPath(

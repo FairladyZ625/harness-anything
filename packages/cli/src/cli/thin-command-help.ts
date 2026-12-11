@@ -6,7 +6,6 @@ import { firstCliCommandIndex } from "./command-index.ts";
 import {
   agentDeclarationMigrationCommand,
   completionMigrationCommand,
-  generationMigrationCommand,
   pgSchemaMigrationCommand,
   writerEpochMigrationCommand,
 } from "@harness-anything/daemon/internal/offline-storage-command";
@@ -28,7 +27,6 @@ export type ThinHelpWorkEntry = {
 };
 
 export const clientLocalCommands = [
-  generationMigrationCommand,
   completionMigrationCommand,
   agentDeclarationMigrationCommand,
   writerEpochMigrationCommand,

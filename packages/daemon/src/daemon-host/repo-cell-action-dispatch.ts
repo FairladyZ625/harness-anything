@@ -41,9 +41,7 @@ import {
   runDocAction,
   stripRecycledActionDocChanges,
 } from "./doc-sync-actions.ts";
-import { runMigrationImport } from "./migration-import.ts";
 import { assertExecutionExecutorDeclarationEligible } from "./repo-cell-execution-selection.ts";
-import { runLedgerReconcileAction } from "./repo-cell-migration-actions.ts";
 import { type RepoCellBinding, type RepoTaskAction, type Snapshot } from "./repo-cell-types.ts";
 import { selectExecutorDeclaration, taskLineageExecutorCandidates } from "./dispatch-read.ts";
 import { readCompletionContext } from "./task-completion-read.ts";
@@ -152,16 +150,6 @@ export function executeRepoAction(
       projection: cell.projection,
       now: cell.now,
     });
-  if (action.kind === "migrate-import")
-    return runMigrationImport({
-      action,
-      binding,
-      rootDir: cell.rootDir,
-      store: cell.store,
-      projection: cell.projection,
-      now: cell.now,
-      ...(cell.input.shouldStop ? { shouldStop: cell.input.shouldStop } : {}),
-    });
   if (action.kind === "assignment-migrate") return runAssignmentMigrationAction(cell, action, binding);
   if (action.kind === "projection-rebuild") {
     // A rebuild re-derives the projection from the events that already exist; it never creates one.
@@ -207,7 +195,6 @@ export function executeRepoAction(
   if (action.kind === "vertical-kind-list" || action.kind === "vertical-kind-show")
     return readVerticalKindAction(cell, action, binding);
   if (["migrate-storage"].includes(action.kind)) return runStorageMigrationAction(cell, action, binding);
-  if (action.kind === "ledger-reconcile") return runLedgerReconcileAction(cell, action, binding);
   if (action.kind === "entity-pin" || action.kind === "entity-unpin") return runEntityPinAction(cell, action, binding);
   if (action.kind === "runtime-incident-dismiss") return runIncidentDismissAction(cell, action, binding);
   if (action.kind === "runtime-report") return runRuntimeReportAction(cell, action, binding);

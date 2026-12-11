@@ -15,7 +15,6 @@ import {
   HISTORY_OUTPUT_TASK_ID,
   READ_DOSSIER_SLOT,
 } from "./g38-read-ledger.mjs";
-import { prepareLegacyAudit, runLegacyAudit } from "./g38-read-legacy.mjs";
 
 const now = () => "2026-11-05T00:00:00Z";
 export const READ_PROBES = Object.freeze({
@@ -41,28 +40,6 @@ export const READ_PROBES = Object.freeze({
       },
     },
     run: ({ projection }) => projection.rebuild(),
-    size: () => 1,
-  },
-  "ledger-reconcile": {
-    reads: ["command:ledger-reconcile"],
-    prepare: prepareLegacyAudit,
-    run: runLegacyAudit,
-    sourceAudit: {
-      inputCollection: "immutable generation-1 source events",
-      // The full audit compares each source event, outcome and content claim. Ceilings
-      // bound these visits and encoded event bytes; they do not apply to projection reads.
-      maxPerInput: {
-        sqliteVmSteps: 4096,
-        sqliteScanPages: 256,
-        sqlRowsRead: 16,
-        sqlResultBytes: 16384,
-        sha256Calls: 32,
-        sha256Bytes: 32768,
-        gitProcesses: 4,
-        fileReadBytes: 16384,
-        directoryEntries: 8,
-      },
-    },
     size: () => 1,
   },
   "runtime-overview-default": {

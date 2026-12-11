@@ -195,7 +195,6 @@ export function parseRouted(
   if (special) return special;
   const entityPin = parseEntityPinRouted(route, args, rootDir, repoId, json);
   if (entityPin) return entityPin;
-  if (route.id === "ledger-reconcile") return parseLedgerReconcileRouted(route, args, rootDir, repoId, json, inputs);
   if (route.id === "ledger-audit-export")
     return parseProjected(route.id, args.slice(2), rootDir, repoId, json, inputs, {}, {}, route.method);
   if (rootCommand === "runtime" && route.path[1] === "instance")
@@ -485,21 +484,6 @@ function parseBootstrapRouted(
     ...(f.booleans.has("--add-npm-scripts") ? { addNpmScripts: true } : {}),
     ...(f.booleans.has("--configure-only") ? { configureOnly: true } : {}),
   });
-}
-
-function parseLedgerReconcileRouted(
-  route: ProtocolCommand,
-  args: readonly string[],
-  rootDir: SafePath,
-  repoId: string | undefined,
-  json: boolean,
-  inputs: ThinCliInputDirectory,
-): ThinParseResult {
-  const f = readFlags(route.id, args.slice(2), inputs);
-  if (!f.ok) return rejected(f.code, f.nextAction, json);
-  const generation = f.one.get("--generation");
-  if (generation !== "1") return rejected("invalid_field", "--generation currently requires 1.", json);
-  return accepted(rootDir, repoId, json, { kind: "ledger-reconcile", generation: 1 }, route.method);
 }
 
 const peopleRequiredInputs: Readonly<Record<string, readonly string[]>> = Object.freeze({

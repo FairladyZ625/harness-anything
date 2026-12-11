@@ -5,29 +5,57 @@ import {
 } from "../src/daemon-host/protocol/daemon-protocol-validate-results.ts";
 import assert from "node:assert/strict";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
-import { makeTaskEventReader, makeTaskProjection } from "@harness-anything/storage";
-import { DOC_SYNC_INLINE_MAX_BYTES, DOC_POLICY_ID, parseDocWriteIntent, sha256Text } from "@harness-anything/kernel";
+import {
+  localGitWorktreeSettlement,
+  makeTaskEventReader,
+  makeTaskProjection,
+  resolveLedgerGitLayout,
+} from "@harness-anything/storage";
+import {
+  DOC_SYNC_INLINE_MAX_BYTES,
+  DOC_POLICY_ID,
+  parseDocWriteIntent,
+  resolveHarnessLayout,
+  sha256Text,
+} from "@harness-anything/kernel";
 import { OPAQUE_TEXTUAL_POLICY_ID } from "../../storage/test/store/canonical-generation.fixtures.ts";
 import { readDocReceipt } from "../src/daemon-host/doc-sync-actions.ts";
+import { runDocAction } from "../src/daemon-host/doc-sync-command-actions.ts";
 import { settleAuthoredMaterialization } from "../src/daemon-host/repo-cell-materialization.ts";
 import { adjudicateDocIntent } from "../src/daemon-host/doc-sync-adjudication.ts";
 import { detail, touch } from "../src/daemon-host/doc-sync-details.ts";
 import { scanDocCandidates } from "../src/daemon-host/doc-sync-candidate-scanner.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
+import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 
 import {
   actor,
+  escapeRegExp,
   git,
   initNestedLedgerRepo,
   initRepo,
   materializeReport,
+  openDocSyncCell,
   rows,
+  scanRows,
+  waitForDocReceipt as waitForReceipt,
+  waitForDocWorktree as waitForWorktree,
   write,
 } from "./doc-sync-slice-a.fixtures.ts";
 
@@ -1177,25 +1205,577 @@ test("an authored branch advanced outside the daemon remains an ancestor of the 
   }
 });
 
-async function waitForWorktree(cell: Awaited<ReturnType<typeof openRepoCell>>, receipt: { readonly opId: string }) {
-  return waitForReceipt(cell, receipt, ["accepted_durable", "projection_visible", "git_verified", "worktree_visible"]);
-}
+test("doc status reuses unchanged file inputs and observes accepted updates, drafts, conflicts and deletion", async (t) => {
+  const rootDir = canonicalRoot(mkdtempSync(path.join(tmpdir(), "ha-doc-cache-"))),
+    repoId = workspaceId("doc-cache"),
+    binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
+    paths = Array.from({ length: 24 }, (_, i) => `context/cache/document-${String(i).padStart(2, "0")}.md`),
+    corpus = new Set(paths.map((logical) => path.join(rootDir, "harness", logical)));
+  t.after(() => removeTempRepository(rootDir));
+  initRepo(rootDir);
+  let cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "doc-cache" });
+  let store = makeTaskEventReader({ repoId, rootDir }),
+    projection = makeTaskProjection({ rootDir, eventStore: store }),
+    reads = 0,
+    historyReads = 0;
+  const readHistory = store.read;
+  t.mock.method(store, "read", () => {
+    historyReads++;
+    return readHistory();
+  });
+  const original = fs.readFileSync,
+    spy = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+      if (corpus.has(String(args[0]))) reads++;
+      return original(...args);
+    }),
+    originalReaddir = fs.readdirSync,
+    authoredRoot = path.join(rootDir, "harness"),
+    authoredReaddir = t.mock.method(fs, "readdirSync", (...args: Parameters<typeof fs.readdirSync>) => {
+      if (String(args[0]) === authoredRoot || String(args[0]).startsWith(`${authoredRoot}${path.sep}`))
+        throw new Error(`doc candidate scan recursively read authored directory ${String(args[0])}`);
+      return originalReaddir(...args);
+    });
+  syncBuiltinESMExports();
+  const status = () =>
+    runDocAction({
+      action: { kind: "doc-status", paths },
+      binding,
+      rootDir,
+      workspaceId: repoId,
+      store,
+      projection,
+      now: () => "2026-09-09T00:00:00.000Z",
+    });
+  try {
+    for (const [i, logical] of paths.entries()) write(rootDir, logical, `# Document ${i}\n\n${"body ".repeat(1024)}\n`);
+    const unselected = scanDocCandidates({
+      rootDir,
+      workspaceId: repoId,
+      store,
+      projection,
+      actor,
+      source: "local",
+      now: "2026-09-09T00:00:00.000Z",
+    });
+    assert.equal(unselected.rows.length, paths.length, "unselected scan still enumerates Git candidates");
+    const cold = await status();
+    assert.equal(reads, paths.length, "cold status must load every actual candidate");
+    reads = 0;
+    const warm = await status();
+    assert.deepEqual(warm, cold, "same-cut receipts, owners and candidates must match");
+    assert.equal(reads, 0, "warm status must not reload candidate bodies");
+    assert.equal(historyReads, 0, "status must query the projection without loading event history");
+    t.diagnostic(`cold file loads=${paths.length}; warm file loads=${reads}; full-history loads=${historyReads}`);
+    assert.deepEqual(
+      rows((await cell.run({ kind: "doc-status", paths }, binding)).evidence),
+      rows(warm.evidence),
+      "RepoCell ingress must produce the same candidates",
+    );
 
-async function waitForReceipt(
-  cell: Awaited<ReturnType<typeof openRepoCell>>,
-  receipt: { readonly opId: string },
-  waitFor: readonly ("accepted_durable" | "projection_visible" | "git_verified" | "worktree_visible")[],
-) {
-  const shown = await cell.run(
-    {
-      kind: "receipt-show",
-      opId: receipt.opId,
-      waitFor,
-      timeoutMs: 5_000,
-    },
-    withPolicyGroup({ actor, source: "local" }, "admin"),
+    const accepted = await cell.run({ kind: "doc-submit", paths }, binding);
+    assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
+    assert.ok(accepted.acceptance, "count a real accepted receipt, not a loop iteration");
+    await waitForFixturePublication(cell, accepted.opId, binding);
+    reads = 0;
+    const clean = await status();
+    assert.equal(reads, paths.length, "an accepted cut invalidates the previous file inputs");
+    assert.ok(rows(clean.evidence).every((row) => row.state === "clean"));
+    reads = 0;
+    assert.deepEqual(await status(), clean);
+    assert.equal(reads, 0);
+
+    const logical = paths[0]!,
+      target = path.join(rootDir, "harness", logical),
+      before = statSync(target);
+    const updated = `# Document 0\n\n${"edit ".repeat(1024)}\n`;
+    write(rootDir, logical, updated);
+    utimesSync(target, before.atime, before.mtime);
+    reads = 0;
+    const draft = await status();
+    assert.equal(reads, 1, "same-size draft with restored mtime must reload via ctime");
+    assert.equal(rows(draft.evidence)[0]?.state, "eligible");
+    const update = await cell.run({ kind: "doc-submit", paths: [logical] }, binding);
+    assert.equal(update.outcome, "applied", JSON.stringify(update));
+    assert.ok(update.acceptance);
+    assert.ok(update.revision > accepted.revision);
+    await waitForFixturePublication(cell, update.opId, binding);
+    const afterUpdate = await status();
+    assert.equal(rows(afterUpdate.evidence)[0]?.state, "clean");
+    const cut = JSON.parse(afterUpdate.evidence!.slice("doc-scan:".length));
+    assert.equal(cut.rows[0].baseBlobSha256, sha256Text(updated));
+    assert.equal(cut.baseLedgerSha.revision, update.revision);
+
+    const scratch = localGitWorktreeSettlement.preserveVisibleConflict(
+      resolveHarnessLayout(rootDir),
+      target,
+      `harness/${logical}`,
+      "cache-conflict-cut",
+    );
+    reads = 0;
+    const conflict = await status();
+    assert.equal(reads, 0, "conflict discovery must stay live without reloading unchanged bodies");
+    assert.equal(rows(conflict.evidence)[0]?.state, "conflict");
+    assert.equal(conflict.detail?.unresolvedTouches[0]?.requiredRoute, "local-conflict-resolution");
+    rmSync(target);
+    const deleted = await status();
+    assert.equal(rows(deleted.evidence)[0]?.state, "deletion");
+    write(rootDir, logical, updated);
+    const conflictId = /^\.harness\/conflicts\/doc-sync\/(doc-[0-9a-f]{64})\/local$/u.exec(scratch)?.[1];
+    assert.ok(conflictId);
+    localGitWorktreeSettlement.settleDocSyncConflict(rootDir, conflictId);
+    assert.equal(rows((await status()).evidence)[0]?.state, "clean");
+
+    projection.close();
+    await store.drain();
+    await cell.close();
+    cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "doc-cache-reopen" });
+    store = makeTaskEventReader({ repoId, rootDir });
+    projection = makeTaskProjection({ rootDir, eventStore: store });
+    reads = 0;
+    const reopened = await status();
+    assert.equal(reads, paths.length, "a reopened store must rebuild its disposable file inputs");
+    assert.deepEqual(reopened, afterUpdate, "restarted reads must match the accepted cut");
+    t.diagnostic(`accepted receipts=2; latest revision=${update.revision}; restart file loads=${reads}`);
+  } finally {
+    spy.mock.restore();
+    authoredReaddir.mock.restore();
+    syncBuiltinESMExports();
+    projection.close();
+    await store.drain();
+    await cell.close();
+    removeTempRepository(rootDir);
+  }
+});
+
+test("discovery preserves unknown files and owners and isolates repositories and cut identities", async (t) => {
+  const roots = [0, 1].map(() => mkdtempSync(path.join(tmpdir(), "ha-doc-cache-repo-"))),
+    stores: ReturnType<typeof makeTaskEventReader>[] = [],
+    projections: ReturnType<typeof makeTaskProjection>[] = [],
+    cells: Awaited<ReturnType<typeof openRepoCell>>[] = [];
+  t.after(() => {
+    for (const root of roots) removeTempRepository(root);
+  });
+  try {
+    for (const [i, rootDir] of roots.entries()) {
+      initRepo(rootDir);
+      const repoId = workspaceId(`cache-repo-${i}`),
+        cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: `cache-${i}` });
+      cells.push(cell);
+      const store = makeTaskEventReader({ repoId, rootDir }),
+        projection = makeTaskProjection({ rootDir, eventStore: store });
+      stores.push(store);
+      projections.push(projection);
+      write(rootDir, "context/common.md", `# Repository ${i}\n`);
+      for (const logical of [
+        "context/unknown.json",
+        "context/unknown.pdf",
+        "context/unknown.sh",
+        "agents/unknown.json",
+      ])
+        write(rootDir, logical, "unknown bytes\n\0\n");
+      const result = await cell.run(
+        { kind: "doc-status", paths: [] },
+        withPolicyGroup({ actor, source: "local" }, "admin"),
+      );
+      for (const logical of [
+        "context/unknown.json",
+        "context/unknown.pdf",
+        "context/unknown.sh",
+        "agents/unknown.json",
+      ]) {
+        assert.equal(rows(result.evidence).find((row) => row.path === logical)?.state, "inapplicable", logical);
+        assert.ok(!result.detail?.unresolvedTouches.some((touchItem) => touchItem.path === logical), logical);
+      }
+    }
+    let fileLoads = 0;
+    const original = fs.readFileSync,
+      spy = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+        if (String(args[0]).replaceAll("\\", "/").endsWith("/context/common.md")) fileLoads++;
+        return original(...args);
+      });
+    syncBuiltinESMExports();
+    t.after(() => {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const rootDir = roots[0]!,
+      store = stores[0]!,
+      projection = projections[0]!,
+      originalCut = store.currentCut();
+    let cut = originalCut,
+      generation = store.ledgerMetadata().generation;
+    const measured = {
+        ...store,
+        currentCut: () => cut,
+        ledgerMetadata: () => ({ ...store.ledgerMetadata(), generation }),
+      },
+      input = {
+        rootDir,
+        workspaceId: originalCut.repoId,
+        store: measured,
+        projection,
+        actor,
+        source: "local" as const,
+        now: "2026-09-09T00:00:00.000Z",
+        selection: ["context/common.md"],
+      };
+    const first = scanDocCandidates(input);
+    assert.equal(fileLoads, 1);
+    assert.deepEqual(scanDocCandidates(input), first);
+    assert.equal(fileLoads, 1);
+    generation++;
+    assert.deepEqual(scanDocCandidates(input), first);
+    assert.equal(fileLoads, 2, "generation change invalidates the cached input");
+    cut = { ...originalCut, headDigest: `sha256:${"f".repeat(64)}` };
+    scanDocCandidates(input);
+    assert.equal(fileLoads, 3, "same-revision replacement head invalidates the cached input");
+    cut = originalCut;
+    assert.deepEqual(scanDocCandidates({ ...input, store: { ...measured } }), first);
+    const second = scanDocCandidates({
+      ...input,
+      rootDir: roots[1]!,
+      workspaceId: stores[1]!.currentCut().repoId,
+      store: stores[1]!,
+      projection: projections[1]!,
+    });
+    assert.notEqual(first.rows[0]?.candidateBlobSha256, second.rows[0]?.candidateBlobSha256);
+    assert.equal(second.rows[0]?.candidateBlobSha256, sha256Text("# Repository 1\n"));
+    assert.equal(fileLoads, 5);
+    t.diagnostic("generation and same-revision head replacement each force a reload");
+  } finally {
+    for (const projection of projections) projection.close();
+    for (const store of stores) await store.drain();
+    for (const cell of cells) await cell.close();
+    for (const root of roots) removeTempRepository(root);
+  }
+});
+
+test("doc status sees a same-size rewrite with the original mtime restored under a weakened Git stat model", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-doc-stat-model-")),
+    configRoot = mkdtempSync(path.join(tmpdir(), "ha-doc-stat-model-config-")),
+    globalConfig = path.join(configRoot, "gitconfig"),
+    repoId = workspaceId("doc-stat-model"),
+    binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
+    logical = "context/stat-model.md",
+    first = "# Stat model\n\nAAAA\n",
+    second = "# Stat model\n\nBBBB\n",
+    original = new Date("2020-01-01T00:00:00.000Z"),
+    previousGlobal = process.env.GIT_CONFIG_GLOBAL;
+  assert.equal(Buffer.byteLength(first), Buffer.byteLength(second), "the rewrite must keep the tracked size");
+  writeFileSync(globalConfig, "[core]\n\tcheckStat = minimal\n\ttrustctime = false\n", "utf8");
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+  t.after(() => {
+    if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previousGlobal;
+    removeTempRepository(rootDir);
+    removeTempRepository(configRoot);
+  });
+  initRepo(rootDir);
+  write(rootDir, logical, first);
+  const target = path.join(rootDir, "harness", logical);
+  utimesSync(target, original, original);
+  git(rootDir, "add", `harness/${logical}`);
+  git(rootDir, "commit", "-qm", "doc: seed stat-model report");
+  assert.equal(git(rootDir, "status", "--porcelain=v1"), "", "the seed must start stat-clean");
+  const cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "doc-stat-model" });
+  try {
+    const staging = `${target}.rsync`;
+    writeFileSync(staging, second, "utf8");
+    utimesSync(staging, original, original);
+    renameSync(staging, target);
+    assert.equal(
+      git(
+        rootDir,
+        "-c",
+        "core.checkStat=minimal",
+        "-c",
+        "core.trustctime=false",
+        "status",
+        "--porcelain=v1",
+        "--",
+        `harness/${logical}`,
+      ),
+      "",
+      "control: the weakened stat model hides the rewrite",
+    );
+    const status = await cell.run({ kind: "doc-status", paths: [] }, binding);
+    assert.deepEqual(
+      rows(status.evidence)
+        .filter((row) => row.path === logical)
+        .map((row) => [row.path, row.state]),
+      [[logical, "eligible"]],
+      "doc status must enumerate the change that only ctime and the inode reveal",
+    );
+    const submitted = await cell.run({ kind: "doc-submit", paths: [logical] }, binding);
+    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+    assert.equal(readFileSync(target, "utf8"), second);
+    assert.deepEqual(
+      rows((await cell.run({ kind: "doc-status", paths: [logical] }, binding)).evidence).map((row) => [
+        row.path,
+        row.state,
+      ]),
+      [[logical, "clean"]],
+      "the published bytes must settle back to clean",
+    );
+  } finally {
+    await cell.close();
+  }
+});
+
+test("doc status enumeration reads the ledger without rewriting the Git index", async (t) => {
+  const { rootDir, cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-doc-index-readonly-",
+    name: "index-readonly",
+    nested: true,
+  });
+  write(rootDir, "context/notes.md", "# Notes\n");
+  const submitted = await cell.run({ kind: "doc-submit", paths: ["context/notes.md"] }, binding);
+  assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+  await waitForFixturePublication(cell, submitted.opId, binding);
+  const ledgerRoot = resolveLedgerGitLayout(canonicalRoot(rootDir)).rootDir,
+    stale = new Date(Date.now() - 60_000);
+  utimesSync(path.join(ledgerRoot, "context", "notes.md"), stale, stale);
+  const index = path.join(ledgerRoot, ".git", "index"),
+    before = statSync(index),
+    status = await cell.run({ kind: "doc-status", paths: [] }, binding),
+    after = statSync(index);
+  assert.deepEqual(rows(status.evidence), []);
+  assert.equal(
+    `${after.ino}:${after.mtimeMs}`,
+    `${before.ino}:${before.mtimeMs}`,
+    "the enumeration read must leave the Git index file untouched",
   );
-  assert.equal(shown.status, "accepted_durable", JSON.stringify(shown));
-  assert.equal(shown.wait?.state, "satisfied", JSON.stringify(shown));
-  return shown;
-}
+});
+
+test("repo prose channel blocks artifacts under an unregistered tasks/ package directory", async (t) => {
+  const { rootDir, repoId, cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-ghost-package-",
+    name: "ghost-package",
+  });
+  const created = (await cell.run({ kind: "task-create", taskId: "task-ghost", title: "Ghost Package" }, binding)) as {
+    readonly outcome: string;
+    readonly packagePath: string;
+  };
+  assert.equal(created.outcome, "applied", JSON.stringify(created));
+  const packagePath = created.packagePath;
+  assert.equal(packagePath, "tasks/task-ghost-ghost-package");
+  const impostor = "tasks/task-ghost-wrong-slug",
+    ghost = `${impostor}/artifacts/closeout-packet.md`,
+    real = `${packagePath}/artifacts/report.md`;
+  write(rootDir, ghost, "# Ghosted copy\n\nwritten into a guessed directory name\n");
+  write(rootDir, real, "# Real artifact\n");
+  const statusRows = scanRows(await cell.run({ kind: "doc-status", paths: [] }, binding));
+  const ghostRow = statusRows.find((row) => row.path === ghost),
+    realRow = statusRows.find((row) => row.path === real);
+  assert.deepEqual([ghostRow?.state, realRow?.state], ["blocked", "eligible"]);
+  assert.match(ghostRow?.reason ?? "", /tasks\/task-ghost-wrong-slug is not the package path of any projected task/u);
+  assert.match(ghostRow?.reason ?? "", /move the file into its owning task's artifacts\/ subtree/u);
+  assert.equal(ghostRow?.mediaType, "text/markdown");
+  const submitted = (await cell.run({ kind: "doc-submit", paths: [ghost, real] }, binding)) as {
+    readonly outcome: string;
+    readonly opId: string;
+    readonly summary: string | null;
+    readonly detail: {
+      readonly unresolvedTouches: readonly { readonly path: string; readonly requiredRoute: string }[];
+    };
+  };
+  assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+  const event = makeTaskEventReader({ repoId, rootDir }).readEvent(submitted.opId);
+  assert.equal(event?.schema, "doc-event/v1");
+  if (event?.schema === "doc-event/v1")
+    assert.deepEqual(
+      event.payload.changes.map((change) => change.path),
+      [real],
+    );
+  assert.match(submitted.summary ?? "", new RegExp(`${escapeRegExp(ghost)}\\tblocked\\t`, "u"));
+  assert.deepEqual(
+    submitted.detail.unresolvedTouches.map((touchItem) => [touchItem.path, touchItem.requiredRoute]),
+    [[ghost, "doc-sync"]],
+  );
+  assert.equal(existsSync(path.join(rootDir, "harness", ghost)), true);
+  write(rootDir, `${impostor}/artifacts/second.md`, "# Second ghost\n");
+  const rejected = (await cell.run(
+    { kind: "doc-submit", paths: [ghost, `${impostor}/artifacts/second.md`] },
+    binding,
+  )) as {
+    readonly outcome: string;
+    readonly code: string;
+    readonly rejectionExplanation?: string;
+    readonly detail: {
+      readonly unresolvedTouches: readonly { readonly path: string; readonly requiredRoute: string }[];
+    };
+  };
+  assert.equal(rejected.outcome, "op_rejected", JSON.stringify(rejected));
+  assert.equal(rejected.code, "task_package_unregistered");
+  assert.match(rejected.rejectionExplanation ?? "", new RegExp(`${ghost}.*not the package path`, "u"));
+  assert.match(rejected.rejectionExplanation ?? "", /next: use the required route/u);
+  assert.deepEqual(
+    rejected.detail.unresolvedTouches.map((touchItem) => [touchItem.path, touchItem.requiredRoute]),
+    [
+      [ghost, "doc-sync"],
+      [`${impostor}/artifacts/second.md`, "doc-sync"],
+    ],
+  );
+});
+
+test("the --task channel keeps its package-prefix enumeration and admits its own artifacts", async (t) => {
+  const { rootDir, cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-ghost-package-scoped-",
+    name: "ghost-package-scoped",
+  });
+  const created = (await cell.run({ kind: "task-create", taskId: "task-scoped", title: "Scoped Ghost" }, binding)) as {
+    readonly outcome: string;
+    readonly packagePath: string;
+  };
+  assert.equal(created.outcome, "applied", JSON.stringify(created));
+  const packagePath = created.packagePath;
+  write(rootDir, `${packagePath}/artifacts/report.md`, "# Registered package artifact\n");
+  write(rootDir, `tasks/task-scoped-wrong-slug/artifacts/x.md`, "# Unregistered neighbor\n");
+  write(rootDir, "context/unrelated.md", "# Unrelated\n");
+  const scopedRows = scanRows(await cell.run({ kind: "doc-status", taskId: "task-scoped" }, binding));
+  assert.equal(
+    scopedRows.every((row) => row.path.startsWith(`${packagePath}/`)),
+    true,
+    `--task enumeration must stay scoped to the package prefix: ${JSON.stringify(scopedRows.map((row) => row.path))}`,
+  );
+  assert.deepEqual(
+    scopedRows.filter((row) => row.path === `${packagePath}/artifacts/report.md`).map((row) => row.state),
+    ["eligible"],
+  );
+  assert.equal(
+    scopedRows.some((row) => row.path === "context/unrelated.md"),
+    false,
+  );
+  const submitted = await cell.run({ kind: "doc-submit", taskId: "task-scoped" }, binding);
+  assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+  assert.equal(git(rootDir, "status", "--porcelain", "-uall").includes("context/unrelated"), true);
+});
+
+test("a submit without --task or --path is refused and lists its candidates grouped by task", async (t) => {
+  const { rootDir, cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-doc-submit-scope-",
+    name: "doc-submit-scope",
+  });
+  const createdA = (await cell.run({ kind: "task-create", taskId: "task-scope-a", title: "Scope A" }, binding)) as {
+      readonly outcome: string;
+      readonly packagePath: string;
+    },
+    createdB = (await cell.run({ kind: "task-create", taskId: "task-scope-b", title: "Scope B" }, binding)) as {
+      readonly outcome: string;
+      readonly packagePath: string;
+    };
+  assert.equal(createdA.outcome, "applied", JSON.stringify(createdA));
+  assert.equal(createdB.outcome, "applied", JSON.stringify(createdB));
+  const reportA = `${createdA.packagePath}/artifacts/reports/a.md`,
+    reportB = `${createdB.packagePath}/artifacts/reports/b.md`;
+  write(rootDir, reportA, "# A\n");
+  write(rootDir, reportB, "# B\n");
+  write(rootDir, "context/shared.md", "# Shared\n");
+  const rejected = (await cell.run({ kind: "doc-submit", paths: [] }, binding)) as {
+    readonly outcome: string;
+    readonly code: string;
+    readonly summary: string;
+    readonly rejectionExplanation?: string;
+    readonly detail?: { readonly code?: string };
+  };
+  assert.equal(rejected.outcome, "op_rejected", JSON.stringify(rejected));
+  assert.equal(rejected.code, "doc_submit_scope_required");
+  assert.equal(rejected.detail?.code, "doc_submit_scope_required");
+  assert.equal(rejected.rejectionExplanation, rejected.summary);
+  const summary = rejected.summary;
+  assert.match(summary, /candidates by task:/u);
+  assert.match(summary, new RegExp(`task task-scope-a:\\n  ${escapeRegExp(reportA)}\\teligible`, "u"));
+  assert.match(summary, new RegExp(`task task-scope-b:\\n  ${escapeRegExp(reportB)}\\teligible`, "u"));
+  assert.match(summary, /shared surface \(no owning task\):\n  context\/shared\.md\teligible/u);
+  assert.match(summary, /next: rerun ha doc sync --submit with --task <task-id> or --path <path>/u);
+  const statusRows = rows((await cell.run({ kind: "doc-status", paths: [] }, binding)).evidence);
+  assert.deepEqual(
+    statusRows.filter((row) => row.state === "eligible").map((row) => row.path),
+    ["context/shared.md", reportA, reportB],
+  );
+});
+
+test("the local --all shape rides the same scope refusal", async (t) => {
+  const { rootDir, cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-doc-submit-scope-all-",
+    name: "doc-submit-scope-all",
+  });
+  const created = (await cell.run({ kind: "task-create", taskId: "task-scope-all", title: "Scope All" }, binding)) as {
+      readonly outcome: string;
+      readonly packagePath: string;
+    },
+    report = `${created.packagePath}/artifacts/reports/all.md`;
+  assert.equal(created.outcome, "applied", JSON.stringify(created));
+  write(rootDir, report, "# All\n");
+  const rejected = (await cell.run({ kind: "doc-submit", paths: [], all: true }, binding)) as {
+    readonly outcome: string;
+    readonly code: string;
+    readonly summary: string;
+  };
+  assert.equal(rejected.outcome, "op_rejected", JSON.stringify(rejected));
+  assert.equal(rejected.code, "doc_submit_scope_required");
+  assert.match(rejected.summary, new RegExp(`task task-scope-all:\\n  ${escapeRegExp(report)}\\teligible`, "u"));
+  assert.equal(
+    rows((await cell.run({ kind: "doc-status", paths: [] }, binding)).evidence).some(
+      (row) => row.path === report && row.state === "eligible",
+    ),
+    true,
+    "the --all refusal must not publish the candidate either",
+  );
+});
+
+test("--task submits only that task's candidates while the other task's files stay unsubmitted", async (t) => {
+  const { rootDir, repoId, cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-doc-submit-scope-isolation-",
+    name: "doc-submit-scope-isolation",
+  });
+  const createdA = (await cell.run({ kind: "task-create", taskId: "task-iso-a", title: "Isolation A" }, binding)) as {
+      readonly outcome: string;
+      readonly packagePath: string;
+    },
+    createdB = (await cell.run({ kind: "task-create", taskId: "task-iso-b", title: "Isolation B" }, binding)) as {
+      readonly outcome: string;
+      readonly packagePath: string;
+    };
+  assert.equal(createdA.outcome, "applied", JSON.stringify(createdA));
+  assert.equal(createdB.outcome, "applied", JSON.stringify(createdB));
+  const reportA = `${createdA.packagePath}/artifacts/reports/a.md`,
+    reportB = `${createdB.packagePath}/artifacts/reports/b.md`;
+  write(rootDir, reportA, "# A\n");
+  write(rootDir, reportB, "# B\n");
+  write(rootDir, "context/shared.md", "# Shared\n");
+  const submitted = await cell.run({ kind: "doc-submit", taskId: "task-iso-a" }, binding);
+  assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+  const event = makeTaskEventReader({ repoId, rootDir }).readEvent(submitted.opId);
+  assert.equal(event?.schema, "doc-event/v1");
+  if (event?.schema === "doc-event/v1")
+    assert.deepEqual(
+      event.payload.changes.map((change) => change.path),
+      [reportA],
+      "the task-scoped submit carries only its own package's candidates",
+    );
+  assert.equal(
+    rows((await cell.run({ kind: "doc-status", paths: [] }, binding)).evidence).some(
+      (row) => row.path === reportB && row.state === "eligible",
+    ),
+    true,
+    "the other task's file must stay unsubmitted",
+  );
+  assert.match(git(rootDir, "status", "--porcelain", "-uall"), /context\/shared\.md/u);
+});
+
+test("a scopeless submit over a clean workspace still names the missing scope", async (t) => {
+  const { cell, binding } = await openDocSyncCell(t, {
+    prefix: "ha-doc-submit-scope-clean-",
+    name: "doc-submit-scope-clean",
+  });
+  const rejected = (await cell.run({ kind: "doc-submit", paths: [] }, binding)) as {
+    readonly outcome: string;
+    readonly code: string;
+    readonly summary: string;
+  };
+  assert.equal(rejected.outcome, "op_rejected", JSON.stringify(rejected));
+  assert.equal(rejected.code, "doc_submit_scope_required");
+  assert.match(rejected.summary, /candidates: \(none\)/u);
+  assert.match(rejected.summary, /next: rerun ha doc sync --submit with --task <task-id> or --path <path>/u);
+});

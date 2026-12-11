@@ -137,12 +137,11 @@ runtime 启动时注入（因此隔离 HOME 不再各存一份 gh 登录）。�
 
 → **[hosted-credentials.zh-CN.md](hosted-credentials.zh-CN.md)**
 
-## 恢复一个拒绝一切命令的仓库
+## 持久化格式与存储迁移
 
-升级后的 daemon 可能拒收台账里仍带 legacy migration 事件的仓库。此时应保留原始来源，
-在激活前转换到未启用的 generation-1，验证转换前缀及必需对象。原地历史重写命令已退役。
+Generation 3 SQLite 与 PostgreSQL 台账通过在线 attach 迁移及 `ha migrate storage`（SQLite↔PostgreSQL 冷迁移）演进；已退役的 generation 1/2 历史仓库需先切归档 tag 离线升级后再接入。
 
-→ **[migration-legacy-ledger-recovery.zh-CN.md](migration-legacy-ledger-recovery.zh-CN.md)**
+→ **[data-format-migrations.md](data-format-migrations.md)**
 
 ## 正确标注每一次写入的归属
 

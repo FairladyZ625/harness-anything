@@ -34,19 +34,19 @@ const inputs = await baselineAuthorizationInputs();
 const partitionValue = process.env.HARNESS_TEST_PARTITION;
 let partitionTestOrdinal = 0;
 // Four partitions are still used by CRLF and isolated tests. The six- and eight-partition
-// assignments balance the 47 measured mutation cases while keeping light slices on partition 1.
+// assignments balance the 45 measured mutation cases (dec_7AA16C3758FA4E0C4C177CEBBA/CH1 retires 2 migrate-import cases).
 const assignmentsByCount = {
   4: [
     2, 1, 2, 4, 4, 1, 4, 4, 1, 2, 4, 2, 2, 1, 4, 1, 4, 1, 3, 3, 3, 1, 2, 2, 2, 2, 2, 1, 2, 2, 1, 2, 3, 2, 1, 2, 1, 4, 2,
-    4, 3, 3, 3, 2, 3, 3, 2,
+    4, 3, 3, 2, 3, 2,
   ],
   6: [
     4, 3, 5, 6, 3, 5, 2, 1, 3, 2, 3, 4, 1, 1, 2, 4, 5, 6, 4, 3, 5, 5, 6, 4, 4, 4, 5, 5, 4, 4, 4, 6, 4, 1, 4, 1, 2, 3, 3,
-    1, 5, 6, 4, 6, 4, 2, 5,
+    1, 5, 6, 4, 2, 5,
   ],
   8: [
     1, 5, 6, 7, 8, 5, 2, 5, 3, 2, 4, 6, 7, 8, 3, 4, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7,
-    8, 5, 6, 7, 8, 6, 7, 8,
+    8, 5, 6, 7, 7, 8,
   ],
 };
 const partitionAssignments = assignmentsByCount[partitionValue?.split("/")[1]];
@@ -1091,8 +1091,6 @@ partitionedTest("host migration and observation sources retain verified business
   const witnesses = [
     "053357f862e586963fdcff86efcf4395",
     "1950b6d7d109682e53f67218cfc6d731",
-    "f68abf5f098fbd135b616c70ef93c661",
-    "87c6fe90a713fc3ebb2c99fc3b53de3c",
     "5d4b654eeb40831ab2116e6b60b4aacc",
     "2b8047b354430909dfe3b369f1ef375a",
     "e4658bef15e769118f6f44bbdb3feb35",
@@ -1160,31 +1158,6 @@ partitionedTest("host source validation remains mandatory after generic tracking
   assert.equal(inspect(dir).ok, true);
 });
 
-// dec_7E44897ECDCAEF2B92EC66A260/CH1: callback shape never supplies the route's authorization.
-partitionedTest("an independently proven migration callback still requires its owning route authorization", (t) => {
-  const { selectedInputs, only } = selectedSourceWitnesses(["f68abf5f098fbd135b616c70ef93c661"]);
-  const inspect = (root) => {
-    const result = auditDurableActionAuthorization(repoRoot, selectedInputs, { sourceRoot: root, only });
-    assert.equal(result.rows.length, 1);
-    assert.equal(result.sourceRows.length, 1);
-    return result;
-  };
-  assert.equal(inspect(repoRoot).sourceRows[0].ok, true);
-  const dir = sourceCopy(t);
-  const restore = edit(
-    dir,
-    queuedRoute,
-    "queuedDecision = await authorizeAtCurrentCut()!;",
-    "queuedDecision = undefined!;",
-  );
-  const rejected = inspect(dir);
-  assert.equal(rejected.rows[0].ok, false);
-  assert.equal(rejected.sourceRows[0].ok, false);
-  assert.ok(rejected.findings.some((finding) => finding.includes(rejected.sourceRows[0].id)));
-  restore();
-  assert.equal(inspect(dir).sourceRows[0].ok, true);
-});
-
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: a green descriptor cannot repair a mismatched host scope.
 function assertHostAdmissionScope(t, file, topology) {
   const { selectedInputs, only } = selectedSourceWitnesses([
@@ -1224,26 +1197,6 @@ partitionedTest("runtime ingress rejects another repository or authentication co
 });
 partitionedTest("runtime witness issuer rejects another repository or authentication context", (t) => {
   assertHostAdmissionScope(t, "daemon-host-control-api.ts", "ledgerWriteCommandTopology");
-});
-
-// dec_7E44897ECDCAEF2B92EC66A260/CH1: entry callback arguments must actually reach the source.
-partitionedTest("migration sources fail when both entry paths replace addFact with an unused callback", (t) => {
-  const { selectedInputs, only } = selectedSourceWitnesses(["87c6fe90a713fc3ebb2c99fc3b53de3c"]);
-  const inspect = (root) => {
-    const result = auditDurableActionAuthorization(repoRoot, selectedInputs, { sourceRoot: root, only });
-    assert.equal(result.rows.find((row) => row.id === "migrate-import").ok, true);
-    assert.equal(result.sourceRows.length, 1);
-    return result.sourceRows[0];
-  };
-  assert.equal(inspect(repoRoot).ok, true);
-  const dir = sourceCopy(t),
-    file = "packages/daemon/src/daemon-host/migration-import.ts";
-  const first = edit(dir, file, "}, addFact);", "}, () => undefined);");
-  const second = edit(dir, file, "        addFact,\n      );", "        () => undefined,\n      );");
-  assert.equal(inspect(dir).ok, false);
-  second();
-  first();
-  assert.equal(inspect(dir).ok, true);
 });
 
 partitionedTest(

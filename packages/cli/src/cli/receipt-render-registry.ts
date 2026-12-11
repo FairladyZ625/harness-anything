@@ -65,7 +65,6 @@ const commandRenderers = new Map<string, ReceiptRenderer>([
   ["vertical-list", renderVerticalListReceipt],
   ["vertical-init", (r) => renderScaffoldReceipt(r, parseEvidence(r)) ?? renderSuccessfulReceipt(r)],
   ["vertical-simulate", (r) => renderVerticalSimulateReceipt(r, parseEvidence(r)) ?? renderSuccessfulReceipt(r)],
-  ["migrate-import", renderSuccessfulReceipt],
   ["task-contract-migrate", renderSuccessfulReceipt],
   ["dossier-status", (receipt) => String(receipt.evidence)],
   ["dossier-context", (receipt) => String(receipt.evidence)],
@@ -205,7 +204,7 @@ function renderCliReceiptBase(
   const preOutcomeRenderer =
     typeof receipt.command === "string" ? preOutcomeCommandRenderers.get(receipt.command) : undefined;
   if (preOutcomeRenderer) return { stream: "stdout", text: preOutcomeRenderer(receipt) };
-  if (receipt.ok !== true && !(receipt.command === "migrate-import" && typeof receipt.summary === "string")) {
+  if (receipt.ok !== true) {
     const error = humanError(receipt);
     return { stream: "stderr", text: `error code=${error.code} hint=${error.hint}` };
   }

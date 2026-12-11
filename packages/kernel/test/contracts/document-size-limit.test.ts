@@ -10,7 +10,6 @@ import {
   compileEntityContentObserved,
   compileEntityUpsert,
   deriveArtifactContentVersion,
-  MIGRATION_DOCUMENT_POLICY_ID,
   migrationImportWritePlan,
   mintArtifactEntityId,
   RAW_ARTIFACT_POLICY_ID,
@@ -18,6 +17,7 @@ import {
   type ArtifactDescriptor,
   type MigrationImportEventV1,
 } from "../../src/index.ts";
+import { MIGRATION_DOCUMENT_POLICY_ID } from "../../src/domain/document-policy-ids.ts";
 import { artifactEntityContractFromSnapshot } from "../../src/domain/artifact-entity.ts";
 import { LEDGER_DOCUMENT_MAX_BYTES } from "../../src/domain/artifact-text-classification.ts";
 import { validateCanonicalWriteBundle } from "../../src/ports/canonical-event-store.ts";

@@ -6,16 +6,11 @@ import {
   readOfflineLedgerEvents,
   restoreLedgerBackup,
   resolveActiveGeneration,
-  runCompletionGenerationConversion,
   type PostgresSchemaMigrationMode,
 } from "@harness-anything/storage";
-import { canonicalRoot } from "./protocol/daemon-protocol-identifiers.ts";
-import { acquireWorkspaceLock } from "./repo-cell-lock.ts";
-import { openReplicationSlots } from "@harness-anything/storage";
 import {
   agentDeclarationMigrationCommand,
   completionMigrationCommand,
-  generationMigrationCommand,
   pgSchemaMigrationCommand,
   writerEpochMigrationCommand,
 } from "./offline-storage-command.ts";
@@ -28,8 +23,10 @@ import { migrateLegacyWriterEpochDatabase, WriterEpochError } from "@harness-any
 export async function runOfflineStorageCommand(argv: readonly string[]): Promise<number> {
   try {
     const generationOption = option(argv, "--generation");
-    if (generationOption !== undefined && generationOption !== "1" && generationOption !== "2")
-      throw new Error("--generation must be 1 or 2");
+    if (generationOption !== undefined && generationOption !== "3")
+      throw new Error(
+        `Unsupported legacy generation ${generationOption}; use an archive tag to upgrade offline before attaching.`,
+      );
     const rootInput = option(argv, "--root") ?? process.cwd();
     const commandIndex = firstCommandIndex(argv);
     if (argv[commandIndex] === "migrate" && argv[commandIndex + 1] === "pg") {
@@ -139,44 +136,6 @@ export async function runOfflineStorageCommand(argv: readonly string[]): Promise
       emitReceipt({ schema: "agent-declaration-migration-receipt/v1", exitCode, ...result });
       return exitCode;
     }
-    if (argv[commandIndex] === "migrate" && argv[commandIndex + 1] === "ledger") {
-      if (argv.includes("--help")) {
-        emitReceipt({ ok: true, usage: generationMigrationCommand.usage, hint: generationMigrationCommand.help });
-        return 0;
-      }
-      const flags = migrationFlags(argv.slice(commandIndex + 2));
-      if (flags.mode === "activate" && !flags.fleetStateRoot)
-        throw new Error("activation requires --fleet-state-root for the stopped center's copied replica state");
-      const approvedSnapshotGaps = flags.snapshotGaps ? JSON.parse(readFileSync(flags.snapshotGaps, "utf8")) : [];
-      if (
-        !Array.isArray(approvedSnapshotGaps) ||
-        approvedSnapshotGaps.some((value) => typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(value))
-      )
-        throw new Error("--snapshot-gaps must contain the operator-approved JSON array of missing snapshot digests");
-      const lock = flags.destination ? await acquireWorkspaceLock(canonicalRoot(flags.destination, true)) : null;
-      let result;
-      try {
-        result = runCompletionGenerationConversion({
-          backupDir: flags.source,
-          mode: flags.mode,
-          approvedSnapshotGaps: new Set<string>(approvedSnapshotGaps),
-          ...(flags.destination ? { destinationRoot: flags.destination } : {}),
-          invalidateDerivedState: (repoId, _root) => {
-            const acknowledgements = openReplicationSlots(path.join(flags.fleetStateRoot!, "replication-slots.sqlite"));
-            try {
-              acknowledgements.invalidateOffline(repoId);
-            } finally {
-              acknowledgements.close();
-            }
-          },
-        });
-      } finally {
-        await lock?.close();
-      }
-      const exitCode = result.plan.ready ? 0 : 1;
-      emitReceipt({ ok: result.plan.ready, exitCode, schema: "generation-conversion-receipt/v1", ...result });
-      return exitCode;
-    }
     if (argv[commandIndex] === "restore") {
       const backupDir = positional(argv, commandIndex + 1, "restore requires a backup directory"),
         destinationRoot = option(argv, "--to");
@@ -201,10 +160,7 @@ export async function runOfflineStorageCommand(argv: readonly string[]): Promise
         numeric = since === undefined ? undefined : Number(since),
         events = readOfflineLedgerEvents({
           rootInput,
-          generation:
-            generationOption === undefined
-              ? resolveActiveGeneration({ rootInput })
-              : (Number(generationOption) as 1 | 2),
+          generation: resolveActiveGeneration({ rootInput }),
           ...(since !== undefined && Number.isSafeInteger(numeric) ? { sinceRevision: numeric } : {}),
           ...(since !== undefined && !Number.isSafeInteger(numeric) ? { sinceTime: since } : {}),
           ...(option(argv, "--grep") ? { grep: option(argv, "--grep") } : {}),
@@ -276,28 +232,9 @@ function firstCommandIndex(argv: readonly string[]): number {
   }
   return -1;
 }
-function migrationFlags(argv: readonly string[]): {
-  readonly source: string;
-  readonly mode: "dry-run" | "convert" | "verify" | "activate";
-  readonly destination?: string;
-  readonly fleetStateRoot?: string;
-  readonly snapshotGaps?: string;
-} {
-  const values = commandFlags(argv, generationMigrationCommand);
-  return {
-    source: values.get("--source")!,
-    mode: values.get("--mode")! as "dry-run" | "convert" | "verify" | "activate",
-    ...(values.has("--destination") ? { destination: values.get("--destination")! } : {}),
-    ...(values.has("--fleet-state-root") ? { fleetStateRoot: values.get("--fleet-state-root")! } : {}),
-    ...(values.has("--snapshot-gaps") ? { snapshotGaps: values.get("--snapshot-gaps")! } : {}),
-  };
-}
 function commandFlags(
   argv: readonly string[],
-  command:
-    | typeof generationMigrationCommand
-    | typeof completionMigrationCommand
-    | typeof agentDeclarationMigrationCommand,
+  command: typeof completionMigrationCommand | typeof agentDeclarationMigrationCommand,
 ): Map<string, string> {
   const inputs = new Set<string>(command.inputs.map((input) => input.name)),
     values = new Map<string, string>();

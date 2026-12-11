@@ -19,7 +19,6 @@ import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.t
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import type { RuntimeInstallationWitness, RuntimeInstanceSummary } from "../src/daemon-host/agent-runtime-instances.ts";
-import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import {
   selectNextCommanderReportItem,
@@ -27,171 +26,30 @@ import {
 } from "../src/daemon-host/resident-ceo-commander-report.ts";
 import { readTaskThreadRecord, saveTaskThreadRecord } from "../src/daemon-host/task-thread-store.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
-import { eventuallyValue, initIngressRepo, rpc } from "./fixtures/runtime-ingress.ts";
+import {
+  createResidentCeoWorkRoot,
+  openResidentCeoDaemonHarness,
+  validResidentCeoTaskPlan,
+} from "./fixtures/daemon-pilot-harness.ts";
+import { eventuallyValue, rpc } from "./fixtures/runtime-ingress.ts";
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
-import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { signInPolicyTestUser, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import {
   acceptedWorkDecision,
   openBootstrappedRepoCell as openRepoCell,
-  registerBootstrappedDaemonRepo,
-  registerFixtureRuntimeInstance,
   setFixtureAgentBinding,
   waitForFixturePublication,
 } from "./repo-settings.fixture.ts";
 import { evidence } from "./task-surface.fixtures.ts";
 
-function writeTieredCodexStub(parent: string, responses: readonly string[]): string {
-  const statePath = path.join(parent, "codex-tiered-turns.json");
-  writeFileSync(statePath, JSON.stringify({ turn: 0, responses }));
-  return writeProviderExecutable(
-    path.join(parent, "codex.mjs"),
-    `import { readFileSync, writeFileSync } from "node:fs";
-if (process.argv[2] === "auth" || process.argv[2] === "login") process.exit(0);
-if (!(process.argv[2] === "exec" && process.argv.includes("--json"))) process.exit(9);
-const prompt = readFileSync(0, "utf8");
-const isCeoTurn = prompt.includes("You are the owner's Resident CEO") || prompt.includes("The following is a delegation message from a peer.") || prompt.includes("The following is a message from a peer.");
-const statePath = ${JSON.stringify(statePath)};
-let text = "worker runtime completed";
-if (isCeoTurn) {
-  const state = JSON.parse(readFileSync(statePath, "utf8"));
-  text = state.responses[Math.min(state.turn, state.responses.length - 1)] ?? "plain fallback";
-  state.turn += 1;
-  writeFileSync(statePath, JSON.stringify(state));
-}
-const lines = [
-  { type: "thread.started", thread_id: isCeoTurn ? "ceo-tiered-session" : "worker-tiered-session" },
-  { type: "item.completed", item: { id: "msg", type: "agent_message", text } },
-  { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
-];
-lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)), index * 15));
-`,
-  );
-}
-
-function validTaskPlan(title: string, goal: string): string {
-  return [
-    `# ${title}`,
-    "",
-    "Task Contract: harness-task v1",
-    "",
-    "## Brief",
-    "",
-    `Execute ${title}.`,
-    "",
-    "## Goal",
-    "",
-    goal,
-    "",
-    "## Cheaper Alternatives",
-    "",
-    "- Leaving the work untracked delays coordination.",
-    "",
-    "## Context",
-    "",
-    "- Created for Resident CEO tiered actions integration verification.",
-    "",
-    "## Required Reading",
-    "",
-    "- Task package task_plan.md and task-contract.json.",
-    "",
-    "## Execution Surface",
-    "",
-    "- Operate strictly inside the task worktree.",
-    "",
-    "## Constraints",
-    "",
-    "- Preserve repository gates and canonical ledger invariants.",
-    "",
-    "## Deliverable Contract",
-    "",
-    `- Complete ${title} and record verification receipts.`,
-    "",
-    "## Evidence Protocol",
-    "",
-    "- Record real runner outputs and changed paths in closeout.",
-    "",
-    "## Verification",
-    "",
-    "- Run targeted tests and verify all assertions pass.",
-    "",
-  ].join("\n");
-}
-
-async function createWorkRoot(
-  host: Awaited<ReturnType<typeof openDaemonHost>>,
-  userRoot: string,
-  repoId: string,
-  workId: string,
-  title: string,
-  ownerPersonId: string,
-  callerAuth: typeof auth,
-) {
-  const migrated = await host.run(repoId, { kind: "vertical-declaration-migrate" }, callerAuth);
-  assert.ok(migrated.outcome === "applied" || migrated.outcome === "no_changes", JSON.stringify(migrated));
-  const proposed = await host.run(
-    repoId,
-    {
-      kind: "decision-propose",
-      jsonInput: JSON.stringify({
-        title: `Work decision for ${workId}`,
-        question: `Authorize ${workId}?`,
-        riskTier: "low",
-        urgency: "low",
-        vertical: "software/coding",
-        preset: "standard-task",
-        decisionClass: "ordinary",
-        appliesTo: { modules: ["daemon"], productLines: [] },
-        chosen: [{ id: "CH1", text: "Proceed" }],
-        rejected: [{ id: "RJ1", text: "Defer", whyNot: "Needed for test" }],
-        claims: [],
-        fulfillments: [],
-      }),
-      body: `# Work decision for ${workId}\n\n## 背景\n\nAuthorize test work root.\n\n## 权衡\n\nNeeded for Resident CEO tiered actions test.\n\n## 结论\n\nProceed.\n`,
-    },
-    callerAuth,
-  );
-  assert.equal(proposed.outcome, "applied", JSON.stringify(proposed));
-  const decisionId =
-    (evidence(proposed) as { decisionId?: string; decision?: { decisionId: string } }).decisionId ??
-    (evidence(proposed) as { decision?: { decisionId: string } }).decision?.decisionId;
-  assert.ok(decisionId, JSON.stringify(proposed));
-  signInPolicyTestUser(userRoot, "person_arbiter", [repoId], "admin");
-  const arbiterAuth = {
-    ...auth,
-    oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-  };
-  const accepted = await host.run(
-    repoId,
-    { kind: "decision-accept", decisionId, rationale: "Approved", judgmentOnlyRationale: "Test work root" },
-    arbiterAuth,
-  );
-  assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
-  signInPolicyTestUser(userRoot, ownerPersonId, [repoId], "admin");
-  const work = await host.run(
-    repoId,
-    {
-      kind: "task-create",
-      taskId: workId,
-      title,
-      taskClass: "work",
-      decisionRef: decisionId,
-    },
-    callerAuth,
-  );
-  assert.equal(work.outcome, "applied", JSON.stringify(work));
-}
-
 test(
   "tiered action exits: human-chat Tier 0 peer_ask + rate limit, Tier 1 owner-direct start_existing/doc_sync/cleanup, active-lease guard, external peer pending_approval, and Tier 2 fail-closed",
   { timeout: 150_000 },
   async (t) => {
-    const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-tiered-actions-"));
-    const rootDir = path.join(parent, "repo");
-    const userRoot = path.join(parent, "user");
-    const repoId = "ceo-tiered-actions";
-
-    const updatedPlanBody = validTaskPlan("Planned PR 1B", "Updated goal synced via Resident CEO doc_sync_plan.");
+    const updatedPlanBody = validResidentCeoTaskPlan(
+      "Planned PR 1B",
+      "Updated goal synced via Resident CEO doc_sync_plan.",
+    );
     const responses = [
       // Turn 1 (human-chat): Tier 0 peer_ask to person_zeyu
       JSON.stringify({
@@ -267,44 +125,33 @@ test(
       }),
     ];
 
-    const installation = {
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-tiered-actions-",
+      repoId: "ceo-tiered-actions",
       installationId: "ceo-tiered-codex",
-      kindId: "codex" as const,
-      executablePath: writeTieredCodexStub(parent, responses),
-      version: "codex-cli 0.159.1",
-      observedAt: new Date().toISOString(),
-    };
-
-    initIngressRepo(rootDir, process.getuid?.() ?? 0);
-    registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-    const host = await openDaemonHost({
-      daemonId: repoId,
+      initialPersonId: "person_bob",
+      turnStub: {
+        responses,
+        options: {
+          mode: "ceo",
+          stateFileName: "codex-tiered-turns.json",
+          threadPrefix: "ceo-tiered",
+          fallbackText: "plain fallback",
+        },
+      },
+    });
+    const { host, userRoot, repoId } = h;
+    const bobAuth = await h.signInAuth("person_bob");
+    await createResidentCeoWorkRoot(
+      host,
       userRoot,
-      runtimeDiscover: () => [installation],
-    });
-    t.after(async () => {
-      await host.close();
-      removeTempRepository(parent);
-    });
-
-    await host.attachmentsSettled();
-    await registerFixtureRuntimeInstance(host, repoId, auth, {
-      instanceId: "codex-provider",
-      name: "Resident CEO Tiered fixture",
-      kindId: "codex",
-      installationId: installation.installationId,
-      providerId: "openai",
-      models: ["test-model"],
-      authMode: "subscription",
-      codex: {},
-    });
-
-    const bobAuth = {
-      ...auth,
-      oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-    };
-    await createWorkRoot(host, userRoot, repoId, "task_tiered_work", "Tiered Actions Work", "person_bob", bobAuth);
+      repoId,
+      "task_tiered_work",
+      "Tiered Actions Work",
+      "person_bob",
+      bobAuth,
+    );
 
     // Install delegated-worker agent for start_and_dispatch_existing
     const installed = await host.run(
@@ -343,7 +190,7 @@ test(
           taskId: spec.taskId,
           title: spec.title,
           parentTaskId: "task_tiered_work",
-          plan: validTaskPlan(spec.title, spec.goal),
+          plan: validResidentCeoTaskPlan(spec.title, spec.goal),
         },
         bobAuth,
       );

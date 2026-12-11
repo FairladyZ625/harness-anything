@@ -1272,6 +1272,191 @@
         "value": "tools/stress/storage-matrix.integration.test.mjs",
         "ref": "task_a505db2a8f0327be09974fa5b2",
         "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "packages/cli/test/generation-activation.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/cli/test/generation-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/cli/test/migration-import-daemon-sigterm-cli.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/cli/test/migration-multi-source-cli.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/generation-two-content.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/historical-shape-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/ledger-reconcile-generation.integration.test.mjs",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/legacy-generation-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-destination-rosters.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-lifecycle.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-shutdown.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-witness-replay.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/completion-activation.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/completion-closure.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/completion-generation-target.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/generation-two-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/settings-roles-replay.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/settings-wal-flush-replay.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-accept-images.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-artifact-opaque.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 3 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-candidate-cache.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 2 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-ghost-task-package.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 2 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-index-settlement.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; test case and all assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-mtime-preserved-rewrite.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; test case and all assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-route-owned-projection.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-b.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 2 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-slice-a-implicit-lease.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-b.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 10 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-submit-scope.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 4 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-worker-own-package-artifacts.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a-artifacts-upgrades.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 14 runtime test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-causal-context.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-transient-recovery.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 12 runtime test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-claim.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-doc-policy.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 3 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-gui-content.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-doc-policy.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; test case and all assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-join.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-sync-config.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 3 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-local-task-show.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-local-task-list.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 3 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-repository-families.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-doc-policy.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; test case and all assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-runtime-read-scale.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-local-task-list.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 6 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-startup-read.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-local-task-list.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 4 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-stress-recovery.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-local-task-list.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; test case and all assertions preserved."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-sync-admission.integration.test.ts",
+        "ref": "task_ac22e12694a9c5b10949c86d0d",
+        "reason": "Consolidated into packages/daemon/test/fleet-edge-sync-config.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 4 test cases and assertions preserved."
       }
     ],
     "overBudgetFiles": []

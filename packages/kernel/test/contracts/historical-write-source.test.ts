@@ -1,8 +1,5 @@
 // harness-test-tier: fast
-import {
-  completionGenerationFixtures,
-  convertFrozenCompletionSample,
-} from "../../../../tools/gates/completion-generation-fixtures.mjs";
+import { completionGenerationFixtures } from "../../../../tools/gates/completion-generation-fixtures.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -13,6 +10,7 @@ import {
   serializeCanonicalEventUnchecked,
   validateCurrentCanonicalEvent,
 } from "../../src/domain/doc-sync-canonical-events.ts";
+import { submissionDigest } from "../../src/domain/execution.ts";
 import {
   normalizeCommandEnvelope,
   sameWriteSource,
@@ -44,9 +42,8 @@ test("immutable canonical event families retain historical assignment identities
       const file = path
         .relative(path.resolve(import.meta.dirname, "../../../.."), path.join(directory, name))
         .replaceAll("\\", "/");
-      const original = completionGenerationFixtures.has(file)
-        ? convertFrozenCompletionSample(body, file)
-        : JSON.parse(body);
+      if (completionGenerationFixtures.has(file)) continue;
+      const original = JSON.parse(body);
       // Import events have a fixed migration provenance, independent of node identities.
       if (original.source === "migration-import/v1") continue;
       const historical = historicalSources(original) as typeof original;
@@ -94,10 +91,36 @@ test("historical source requires both identity axes without making assignment a 
 test("historical completion receipts remain bound to both assignment identity axes", () => {
   const file =
     "packages/kernel/fixtures/canonical-events/task-event-v1/accepted-completion-gate-verified-0187036fd590.json";
-  const original = convertFrozenCompletionSample(
-    readFileSync(path.resolve(import.meta.dirname, "../../../..", file), "utf8"),
-    file,
-  );
+  const raw = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../../../..", file), "utf8"));
+  const frozenSubmission = {
+    ...raw.payload.execution.submission,
+    completionContract: {
+      presetSnapshotDigest: raw.payload.task.presetSnapshotDigest,
+      gates: [],
+      closeoutGates: { review: true, consent: true, factDisposition: true },
+      historicalAcceptance: { sourceGeneration: 2, sourceRevision: raw.workspaceRevision, snapshotGap: true },
+    },
+  };
+  const original = {
+    ...raw,
+    payload: {
+      ...raw.payload,
+      task: {
+        ...raw.payload.task,
+        presetSnapshotGap: { reason: "snapshot-bytes-unavailable", sourceGeneration: 2, sourceRevision: 1 },
+      },
+      execution: { ...raw.payload.execution, gateRuns: [], submission: frozenSubmission },
+      witness: {
+        ...raw.payload.witness,
+        schema: "completion-gate-acceptance/v1",
+        historicalAcceptance: {
+          sourceGeneration: 2,
+          sourceRevision: raw.workspaceRevision,
+          submissionDigest: submissionDigest(frozenSubmission),
+        },
+      },
+    },
+  };
   const event = historicalSources(original) as typeof original;
   assert.deepEqual(parseCanonicalEvent(serializeCanonicalEventUnchecked(event)), event);
   for (const different of [

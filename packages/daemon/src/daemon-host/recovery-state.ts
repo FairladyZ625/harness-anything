@@ -5,7 +5,6 @@ export interface RecoveryCommandPolicy {
 }
 
 const recoveryCommands: Readonly<Record<string, RecoveryCommandPolicy>> = Object.freeze({
-  "migrate-import": Object.freeze({ causes: Object.freeze(["data-shape"] as const), settlesLatch: true }),
   "projection-rebuild": Object.freeze({ causes: Object.freeze(["projection"] as const), settlesLatch: true }),
   "receipt-show": Object.freeze({
     causes: Object.freeze(["data-shape", "infrastructure"] as const),
