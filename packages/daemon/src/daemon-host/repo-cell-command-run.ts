@@ -348,8 +348,7 @@ export function makeRepoCellCommandRunner(
       continueOnApplied = continueReturn,
     ): Promise<WriteReceipt> => {
       context.queueDepth += 1;
-      let queuedDecision: AuthorizationDecision | undefined,
-        replaceAfterPublication = false;
+      let queuedDecision: AuthorizationDecision | undefined;
       const recordRejection = (receipt: WriteReceipt): WriteReceipt => {
         if (receipt.outcome !== "op_rejected" || receipt.code === "authorization_scope_mismatch") return receipt;
         if (context.mode === "remote-edge") return receipt;
@@ -438,16 +437,11 @@ export function makeRepoCellCommandRunner(
                 queuedDecision ? withAuthorizationDecision(executed, queuedDecision) : (executed as WriteReceipt),
               );
             if (recoveryCommand?.settlesLatch && receipt.outcome === "applied") {
-              if (action.kind === "migrate-import" && action.dryRun !== true) {
-                context.recoveryProbe.clear();
-                replaceAfterPublication = true;
-              } else {
-                context.state = "attached";
-                context.lastError = null;
-                context.causeClass = null;
-                context.recoveryUncertain = false;
-                context.recoveryProbe.clear();
-              }
+              context.state = "attached";
+              context.lastError = null;
+              context.causeClass = null;
+              context.recoveryUncertain = false;
+              context.recoveryProbe.clear();
             }
             context.replica.kick();
             return receipt;
@@ -526,15 +520,7 @@ export function makeRepoCellCommandRunner(
               queuedDecision ? { ...binding, authorizationDecision: queuedDecision } : binding,
             );
           }
-          if (!replaceAfterPublication) return receipt;
-          await context.attemptRecovery(true);
-          return context.state === "attached"
-            ? receipt
-            : ({
-                ...receipt,
-                outcome: "pending",
-                code: "repo_unavailable",
-              } as WriteReceipt);
+          return receipt;
         })
         .finally(() => {
           if (claimsRecovery) settlingRecovery = null;

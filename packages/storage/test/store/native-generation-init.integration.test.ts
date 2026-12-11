@@ -54,8 +54,14 @@ test("an existing generation 1 ledger is not mistaken for an empty repository", 
   legacy.close();
   try {
     assert.equal(generationThreeUpgradeStatus({ rootInput: rootDir, repoId }), "incomplete");
-    assert.throws(() => resolveActiveGeneration({ rootInput: rootDir, repoId }), /upgrade is incomplete/u);
-    assert.throws(() => activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId }), /upgrade is incomplete/u);
+    assert.throws(
+      () => resolveActiveGeneration({ rootInput: rootDir, repoId }),
+      /Unsupported legacy generation|incomplete generation 3/u,
+    );
+    assert.throws(
+      () => activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId }),
+      /Unsupported legacy generation|incomplete generation 3/u,
+    );
     assert.equal(existsSync(sqliteLedgerPath(rootDir, 3)), false);
     assert.equal(existsSync(sqliteLedgerPath(rootDir, 1)), true);
   } finally {

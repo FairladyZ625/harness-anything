@@ -26,7 +26,11 @@ import {
   readOfflineLedgerEvents,
   readVerifiedLedgerBackup,
 } from "../../src/store/ledger-backup.ts";
-import { openSqliteEventStore, sqliteLedgerPath } from "../../src/store/sqlite-event-store.ts";
+import {
+  activateEmptyCanonicalGeneration,
+  openSqliteEventStore,
+  sqliteLedgerPath,
+} from "../../src/store/sqlite-event-store.ts";
 import {
   localContentObjectFileSystem,
   localLedgerBackupFileSystem,
@@ -53,7 +57,7 @@ test("backup, verification, restore and drill digest files above the whole-file 
         throw Object.assign(new Error("file exceeds whole-file read limit"), { code: "ERR_FS_FILE_TOO_LARGE" });
       return Reflect.apply(originalRead, localLedgerBackupFileSystem, [file, ...args]);
     });
-    const manifest = createLedgerBackup({ generation: 1, rootInput: root, backupDir }),
+    const manifest = createLedgerBackup({ generation: 3, rootInput: root, backupDir }),
       entry = manifest.files.find(({ path: file }) => file === "harness/large.bin")!;
     assert.equal(entry.size, body.byteLength);
     assert.equal(entry.backupSha256, `sha256:${sha256Bytes(body)}`);
@@ -85,7 +89,7 @@ test("failed capture and manifest publication remove only the new backup and ret
       assert.throws(
         () =>
           createLedgerBackup({
-            generation: 1,
+            generation: 3,
             rootInput: root,
             backupDir,
             onSnapshotCaptured: () => {
@@ -95,7 +99,7 @@ test("failed capture and manifest publication remove only the new backup and ret
         (error) => error === failure,
       );
       assert.equal(existsSync(backupDir), false);
-      assert.equal(readOfflineLedgerEvents({ generation: 1, rootInput: root }).length, 1);
+      assert.equal(readOfflineLedgerEvents({ generation: 3, rootInput: root }).length, 1);
       assert.throws(() => restoreLedgerBackup({ backupDir, destinationRoot: path.join(root, "restored") }), {
         code: "ENOENT",
       });
@@ -107,39 +111,43 @@ test("failed capture and manifest publication remove only the new backup and ret
   }
 });
 
-test("generation-aware backup preserves legacy sources and does not create an absent generation", () => {
-  const root = fixture("legacy"),
+test("generation-aware backup refuses legacy generation without SQLite and validates generation 3", () => {
+  const root = fixture("gen3"),
+    legacyRoot = legacyFixture("legacy"),
     backupDir = path.join(os.tmpdir(), `ha-backup-${process.pid}-${Date.now()}`),
     interruptedDir = `${backupDir}-interrupted`;
   try {
     writeFileSync(interruptedDir, "partial backup");
     assert.throws(
-      () => createLedgerBackup({ generation: 1, rootInput: root, backupDir: interruptedDir }),
+      () => createLedgerBackup({ generation: 3, rootInput: root, backupDir: interruptedDir }),
       /must not already exist/u,
     );
+    assert.throws(
+      () => createLedgerBackup({ generation: 1, rootInput: legacyRoot, backupDir: `${backupDir}-legacy` }),
+      /Unsupported legacy generation 1 without SQLite ledger/u,
+    );
+    assert.throws(
+      () => readOfflineLedgerEvents({ generation: 1, rootInput: legacyRoot }),
+      /Unsupported legacy generation 1 without SQLite ledger/u,
+    );
     const manifest = createLedgerBackup({
-      generation: 1,
+      generation: 3,
       rootInput: root,
       backupDir,
       now: new Date("2026-09-06T00:00:00Z"),
     });
     assert.deepEqual(manifest.accepted, { revision: 1, opIds: 1 });
-    assert.equal(manifest.sqlite.present, false);
-    const eventFile = manifest.files.find(
-      ({ path: file }) => file.startsWith("harness/events/") && file.endsWith(".json") && !file.endsWith("head.json"),
-    )!;
-    assert.ok(eventFile);
-    assert.equal(
-      manifest.files.some(({ path: file }) => file.endsWith("ledger.sqlite")),
-      false,
-    );
-    assert.equal(readOfflineLedgerEvents({ generation: 1, rootInput: root }).length, 1);
+    assert.equal(manifest.sqlite.present, true);
+    const ledgerEntry = manifest.files.find(({ path: file }) => file.endsWith("ledger.sqlite"))!;
+    assert.ok(ledgerEntry);
+    assert.equal(readOfflineLedgerEvents({ generation: 3, rootInput: root }).length, 1);
     const drilled = drillLedgerBackup({ backupDir, shadowParent: path.join(root, "shadow") });
-    assert.equal(readFileSync(path.join(drilled.shadowRoot, eventFile.path), "utf8").length > 0, true);
-    writeFileSync(path.join(backupDir, "payload", eventFile.path), "corrupt");
+    assert.equal(readOfflineLedgerEvents({ generation: 3, rootInput: drilled.shadowRoot }).length, 1);
+    writeFileSync(path.join(backupDir, "payload", ledgerEntry.path), "corrupt");
     assert.throws(() => drillLedgerBackup({ backupDir, shadowParent: path.join(root, "shadow") }), /digest differs/u);
   } finally {
     removeTempRepository(root);
+    removeTempRepository(legacyRoot);
     removeTempRepository(backupDir);
     removeTempRepository(interruptedDir);
   }
@@ -175,7 +183,7 @@ test("backup includes tracked files, untracked drafts and Git metadata on every 
       cwd: authoredRoot,
     });
     execFileSync("git", ["worktree", "prune", "--expire", "now"], { cwd: authoredRoot });
-    const manifest = createLedgerBackup({ generation: 1, rootInput: root, backupDir }),
+    const manifest = createLedgerBackup({ generation: 3, rootInput: root, backupDir }),
       entries = new Set(manifest.files.map((file) => file.path));
     assert.equal(entries.has("harness/context/tracked.md"), true);
     assert.equal(entries.has("harness/context/untracked.md"), true);
@@ -213,7 +221,7 @@ test(
       symlinkSync(path.join("..", "missing-target"), dangling);
       execFileSync("git", ["add", "context"], { cwd: path.join(root, "harness") });
       execFileSync("git", ["commit", "-qm", "tracked links"], { cwd: path.join(root, "harness") });
-      const manifest = createLedgerBackup({ generation: 1, rootInput: root, backupDir }),
+      const manifest = createLedgerBackup({ generation: 3, rootInput: root, backupDir }),
         entries = new Map(manifest.files.map((file) => [file.path, file]));
       for (const [relative, target] of [
         ["harness/context/linked-external", external],
@@ -240,10 +248,11 @@ test(
 );
 
 test("VACUUM backup survives source deletion and rejects wrong generation metadata", () => {
-  const root = fixture("sqlite"),
-    databasePath = sqliteLedgerPath(root, 1),
-    backupDir = path.join(os.tmpdir(), `ha-backup-sqlite-${process.pid}-${Date.now()}`),
-    store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation: 1 });
+  const root = gen3EmptyFixture("sqlite"),
+    databasePath = sqliteLedgerPath(root, 3),
+    backupDir = path.join(os.tmpdir(), `ha-backup-sqlite-${process.pid}-${Date.now()}`);
+  activateEmptyCanonicalGeneration({ repoId: "backup-test", rootInput: root });
+  const store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation: 3 });
   try {
     execFileSync("git", ["update-ref", "-d", "refs/ha/canonical"], { cwd: path.join(root, "harness") });
     store.appendCommand({
@@ -252,18 +261,18 @@ test("VACUUM backup survives source deletion and rejects wrong generation metada
       events: [event],
     });
     store.close();
-    const beforeStore = openSqliteEventStore({ databasePath, generation: 1, readOnly: true });
+    const beforeStore = openSqliteEventStore({ databasePath, generation: 3, readOnly: true });
     let before: ReturnType<typeof beforeStore.readCommandOutcome>;
     try {
       before = beforeStore.readCommandOutcome(event.opId);
     } finally {
       beforeStore.close();
     }
-    createLedgerBackup({ generation: 1, rootInput: root, backupDir });
+    createLedgerBackup({ generation: 3, rootInput: root, backupDir });
     rmSync(databasePath, { force: true });
     const drilled = drillLedgerBackup({ backupDir, shadowParent: path.join(root, "shadow") }),
       restoredPath = path.join(drilled.shadowRoot, path.relative(root, databasePath)),
-      restored = openSqliteEventStore({ databasePath: restoredPath, generation: 1, readOnly: true });
+      restored = openSqliteEventStore({ databasePath: restoredPath, generation: 3, readOnly: true });
     try {
       assert.deepEqual(restored.readCommandOutcome(event.opId), before);
     } finally {
@@ -294,9 +303,9 @@ test("VACUUM backup survives source deletion and rejects wrong generation metada
   }
 });
 
-test("backup and restore reject missing or wrong-sized accepted content in generation two", (t) => {
-  const generation = 2,
-    root = fixture("claims-2"),
+test("backup and restore reject missing or wrong-sized accepted content in generation three", (t) => {
+  const generation = 3,
+    root = gen3EmptyFixture("claims-3"),
     backupDir = path.join(root, "backup"),
     body = "accepted plan\n",
     sha256 = sha256Text(body),
@@ -307,8 +316,9 @@ test("backup and restore reject missing or wrong-sized accepted content in gener
       mediaType: "text/markdown",
       policyId: "markdown-body-replaceable/v1",
     } as const,
-    claimedEvent = { ...event, payload: { ...event.payload, documentClaims: [claim] } },
-    store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation }),
+    claimedEvent = { ...event, payload: { ...event.payload, documentClaims: [claim] } };
+  activateEmptyCanonicalGeneration({ repoId: "backup-test", rootInput: root });
+  const store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation }),
     object = objectPath(path.join(path.dirname(store.databasePath), "objects/sha256"), sha256);
   try {
     store.appendCommand({
@@ -378,61 +388,54 @@ test("backup and restore reject missing or wrong-sized accepted content in gener
   }
 });
 
-test("capture boundary freezes SQLite, authored bytes and legacy events before validation", () => {
-  for (const kind of ["sqlite", "legacy"]) {
-    const root = fixture(kind),
-      backupDir = path.join(os.tmpdir(), `ha-backup-cut-${kind}-${process.pid}-${Date.now()}`),
-      note = path.join(root, "harness", "cut.md");
-    let store: ReturnType<typeof openSqliteEventStore> | undefined;
-    try {
-      writeFileSync(note, "before cut\n");
-      writeFileSync(
-        path.join(root, "harness/harness.yaml"),
-        "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n",
-      );
-      if (kind === "sqlite") {
-        store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation: 1 });
-        store.appendCommand({
-          fence: { repoId: "backup-test", holder: "test", epoch: 1 },
-          intent: {
-            opId: event.opId,
-            intentDigest: `sha256:${sha256Text(JSON.stringify(event))}`,
-            summary: event.type,
-          },
-          events: [event],
-        });
-        store.close();
-        store = undefined;
-      }
-      let captured = false;
-      const manifest = createLedgerBackup({
-        generation: 1,
-        rootInput: root,
-        backupDir,
-        onSnapshotCaptured: () => {
-          captured = true;
-          assert.equal(readFileSync(path.join(backupDir, "payload/harness/cut.md"), "utf8"), "before cut\n");
-          writeFileSync(note, "after cut\n");
-          if (kind === "sqlite") {
-            const database = new DatabaseSync(sqliteLedgerPath(root, 1));
-            database.prepare("UPDATE ledger_meta SET revision=99 WHERE singleton=1").run();
-            database.close();
-          } else {
-            execFileSync("git", ["update-ref", "-d", "refs/ha/canonical"], { cwd: path.join(root, "harness") });
-          }
-        },
-      });
-      assert.equal(captured, true);
-      assert.deepEqual(manifest.accepted, { revision: 1, opIds: 1 });
-      const restored = drillLedgerBackup({ backupDir, shadowParent: path.join(root, "shadow") });
-      assert.equal(readOfflineLedgerEvents({ generation: 1, rootInput: restored.shadowRoot }).length, 1);
-      assert.equal(readFileSync(path.join(restored.shadowRoot, "harness/cut.md"), "utf8"), "before cut\n");
-      assert.equal(readFileSync(note, "utf8"), "after cut\n");
-    } finally {
-      store?.close();
-      removeTempRepository(root);
-      removeTempRepository(backupDir);
-    }
+test("capture boundary freezes SQLite and authored bytes before validation", () => {
+  const root = gen3EmptyFixture("sqlite"),
+    backupDir = path.join(os.tmpdir(), `ha-backup-cut-sqlite-${process.pid}-${Date.now()}`),
+    note = path.join(root, "harness", "cut.md");
+  let store: ReturnType<typeof openSqliteEventStore> | undefined;
+  try {
+    writeFileSync(note, "before cut\n");
+    writeFileSync(
+      path.join(root, "harness/harness.yaml"),
+      "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n",
+    );
+    activateEmptyCanonicalGeneration({ repoId: "backup-test", rootInput: root });
+    store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation: 3 });
+    store.appendCommand({
+      fence: { repoId: "backup-test", holder: "test", epoch: 1 },
+      intent: {
+        opId: event.opId,
+        intentDigest: `sha256:${sha256Text(JSON.stringify(event))}`,
+        summary: event.type,
+      },
+      events: [event],
+    });
+    store.close();
+    store = undefined;
+    let captured = false;
+    const manifest = createLedgerBackup({
+      generation: 3,
+      rootInput: root,
+      backupDir,
+      onSnapshotCaptured: () => {
+        captured = true;
+        assert.equal(readFileSync(path.join(backupDir, "payload/harness/cut.md"), "utf8"), "before cut\n");
+        writeFileSync(note, "after cut\n");
+        const database = new DatabaseSync(sqliteLedgerPath(root, 3));
+        database.prepare("UPDATE ledger_meta SET revision=99 WHERE singleton=1").run();
+        database.close();
+      },
+    });
+    assert.equal(captured, true);
+    assert.deepEqual(manifest.accepted, { revision: 1, opIds: 1 });
+    const restored = drillLedgerBackup({ backupDir, shadowParent: path.join(root, "shadow") });
+    assert.equal(readOfflineLedgerEvents({ generation: 3, rootInput: restored.shadowRoot }).length, 1);
+    assert.equal(readFileSync(path.join(restored.shadowRoot, "harness/cut.md"), "utf8"), "before cut\n");
+    assert.equal(readFileSync(note, "utf8"), "after cut\n");
+  } finally {
+    store?.close();
+    removeTempRepository(root);
+    removeTempRepository(backupDir);
   }
 });
 
@@ -442,7 +445,7 @@ test("restore drill rolls shadows by retention, preserves unrelated directories 
     shadowParent = path.join(root, "shadow"),
     unrelated = path.join(shadowParent, "keep-me");
   try {
-    const manifest = createLedgerBackup({ generation: 1, rootInput: root, backupDir });
+    const manifest = createLedgerBackup({ generation: 3, rootInput: root, backupDir });
     mkdirSync(unrelated, { recursive: true });
     const drilled = [];
     for (let index = 0; index < 4; index += 1) {
@@ -507,7 +510,7 @@ test("backup skips entries that vanish after enumeration instead of failing", as
       });
     });
     await ready;
-    const manifest = createLedgerBackup({ generation: 1, rootInput: root, backupDir }),
+    const manifest = createLedgerBackup({ generation: 3, rootInput: root, backupDir }),
       report = new Promise<number>((resolve, reject) => {
         worker!.on("message", (message: unknown) => {
           const vanished = (message as { readonly vanished?: number }).vanished;
@@ -541,8 +544,8 @@ function readdirDirectories(parent: string): string[] {
 }
 
 test("same-volume backup, restore, and drill hard-link immutable CAS objects, isolate SQLite, and fall back on EXDEV", (t) => {
-  const generation = 2,
-    root = fixture("cas-hardlink"),
+  const generation = 3,
+    root = gen3EmptyFixture("cas-hardlink"),
     backupDir = path.join(root, "backup-same-vol"),
     fallbackBackupDir = path.join(root, "backup-exdev"),
     body = "immutable generation-2 cas payload\n",
@@ -554,8 +557,9 @@ test("same-volume backup, restore, and drill hard-link immutable CAS objects, is
       mediaType: "text/markdown",
       policyId: "markdown-body-replaceable/v1",
     } as const,
-    claimedEvent = { ...event, payload: { ...event.payload, documentClaims: [claim] } },
-    store = openSqliteEventStore({ repoId: "backup-cas-test", rootInput: root, generation }),
+    claimedEvent = { ...event, payload: { ...event.payload, documentClaims: [claim] } };
+  activateEmptyCanonicalGeneration({ repoId: "backup-cas-test", rootInput: root });
+  const store = openSqliteEventStore({ repoId: "backup-cas-test", rootInput: root, generation }),
     sourceObject = objectPath(path.join(path.dirname(store.databasePath), "objects/sha256"), sha256),
     sourceLedger = store.databasePath;
   try {
@@ -627,7 +631,7 @@ test("same-volume backup, restore, and drill hard-link immutable CAS objects, is
   }
 });
 
-function fixture(name: string): string {
+function legacyFixture(name: string): string {
   const root = mkdtempSync(path.join(os.tmpdir(), `ha-ledger-backup-${name}-`)),
     cwd = path.join(root, "harness");
   flatLedgerFixture(root, 1);
@@ -638,5 +642,36 @@ function fixture(name: string): string {
   execFileSync("git", ["commit", "-qm", "tracked authored backup fixture"], { cwd });
   const parent = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
   execFileSync("git", ["update-ref", "refs/ha/canonical", parent], { cwd });
+  return root;
+}
+
+function gen3EmptyFixture(name: string): string {
+  const root = mkdtempSync(path.join(os.tmpdir(), `ha-ledger-backup-${name}-`)),
+    cwd = path.join(root, "harness");
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(path.join(cwd, "harness.yaml"), "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n");
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["config", "user.name", "Store Test"], { cwd });
+  execFileSync("git", ["config", "user.email", "store@example.invalid"], { cwd });
+  execFileSync("git", ["add", "."], { cwd });
+  execFileSync("git", ["commit", "-qm", "tracked authored backup fixture"], { cwd });
+  const parent = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+  execFileSync("git", ["update-ref", "refs/ha/canonical", parent], { cwd });
+  return root;
+}
+
+function fixture(name: string): string {
+  const root = gen3EmptyFixture(name);
+  activateEmptyCanonicalGeneration({ repoId: "backup-test", rootInput: root });
+  const store = openSqliteEventStore({ repoId: "backup-test", rootInput: root, generation: 3 });
+  try {
+    store.appendCommand({
+      fence: { repoId: "backup-test", holder: "test", epoch: 1 },
+      intent: { opId: event.opId, intentDigest: `sha256:${sha256Text(JSON.stringify(event))}`, summary: event.type },
+      events: [event],
+    });
+  } finally {
+    store.close();
+  }
   return root;
 }

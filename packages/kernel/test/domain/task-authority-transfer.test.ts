@@ -10,12 +10,12 @@ import {
   normalizeTaskLifecycleCommand,
   reduceTaskEvent,
   taskCompletionNext,
-  validateTaskEvent,
   validateTaskV2,
   type ActorAxes,
 } from "../../src/index.ts";
 import {
   TaskLifecycleContractError,
+  validateTaskEvent,
   type TransferTaskAuthorityProof,
 } from "../../src/domain/task-lifecycle.contract.ts";
 import { lifecycleFixture } from "../store/task-lifecycle-fixture.ts";

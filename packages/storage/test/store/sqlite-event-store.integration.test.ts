@@ -1,7 +1,5 @@
 // harness-test-tier: integration
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
-import { createLedgerBackup } from "../../src/store/ledger-backup.ts";
-import { runCompletionGenerationConversion } from "../../src/store/completion-generation-conversion.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -18,6 +16,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import {
+  activateEmptyCanonicalGeneration,
   migrateEventsToSqlite,
   openSqliteEventStore,
   sqliteLedgerPath,
@@ -26,12 +25,6 @@ import {
   type SqliteEventStore,
   type SqliteWriterFence,
 } from "../../src/store/sqlite-event-store.ts";
-import {
-  createImmutableLegacyGenerationSnapshot,
-  convertLegacyGeneration,
-  preflightConvertedGenerationActivation,
-} from "../../src/store/legacy-generation-conversion.ts";
-import { reconcileSqliteEvents } from "../../src/store/sqlite-ledger-reconcile.ts";
 import {
   bundle,
   decisionProposal,
@@ -903,97 +896,24 @@ test("generation paths coexist beneath the local store root", (t) => {
   assert.equal(sqliteLedgerPath(rootDir, 2), path.join(rootDir, ".harness/store/generations/2/ledger.sqlite"));
 });
 
-function batchedSnapshotSource(events: unknown[]) {
-  return {
-    read: () => ({ events }),
-    readBatch: () => ({
-      sourceRevision: events.length,
-      events,
-      cursor: null,
-      done: true,
-      accessedItems: events.length,
-      prefetchContent: () => new Map(),
-    }),
-    readContentBlob: () => null,
-  } as never;
-}
-
-test("reconciliation uses immutable source, import evidence, row digests, outcomes and real Git read-back", async (t) => {
-  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-sqlite-reconcile-"));
+test("certified reopen retires stale legacy index entries without changing unrelated staged or worktree bytes", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-sqlite-stale-index-"));
   t.after(() => removeTempRepository(rootDir));
   initRepo(rootDir);
   mkdirSync(path.join(rootDir, "harness/events"), { recursive: true });
   writeFileSync(path.join(rootDir, "harness/events/legacy.json"), "legacy event\n");
   git(rootDir, "add", "harness/events/legacy.json");
   git(rootDir, "commit", "-qm", "legacy generation");
-  const databasePath = sqliteLedgerPath(rootDir, 1),
-    snapshotPath = path.join(rootDir, ".harness/source.json"),
-    events = [eventAt(1), eventAt(2), eventAt(3)];
-  createImmutableLegacyGenerationSnapshot({
-    repoId,
-    snapshotPath,
-    source: batchedSnapshotSource(events),
-  });
-  convertLegacyGeneration({ rootDir, snapshotPath, databasePath });
-  assert.equal(git(rootDir, "status", "--short", "--untracked-files=all", "--", "harness"), "");
-  preflightConvertedGenerationActivation({ repoId, rootDir, snapshotPath, databasePath });
-  const reader = openSqliteEventStore({ repoId, databasePath, generation: 1, readOnly: true });
-  const gitReadback = readCertifiedGitFollower({ rootInput: rootDir, repoId, store: reader });
-  reader.close();
-  const reconcile = () =>
-    reconcileSqliteEvents({ repoId, rootDir, databasePath, snapshotPath, generation: 1, gitReadback });
-  const exact = reconcile();
-  assert.equal(exact.schema, "sqlite-ledger-reconciliation/v2");
-  assert.equal(exact.matches, true, JSON.stringify(exact));
-  assert.deepEqual(exact.expected, { events: 3, outcomes: 3, objects: 0 });
-  const db = new DatabaseSync(databasePath);
+  const legacyOid = git(rootDir, "rev-parse", "HEAD:harness/events/legacy.json");
+  git(rootDir, "rm", "-q", "harness/events/legacy.json");
+  git(rootDir, "commit", "-qm", "retire legacy event file");
+  activateEmptyCanonicalGeneration({ repoId, rootInput: rootDir });
+  const seeded = openSqliteEventStore({ repoId, rootInput: rootDir, generation: 3 });
   try {
-    const originalEventJson = db.prepare("SELECT event_json FROM event WHERE revision=2").get()!.event_json as string;
-    db.prepare("UPDATE event SET event_json=event_json || ? WHERE revision=2").run(" ");
-    assert.equal(reconcile().rowDigestMatches, false);
-    db.prepare("UPDATE event SET event_json=? WHERE revision=2").run(originalEventJson);
-    assert.equal(reconcile().matches, true);
-    db.prepare("UPDATE command_outcome SET last_revision=3 WHERE first_revision=2").run();
-    assert.equal(reconcile().outcomeMatches, false);
-    db.prepare("UPDATE command_outcome SET last_revision=2 WHERE first_revision=2").run();
+    migrateEventsToSqlite({ store: seeded, repoId, events: [eventAt(1)] });
   } finally {
-    db.close();
+    seeded.close();
   }
-  const markerPath = `${databasePath}.import-source.json`,
-    markerBytes = readFileSync(markerPath, "utf8");
-  writeFileSync(markerPath, JSON.stringify({ schema: "generation-import-source/v1", sourceDigest: "wrong" }));
-  assert.equal(reconcile().metadataMatches, false);
-  writeFileSync(markerPath, markerBytes);
-  assert.equal(reconcile().matches, true);
-});
-
-test("certified reopen retires stale legacy index entries without changing unrelated staged or worktree bytes", async (t) => {
-  const parent = mkdtempSync(path.join(tmpdir(), "ha-sqlite-stale-index-"));
-  let rootDir = path.join(parent, "source");
-  mkdirSync(rootDir);
-  t.after(() => removeTempRepository(parent));
-  initRepo(rootDir);
-  mkdirSync(path.join(rootDir, "harness/events"), { recursive: true });
-  writeFileSync(path.join(rootDir, "harness/events/legacy.json"), "legacy event\n");
-  git(rootDir, "add", "harness/events/legacy.json");
-  git(rootDir, "commit", "-qm", "legacy generation");
-  const legacyOid = git(rootDir, "rev-parse", "HEAD:harness/events/legacy.json"),
-    databasePath = sqliteLedgerPath(rootDir, 1),
-    snapshotPath = path.join(rootDir, ".harness/source.json"),
-    events = [eventAt(1)];
-  createImmutableLegacyGenerationSnapshot({
-    repoId,
-    snapshotPath,
-    source: batchedSnapshotSource(events),
-  });
-  convertLegacyGeneration({ rootDir, snapshotPath, databasePath });
-  const backupDir = path.join(parent, "backup"),
-    destinationRoot = path.join(parent, "current");
-  createLedgerBackup({ rootInput: rootDir, generation: 1, backupDir });
-  const conversion = { backupDir, destinationRoot, invalidateDerivedState: () => {} };
-  runCompletionGenerationConversion({ ...conversion, mode: "convert" });
-  runCompletionGenerationConversion({ ...conversion, mode: "activate" });
-  rootDir = destinationRoot;
   const publisher = makeTaskEventStore({ repoId, rootDir });
   await publisher.settlePendingMaterialization?.("publish new-generation baseline");
   await publisher.drain();

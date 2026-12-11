@@ -2,7 +2,6 @@
   { "path": "packages/cli/src/cli/thin-command.ts", "module": "cli" },
   { "path": "packages/cli/src/index.ts", "module": "cli" },
   { "path": "packages/daemon/src/daemon-host/gui-s3-control.ts", "module": "daemon" },
-  { "path": "packages/daemon/src/daemon-host/migration-import.ts", "module": "daemon" },
   { "path": "packages/daemon/src/daemon-host/protocol/daemon-protocol.contract.ts", "module": "daemon" },
   { "path": "packages/daemon/src/daemon-host/protocol/json-rpc-types.ts", "module": "daemon" },
   { "path": "packages/daemon/src/daemon-host/repo-cell.ts", "module": "daemon" },

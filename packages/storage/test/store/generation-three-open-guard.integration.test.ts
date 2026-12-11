@@ -490,7 +490,7 @@ test("a projection cache that already scanned accepted history still blocks empt
       error instanceof Error &&
       "code" in error &&
       error.code === "invalid_store" &&
-      /upgrade is incomplete/u.test(error.message),
+      /Unsupported legacy generation|incomplete generation 3/u.test(error.message),
   );
   assert.equal(existsSync(sqliteLedgerPath(rootDir, 3)), false);
 });

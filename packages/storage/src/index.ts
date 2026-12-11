@@ -87,7 +87,6 @@ export type {
   ColdRebuildIssue,
   ColdRebuildSource,
 } from "./projection/cold-rebuild-source.ts";
-export { eventShapeMigrations } from "./store/event-shape-migration.ts";
 export type { DaemonStorageConfig } from "./storage-daemon-composition.ts";
 export { withStorageWriteRequest, activeStorageWriteRequest } from "./pg/pg-task-query-reader.ts";
 export {
@@ -179,9 +178,6 @@ export type {
   TryCloneMutableFileResult,
   WindowsRefsMutableClonerOptions,
 } from "./immutable-tree-clone.ts";
-
-export * from "./migration-projection-oracle.ts";
-export * from "./migration-values.ts";
 
 export { runStorageMigration } from "./migration/open.ts";
 export type { StorageMigrationLocation } from "./migration/open.ts";

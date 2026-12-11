@@ -138,7 +138,6 @@
     "packages/authorization/src/builtin/builtin-session-service.ts",
     "packages/authorization/src/builtin/state.ts",
     "packages/daemon/src/daemon-host/access-admin-state.ts",
-    "packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts",
     "packages/daemon/src/daemon-host/observe-jsonl-tail.ts",
     "packages/daemon/src/daemon-host/oidc-center-selection.ts",
     "packages/daemon/src/daemon-host/repo-bootstrap.ts",

@@ -297,8 +297,8 @@ test("an unknown command domain reports unknown with the available set instead o
   }
   assert.equal(logs.length, 1);
   assert.match(logs[0] ?? "", /Commands for migrate:\n {2}ha migrate storage/u);
-  assert.match(logs[0] ?? "", /migrate import/u);
-  assert.match(logs[0] ?? "", /migrate ledger/u);
+  assert.doesNotMatch(logs[0] ?? "", /migrate import/u);
+  assert.doesNotMatch(logs[0] ?? "", /migrate ledger/u);
   assert.match(logs[0] ?? "", /migrate writer-epoch/u);
 });
 
@@ -1540,12 +1540,6 @@ test("all public commands expose the canonical structured input facet", () => {
       ["--timeout-ms", "single", false],
     ],
     "receipt-show",
-  );
-  const ledgerReconcile = daemonProtocolCommands.find((command) => command.id === "ledger-reconcile");
-  assert.deepEqual(
-    ledgerReconcile?.inputs.map((input) => [input.name, input.kind, input.required]),
-    [["--generation", "single", true]],
-    "ledger-reconcile",
   );
   // daemon-stop is the one daemon control with a flag: --force is the supported escalation when
   // a cooperative stop times out, and the usage line is derived from this declaration.

@@ -29,7 +29,6 @@ import {
   watchFileArrival,
 } from "../../../tools/fixtures/event-arrival.ts";
 import { daemonPidPath, readDaemonPid } from "@harness-anything/daemon/internal/runtime";
-import { buildProjectionOracle } from "../../daemon/test/migration-import.fixtures.ts";
 import { registerBootstrappedDaemonRepo, seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { daemonServeEntry } from "../src/daemon/client.ts";
@@ -145,27 +144,36 @@ test("two concurrent daemon serves yield exactly one resident daemon and one def
   }
 });
 
-test("platform stop after migration acceptance preserves the complete import and releases every lock", async () => {
-  const fixture = setup(),
-    legacyRoot = path.join(fixture.parent, "legacy");
+test("platform stop after write acceptance preserves the accepted write and releases every lock", async () => {
+  const fixture = setup();
   try {
-    legacyFixture(legacyRoot, 150);
     assert.equal(run(fixture.root, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
     register(fixture.root, fixture.userRoot, "singleton-import");
 
-    const migration = spawn(
+    const writeProcess = spawn(
       process.execPath,
-      [cli, "--root", fixture.root, "--json", "migrate", "import", "--source", legacyRoot],
+      [
+        cli,
+        "--root",
+        fixture.root,
+        "--json",
+        "task",
+        "create",
+        "--id",
+        "task-stop-acceptance",
+        "--admin",
+        "--title",
+        "Stop-after-acceptance task",
+      ],
       { encoding: "utf8", env: cliEnv(fixture.root, fixture.userRoot) },
     );
-    childClosures.set(migration, watchClose(migration));
-    let migrationOutput = "";
-    migration.stdout.on("data", (chunk) => {
-      migrationOutput += String(chunk);
+    childClosures.set(writeProcess, watchClose(writeProcess));
+    let writeOutput = "";
+    writeProcess.stdout.on("data", (chunk) => {
+      writeOutput += String(chunk);
     });
-    // entity_migrated is visible only after the entire command interval commits.
-    // It is an acceptance boundary, not an intermediate replay-progress signal.
-    const acceptedOpId = await waitForImportAcceptance(fixture.root);
+    // task_bootstrapped is visible only after the entire command interval commits.
+    const acceptedOpId = await waitForTaskAcceptance(fixture.root);
     const pid = readDaemonPid(fixture.userRoot, "default");
     assert.ok(pid, "a resident daemon pid file must exist before stop");
     if (process.platform === "win32")
@@ -176,12 +184,12 @@ test("platform stop after migration acceptance preserves the complete import and
       );
     else process.kill(pid, "SIGTERM");
     await waitForExit(pid);
-    const migrationResult = await closeOf(migration);
-    assert.equal(migrationResult.code, 0, migrationOutput);
-    const receipt = JSON.parse(migrationOutput) as { status: string; opId: string };
-    assert.equal(receipt.status, "accepted_durable");
+    const writeResult = await closeOf(writeProcess);
+    assert.equal(writeResult.code, 0, writeOutput);
+    const receipt = JSON.parse(writeOutput) as { ok?: boolean; status?: string; outcome?: string; opId: string };
+    assert.equal(receipt.ok, true, writeOutput);
     assert.equal(receipt.opId, acceptedOpId);
-    assert.equal(await waitForImportAcceptance(fixture.root), acceptedOpId, "stop must preserve accepted data");
+    assert.equal(await waitForTaskAcceptance(fixture.root), acceptedOpId, "stop must preserve accepted data");
     assert.equal(
       existsSync(daemonSingletonLockPath(fixture.userRoot, "default")),
       false,
@@ -668,27 +676,18 @@ function parseReceipt(child: ChildProcess): {
     ? (JSON.parse(line) as Record<string, unknown> as { ok?: boolean; outcome?: string; incumbent?: { pid?: number } })
     : {};
 }
-async function waitForImportAcceptance(root: string): Promise<string> {
+async function waitForTaskAcceptance(root: string): Promise<string> {
   const reader = makeTaskEventReader({ rootDir: root, repoId: "singleton-import" });
   // The reader holds the generation's SQLite files open. POSIX lets the fixture tree be unlinked
   // anyway; Windows refuses to remove a directory whose files are still open, so the handle is
   // released before the test's cleanup runs.
   try {
     return await waitForDurableValue(() => {
-      const migrated = reader.read().events.filter((event) => event.type === "entity_migrated");
-      if (migrated.length > 0) {
-        assert.equal(migrated.filter((event) => event.payload.entity.kind === "task").length, 150);
-        const terminal = migrated.at(-1)!;
-        assert.equal(terminal.payload.entity.kind, "repo-document");
-        if (terminal.payload.entity.kind === "repo-document")
-          assert.match(terminal.payload.entity.documentClaim.path, /\/entity-backfill\.json$/u);
-        const outcome = reader.readCommandOutcome(terminal.opId);
+      const created = reader.read().events.find((event) => event.type === "task_bootstrapped");
+      if (created) {
+        const outcome = reader.readCommandOutcome(created.opId);
         assert.equal(outcome?.status, "accepted_durable");
-        assert.deepEqual(
-          outcome.memberOpIds,
-          migrated.map((event) => event.opId),
-        );
-        return terminal.opId;
+        return created.opId;
       }
       return null;
     });
@@ -741,31 +740,6 @@ function setup(): { parent: string; root: string; userRoot: string } {
   realm.bind(userRoot);
   signInAt(userRoot, "owner");
   return { parent, root, userRoot };
-}
-function legacyFixture(root: string, taskCount: number): void {
-  mkdirSync(path.join(root, "harness"), { recursive: true });
-  writeFileSync(
-    path.join(root, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
-    "utf8",
-  );
-  for (let index = 0; index < taskCount; index += 1) {
-    const taskId = `task_legacy_bulk_${index}`,
-      taskRoot = path.join(root, "harness/tasks", taskId);
-    mkdirSync(taskRoot, { recursive: true });
-    writeFileSync(
-      path.join(taskRoot, "INDEX.md"),
-      `---\nschema: task-package/v2\ntask_id: ${taskId}\ntitle: Bulk legacy task ${index}\nlifecycle:\n  status: done\n  engine: local\n  bindingCreatedAt: 2026-01-0${1 + (index % 8)}T00:00:00.000Z\n---\n\n# Bulk legacy task ${index}\n`,
-      "utf8",
-    );
-  }
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "Legacy Fixture");
-  git(root, "config", "user.email", "legacy@example.test");
-  git(root, "add", ".");
-  git(root, "commit", "--quiet", "-m", "legacy bulk fixture");
-  writeFileSync(path.join(root, ".git/info/exclude"), ".harness/\n", { flag: "a" });
-  buildProjectionOracle(root);
 }
 function register(root: string, userRoot: string, repoId: string): void {
   seedSettingsEvent({ rootDir: root, repoId });

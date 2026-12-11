@@ -4,12 +4,12 @@ import {
 } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import {
   compileDecisionWrite,
-  MIGRATION_DOCUMENT_POLICY_ID,
   MIGRATION_IMPORT_SOURCE,
   migrationImportWritePlan,
   type AgentRuntimeEventV1,
   type MigrationImportEventV1,
 } from "@harness-anything/kernel";
+import { MIGRATION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/document-policy-ids.ts";
 import {
   compileRelationCreatedEvent,
   relationEventWritePlan,

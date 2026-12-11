@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { completionGenerationFixtures, convertFrozenCompletionSample } from "../completion-generation-fixtures.mjs";
-import { makeOfflineCompletionChain } from "../../../packages/storage/src/store/offline-completion-chain.ts";
+import { completionGenerationFixtures, verifyFrozenCompletionSample } from "../completion-generation-fixtures.mjs";
 import { readOnlyGenerationOneFixtures } from "../canonical-event-generations.mjs";
 import {
   canonicalEventSchemas,
@@ -272,44 +271,18 @@ test("generation migration retains frozen historical bytes, rejects live admissi
   }
 });
 
-// The raw byte lock precedes the sample-only privacy normalization, so a changed reference cannot be repaired into a pass.
-test("completion samples retain old bytes, convert offline, and reject changed identities", () => {
+// dec_7AA16C3758FA4E0C4C177CEBBA/CH1: offline Gen1/Gen2 conversion is retired, while frozen samples remain byte-locked and rejected by live admission.
+test("completion samples retain old bytes, reject live admission, and detect tampering", () => {
   assert.equal(completionGenerationFixtures.size, 62);
   let privacySamples = 0;
   let witnesses = 0;
   for (const [file, entry] of completionGenerationFixtures) {
     const body = readFileSync(path.join(sourceRoot, file), "utf8");
-    const before = JSON.parse(body);
-    const after = convertFrozenCompletionSample(body, file);
-    assert.equal(after.eventId, before.eventId);
-    assert.equal(after.opId, before.opId);
-    assert.equal(after.workspaceRevision, before.workspaceRevision);
-    assert.equal(after.payload.task.taskId, before.payload.task.taskId);
-    assert.equal(after.payload.execution.executionId, before.payload.execution.executionId);
-    assert.equal(after.payload.execution.state, before.payload.execution.state);
-    assert.ok(validateCurrentCanonicalEvent(before).length);
-    if (after.payload.execution.submission) assert.ok(validateCurrentCanonicalEvent(after).length);
-    assert.throws(() => convertFrozenCompletionSample(body + " ", file), /bytes changed/u);
-    if (entry.privacyReviewReference) {
-      privacySamples++;
-      const converter = makeOfflineCompletionChain({
-        generation: 2,
-        snapshots: new Map(),
-        missingSnapshots: new Set([before.payload.task.presetSnapshotDigest]),
-        readContent: () => null,
-      });
-      assert.throws(() => converter.convert(before), /does not bind its accepted review packet/u);
-      assert.equal(after.payload.consent.consentId, before.payload.consent.consentId);
-      assert.equal(after.payload.consent.contentDigest, before.payload.consent.contentDigest);
-      assert.equal(after.payload.review.verdict, before.payload.review.verdict);
-    }
-    if (before.type === "completion_gate_verified") {
-      witnesses++;
-      assert.equal(after.payload.witness.schema, "completion-gate-acceptance/v1");
-      assert.equal(after.payload.witness.receiptId, before.payload.witness.receiptId);
-      assert.equal(after.payload.witness.result, before.payload.witness.result);
-      assert.equal(after.payload.witness.subjects, undefined);
-    }
+    const sampled = verifyFrozenCompletionSample(body, file);
+    assert.ok(validateCurrentCanonicalEvent(sampled).length);
+    assert.throws(() => verifyFrozenCompletionSample(body + " ", file), /bytes changed/u);
+    if (entry.privacyReviewReference) privacySamples++;
+    if (sampled.type === "completion_gate_verified") witnesses++;
   }
   assert.equal(privacySamples, 6);
   assert.equal(witnesses, 4);

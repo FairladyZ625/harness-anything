@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {
   completionGenerationFixtures,
-  convertFrozenCompletionSample,
+  verifyFrozenCompletionSample,
 } from "../../../../tools/gates/completion-generation-fixtures.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -17,9 +17,6 @@ import {
   serializePersistedCanonicalEvent,
   validateCurrentCanonicalEvent,
 } from "../../src/domain/doc-sync.contract.ts";
-import { eventShapeMigrations, type EventShapeCut } from "../../../storage/src/store/event-shape-migration.ts";
-import { ownedContentForDeclarationEvent, type EntityUpsertEventV1 } from "../../src/domain/entity-event.ts";
-import type { CanonicalEventV1 } from "../../src/domain/doc-sync-types.ts";
 import { validateTaskV2 } from "../../src/domain/task.ts";
 import { sameActorIdentity, sameWriteSource, serializeEventEnvelope } from "../../src/domain/write-chain.contract.ts";
 
@@ -201,10 +198,13 @@ test("every canonical reader ignores an unknown field at every frozen object bou
         .relative(path.resolve(import.meta.dirname, "../../../.."), file)
         .split(path.sep)
         .join("/");
-      // dec_5EC2631352B17EE2BF4979E37E: old completion samples enter the current reader only after offline conversion.
-      const original: unknown = completionGenerationFixtures.has(relative)
-        ? convertFrozenCompletionSample(body, relative)
-        : JSON.parse(body);
+      // dec_5EC2631352B17EE2BF4979E37E + dec_7AA16C3758FA4E0C4C177CEBBA/CH1:
+      // retired Gen1/Gen2 completion samples stay byte-locked and rejected by live admission.
+      if (completionGenerationFixtures.has(relative)) {
+        verifyFrozenCompletionSample(body, relative);
+        continue;
+      }
+      const original: unknown = JSON.parse(body);
       for (const objectPath of objectPaths(original)) {
         const candidate = structuredClone(original);
         objectAt(candidate, objectPath).__fixtureFutureField = true;
@@ -272,22 +272,6 @@ test("historical entity ownership gaps remain readable but cannot become current
   assert.equal(original.payload.ownedContent, undefined);
   assert.deepEqual(parseCanonicalEvent(raw), original);
   assert.notEqual(validateCurrentCanonicalEvent(original).length, 0);
-  const historical = original as EntityUpsertEventV1;
-  const migration = eventShapeMigrations["entity-owned-content-manifests-migrate"];
-  const rewrite = migration.rewrite(historical as unknown as CanonicalEventV1, {} as EventShapeCut)!;
-  assert.deepEqual(rewrite.event.payload.ownedContent, ownedContentForDeclarationEvent(historical));
-  assert.deepEqual(rewrite.event.payload.declarationDocumentClaim, historical.payload.declarationDocumentClaim);
-  assert.deepEqual(validateCurrentCanonicalEvent(rewrite.event), []);
-  assert.equal(migration.rewrite(rewrite.event, {} as EventShapeCut), null);
-  for (const type of ["entity_content_observed", "entity_updated"]) {
-    assert.equal(migration.rewrite({ ...historical, type } as unknown as CanonicalEventV1, {} as EventShapeCut), null);
-  }
-  const invalid = {
-    ...historical,
-    payload: { ...historical.payload, ownedContent: null },
-  } as unknown as CanonicalEventV1;
-  assert.equal(migration.rewrite(invalid, {} as EventShapeCut), null);
-  assert.notEqual(validateCurrentCanonicalEvent(invalid).length, 0);
 });
 
 test("historical artifact contract snapshots remain readable without inventing a current pin", () => {

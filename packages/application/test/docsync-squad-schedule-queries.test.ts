@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import {
   canonicalLedgerCut,
   DOC_POLICY_ID,
@@ -15,6 +14,7 @@ import {
   type TaskProjectionQueries,
   type TaskV2,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { compileScheduleRunEvent } from "@harness-anything/kernel/internal/domain/schedule-event";
 import {
   adjudicateDocIntent,

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import {
   canonicalLedgerCut,
   decideDocWrite,
@@ -16,6 +15,7 @@ import {
   type DocClaimRef,
   type ScheduleV1,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { compileEntityUpsert } from "@harness-anything/kernel/internal/domain/entity-event-compile.ts";
 import { compileScheduleRunEvent } from "@harness-anything/kernel/internal/domain/schedule-event";
 import {

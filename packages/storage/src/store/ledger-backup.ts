@@ -3,7 +3,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { contentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import { objectPath } from "./content-objects.ts";
-import type { CanonicalEventV1 } from "@harness-anything/kernel/internal/domain/doc-sync-types.ts";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import {
   DEFAULT_RESTORE_DRILL_RETENTION,
@@ -16,7 +15,6 @@ import {
   localLedgerBackupFileSystem as fileSystem,
   localRuntimeStateFileSystem,
 } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
-import { decodeLegacyEventBytes, readStoppedLegacyGeneration } from "./legacy-generation-source.ts";
 import { localGitText } from "./local-version-control-system.ts";
 import { openSqliteEventStore, resolveActiveGeneration, sqliteLedgerPath } from "./sqlite-event-store.ts";
 import { sqliteDatabasePath } from "./sqlite-ledger-layout.ts";
@@ -117,21 +115,14 @@ export function createLedgerBackup(input: {
   try {
     copyLiveSources(layout, payloadRoot, pass, input.fleetView);
     const removedFiles = removeVanishedStagedEntries(layout.rootDir, payloadRoot, pass);
-    for (const generation of [1, 2, 3]) {
-      const database = sqliteLedgerPath(input.rootInput, generation);
-      if (fileSystem.exists(database)) vacuumSqlite(layout.rootDir, database, payloadRoot);
-    }
+    if (sqlitePresent) vacuumSqlite(layout.rootDir, sqlitePath, payloadRoot);
     input.onSnapshotCaptured?.({ copiedFiles: pass.copiedFiles, removedFiles });
     const sqlite = sqlitePresent
         ? inspectSqlite(path.join(payloadRoot, path.relative(layout.rootDir, sqlitePath)))
         : null,
-      legacy = sqlitePresent ? null : readStoppedLegacyGeneration({ rootInput: payloadRoot }),
-      vacuumedPaths = new Set(
-        [1, 2, 3]
-          .map((candidate) => sqliteLedgerPath(input.rootInput, candidate))
-          .filter((database) => fileSystem.exists(database))
-          .map((database) => portable(path.relative(layout.rootDir, database))),
-      ),
+      vacuumedPaths = sqlitePresent
+        ? new Set([portable(path.relative(layout.rootDir, sqlitePath))])
+        : new Set<string>(),
       files = inventory(payloadRoot).map((backupFile) => {
         const relative = portable(path.relative(payloadRoot, backupFile)),
           vacuumed = vacuumedPaths.has(relative),
@@ -143,21 +134,17 @@ export function createLedgerBackup(input: {
           method: vacuumed ? "vacuum-into" : backup.symlink ? "symlink" : "copy",
         } satisfies LedgerBackupFileV1;
       });
-    for (const database of files.filter(({ method }) => method === "vacuum-into"))
-      if (database.path !== portable(path.relative(layout.rootDir, sqlitePath)))
-        inspectSqlite(path.join(payloadRoot, database.path));
+    if (!sqlite)
+      throw new Error(
+        `Unsupported legacy generation ${generation} without SQLite ledger; use an archive tag to upgrade offline before attaching.`,
+      );
     const manifest: LedgerBackupManifestV1 = {
       schema: "ledger-backup/v1",
       tag: `backup-${(input.now ?? new Date()).toISOString().replace(/[:.]/gu, "-")}-${randomUUID()}`,
       createdAt: (input.now ?? new Date()).toISOString(),
       sourceRoot: layout.rootDir,
-      accepted: sqlite
-        ? { revision: sqlite.revision, opIds: sqlite.opIds }
-        : {
-            revision: legacy!.eventEntries.length,
-            opIds: new Set(legacy!.eventEntries.map(({ event }) => event.opId)).size,
-          },
-      sqlite: { present: sqlitePresent, integrity: sqlite?.integrity ?? null, generation },
+      accepted: { revision: sqlite.revision, opIds: sqlite.opIds },
+      sqlite: { present: sqlitePresent, integrity: sqlite.integrity, generation },
       registration: input.registration ?? null,
       files,
     };
@@ -284,12 +271,12 @@ export function readOfflineLedgerEvents(input: {
   readonly grep?: string;
 }): readonly unknown[] {
   const generation = input.generation ?? resolveActiveGeneration({ rootInput: input.rootInput }),
-    databasePath = sqliteLedgerPath(input.rootInput, generation),
-    events = fileSystem.exists(databasePath)
-      ? readSqliteEvents({ rootInput: input.rootInput, databasePath })
-      : readStoppedLegacyGeneration({ rootInput: input.rootInput }).eventEntries.map(({ bytes }) =>
-          parseCanonicalEvent(bytes),
-        );
+    databasePath = sqliteLedgerPath(input.rootInput, generation);
+  if (!fileSystem.exists(databasePath))
+    throw new Error(
+      `Unsupported legacy generation ${generation} without SQLite ledger; use an archive tag to upgrade offline before attaching.`,
+    );
+  const events = readSqliteEvents({ rootInput: input.rootInput, databasePath });
   const sinceMs = input.sinceTime === undefined ? null : Date.parse(input.sinceTime);
   if (sinceMs !== null && !Number.isFinite(sinceMs)) throw new Error("--since time must be an ISO timestamp");
   return events.filter((value) => {
@@ -560,21 +547,16 @@ function inspectSqlite(databasePath: string): {
     if (Number(counts.events) !== Number(counts.revision) || Number(counts.events) !== Number(counts.op_ids))
       throw new Error("SQLite accepted revision/opId counts differ");
     const objectRoot = path.join(path.dirname(databasePath), "objects", "sha256");
+    if (Number(metadata.generation) !== 3)
+      throw new Error(
+        `Unsupported legacy generation ${Number(metadata.generation)}; use an archive tag to upgrade offline before attaching.`,
+      );
     for (const row of db.prepare("SELECT event_json FROM event ORDER BY revision").iterate()) {
-      if (Number(metadata.generation) === 1) decodeLegacyEventBytes(String(row.event_json), "generation 1 backup");
-      else {
-        // Generation 2 is an offline conversion input. Its completion fields predate
-        // the current schema; the converter validates the produced generation 3 event.
-        // Inventory hashes, SQLite integrity and every referenced object's size still apply.
-        const event =
-          Number(metadata.generation) === 2
-            ? (JSON.parse(String(row.event_json)) as CanonicalEventV1)
-            : parseCanonicalEvent(String(row.event_json));
-        for (const claim of contentClaims(event)) {
-          const stat = fileSystem.stat(objectPath(objectRoot, claim.sha256), { throwIfNoEntry: false });
-          if (stat === undefined) throw new Error(`event content object ${claim.sha256} is missing`);
-          if (stat.size !== claim.size) throw new Error(`event content object ${claim.sha256} size differs`);
-        }
+      const event = parseCanonicalEvent(String(row.event_json));
+      for (const claim of contentClaims(event)) {
+        const stat = fileSystem.stat(objectPath(objectRoot, claim.sha256), { throwIfNoEntry: false });
+        if (stat === undefined) throw new Error(`event content object ${claim.sha256} is missing`);
+        if (stat.size !== claim.size) throw new Error(`event content object ${claim.sha256} size differs`);
       }
     }
     return { revision: Number(counts.revision), opIds: Number(counts.op_ids), integrity };
@@ -594,9 +576,11 @@ function readSqliteEvents(input: {
     readOnly: true,
   });
   try {
-    return store.metadata().generation === 1
-      ? store.eventRows().map((row) => decodeLegacyEventBytes(row.eventJson, "read-only generation 1").event)
-      : store.events();
+    if (store.metadata().generation !== 3)
+      throw new Error(
+        `Unsupported legacy generation ${store.metadata().generation}; use an archive tag to upgrade offline before attaching.`,
+      );
+    return store.events();
   } finally {
     store.close();
   }

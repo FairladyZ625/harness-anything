@@ -159,13 +159,11 @@ item, and the least-privilege permissions for the token.
 
 → **[hosted-credentials.md](hosted-credentials.md)**
 
-## Recover a repository that refuses every command
+## Persisted format & storage migrations
 
-An upgraded daemon can refuse a repository whose ledger still carries legacy migration events.
-Preserve the source and convert its historical shapes into an inactive generation-1 database.
-Activation verifies the converted prefix and required objects; in-place historical rewrites are retired.
+Generation 3 SQLite and PostgreSQL ledgers use online attach migrations and `ha migrate storage` for SQLite↔PostgreSQL cold migration. Retired generation 1/2 ledgers must be upgraded offline using an archive tag before attaching.
 
-→ **[migration-legacy-ledger-recovery.md](migration-legacy-ledger-recovery.md)**
+→ **[data-format-migrations.md](data-format-migrations.md)**
 
 ## Attribute every write correctly
 

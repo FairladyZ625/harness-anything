@@ -4,13 +4,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import {
-  MIGRATION_DOCUMENT_POLICY_ID,
   MIGRATION_IMPORT_SOURCE,
   migrationImportWritePlan,
   sha256Text,
   type CanonicalWriteBundle,
   type MigrationImportEventV1,
 } from "@harness-anything/kernel";
+import { MIGRATION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/document-policy-ids.ts";
 
 export const actor = {
   principal: { personId: "person-owner" },

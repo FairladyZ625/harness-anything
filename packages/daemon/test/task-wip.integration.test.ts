@@ -8,13 +8,13 @@ import path from "node:path";
 import test from "node:test";
 import { makeTaskEventStore } from "@harness-anything/storage";
 import {
-  MIGRATION_DOCUMENT_POLICY_ID,
   MIGRATION_IMPORT_SOURCE,
   migrationImportWritePlan,
   sha256Text,
   type ActorIdentity,
-  type ArchivedExecutionV0,
 } from "@harness-anything/kernel";
+import { MIGRATION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/document-policy-ids.ts";
+import type { ArchivedExecutionV0 } from "@harness-anything/kernel/internal/domain/execution.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import {
   acceptedWorkDecision,

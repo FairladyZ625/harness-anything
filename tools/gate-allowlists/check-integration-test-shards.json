@@ -1272,6 +1272,96 @@
         "value": "tools/stress/storage-matrix.integration.test.mjs",
         "ref": "task_a505db2a8f0327be09974fa5b2",
         "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "packages/cli/test/generation-activation.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/cli/test/generation-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/cli/test/migration-import-daemon-sigterm-cli.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/cli/test/migration-multi-source-cli.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/generation-two-content.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/historical-shape-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/ledger-reconcile-generation.integration.test.mjs",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/legacy-generation-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-destination-rosters.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-lifecycle.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-shutdown.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/daemon/test/migration-import-witness-replay.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/completion-activation.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/completion-closure.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/completion-generation-target.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/generation-two-conversion.integration.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/settings-roles-replay.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
+      },
+      {
+        "value": "packages/storage/test/store/settings-wal-flush-replay.test.ts",
+        "ref": "task_5736bc7f854923aed2336ff1ee",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires Gen1/Gen2 conversion, offline completion conversion, Gen1 ledger reconcile, and legacy genesis-replay migration-import."
       }
     ],
     "overBudgetFiles": []

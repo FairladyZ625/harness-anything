@@ -14,25 +14,14 @@ import {
   commitRuntimeSessionBundle,
   type RuntimeSessionBundle,
 } from "@harness-anything/application/internal/commands/entity-action-runtime-session.ts";
-import {
-  createImmutableLegacyGenerationSnapshot,
-  legacyGenerationSnapshotPath,
-  makeTaskEventReader,
-  openSqliteEventStore,
-} from "@harness-anything/storage";
+import { makeTaskEventReader } from "@harness-anything/storage";
 import {
   bindWriterGenerationToken,
-  serializePersistedCanonicalEvent,
-  sha256Text,
   type AuthorizationDecision,
   type CanonicalEventStore,
   type TaskProjection,
   type WriteReceipt,
 } from "@harness-anything/kernel";
-import {
-  contentClaims,
-  preflightConvertedGenerationActivation,
-} from "../../storage/test/store/canonical-generation.fixtures.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { causeClassOf, chainRepoCellWrite, type RepoCell } from "../src/daemon-host/repo-cell.ts";
 import type { RepoCellQueueObservation } from "../src/daemon-host/repo-cell-types.ts";
@@ -136,12 +125,7 @@ test("projection recovery names and carries the reachable rebuild command", () =
   assert.equal(recoveryCommandPolicy("projection-rebuild", "data-shape"), null);
   assert.equal(recoveryCommandPolicy("projection-rebuild", "infrastructure"), null);
   assert.equal(recoveryCommandPolicy("ledger-migrate", "data-shape"), null);
-  assert.deepEqual(recoveryCommandPolicy("migrate-import", "data-shape"), {
-    causes: ["data-shape"],
-    settlesLatch: true,
-  });
-  assert.equal(recoveryCommandPolicy("migrate-import", "projection"), null);
-  assert.equal(recoveryCommandPolicy("migrate-import", "infrastructure"), null);
+  assert.equal(recoveryCommandPolicy("migrate-import", "data-shape"), null);
   assert.deepEqual(recoveryCommandPolicy("receipt-show", "infrastructure"), {
     causes: ["data-shape", "infrastructure"],
     settlesLatch: false,
@@ -356,68 +340,6 @@ test("SQLite malformed canonical rows fail closed during operator activation val
     );
     await cell.close();
     cell = undefined;
-    const source = makeTaskEventReader({ repoId, rootDir, generation: 3 });
-    const legacy = openSqliteEventStore({ repoId, rootInput: rootDir, generation: 1 });
-    for (const event of source.read().events) {
-      const blobs = contentClaims(event).map((claim) => ({
-        ...claim,
-        body: source.readContentBlob(claim.sha256)!,
-      }));
-      legacy.appendCommand({
-        fence: { repoId, holder: "malformed-fixture", epoch: 1 },
-        intent: {
-          opId: event.opId,
-          intentDigest: `sha256:${sha256Text(serializePersistedCanonicalEvent(event))}`,
-          summary: event.type,
-        },
-        events: [event],
-        blobs,
-      });
-    }
-    await source.drain();
-    const snapshotPath = legacyGenerationSnapshotPath(rootDir);
-    const snapshotSource = {
-      read: () => ({
-        schema: "canonical-event-stream/v1" as const,
-        revision: legacy.revision(),
-        events: legacy.events(),
-      }),
-      readBatch: (cursor: string | null, maxItems: number) => {
-        const all = legacy.events();
-        const start = cursor === null ? 0 : Number(cursor);
-        const slice = all.slice(start, start + maxItems);
-        const next = start + slice.length;
-        return {
-          sourceRevision: all.length,
-          events: slice,
-          cursor: slice.length > 0 ? String(next) : cursor,
-          done: next >= all.length,
-          accessedItems: slice.length,
-          prefetchContent: () => new Map(),
-        };
-      },
-      readContentBlob: (sha256: string) => legacy.readContentObject(sha256),
-    } as unknown as Parameters<typeof createImmutableLegacyGenerationSnapshot>[0]["source"];
-    const snapshot = createImmutableLegacyGenerationSnapshot({ repoId, source: snapshotSource, snapshotPath });
-    const databasePath = path.join(rootDir, ".harness/store/generations/1/ledger.sqlite");
-    writeFileSync(
-      `${databasePath}.import-source.json`,
-      `${JSON.stringify({ schema: "generation-import-source/v1", sourceDigest: snapshot.sourceDigest })}\n`,
-    );
-    legacy.close();
-    const db = new DatabaseSync(databasePath);
-    db.prepare("UPDATE event SET event_json = ? WHERE revision = 1").run("{}");
-    db.close();
-    assert.throws(
-      () =>
-        preflightConvertedGenerationActivation({
-          repoId,
-          rootDir,
-          snapshotPath: legacyGenerationSnapshotPath(rootDir),
-          databasePath,
-        }),
-      /event|canonical|invalid|schema/iu,
-    );
     // The cached projection can serve a previously validated event cut without replaying old
     // event_json rows. Damage the active store itself to exercise attach's mandatory store probe.
     writeFileSync(path.join(rootDir, ".harness/store/generations/3/ledger.sqlite"), "not a SQLite database");

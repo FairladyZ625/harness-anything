@@ -1,7 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeOfflineCompletionChain } from "../../storage/src/store/offline-completion-chain.ts";
 import {
   serializePersistedCanonicalEvent,
   parseCanonicalEvent,
@@ -14,29 +13,62 @@ import {
   normalizeTaskLifecycleCommand,
 } from "../src/domain/task-lifecycle.contract.ts";
 import { taskCompletionNext } from "../src/domain/completion-readiness.ts";
-import { validateSubmissionV1 } from "../src/domain/execution.ts";
+import { submissionDigest, validateSubmissionV1 } from "../src/domain/execution.ts";
 import type { CanonicalEventV1 } from "../src/domain/doc-sync-types.ts";
 import type { TaskEventV1 } from "../src/domain/task-lifecycle-event.ts";
 
 import { digest, actor, stamp, history } from "../../storage/test/store/completion-history.fixtures.ts";
 
-function convert() {
-  const mapper = makeOfflineCompletionChain({
-    generation: 2,
-    snapshots: new Map(),
-    missingSnapshots: new Set([digest]),
-    readContent: () => null,
+function toHistoricalGapEvents(events: readonly CanonicalEventV1[]): CanonicalEventV1[] {
+  const gap = { reason: "snapshot-bytes-unavailable" as const, sourceGeneration: 2 as const, sourceRevision: 1 };
+  let activeSubmissionContract: Record<string, unknown> | null = null;
+  let activeSubmissionDigest: `sha256:${string}` | null = null;
+  return events.map((event) => {
+    const payload = structuredClone(event.payload) as Record<string, unknown>;
+    if (payload.task && typeof payload.task === "object") {
+      (payload.task as Record<string, unknown>).presetSnapshotGap = gap;
+    }
+    const execution = payload.execution as Record<string, unknown> | undefined;
+    if (execution) {
+      execution.gateRuns ??= [];
+    }
+    if (execution?.submission && typeof execution.submission === "object") {
+      const submission = execution.submission as Record<string, unknown>;
+      activeSubmissionContract ??= {
+        presetSnapshotDigest: digest,
+        gates: [],
+        closeoutGates: { review: true, consent: true, factDisposition: true },
+        historicalAcceptance: { sourceGeneration: 2, sourceRevision: event.workspaceRevision, snapshotGap: true },
+      };
+      submission.completionContract = structuredClone(activeSubmissionContract);
+      activeSubmissionDigest = submissionDigest(submission as never);
+    }
+    if (event.type === "completion_gate_verified" && payload.witness && typeof payload.witness === "object") {
+      const witness = payload.witness as Record<string, unknown>;
+      witness.schema = "completion-gate-acceptance/v1";
+      witness.historicalAcceptance = {
+        sourceGeneration: 2,
+        sourceRevision: event.workspaceRevision,
+        submissionDigest: activeSubmissionDigest!,
+      };
+    }
+    if (event.type === "task_completed") {
+      payload.historicalAcceptance = { sourceGeneration: 2, sourceRevision: event.workspaceRevision };
+    }
+    return { ...event, payload } as CanonicalEventV1;
   });
-  return history().map((event) => mapper.convert(event));
+}
+
+function convert() {
+  return toHistoricalGapEvents(history());
 }
 
 test("missing snapshot is an explicit replayable gap, preserving acceptance without creating bytes or pass", () => {
   const converted = convert();
-  assert.equal(converted.flatMap((value) => value.blobs).length, 0);
   const replay = () =>
     converted.reduce(
-      (snapshot, value) =>
-        reduceTaskEvent(snapshot, parseCanonicalEvent(serializePersistedCanonicalEvent(value.event)) as TaskEventV1),
+      (snapshot, event) =>
+        reduceTaskEvent(snapshot, parseCanonicalEvent(serializePersistedCanonicalEvent(event)) as TaskEventV1),
       emptyTaskLifecycleSnapshot(),
     );
   const cold = replay();
@@ -62,14 +94,14 @@ test("missing snapshot is an explicit replayable gap, preserving acceptance with
     next.blocker!.next.action,
     "ha task contract migrate --task task-history --to-preset <preset-id> --apply",
   );
-  assert.ok(validateCurrentCanonicalEvent(converted.at(-1)!.event).length);
+  assert.ok(validateCurrentCanonicalEvent(converted.at(-1)!).length);
   assert.ok(validateSubmissionV1(cold.executions[0]!.submission).length);
 });
 
 test("a new submission cannot use a historical task gap even with a current contract", () => {
   const converted = convert().slice(0, 3);
   const snapshot = converted.reduce(
-    (state, value) => reduceTaskEvent(state, value.event as TaskEventV1),
+    (state, event) => reduceTaskEvent(state, event as TaskEventV1),
     emptyTaskLifecycleSnapshot(),
   );
   const historical = snapshot.executions[0]!.submission!;
@@ -99,16 +131,6 @@ test("a new submission cannot use a historical task gap even with a current cont
       issue.message.includes("ha task contract migrate --task task-history --to-preset <preset-id> --apply"),
     ),
   );
-});
-
-test("a missing source not inventoried as a gap stops conversion", () => {
-  const mapper = makeOfflineCompletionChain({
-    generation: 2,
-    snapshots: new Map(),
-    missingSnapshots: new Set(),
-    readContent: () => null,
-  });
-  assert.throws(() => mapper.convert(history()[0]!), /no accepted content claim or inventoried historical gap/);
 });
 
 test("a historical receipt outside the first submission requirements remains acceptance history only", () => {
@@ -144,13 +166,7 @@ test("a historical receipt outside the first submission requirements remains acc
     } as unknown as CanonicalEventV1,
     accepted as CanonicalEventV1,
   );
-  const mapper = makeOfflineCompletionChain({
-    generation: 2,
-    snapshots: new Map(),
-    missingSnapshots: new Set([digest]),
-    readContent: () => null,
-  });
-  const converted = source.map((event) => mapper.convert(event).event);
+  const converted = toHistoricalGapEvents(source);
   const replayed = converted.reduce(
     (state, event) =>
       reduceTaskEvent(state, parseCanonicalEvent(serializePersistedCanonicalEvent(event)) as TaskEventV1),

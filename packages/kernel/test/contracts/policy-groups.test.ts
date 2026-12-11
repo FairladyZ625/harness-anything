@@ -71,7 +71,8 @@ test("runtime declarations have one Base tier and scope; technical actions creat
   // task_4e9b55c24da575cbf64ec8d3c9: admin task-transfer-owner authority transfer action (205 -> 206).
   // task_bf961d768b4b3113b588f24b2f: retire agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (206 -> 205).
   // task_734306f7d3c266e1a88aa81388: controlled PR hosting actions task-pr-rerun-failed, task-pr-update-branch, and task-land (205 -> 208).
-  assert.equal(actionDeclarations.length, 208);
+  // dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1): retires migrate-import (208 -> 207).
+  assert.equal(actionDeclarations.length, 207);
   assert.equal(actionDeclarations.find(({ kind }) => kind === "access-password-change")?.socketOwnerAuthority, false);
   assert.equal(actionDeclarations.find(({ kind }) => kind === "migrate-storage")?.policyTier, "admin");
   assert.equal(actionDeclarations.find(({ kind }) => kind === "daemon-node-auto-claim")?.policyTier, "admin");

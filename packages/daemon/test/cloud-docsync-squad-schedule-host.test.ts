@@ -1,7 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import {
   RAW_ARTIFACT_POLICY_ID,
   sha256Bytes,
@@ -11,6 +10,7 @@ import {
   type ScheduleV1,
   type TaskV2,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { compileScheduleRunEvent } from "@harness-anything/kernel/internal/domain/schedule-event";
 import { createCloudQueryHost } from "../src/fleet-sync/cloud-query-host.ts";
 import { validateScheduleRuns } from "../src/daemon-host/protocol/schedule-runs-contract.ts";
