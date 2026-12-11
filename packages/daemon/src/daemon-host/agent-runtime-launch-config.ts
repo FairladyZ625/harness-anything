@@ -363,8 +363,6 @@ export function launchArgs(
       "Claude workspace-write requires its native Bash sandbox, available on macOS and Linux/WSL2. " +
         "Choose a supported execution host or a different runtime/permission mode; unsandboxed execution is not allowed.",
     );
-  if (config.kindId === "pi" && permissionMode !== undefined && permissionMode !== "bypass")
-    throw runtimeInstanceError("pi_permission_mode_unsupported", "Pi unattended execution requires bypass permission.");
   const declaration = runtimeKindForId(config.kindId),
     launch: RuntimeProviderDeclaration["launch"] = declaration.launch,
     callbackProfileParent =
@@ -554,7 +552,7 @@ export async function providerSubscriptionReadiness(
           : unavailable("runtime_subscription_required", hint);
       }
       if (probe.kind === "json-command") {
-        const providerId = input.providerId;
+        const providerId = input.providerId ?? declaration.defaultProviderId;
         if (!providerId)
           return unavailable(
             "runtime_auth_probe_failed",

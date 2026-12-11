@@ -64,6 +64,9 @@ if (args[0] === "--version") {
       auth: { mode: "subscription" },
     });
     assert.equal((await store.authStatus(instanceId)).status, "ready");
+    await assert.rejects(store.prepareLaunch(instanceId, { cwd: root, prompt, permissionMode: "read-only" }), {
+      code: "pi_permission_mode_unsupported",
+    });
     const prepared = await store.prepareLaunch(instanceId, { cwd: root, prompt });
     openDispatchStream(root, {
       dispatchId,

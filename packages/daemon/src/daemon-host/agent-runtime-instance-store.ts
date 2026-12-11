@@ -1956,12 +1956,7 @@ export function openRuntimeInstanceStore(input: {
           ? await currentAccountProbeTarget(config, witnessed)
           : { kindId: installation.kindId, installation },
         readiness = await providerSubscriptionReadiness(
-          {
-            installation: target.installation,
-            env,
-            isolationState,
-            providerId: config?.providerId ?? runtimeKindForId(target.kindId).defaultProviderId,
-          },
+          { installation: target.installation, env, isolationState, providerId: config?.providerId },
           platform,
         );
       if (
