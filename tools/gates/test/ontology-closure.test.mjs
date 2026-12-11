@@ -1702,7 +1702,9 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
     },
     acp: { cancelGraceMs: 2_000 },
     daemon: {
-      initialAttachConcurrency: 2,
+      // dec_25C40712521008951E7EBDF56B/CH3: 4 startup attach slots matching 4 SQLite orchestration shards.
+      initialAttachConcurrency: 4,
+      sqliteOrchestrationShardCount: 4,
       mirrorMaterializationConcurrency: 2,
       shutdownDeadlineMs: 30_000,
       drainRecheckMs: 1_000,
@@ -1813,6 +1815,10 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
     [
       "packages/daemon/src/daemon-host/daemon-host-recovery.ts",
       ["daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency"],
+    ],
+    [
+      "packages/daemon/src/daemon-host/repo-writer-host.ts",
+      ["daemonRuntimePolicy.defaultValue.daemon.sqliteOrchestrationShardCount"],
     ],
     [
       "packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts",

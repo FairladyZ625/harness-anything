@@ -68,6 +68,7 @@ import {
   TASK_INDEX_BASE_TABLES_SQL,
   TASK_INDEX_DEFERRED_INDEXES,
   TASK_INDEX_TABLES_SQL,
+  TASK_SNAPSHOT_METADATA_INDEXES_V42,
 } from "./projection-tables.ts";
 import { ensureWorkspaceTaskCensus } from "./workspace-task-census.ts";
 import { catchUpDispatchLifecycle } from "./dispatch-lifecycle-projection.ts";
@@ -802,6 +803,10 @@ function upgradeProjectionSchemaInPlace(
       if (!scalarizeEventIndex(db, head, onValidationProgress)) return false;
       current = projectionSchemaVersion(db) ?? current;
     }
+    if (current === 41) {
+      if (!installTaskReadExpressionIndexes(db, head, onValidationProgress)) return false;
+      current = projectionSchemaVersion(db) ?? current;
+    }
     return current === taskProjectionSchemaVersion;
   } finally {
     if (needsBulkCache) {
@@ -931,7 +936,7 @@ function scalarizeEventIndex(
 ): boolean {
   const upgraded = transaction(db, () => {
     const version = projectionSchemaVersion(db);
-    if (version !== null && version >= taskProjectionSchemaVersion) return true;
+    if (version !== null && version >= 41) return true;
     if (
       !hasTableColumns(db, "decision", ["decision_sort_key", "list_options_json", "review_summary_json"]) ||
       !hasTableColumns(db, "lease_cas", ["execution_id"]) ||
@@ -959,7 +964,7 @@ function scalarizeEventIndex(
       )
         return false;
       assertLedgerIdentity(db, head);
-      runSql(db, "UPDATE projection_meta SET schema_version=? WHERE singleton=1", taskProjectionSchemaVersion);
+      runSql(db, "UPDATE projection_meta SET schema_version=? WHERE singleton=1", 41);
       return true;
     }
     assertLedgerIdentity(db, head);
@@ -1071,8 +1076,43 @@ function scalarizeEventIndex(
     /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
     db.exec(EVENT_SUMMARY_READ_INDEX_TRIGGERS_SQL);
     markProjectionSqlProgress();
-    runSql(db, "UPDATE projection_meta SET schema_version=? WHERE singleton=1", taskProjectionSchemaVersion);
+    runSql(db, "UPDATE projection_meta SET schema_version=? WHERE singleton=1", 41);
     onValidationProgress?.({ applied: progressTotal, total: progressTotal });
+    return true;
+  });
+  if (upgraded) clearConnectionStatements(db);
+  return upgraded;
+}
+
+/**
+ * Upgrade schema 41 to 42 in place by creating expression indexes for hot task metadata filters
+ * and `entity_projection` execution ordering without full event replay (dec_25C40712521008951E7EBDF56B/CH2).
+ */
+function installTaskReadExpressionIndexes(
+  db: DatabaseSync,
+  head: ReturnType<EventStreamPort["readHead"]>,
+  onValidationProgress?: ProjectionProgress,
+): boolean {
+  const upgraded = transaction(db, () => {
+    const version = projectionSchemaVersion(db);
+    if (version !== null && version >= 42) return true;
+    if (
+      !hasTableColumns(db, "task_snapshot", ["task_id", "snapshot_json", "package_disposition"]) ||
+      !hasTableColumns(db, "entity_projection", ["entity_kind", "entity_id", "task_id", "value_json"])
+    )
+      return false;
+    assertLedgerIdentity(db, head);
+    const statements = [...TASK_SNAPSHOT_METADATA_INDEXES_V42, ENTITY_PROJECTION_EXECUTION_ORDER_INDEX_V42];
+    let completed = 0;
+    for (const statement of statements) {
+      markProjectionSqlProgress();
+      /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
+      db.exec(statement);
+      markProjectionSqlProgress();
+      completed += 1;
+      onValidationProgress?.({ applied: completed, total: statements.length });
+    }
+    runSql(db, "UPDATE projection_meta SET schema_version=? WHERE singleton=1", 42);
     return true;
   });
   if (upgraded) clearConnectionStatements(db);
@@ -1204,6 +1244,9 @@ function configureDatabase(db: DatabaseSync): void {
   db.exec(`PRAGMA busy_timeout = ${projectionBusyTimeoutMs}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON`);
 }
 
+const ENTITY_PROJECTION_EXECUTION_ORDER_INDEX_V42 =
+  "CREATE INDEX IF NOT EXISTS entity_projection_execution_order ON entity_projection(entity_kind, task_id, json_extract(value_json, '$.iteration'), json_extract(value_json, '$.claimedAt'), entity_id) WHERE entity_kind = 'execution'";
+
 const CORE_DEFERRED_INDEXES: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS document_revision ON document(workspace_revision,path)",
   "CREATE INDEX IF NOT EXISTS document_history_revision ON document_history(workspace_revision,path)",
@@ -1213,6 +1256,7 @@ const CORE_DEFERRED_INDEXES: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS document_history_metadata ON document_history (path, workspace_revision, json_extract(value_json, '$.blobSha256'), json_extract(value_json, '$.size'), json_extract(value_json, '$.mediaType'), json_extract(value_json, '$.policyId'))",
   "CREATE INDEX IF NOT EXISTS task_progress_task_revision ON task_progress(task_id, workspace_revision)",
   "CREATE INDEX IF NOT EXISTS entity_projection_task ON entity_projection(entity_kind, task_id, workspace_revision, entity_id)",
+  ENTITY_PROJECTION_EXECUTION_ORDER_INDEX_V42,
   `CREATE INDEX IF NOT EXISTS entity_projection_execution_commit ON entity_projection(${EXECUTION_SUBMISSION_COMMIT_SQL}, task_id, entity_kind) WHERE entity_kind = 'execution'`,
   "CREATE INDEX IF NOT EXISTS lease_cas_execution ON lease_cas(execution_id)",
 ];

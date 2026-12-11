@@ -1,3 +1,4 @@
+import "./styles.css";
 import {
   BookOpenText,
   Cube,
@@ -16,8 +17,8 @@ import {
   type FdeDomainDraft,
   type FdeLocale,
 } from "@harness-anything/preset/fde-studio-draft";
-import type { FdeCompiledPackage, FdePersistResult, FdeSimulateReportDto } from "../studio/studio-api.ts";
-import { fdeApi } from "./api.ts";
+import type { FdeCompiledPackage, FdePersistResult, FdeSimulateReportDto } from "../../fde-studio/studio-api.ts";
+import { fdeApi } from "../../browser/fde-studio-transport.ts";
 import { AgentsSection } from "./sections/AgentsSection.tsx";
 import { DossierSection } from "./sections/DossierSection.tsx";
 import { EntitiesSection } from "./sections/EntitiesSection.tsx";
@@ -38,7 +39,7 @@ const BUILDER_NAV: readonly { readonly id: BuilderSection; readonly label: strin
   { id: "dossier", label: "⑤ 活档案规则" },
 ];
 
-export function App() {
+export function FdeStudioApp() {
   const [draft, setDraft] = useState<FdeDomainDraft>(() => createDefaultFdeDraft());
   const [section, setSection] = useState<BuilderSection>("entities");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("simulator");
@@ -161,16 +162,16 @@ export function App() {
 
         <div className="flex items-center gap-2">
           {errorMessage ? (
-            <span className="max-w-72 truncate font-mono text-[11px] text-[var(--color-fail)]" title={errorMessage}>
+            <span className="max-w-72 truncate font-mono text-[13px] text-[var(--color-fail)]" title={errorMessage}>
               {errorMessage}
             </span>
           ) : persistResult ? (
-            <span className="font-mono text-[11px] text-[var(--color-pass)]">
+            <span className="font-mono text-[13px] text-[var(--color-pass)]">
               Saved {persistResult.targetDir} ({persistResult.created.length + persistResult.overwritten.length})
             </span>
           ) : null}
 
-          <label className="inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)]">
+          <label className="inline-flex items-center gap-1 text-[13px] text-[var(--color-text-muted)]">
             <input type="checkbox" checked={overwrite} onChange={(event) => setOverwrite(event.target.checked)} />
             Overwrite
           </label>

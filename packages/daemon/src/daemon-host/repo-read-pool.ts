@@ -18,10 +18,8 @@ import type { RepoCellBinding } from "./repo-cell-types.ts";
 import { completeDecisionListReadiness } from "./decision-readiness-async.ts";
 import { completeTaskDeliveryDiff } from "./task-delivery-diff-async.ts";
 import {
-  createEmptyMutableGitFacts,
-  isGitFactsNeeded,
-  resolveGitQuestionsAsync,
-  type SerializedGitFacts,
+  completeDeferredDeliveryEnvelopeAsync,
+  isDeferredDeliveryEnvelope,
 } from "./task-delivery-containment-async.ts";
 import type { DaemonGuiReadResultMap } from "./protocol/daemon-protocol-results.ts";
 import {
@@ -40,7 +38,6 @@ export const REPO_READ_WORKERS = 4;
 export const REPO_READ_QUEUE_LIMIT = storageReadPolicy.defaultValue.pageSizes.sessions;
 const SQLITE_WARM_LRU_LIMIT = storageReadPolicy.defaultValue.readRuntimeCache.sqliteMaxPerWorker;
 const PG_WARM_LRU_LIMIT = storageReadPolicy.defaultValue.pageSizes.sessions;
-const MAX_GIT_FACT_ROUNDS = 6;
 export type RepoReadWorkerFactory = (
   url: URL,
   options: {
@@ -139,7 +136,7 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
     ): Promise<T> => {
       if (closed) return Promise.reject(readError("repo_unavailable", "Repository reader is closed."));
       if (signal?.aborted) return Promise.reject(readAborted());
-      const dispatchOnce = (gitFacts?: SerializedGitFacts): Promise<unknown> => {
+      const dispatchOnce = (): Promise<unknown> => {
         if (closed) return Promise.reject(readError("repo_unavailable", "Repository reader is closed."));
         if (signal?.aborted) return Promise.reject(readAborted());
         if (queue.length >= REPO_READ_QUEUE_LIMIT && slots.every((slot) => slot.job || slot.starting || slot.stopping))
@@ -172,7 +169,6 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
           ...(cursorSecret !== undefined ? { cursorSecret } : {}),
           runtimeInstances,
           ...(fleetRuntimeInstances !== undefined ? { fleetRuntimeInstances } : {}),
-          ...(gitFacts !== undefined ? { gitFacts } : {}),
           ...(edgeConfig !== undefined
             ? {
                 edge: {
@@ -235,15 +231,9 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
       outstanding.add(requestDone.promise);
       return (async (): Promise<T> => {
         try {
-          let gitFacts: ReturnType<typeof createEmptyMutableGitFacts> | undefined;
-          let value = await dispatchOnce();
-          for (let round = 0; round < MAX_GIT_FACT_ROUNDS && isGitFactsNeeded(value); round++) {
-            gitFacts ??= createEmptyMutableGitFacts();
-            await resolveGitQuestionsAsync(value.questions, gitFacts, signal);
-            value = await dispatchOnce(gitFacts);
-          }
-          if (isGitFactsNeeded(value)) {
-            throw readError("git_facts_unresolved", "Repository read exceeded Git fact resolution rounds.");
+          const value = await dispatchOnce();
+          if (isDeferredDeliveryEnvelope(value)) {
+            return (await completeDeferredDeliveryEnvelopeAsync(value, signal)) as T;
           }
           if (method === "read" && args[0] === "repo.tasks.deliveryDiff.read") {
             return (await completeTaskDeliveryDiff(

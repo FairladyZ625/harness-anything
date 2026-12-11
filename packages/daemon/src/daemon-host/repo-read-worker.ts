@@ -4,7 +4,7 @@ import type { RepoCellBinding } from "./repo-cell-types.ts";
 import { makeRepoReadRuntime } from "./repo-read-runtime.ts";
 import { isPoisonedReaderError } from "./pg-reader-poison.ts";
 import { withBorrowedReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
-import { MissingGitFactsError, withGitReadFacts } from "./task-delivery-containment-async.ts";
+import { withReadWorkerDeliveryDeferral } from "./task-delivery-containment-async.ts";
 import type { RepoReadPayload, RepoWriterRequestV1 } from "./repo-writer-protocol.ts";
 
 export const PG_READ_RUNTIME_CACHE_CAPACITY = storageReadPolicy.defaultValue.pageSizes.sessions;
@@ -149,12 +149,9 @@ export async function executeRepoReadRequest(
       }
     }
     return await withBorrowedReplicaGeneration(frame.edge?.pin, () =>
-      withGitReadFacts(frame.gitFacts, () => executeRead(request, activeRuntime!)),
+      withReadWorkerDeliveryDeferral(() => executeRead(request, activeRuntime!)),
     );
   } catch (error) {
-    if (error instanceof MissingGitFactsError) {
-      return { schema: "harness-git-facts-needed/v1", questions: error.questions };
-    }
     if (isPoisonedReaderError(error)) await discardRuntime(postgres, key, activeRuntime);
     throw error;
   }

@@ -577,7 +577,7 @@ test("v40->v41 and v39->v40->v41 in-place upgrades eliminate event_json/json_ext
             readonly schema_version: number;
           };
           assert.equal(Number(meta.schema_version), taskProjectionSchemaVersion);
-          assert.equal(taskProjectionSchemaVersion, 41);
+          assert.equal(taskProjectionSchemaVersion, 42);
         } finally {
           inspectDb.close();
         }

@@ -29,6 +29,7 @@ import {
 } from "./runtime-execution-credential.ts";
 import { assertWriterEpochFenceDescriptor } from "@harness-anything/storage";
 import { executeBuiltinScheduleOccurrence, type BuiltinExecutorCell } from "./schedule-builtin-executor.ts";
+import { recordReadWorkerDeferredDelivery } from "./task-delivery-containment-async.ts";
 import { readTaskCompletion } from "./task-completion-read.ts";
 import { readNodeAutoClaimTaskBasisFromProjection } from "./node-auto-claim-basis.ts";
 import { readReckoningSignals } from "@harness-anything/application/internal/queries/reckoning-signals.ts";
@@ -129,6 +130,7 @@ import { readCollaboratorDecisions } from "@harness-anything/application/interna
 
 import { explainAuthenticationRequired, readTaskActionExplanation } from "./task-action-explanation-read.ts";
 import { commitRuntimeSessionAction, settleUnlaunchedRuntimeSession } from "./runtime-session-action-runtime.ts";
+import { prepareRuntimeSettlement } from "./repo-cell-runtime-settlement.ts";
 import { readTaskWipSnapshot, type TaskQueryCell } from "./repo-cell-task-query.ts";
 import {
   agendaQueryFromPayload,
@@ -488,13 +490,17 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       }).read(context.requiredCellText(payload.squadRunId, "squadRunId")),
     "repo.decisions.list": (payload: Readonly<Record<string, unknown>>, binding?: RepoCellBinding) =>
       decisionListFromPayload(payload, binding),
-    "repo.tasks.completion.read": (payload, binding?: RepoCellBinding) =>
-      readTaskCompletion(
+    "repo.tasks.completion.read": (payload, binding?: RepoCellBinding) => {
+      const read = readTaskCompletion(
         context.projection,
         context.requiredCellText(payload.taskId, "taskId"),
         context.rootDir,
         binding?.actor,
-      ).completion,
+      );
+      if (read.deferredDelivery)
+        recordReadWorkerDeferredDelivery({ kind: "task-completion", ...read.deferredDelivery });
+      return read.completion;
+    },
     "repo.tasks.runtimeContext.read": (payload) =>
       readTaskRuntimeContext(
         context.rootDir,
@@ -1015,7 +1021,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       queueObservation,
       onExecutionStart,
     );
-  const runtimeIngress: RepoCell["runtimeIngress"] = (action, binding, queueObservation, onExecutionStart) => {
+  const runtimeIngress: RepoCell["runtimeIngress"] = async (action, binding, queueObservation, onExecutionStart) => {
     const settlementRuntimeSessionId =
       action.kind === "archive"
         ? action.archive.runtimeSessionId
@@ -1030,6 +1036,16 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
           executor: { kind: "agent", id: `runtime-session:${settlementRuntimeSessionId}` },
         },
       };
+    if (
+      context.state === "attached" &&
+      action.kind === "event" &&
+      action.type === "runtime_session_outcome_observed" &&
+      !binding.executionPrincipal &&
+      admitRepoMode(context.mode, commandDescriptorForAction("runtime-run"), binding.source).ok
+    ) {
+      const preparedRuntimeSettlement = await prepareRuntimeSettlement(context.extracted, action, binding);
+      if (preparedRuntimeSettlement) binding = { ...binding, preparedRuntimeSettlement };
+    }
     const policyAction =
       action.kind === "archive"
         ? {

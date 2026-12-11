@@ -177,7 +177,6 @@ test("build cache restores matching workspace outputs and ignores changed source
     "daemon",
     "cli",
     "gui",
-    "gui-fde",
   ];
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const createLinkedRepo = (repoRoot) => {
@@ -213,13 +212,13 @@ test("build cache restores matching workspace outputs and ignores changed source
           references:
             workspace === "storage"
               ? [{ path: "../kernel" }]
-              : ["gui", "gui-fde"].includes(workspace)
+              : workspace === "gui"
                 ? [{ path: "./tsconfig.renderer.json" }]
                 : [],
         }),
       );
       writeFileSync(path.join(packageRoot, "src/index.ts"), `export const value = "${workspace}";`);
-      if (["gui", "gui-fde"].includes(workspace)) {
+      if (workspace === "gui") {
         writeFileSync(
           path.join(packageRoot, "tsconfig.renderer.json"),
           JSON.stringify({
@@ -406,7 +405,7 @@ test("test helpers and data fixtures select all tiers without requiring test mar
 test("resolveLocalStepCommand scopes node test runners to affected package prefixes and skips empty tiers", () => {
   const manifest = {
     fast: ["packages/cli/test/a.test.ts", "packages/daemon/test/b.test.ts", "packages/storage/test/c.test.ts"],
-    contract: ["packages/cli/test/a.contract.test.ts", "packages/gui-fde/test/g.contract.test.ts"],
+    contract: ["packages/cli/test/a.contract.test.ts", "packages/gui/test/g.contract.test.ts"],
     integration: [
       "packages/cli/test/a.integration.test.ts",
       "packages/daemon/test/b.integration.test.ts",
@@ -426,14 +425,14 @@ test("resolveLocalStepCommand scopes node test runners to affected package prefi
     commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "integration", "--prefix", "packages/cli/"]],
   });
 
-  const guiFdePlan = buildLocalCheckPlan(false, ["packages/gui-fde/src/index.ts"]);
-  assert.equal(resolveLocalStepCommand("test:fast", guiFdePlan.selection, manifest).skip, true);
-  assert.deepEqual(resolveLocalStepCommand("test:contract", guiFdePlan.selection, manifest), {
+  const guiPlan = buildLocalCheckPlan(false, ["packages/gui/src/index.ts"]);
+  assert.equal(resolveLocalStepCommand("test:fast", guiPlan.selection, manifest).skip, true);
+  assert.deepEqual(resolveLocalStepCommand("test:contract", guiPlan.selection, manifest), {
     skip: false,
-    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui-fde/"],
-    commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui-fde/"]],
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui/"],
+    commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui/"]],
   });
-  assert.equal(resolveLocalStepCommand("test:integration", guiFdePlan.selection, manifest).skip, true);
+  assert.equal(resolveLocalStepCommand("test:integration", guiPlan.selection, manifest).skip, true);
 
   const storagePlan = buildLocalCheckPlan(false, ["packages/storage/src/store/task-store.ts"]);
   const storageExpectedArgv = [
@@ -507,9 +506,9 @@ test("resolveLocalStepCommand scopes node test runners to affected package prefi
   );
   assert.ok(storageCrossInt.commands[1].includes("packages/preset/test/office-collab-gates.integration.test.ts"));
 
-  const guiFdeCrossContract = resolveLocalStepCommand("test:contract", guiFdePlan.selection, crossManifest);
-  assert.equal(guiFdeCrossContract.commands.length, 1);
-  assert.deepEqual(guiFdeCrossContract.commands[0], [
+  const guiCrossContract = resolveLocalStepCommand("test:contract", guiPlan.selection, crossManifest);
+  assert.equal(guiCrossContract.commands.length, 1);
+  assert.deepEqual(guiCrossContract.commands[0], [
     process.execPath,
     "tools/run-node-tests.mjs",
     "--tier",

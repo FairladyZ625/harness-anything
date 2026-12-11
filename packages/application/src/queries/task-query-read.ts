@@ -141,6 +141,8 @@ export interface TaskQueryJudgments {
   ) => ReturnType<typeof closeoutReadiness>;
   /** Gathers the evidence a page of `closeout` verdicts will ask, so a host can answer it in batches. */
   readonly prepareCloseout?: (snapshots: readonly Parameters<typeof closeoutReadiness>[0][], rootDir: string) => void;
+  /** Emits any deferred Git delivery-containment spec collected during `guiTasks`; returns true if deferred. */
+  readonly flushDeferredCloseout?: (attestationOnly: boolean) => boolean;
   readonly blocking: typeof blockingOf;
 }
 export function makeTaskQueryReadModel(input: {
@@ -503,7 +505,8 @@ export function makeTaskQueryReadModel(input: {
       }),
       ...cut,
     };
-    const selected = attestationOnly ? readAttestationPool(result) : result;
+    const deferred = judgments.flushDeferredCloseout?.(attestationOnly) === true;
+    const selected = attestationOnly && !deferred ? readAttestationPool(result) : result;
     return { ...selected, ...isolateRows(selected.rows) };
   }
   /**
@@ -826,12 +829,19 @@ export function makeTaskQueryReadModel(input: {
             .sort(compareAgendaTasks),
       // lease 已失效(释放或过期)、execution 仍 active、且没有存活 worker:这是 owner 的下一步,
       // next 取 `ha task show` 使用的完整 completion 判定,不在 agenda 复制第二套优先级。
+      pendingRestarts: {
+        readonly taskId: string;
+        readonly snapshot: AgendaSourceRow["snapshot"];
+        readonly context: import("@harness-anything/kernel").CompletionReadinessContext;
+        readonly rootDir: string;
+        readonly basis: import("./deferred-delivery-completion.ts").CompletionDeliveryBasis;
+      }[] = [],
       awaitingRestart = attentionOnly
         ? []
         : (active?.rows ?? [])
             .filter((row) => !leaseIsEffective(row.snapshot.lease) && !liveWorkerByTask.get(row.taskId))
             .flatMap((row) => {
-              const restart = restartRow(projection, rootDir, activeStatus, row, ports);
+              const restart = restartRow(projection, rootDir, activeStatus, row, ports, pendingRestarts);
               return restart === null ? [] : [restart];
             })
             .filter(({ taskId }) => assignmentFor(`task/${taskId}`))
@@ -981,6 +991,16 @@ export function makeTaskQueryReadModel(input: {
         .filter(({ taskId }) => assignmentFor(`task/${taskId}`))
         .sort(compareAwaitingExecutions),
       submittedSourceByTask = new Map<string, AgendaSourceRow>((submitted?.rows ?? []).map((row) => [row.taskId, row])),
+      pendingSubmitted: {
+        readonly executionId: string;
+        readonly taskId: string;
+        readonly title: string;
+        readonly snapshot: AgendaSourceRow["snapshot"];
+        readonly context: import("@harness-anything/kernel").CompletionReadinessContext;
+        readonly undischargedFactRefs: readonly string[];
+        readonly rootDir: string;
+        readonly basis: import("./deferred-delivery-completion.ts").CompletionDeliveryBasis;
+      }[] = [],
       submittedCloseoutEntries = attentionOnly
         ? []
         : awaitingAdjudication.flatMap((row) => {
@@ -999,11 +1019,24 @@ export function makeTaskQueryReadModel(input: {
             const { blocker } = taskCompletionNext(source.snapshot, context, row.executionId),
               next = taskCompletionAction(source.snapshot, context);
             const retirement =
-              blocker === null && context.closeoutGates?.factDisposition
+              (blocker === null || context.deferredDelivery !== undefined) && context.closeoutGates?.factDisposition
                 ? factRetirementAssessment(projection, row.taskId, [])
                 : null;
             const undischargedFactRefs =
               retirement && !("unavailable" in retirement) ? retirement.undischarged.map(({ factRef }) => factRef) : [];
+            if (context.deferredDelivery) {
+              const { deferredDelivery, reviewDispatchFailures: _failures, ...plainContext } = context;
+              pendingSubmitted.push({
+                executionId: row.executionId,
+                taskId: row.taskId,
+                title: row.title,
+                snapshot: source.snapshot,
+                context: plainContext,
+                undischargedFactRefs,
+                rootDir: deferredDelivery.rootDir,
+                basis: deferredDelivery.basis,
+              });
+            }
             return [
               [
                 row.executionId,
@@ -1012,7 +1045,7 @@ export function makeTaskQueryReadModel(input: {
                   title: row.title,
                   completionBlockerCode: blocker?.code ?? null,
                   completionNextAction: blocker?.next.action ?? next?.action ?? null,
-                  undischargedFactRefs,
+                  undischargedFactRefs: blocker === null ? undischargedFactRefs : [],
                 }),
               ] as const,
             ];
@@ -1284,6 +1317,24 @@ export function makeTaskQueryReadModel(input: {
           attentionItems.flatMap((item) => (item.workTaskId === null ? [] : [item.workTaskId])),
         ).size,
       });
+    if (pendingSubmitted.length > 0 || pendingRestarts.length > 0) {
+      const assignedRestartIds = new Set(awaitingRestart.map(({ taskId }) => taskId));
+      ports.deferDelivery?.({
+        kind: "agenda",
+        summaryExtras: {
+          unanchoredWorks,
+          undispatchedReviews,
+          shapeSignals,
+          ...(surfaceOverlapRead && surfaceOverlapRead.overlaps.length > 0
+            ? { surfaceOverlaps: surfaceOverlapRead.overlaps }
+            : {}),
+          ...(surfaceOverlapRead?.truncated ? { surfaceOverlapsTruncated: true } : {}),
+          existingSummaryCloseouts: [...submittedSummaryCloseouts.entries()],
+        },
+        pendingSubmitted,
+        pendingRestarts: pendingRestarts.filter(({ taskId }) => assignedRestartIds.has(taskId)),
+      });
+    }
     return {
       schema: "daemon.agenda/v1",
       ok: true,
@@ -1682,16 +1733,31 @@ function restartRow(
   status: "ready" | "pending",
   row: AgendaSourceRow,
   ports?: TaskCoreQueryPorts,
+  pendingRestarts?: {
+    readonly taskId: string;
+    readonly snapshot: AgendaSourceRow["snapshot"];
+    readonly context: import("@harness-anything/kernel").CompletionReadinessContext;
+    readonly rootDir: string;
+    readonly basis: import("./deferred-delivery-completion.ts").CompletionDeliveryBasis;
+  }[],
 ): AgendaRestartRow | null {
   const execution = latestExecution(row.snapshot.executions.filter(({ state }) => state === "active"));
   if (releasedLeaseRestartNext(row.snapshot, execution) === null) return null;
   // The row must name the same step `ha task show` would. The hot path already proved the lapsed
   // lease and missing live worker; the complete judgment still owns earlier contract blockers
   // (projection lag, preset gap, missing closeout, ambiguous executions).
-  const next = taskCompletionAction(
-    row.snapshot,
-    readCompletionContext(projection, row.taskId, row.snapshot, status, rootDir, undefined, ports),
-  );
+  const context = readCompletionContext(projection, row.taskId, row.snapshot, status, rootDir, undefined, ports);
+  if (context.deferredDelivery && pendingRestarts) {
+    const { deferredDelivery, reviewDispatchFailures: _failures, ...plainContext } = context;
+    pendingRestarts.push({
+      taskId: row.taskId,
+      snapshot: row.snapshot,
+      context: plainContext,
+      rootDir: deferredDelivery.rootDir,
+      basis: deferredDelivery.basis,
+    });
+  }
+  const next = taskCompletionAction(row.snapshot, context);
   return next === null ? null : { ...agendaTaskRow(row), next: next.action };
 }
 

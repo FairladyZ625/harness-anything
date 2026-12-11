@@ -9,17 +9,19 @@ import test from "node:test";
 import {
   applyPresetScaffold,
   compileStudioDraft,
-  createDefaultFdeDraft,
   persistStudioDraft,
+  simulateStudioDraft,
+} from "../src/fde-studio/simulator.ts";
+import {
+  createDefaultFdeDraft,
   renameEntityInDraft,
   renameGateInDraft,
   renamePresetInDraft,
   renameProfileInDraft,
-  simulateStudioDraft,
   updateGateInDraft,
   updatePresetInDraft,
   updateProfileInDraft,
-} from "../src/index.ts";
+} from "@harness-anything/preset/fde-studio-draft";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 function makeTempDir(t: test.TestContext): string {

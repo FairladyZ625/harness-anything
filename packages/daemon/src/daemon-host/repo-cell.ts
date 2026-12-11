@@ -37,9 +37,17 @@ import type { ArtifactSourceResolution } from "@harness-anything/application";
 import type { CommandAction } from "@harness-anything/application/internal/commands/command-ports.ts";
 import { cellErrorCode, cellErrorMessage } from "./repo-cell-errors.ts";
 import { readEffectiveCloseoutGates, readRepositorySettings } from "./repo-cell-settings-state.ts";
+import {
+  deliveryBasisNeedsGit,
+  readCompletionDeliveryBasis,
+  unresolvedCompletionDeliveryStatus,
+} from "@harness-anything/application/internal/queries/task-completion-read.ts";
 import { readCompletionDeliveryStatus } from "./task-completion-read.ts";
 import { requestGitFacts } from "./task-git-fact-batch.ts";
-import { currentReadGitProbe } from "./task-delivery-containment-async.ts";
+import {
+  isInsideReadWorkerDeliveryGuard,
+  recordReadWorkerDeferredDelivery,
+} from "./task-delivery-containment-async.ts";
 import { observeProjectionCommitForCollectWaiters } from "./runtime-report-collect-action.ts";
 import type { DaemonLifecycleRecorder } from "./lifecycle-log.ts";
 import type {
@@ -82,25 +90,54 @@ const coldAttachCatchUpLimit = storageReadPolicy.defaultValue.recovery.coldAttac
  * Its delivery evidence comes from one read's Git facts, so a page of rows asks Git in batches.
  */
 export function repoCellTaskQueryJudgmentsFor(projection: TaskProjectionQueries): TaskQueryJudgments {
-  const readGit = currentReadGitProbe(),
-    git = readGit ? null : requestGitFacts(),
-    delivery = deliveryReadsAtCut(projection);
+  const deferDelivery = isInsideReadWorkerDeliveryGuard(),
+    git = deferDelivery ? null : requestGitFacts(),
+    delivery = deliveryReadsAtCut(projection),
+    pending: {
+      readonly taskId: string;
+      readonly rootDir: string;
+      readonly closeoutGates: ReturnType<typeof readEffectiveCloseoutGates>;
+      readonly basis: ReturnType<typeof readCompletionDeliveryBasis>;
+    }[] = [];
   return {
-    closeout: (snapshot, availability, _gates, _delivery, rootDir) =>
-      closeoutReadiness(
-        snapshot,
-        availability,
-        readEffectiveCloseoutGates(projection, snapshot),
-        readCompletionDeliveryStatus(delivery, snapshot, rootDir, readGit ?? git!.probe),
-      ),
-    prepareCloseout: (snapshots, rootDir) => {
-      const judgments = snapshots.map(
-        (snapshot) => (probe: Parameters<typeof readCompletionDeliveryStatus>[3]) =>
-          readCompletionDeliveryStatus(delivery, snapshot, rootDir, probe),
-      );
-      if (readGit) readGit.collectQuestions(judgments);
-      else git!.prefetch(judgments);
+    closeout: (snapshot, availability, _gates, _delivery, rootDir) => {
+      const gates = readEffectiveCloseoutGates(projection, snapshot);
+      if (!deferDelivery) {
+        return closeoutReadiness(
+          snapshot,
+          availability,
+          gates,
+          readCompletionDeliveryStatus(delivery, snapshot, rootDir, git!.probe),
+        );
+      }
+      const basis = readCompletionDeliveryBasis(delivery, snapshot, rootDir);
+      if (deliveryBasisNeedsGit(basis, rootDir) && snapshot.task?.taskId) {
+        pending.push({
+          taskId: snapshot.task.taskId,
+          rootDir: rootDir!,
+          closeoutGates: gates,
+          basis,
+        });
+      }
+      return closeoutReadiness(snapshot, availability, gates, unresolvedCompletionDeliveryStatus(basis));
     },
+    ...(deferDelivery
+      ? {
+          flushDeferredCloseout: (attestationOnly: boolean) => {
+            if (pending.length === 0) return false;
+            recordReadWorkerDeferredDelivery({ kind: "task-list", attestationOnly, pending });
+            return true;
+          },
+        }
+      : {
+          prepareCloseout: (snapshots, rootDir) => {
+            const judgments = snapshots.map(
+              (snapshot) => (probe: Parameters<typeof readCompletionDeliveryStatus>[3]) =>
+                readCompletionDeliveryStatus(delivery, snapshot, rootDir, probe),
+            );
+            git!.prefetch(judgments);
+          },
+        }),
     blocking: (tasks, relations, state) => blockingOf(tasks, relations, state),
   };
 }
@@ -471,7 +508,9 @@ export function chainRepoCellWrite<T>(
     .then(() => {
       options?.onDequeued?.();
       if (entry !== null && options !== undefined) entry.startedAtMs = options.queue.nowMs();
-      return writePortExternalObservation.runInWritePort(() => writeSlot(work));
+      const execute = (): T | PromiseLike<T> =>
+        options?.queue.exitRecovery ? options.queue.exitRecovery(() => writeSlot(work)) : writeSlot(work);
+      return writePortExternalObservation.runInWritePort(execute);
     })
     .finally(() => {
       // Slot acquisition can reject an aborted request without ever invoking work().

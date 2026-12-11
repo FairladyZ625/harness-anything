@@ -121,7 +121,13 @@ export function taskShowFromProjection(
           rootSetting.threshold,
         )
       : null,
-    { completion, reviewDispatchFailures } = readTaskCompletion(projection, taskId, rootDir, actor, ports),
+    { completion, reviewDispatchFailures, deferredDelivery } = readTaskCompletion(
+      projection,
+      taskId,
+      rootDir,
+      actor,
+      ports,
+    ),
     materializationState =
       task === null || (read.packagePath !== null && ports.taskPlanPresent?.(rootDir, read.packagePath) === true)
         ? "materialized"
@@ -214,6 +220,17 @@ export function taskShowFromProjection(
         worktreeVisible: null,
       },
     };
+  if (deferredDelivery) {
+    ports.deferDelivery?.({
+      kind: "task-show",
+      payload,
+      taskId: deferredDelivery.taskId,
+      snapshot: deferredDelivery.snapshot,
+      context: deferredDelivery.context,
+      rootDir: deferredDelivery.rootDir,
+      basis: deferredDelivery.basis,
+    });
+  }
   return read.status === "ready"
     ? { outcome: "applied", ...receipt }
     : {

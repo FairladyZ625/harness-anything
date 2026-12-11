@@ -300,7 +300,7 @@ function missingBundleHint(bundle: string): string {
 // The Electron runtime is downloaded by electron's postinstall, which package managers
 // increasingly block by default (dec_A36285F75C28B6BBA041F281CA CH5): diagnose the missing
 // runtime with its one-line remedy instead of assuming postinstall ran or downloading it here.
-function guiElectronRuntime(guiPackageRoot: string): GuiElectronRuntime {
+export function guiElectronRuntime(guiPackageRoot: string): GuiElectronRuntime {
   let electronRoot: string;
   try {
     electronRoot = path.dirname(
@@ -404,7 +404,7 @@ function waitForBrowserClose(broker: BrowserGuiBroker): Promise<void> {
     process.once("SIGTERM", close);
   });
 }
-function guiLaunchEnvironment(
+export function guiLaunchEnvironment(
   rootDir: string,
   explicitRoot: boolean,
   launchAddr: string,
@@ -422,7 +422,7 @@ function guiLaunchEnvironment(
   return environment;
 }
 
-interface GuiLaunchReadinessChannel {
+export interface GuiLaunchReadinessChannel {
   readonly addr: string;
   readonly token: string;
   readonly signalPromise: Promise<GuiLaunchReadinessSignal>;
@@ -452,7 +452,7 @@ function parseReadinessPayload(line: string, expectedToken: string): GuiLaunchRe
   };
 }
 
-async function startGuiLaunchReadinessServer(): Promise<GuiLaunchReadinessChannel> {
+export async function startGuiLaunchReadinessServer(): Promise<GuiLaunchReadinessChannel> {
   const token = randomBytes(16).toString("hex");
   const sockets: net.Socket[] = [];
   const idleResolvers: Array<() => void> = [];
@@ -515,7 +515,7 @@ async function startGuiLaunchReadinessServer(): Promise<GuiLaunchReadinessChanne
   };
 }
 
-async function awaitGuiLaunchReadiness(options: {
+export async function awaitGuiLaunchReadiness(options: {
   readonly child: ReturnType<typeof startDetachedProcess>;
   readonly spawnedPid: number;
   readonly logPath: string;

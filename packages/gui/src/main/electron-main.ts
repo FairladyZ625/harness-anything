@@ -31,9 +31,11 @@ import { darwinAppMenuTemplate } from "./darwin-app-menu.ts";
 import { ensureApplicationsFolder } from "./darwin-applications-folder.ts";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session, shell } from "electron";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
-import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { readDaemonRegistry } from "@harness-anything/kernel";
 import { registerHarnessIpcHandlers, withIpcDomainErrors } from "./ipc-handlers.ts";
 import { createLoginWebviewSecurity } from "./login-webview-security.ts";
@@ -72,6 +74,7 @@ import {
   createGuiContentSecurityPolicy,
   createPackagedRendererUrl,
   guiPlatformWindowOptions,
+  isLoopbackFdeStudioUrl,
   isNavigableAppDocumentUrl,
   packagedRendererIndexPath,
   resolveGuiPackageRoot,
@@ -117,6 +120,7 @@ const backgroundTest = app.commandLine.hasSwitch("headless");
 if (backgroundTest && process.platform === "darwin") app.setActivationPolicy("accessory");
 const launchSignalTarget = readLaunchSignalTarget(process.env);
 const launchReporter = launchSignalTarget ? createLaunchSignalReporter(launchSignalTarget) : null;
+let foldedStudioDocumentUrl: string | undefined;
 const guiLaunchRoot = path.resolve(process.env.HARNESS_GUI_ROOT ?? process.cwd());
 const explicitGuiLaunchRoot = process.env[GUI_ROOT_EXPLICIT_ENV] === "1";
 delete process.env[GUI_ROOT_EXPLICIT_ENV];
@@ -235,13 +239,21 @@ export function createMainWindow(initialRepoId?: string): BrowserWindow {
   // 路径会解析到 dev origin 之下)同样拒绝 —— 那会把窗口带离应用,落在 dev server
   // 的 404 白屏上(task_89d324b5 详情面外链白屏的壳侧成因;渲染层拦截是根修)。
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (!isNavigableAppDocumentUrl(url, { packagedRendererUrl, devRendererUrl: rendererUrl })) {
+    if (
+      !isNavigableAppDocumentUrl(url, {
+        packagedRendererUrl,
+        devRendererUrl: rendererUrl,
+        loopbackStudioUrl: foldedStudioDocumentUrl,
+      })
+    ) {
       event.preventDefault();
     }
   });
   installHtmlArtifactWebviewPolicy(mainWindow);
   let loadPromise: Promise<void>;
-  if (rendererUrl) {
+  if (foldedStudioDocumentUrl) {
+    loadPromise = mainWindow.loadURL(foldedStudioDocumentUrl);
+  } else if (rendererUrl) {
     assertDevRendererUrl(rendererUrl);
     loadPromise = mainWindow.loadURL(rendererUrl);
   } else {
@@ -262,6 +274,7 @@ export function installContentSecurityPolicy(): void {
         "Content-Security-Policy": [
           createGuiContentSecurityPolicy({
             allowDevRenderer: Boolean(process.env.ELECTRON_RENDERER_URL),
+            allowStudioFrames: process.env.HARNESS_GUI_STUDIO === "fde",
           }),
         ],
       },
@@ -388,6 +401,41 @@ async function reportStartupFailureAndExit(detail: string, reason = "gui_launch_
   app.exit(1);
 }
 
+async function startFoldedFdeStudioBroker(): Promise<void> {
+  if (process.env.HARNESS_GUI_STUDIO !== "fde") return;
+  const rootDir = process.env.HARNESS_GUI_ROOT;
+  if (!rootDir) throw new Error("FDE studio launch requires HARNESS_GUI_ROOT.");
+  const guiRoot = resolveGuiPackageRoot();
+  const broker = await importGuiBrowserBroker();
+  const server = await broker.startBrowserGuiBroker(guiRoot, rootDir, undefined, { studio: "fde" });
+  if (!isLoopbackFdeStudioUrl(server.url)) {
+    await server.close();
+    throw new Error("FDE studio broker URL is not a loopback ?mode=fde document.");
+  }
+  foldedStudioDocumentUrl = server.url;
+  app.once("will-quit", () => {
+    void server.close();
+  });
+}
+
+async function importGuiBrowserBroker(): Promise<{
+  startBrowserGuiBroker: (
+    guiPackageRoot: string,
+    rootDir: string,
+    parentOrigin: undefined,
+    studio: { readonly studio: "fde" },
+  ) => Promise<{ readonly url: string; readonly close: () => Promise<void> }>;
+}> {
+  const cliRoot = path.dirname(
+    createRequire(import.meta.url).resolve(["@harness-anything", "cli", "package.json"].join("/")),
+  );
+  const built = path.join(cliRoot, "dist", "cli", "src", "cli", "gui-browser-broker.js");
+  const source = path.join(cliRoot, "src", "cli", "gui-browser-broker.ts");
+  const target = existsSync(built) ? built : source;
+  if (!existsSync(target)) throw new Error(`GUI browser broker is missing at ${target}.`);
+  return import(pathToFileURL(target).href);
+}
+
 export async function startGuiApp(): Promise<void> {
   applyGuiAppIdentity(app);
   const ackWaiter = launchReporter !== null ? await createSecondaryAckWaiter() : null;
@@ -431,6 +479,7 @@ export async function startGuiApp(): Promise<void> {
     // 运行期只有 app.dock.setIcon 换得动(task_e07b30fd 阶段一三探针实测)。
     app.dock?.setIcon(appIconPath());
   }
+  await startFoldedFdeStudioBroker();
   installContentSecurityPolicy();
   loginWebviewSecurity.installCertificateErrorHandler(app);
   runningLegacyStorageMigration = true;
@@ -683,7 +732,7 @@ export async function startGuiApp(): Promise<void> {
   }
   await launchReporter?.report({
     ok: true,
-    mode: backgroundTest ? "headless" : "window",
+    mode: process.env.HARNESS_GUI_STUDIO === "fde" ? "desktop" : backgroundTest ? "headless" : "window",
     pid: process.pid,
   });
   // 窗口与 IPC 就绪后才跑首启安装;失败只进引导屏,任何一步出错都不会让 App 无窗口退出。

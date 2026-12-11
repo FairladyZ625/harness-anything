@@ -37,6 +37,13 @@ export const TASK_INDEX_BASE_TABLES_SQL = `
     );
     /* @gate-identity state-store/task.projection.task_package */ CREATE TABLE IF NOT EXISTS task_package (task_id TEXT PRIMARY KEY, package_path TEXT NOT NULL UNIQUE);`;
 
+/** dec_25C40712521008951E7EBDF56B/CH2: expression indexes for hot task metadata filters in task_id order. */
+export const TASK_SNAPSHOT_METADATA_INDEXES_V42: readonly string[] = [
+  "CREATE INDEX IF NOT EXISTS task_snapshot_work_kind ON task_snapshot(json_extract(snapshot_json, '$.task.metadata.workKind'), task_id)",
+  "CREATE INDEX IF NOT EXISTS task_snapshot_risk_tier ON task_snapshot(json_extract(snapshot_json, '$.task.metadata.riskTier'), task_id)",
+  "CREATE INDEX IF NOT EXISTS task_snapshot_urgency ON task_snapshot(json_extract(snapshot_json, '$.task.metadata.urgency'), task_id)",
+];
+
 export const TASK_INDEX_DEFERRED_INDEXES: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS task_snapshot_status_updated ON task_snapshot(status, updated_at DESC, task_id ASC)",
   "CREATE INDEX IF NOT EXISTS task_snapshot_updated_task ON task_snapshot(updated_at DESC, task_id ASC)",
@@ -45,6 +52,7 @@ export const TASK_INDEX_DEFERRED_INDEXES: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS task_snapshot_active_status ON task_snapshot(status, task_id) WHERE package_disposition = 'active'",
   "CREATE INDEX IF NOT EXISTS task_snapshot_parent ON task_snapshot(json_extract(snapshot_json, '$.task.metadata.parentTaskId'))",
   `CREATE INDEX IF NOT EXISTS task_snapshot_external_commit ON task_snapshot(${TASK_EXTERNAL_COMMIT_SQL})`,
+  ...TASK_SNAPSHOT_METADATA_INDEXES_V42,
 ];
 
 export const TASK_INDEX_TABLES_SQL = `${TASK_INDEX_BASE_TABLES_SQL}\n    ${TASK_INDEX_DEFERRED_INDEXES.join(";\n    ")};`;

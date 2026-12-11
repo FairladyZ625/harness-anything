@@ -1,21 +1,22 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import net from "node:net";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
-import { pathToFileURL } from "node:url";
-import { cliOperationalPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { daemonIdFromEnv, daemonUserRoot } from "@harness-anything/daemon/internal/client/local-daemon-target";
 import { guiStdioLogPath } from "@harness-anything/daemon/internal/lifecycle-log";
 import { startDetachedProcess } from "@harness-anything/daemon/internal/process-port";
 import { cliErrorMessage } from "../cli-error.ts";
 import { cliFailure } from "../cli-meta.ts";
+import { startBrowserGuiBroker } from "./gui-browser-broker.ts";
+import {
+  awaitGuiLaunchReadiness,
+  guiElectronRuntime,
+  guiLaunchEnvironment,
+  startGuiLaunchReadinessServer,
+  type GuiElectronRuntime,
+} from "./gui-launch.ts";
 
-// dec_42EB7B8F636C12381A447E52A3/CH2: CLI resolves @harness-anything/gui-fde dynamically at runtime
-// so packages/cli retains zero static dependency edge on packages/gui-fde.
-const LOOPBACK_HOST = "127.0.0.1";
-const FDE_LAUNCH_TIMEOUT_MS = cliOperationalPolicy.defaultValue.waitMaximumMs;
-
+// dec_3F31A2184E7777459444545963/CH4: `ha fde` keeps its command contract and routes through the
+// shared GUI launcher and loopback broker to the built-in Studio view `?mode=fde`.
 type ReceiptEmitter = (receipt: Record<string, unknown>, json: boolean) => void;
 
 export interface FdeBrowserServerHandle {
@@ -84,8 +85,8 @@ export async function runFdeLaunch(
   if (!fdePackageRoot) {
     return reject(
       "fde_unavailable",
-      "The GUI-FDE workbench package (@harness-anything/gui-fde) is not installed in this checkout. " +
-        "Build or install @harness-anything/gui-fde, then retry `ha fde`.",
+      "The desktop GUI package (@harness-anything/gui) is not installed in this checkout. " +
+        "Build or install @harness-anything/gui, then retry `ha fde`.",
     );
   }
 
@@ -93,7 +94,7 @@ export async function runFdeLaunch(
   if (!existsSync(rendererBundle)) {
     return reject(
       "fde_build_failed",
-      `The GUI-FDE renderer bundle ${rendererBundle} is missing. Run \`npm run build -w @harness-anything/gui-fde\`, then retry \`ha fde\`.`,
+      `The GUI renderer bundle ${rendererBundle} is missing. Run \`npm run build -w @harness-anything/gui\`, then retry \`ha fde\`.`,
     );
   }
 
@@ -111,7 +112,7 @@ export async function runFdeLaunch(
           mode: "browser",
           url: server.url,
           rootDir: launch.rootDir,
-          summary: `Harness Anything GUI-FDE available at ${server.url}`,
+          summary: `Harness Anything FDE studio available at ${server.url}`,
         },
         0,
       );
@@ -124,7 +125,7 @@ export async function runFdeLaunch(
     if (!existsSync(preloadBundle) || !existsSync(mainBundle)) {
       return reject(
         "fde_build_failed",
-        "The GUI-FDE desktop bundles are missing. Run `npm run build -w @harness-anything/gui-fde`, then retry `ha fde`.",
+        "The GUI desktop bundles are missing. Run `npm run build -w @harness-anything/gui`, then retry `ha fde`.",
       );
     }
 
@@ -134,6 +135,7 @@ export async function runFdeLaunch(
     const logPath = guiStdioLogPath(daemonUserRoot(), daemonIdFromEnv());
     return await launchDesktopFde({
       rootDir: launch.rootDir,
+      explicitRoot: launch.explicitRoot,
       fdePackageRoot,
       mainBundle,
       electronRuntime,
@@ -143,15 +145,19 @@ export async function runFdeLaunch(
       reject,
     });
   } catch (error) {
-    reject("fde_launch_failed", `GUI-FDE could not start. Cause: ${cliErrorMessage(error)}`);
+    reject("fde_launch_failed", `FDE studio could not start. Cause: ${cliErrorMessage(error)}`);
     return 1;
   }
 }
 
-function parseFdeLaunch(
-  argv: readonly string[],
-):
-  | { readonly ok: true; readonly rootDir: string; readonly browser: boolean; readonly port?: number }
+function parseFdeLaunch(argv: readonly string[]):
+  | {
+      readonly ok: true;
+      readonly rootDir: string;
+      readonly explicitRoot: boolean;
+      readonly browser: boolean;
+      readonly port?: number;
+    }
   | { readonly ok: false; readonly code: string; readonly hint: string } {
   let root: string | undefined;
   let port: number | undefined;
@@ -197,7 +203,13 @@ function parseFdeLaunch(
   if (port !== undefined && !browser) {
     return { ok: false, code: "invalid_field", hint: "--port requires --browser." };
   }
-  return { ok: true, rootDir: path.resolve(root ?? process.cwd()), browser, ...(port !== undefined ? { port } : {}) };
+  return {
+    ok: true,
+    rootDir: path.resolve(root ?? process.cwd()),
+    explicitRoot: root !== undefined,
+    browser,
+    ...(port !== undefined ? { port } : {}),
+  };
 }
 
 function tryResolvePackageJson(
@@ -211,7 +223,7 @@ function tryResolvePackageJson(
 }
 
 function resolveFdePackageRoot(): string | undefined {
-  const packageName = ["@harness-anything", "gui-fde", "package.json"].join("/");
+  const packageName = ["@harness-anything", "gui", "package.json"].join("/");
   const resolved = tryResolvePackageJson(packageName);
   return resolved.ok ? path.dirname(resolved.manifest) : undefined;
 }
@@ -221,18 +233,8 @@ async function startFdeBrowserServer(options: {
   readonly rootDir: string;
   readonly port?: number;
 }): Promise<FdeBrowserServerHandle> {
-  const builtServer = path.join(options.fdePackageRoot, "dist-electron/fde-server.js");
-  const sourceServer = path.join(options.fdePackageRoot, "src/server/fde-server.ts");
-  const serverModulePath = existsSync(builtServer) ? builtServer : sourceServer;
-  const mod = (await import(pathToFileURL(serverModulePath).href)) as {
-    readonly startFdeStudioServer: (input: {
-      readonly rootDir: string;
-      readonly distDir: string;
-      readonly port?: number;
-    }) => Promise<FdeBrowserServerHandle>;
-  };
-  return mod.startFdeStudioServer({
-    rootDir: options.rootDir,
+  return startBrowserGuiBroker(options.fdePackageRoot, options.rootDir, undefined, {
+    studio: "fde",
     distDir: path.join(options.fdePackageRoot, "dist"),
     ...(options.port !== undefined ? { port: options.port } : {}),
   });
@@ -247,32 +249,13 @@ function waitForBrowserClose(server: FdeBrowserServerHandle): Promise<void> {
 }
 
 function resolveFdeElectronRuntime(fdePackageRoot: string): FdeElectronRuntime {
-  let electronRoot: string;
-  try {
-    electronRoot = path.dirname(
-      createRequire(path.join(fdePackageRoot, "package.json")).resolve("electron/package.json"),
-    );
-  } catch {
-    return {
-      remedy:
-        "The Electron runtime package is not installed beside @harness-anything/gui-fde. Run `npm install`, then retry `ha fde`.",
-    };
-  }
-  const installScript = path.join(electronRoot, "install.js");
-  const remedy = `The Electron runtime was not downloaded. Run \`node ${installScript}\`, then retry \`ha fde\`.`;
-  try {
-    const relativeBinary = readFileSync(path.join(electronRoot, "path.txt"), "utf8").trim();
-    if (!relativeBinary) return { installScript, remedy };
-    const candidate = path.resolve(electronRoot, "dist", relativeBinary);
-    accessSync(candidate, constants.F_OK | constants.X_OK);
-    return { binary: candidate, installScript, remedy };
-  } catch {
-    return { installScript, remedy };
-  }
+  const runtime: GuiElectronRuntime = guiElectronRuntime(fdePackageRoot);
+  return { ...runtime, remedy: runtime.remedy.replaceAll("`ha gui`", "`ha fde`") };
 }
 
 async function launchDesktopFde(context: {
   readonly rootDir: string;
+  readonly explicitRoot: boolean;
   readonly fdePackageRoot: string;
   readonly mainBundle: string;
   readonly electronRuntime: FdeElectronRuntime;
@@ -281,15 +264,10 @@ async function launchDesktopFde(context: {
   readonly finish: (receipt: Record<string, unknown>, exitCode: number) => number;
   readonly reject: (errorCode: string, hint: string, exitCode?: number) => number;
 }): Promise<number> {
-  const channel = await startReadinessChannel();
+  const channel = await startGuiLaunchReadinessServer();
   try {
-    const environment: NodeJS.ProcessEnv = {
-      ...process.env,
-      HARNESS_FDE_ROOT: context.rootDir,
-      HARNESS_FDE_LAUNCH_ADDR: channel.addr,
-      HARNESS_FDE_LAUNCH_TOKEN: channel.token,
-    };
-    delete environment.ELECTRON_RUN_AS_NODE;
+    const environment = guiLaunchEnvironment(context.rootDir, context.explicitRoot, channel.addr, channel.token);
+    environment.HARNESS_GUI_STUDIO = "fde";
     const child = (context.dependencies.startDetached ?? startDetachedProcess)(
       context.electronRuntime.binary!,
       [context.mainBundle],
@@ -309,124 +287,33 @@ async function launchDesktopFde(context: {
           addr: channel.addr,
           token: channel.token,
         })
-      : await awaitReadiness(child, channel);
+      : await awaitGuiLaunchReadiness({
+          child,
+          spawnedPid: child.pid,
+          logPath: context.logPath,
+          channel,
+        });
     if (!signal.ok) {
-      return context.reject("fde_launch_failed", signal.detail ?? signal.reason ?? "GUI-FDE failed to become ready.");
+      return context.reject(
+        "fde_launch_failed",
+        signal.detail ?? signal.reason ?? "FDE studio failed to become ready.",
+      );
     }
     const activePid = signal.pid ?? child.pid;
+    const mode = signal.mode ?? "desktop";
     return context.finish(
       {
         ok: true,
         command: "fde",
-        mode: signal.mode ?? "desktop",
+        mode,
         pid: activePid,
         log: context.logPath,
         rootDir: context.rootDir,
-        summary: `Harness Anything GUI-FDE launched (pid ${activePid}) for ${context.rootDir}; logs: ${context.logPath}`,
+        summary: `Harness Anything FDE studio launched (pid ${activePid}) for ${context.rootDir}; logs: ${context.logPath}`,
       },
       0,
     );
   } finally {
     channel.close();
   }
-}
-
-interface ReadinessChannel {
-  readonly addr: string;
-  readonly token: string;
-  readonly signalPromise: Promise<FdeLaunchReadinessSignal>;
-  close(): void;
-}
-
-function parseReadinessPayload(
-  line: string,
-): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false } {
-  try {
-    const parsed = JSON.parse(line) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false };
-    return { ok: true, value: parsed as Record<string, unknown> };
-  } catch {
-    return { ok: false };
-  }
-}
-
-async function startReadinessChannel(): Promise<ReadinessChannel> {
-  const token = randomBytes(16).toString("hex");
-  let resolveSignal: ((signal: FdeLaunchReadinessSignal) => void) | null = null;
-  const signalPromise = new Promise<FdeLaunchReadinessSignal>((resolve) => {
-    resolveSignal = resolve;
-  });
-  let settled = false;
-  const server = net.createServer((socket) => {
-    let buffer = "";
-    socket.setEncoding("utf8");
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      const newline = buffer.indexOf("\n");
-      if (newline === -1) return;
-      const decoded = parseReadinessPayload(buffer.slice(0, newline));
-      if (!decoded.ok) {
-        socket.destroy();
-        return;
-      }
-      const parsed = decoded.value;
-      if (parsed.token !== token || typeof parsed.ok !== "boolean") {
-        socket.destroy();
-        return;
-      }
-      socket.end("ack\n");
-      if (!settled) {
-        settled = true;
-        resolveSignal?.({
-          ok: parsed.ok,
-          ...(typeof parsed.mode === "string" ? { mode: parsed.mode } : {}),
-          ...(typeof parsed.pid === "number" ? { pid: parsed.pid } : {}),
-          ...(typeof parsed.reason === "string" ? { reason: parsed.reason } : {}),
-          ...(typeof parsed.detail === "string" ? { detail: parsed.detail } : {}),
-        });
-      }
-    });
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, LOOPBACK_HOST, () => {
-      server.removeListener("error", reject);
-      resolve();
-    });
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    server.close();
-    throw new Error("Could not bind GUI-FDE launch readiness socket.");
-  }
-  return {
-    addr: `${LOOPBACK_HOST}:${address.port}`,
-    token,
-    signalPromise,
-    close: () => server.close(),
-  };
-}
-
-function awaitReadiness(
-  child: ReturnType<typeof startDetachedProcess>,
-  channel: ReadinessChannel,
-): Promise<FdeLaunchReadinessSignal> {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (signal: FdeLaunchReadinessSignal) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(signal);
-    };
-    const timer = setTimeout(() => {
-      finish({ ok: false, reason: "fde_launch_timeout", detail: "Timed out waiting for GUI-FDE readiness." });
-    }, FDE_LAUNCH_TIMEOUT_MS);
-    timer.unref?.();
-    child.once?.("error", (error: Error) => finish({ ok: false, reason: "fde_launch_failed", detail: error.message }));
-    child.once?.("exit", (code: number | null) =>
-      finish({ ok: false, reason: "fde_process_exited", detail: `Electron exited with code ${code ?? "unknown"}.` }),
-    );
-    void channel.signalPromise.then(finish);
-  });
 }

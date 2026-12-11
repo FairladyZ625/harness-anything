@@ -1,6 +1,6 @@
 import { Plus, Trash } from "@phosphor-icons/react";
 import type { FdeDomainDraft, FdeDossierSlotDraft } from "@harness-anything/preset/fde-studio-draft";
-import type { FdeDossierValidation } from "../../studio/studio-api.ts";
+import type { FdeDossierValidation } from "../../../fde-studio/studio-api.ts";
 
 interface DossierSectionProps {
   readonly draft: FdeDomainDraft;
@@ -46,7 +46,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
           </h2>
           {validation ? (
             <span
-              className={`rounded-full border px-2 py-0.5 font-mono text-[11px] ${
+              className={`rounded-full border px-2 py-0.5 font-mono text-[13px] ${
                 validation.ok
                   ? "border-[var(--color-pass)] text-[var(--color-pass)]"
                   : "border-[var(--color-fail)] text-[var(--color-fail)]"
@@ -71,7 +71,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
           className="space-y-2.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
         >
           <div className="grid grid-cols-[1fr_1fr_100px_auto] items-end gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Slot ID
               <input
                 value={slot.id}
@@ -79,7 +79,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Path
               <input
                 value={slot.path}
@@ -87,7 +87,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Kind
               <select
                 value={slot.kind}
@@ -119,7 +119,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
           </div>
 
           <div className="grid grid-cols-3 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Required Anchors
               <input
                 value={slot.requiredAnchors.join(", ")}
@@ -134,7 +134,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Watermark Delta
               <input
                 type="number"
@@ -144,7 +144,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Periodic (ms)
               <input
                 type="number"
@@ -161,7 +161,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-[var(--color-text-muted)]">Entities</span>
+            <span className="text-[13px] text-[var(--color-text-muted)]">Entities</span>
             {allEntityKinds.map((kind) => {
               const selected = slot.entityKinds.includes(kind);
               return (
@@ -176,7 +176,7 @@ export function DossierSection({ draft, validation, onChange }: DossierSectionPr
                         : [...slot.entityKinds, kind],
                     })
                   }
-                  className={`h-6 rounded border px-2 font-mono text-[11px] ${
+                  className={`h-6 rounded border px-2 font-mono text-[13px] ${
                     selected
                       ? "border-[var(--color-accent)] bg-[color-mix(in_oklch,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]"
                       : "border-[var(--color-border)] text-[var(--color-text-muted)]"

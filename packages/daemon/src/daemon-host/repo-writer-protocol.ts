@@ -180,6 +180,7 @@ export function serializableRepoCellBinding(binding: RepoCellBinding): Serializa
   const {
     withWriterEpochFence: _fence,
     retainAuthorization: _retain,
+    preparedRuntimeSettlement: _preparedRuntimeSettlement,
     identityAuthorization,
     ...serializable
   } = binding;
@@ -388,5 +389,4 @@ export interface RepoReadPayload {
   readonly cursorSecret?: string | Uint8Array;
   readonly runtimeInstances?: readonly RuntimeInstanceSummary[];
   readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
-  readonly gitFacts?: import("./task-delivery-containment-async.ts").SerializedGitFacts;
 }

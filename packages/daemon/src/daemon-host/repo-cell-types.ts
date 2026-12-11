@@ -177,6 +177,8 @@ export interface RepoCellBinding {
   readonly observedDocGitPaths?: readonly string[] | null;
   /** Worker-local session lifetime; stripped at every transport/persistence boundary. */
   readonly retainAuthorization?: () => () => void;
+  /** Settlement auth proof and completion context prepared outside the exclusive write lock; stripped at transport boundaries. */
+  readonly preparedRuntimeSettlement?: import("./repo-cell-runtime-settlement.ts").PreparedRuntimeSettlement;
   /** Daemon-established node identity for references to host-local files; never accepted from the Action. */
   readonly sourceNodeId?: string;
   readonly executionPrincipal?: import("./runtime-execution-credential.ts").RuntimeExecutionPrincipal;
@@ -338,6 +340,8 @@ export interface RepoCellWriteQueueState {
   readonly waiting: RepoCellWriteQueueEntry[];
   /** Process-monotonic milliseconds; injected so queue tests do not read the wall clock. */
   readonly nowMs: () => number;
+  /** Clears outer recovery/settlement async context whenever a turn enters the exclusive write queue. */
+  exitRecovery?: <T>(work: () => T) => T;
 }
 
 /** Filled by the queue at the first append: the head live when this request started waiting. */

@@ -46,7 +46,7 @@ export function GatesSection({ draft, onChange }: GatesSectionProps) {
           className="space-y-3 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
         >
           <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Gate ID
               <input
                 value={gate.gateId}
@@ -54,7 +54,7 @@ export function GatesSection({ draft, onChange }: GatesSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Source Kind
               <select
                 value={gate.sourceKind}
@@ -64,7 +64,7 @@ export function GatesSection({ draft, onChange }: GatesSectionProps) {
                 <option value="manual">manual</option>
               </select>
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Artifact Path
               <input
                 value={gate.artifactPath}
@@ -72,7 +72,7 @@ export function GatesSection({ draft, onChange }: GatesSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Artifact Schema
               <input
                 value={gate.artifactSchema}
@@ -84,13 +84,13 @@ export function GatesSection({ draft, onChange }: GatesSectionProps) {
 
           <div className="space-y-1.5 border-t border-[var(--color-border)] pt-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
+              <span className="text-[13px] font-medium text-[var(--color-text-muted)]">
                 Predicate Fields &amp; JSON Pointers ({gate.fields.length})
               </span>
               <button
                 type="button"
                 onClick={() => addField(gateIndex)}
-                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-[11px] hover:border-[var(--color-accent)]"
+                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-[13px] hover:border-[var(--color-accent)]"
               >
                 <Plus size={11} /> Binding
               </button>
@@ -157,22 +157,22 @@ export function GatesSection({ draft, onChange }: GatesSectionProps) {
           </div>
 
           <div className="grid grid-cols-2 gap-2 border-t border-[var(--color-border)] pt-2">
-            <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--color-pass)]">
+            <label className="flex flex-col gap-1 text-[13px] font-medium text-[var(--color-pass)]">
               Positive Sample JSON (expect PASS)
               <textarea
                 rows={7}
                 value={gate.positiveSampleJson}
                 onChange={(event) => updateGate(gateIndex, { positiveSampleJson: event.target.value })}
-                className="font-mono text-[11px] leading-relaxed"
+                className="font-mono text-[13px] leading-relaxed"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--color-fail)]">
+            <label className="flex flex-col gap-1 text-[13px] font-medium text-[var(--color-fail)]">
               Negative Sample JSON (expect FAIL)
               <textarea
                 rows={7}
                 value={gate.negativeSampleJson}
                 onChange={(event) => updateGate(gateIndex, { negativeSampleJson: event.target.value })}
-                className="font-mono text-[11px] leading-relaxed"
+                className="font-mono text-[13px] leading-relaxed"
               />
             </label>
           </div>

@@ -12,7 +12,11 @@ import {
   rebaseEquivalentDelivery,
   verifiedDeliveryMergeOnTarget,
 } from "./task-delivery-containment.ts";
-import { currentReadGitProbe } from "./task-delivery-containment-async.ts";
+import {
+  isInsideReadWorkerDeliveryGuard,
+  recordReadWorkerDeferredDelivery,
+  rejectSyncGitInsideReadWorker,
+} from "./task-delivery-containment-async.ts";
 import { isLinkedWorktree, readWorktreeSetupSucceeded } from "./worktree-setup.ts";
 import { readDispatchRuling } from "../runtime-engine/runtime-ruling.ts";
 import { runProcessText } from "./process-port.ts";
@@ -33,26 +37,27 @@ export const daemonTaskCoreQueryPorts: TaskCoreQueryPorts = {
   taskPlanPresent: (rootDir, packagePath) =>
     existsSync(path.join(resolveHarnessLayout(rootDir).authoredRoot, packagePath, "task_plan.md")),
   readWorktreeSetupSucceeded,
+  get deferDelivery() {
+    return isInsideReadWorkerDeliveryGuard() ? recordReadWorkerDeferredDelivery : undefined;
+  },
   git: {
-    hasCommit: (rootDir, sha) =>
-      currentReadGitProbe()?.hasCommit(rootDir, sha) ?? localGitObjectRefStore.hasCommit(rootDir, sha),
+    hasCommit: (rootDir, sha) => {
+      rejectSyncGitInsideReadWorker();
+      return localGitObjectRefStore.hasCommit(rootDir, sha);
+    },
     isAncestor: (rootDir, ancestor, descendant) => {
-      const readProbe = currentReadGitProbe();
-      if (readProbe) return readProbe.isAncestor(rootDir, ancestor, descendant);
+      rejectSyncGitInsideReadWorker();
       return (
         localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant) ||
         verifiedDeliveryMergeOnTarget(rootDir, ancestor, descendant)
       );
     },
     rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) => {
-      const readProbe = currentReadGitProbe();
-      if (readProbe)
-        return readProbe.rebaseEquivalentDelivery(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead);
+      rejectSyncGitInsideReadWorker();
       return rebaseEquivalentDelivery(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead);
     },
     deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) => {
-      const readProbe = currentReadGitProbe();
-      if (readProbe) return readProbe.deliveryContainment(rootDir, baseline, deliveryCommit, mergeCommit);
+      rejectSyncGitInsideReadWorker();
       return deliveryContainment(rootDir, baseline, deliveryCommit, mergeCommit);
     },
   },
