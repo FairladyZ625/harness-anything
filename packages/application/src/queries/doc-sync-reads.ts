@@ -25,11 +25,13 @@ import {
   type WriteSource,
 } from "@harness-anything/kernel";
 import {
+  isAcceptedContentVerified,
   readSubmissionArtifact,
   readSubmissionArtifactRange,
   submissionArtifactPath,
   verifyAcceptedContent,
 } from "../commands/submission-artifacts.ts";
+export { isAcceptedContentVerified };
 import { scopeTouches } from "./doc-sync-adjudication.ts";
 import {
   docSyncError,
