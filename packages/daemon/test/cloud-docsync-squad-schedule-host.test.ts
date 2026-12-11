@@ -258,6 +258,11 @@ function makeFixtureHost(authOutcome: "allowed" | "denied" | "unauthenticated" =
       if (req.operation === "content" && req.sha256) return blobs.get(req.sha256) ?? null;
       return null;
     },
+    readContentBlobRange: (sha256: string, offset: number, maxBytes: number) => {
+      const body = blobs.get(sha256);
+      return body ? body.subarray(offset, offset + maxBytes) : null;
+    },
+    readContentBlobSize: (sha256: string) => blobs.get(sha256)?.byteLength ?? null,
   } as unknown as PgTaskQueryReader;
 
   const host = createCloudQueryHost({
