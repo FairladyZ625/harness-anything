@@ -179,7 +179,7 @@ test("doctor prefers the native ha.ps1 shim over ha.cmd on Windows", (t) => {
     const cmdOnly = detectCliSource({ PATH: bin }, current);
     assert.equal(cmdOnly.other, realpathSync(cmd));
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTempRepository(root);
   }
 });
 
