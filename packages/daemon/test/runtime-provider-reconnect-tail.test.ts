@@ -157,6 +157,34 @@ const samples: Record<
   },
 };
 
+test("Pi JSON session and terminal events produce stable identity and outcome", () => {
+  assert.deepEqual(parseProviderFrame("pi", { type: "session", id: "pi-session" }), {
+    sessionIdentity: { runtime: "pi", sessionId: "pi-session", transcriptReachability: "dispatch_stream_only" },
+  });
+  assert.deepEqual(
+    parseProviderFrame("pi", {
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "text", text: "Task complete" }] },
+    }),
+    {
+      finalText: "Task complete",
+      signals: [{ type: "activity", activity: "message", content: "Task complete" }],
+    },
+  );
+  const end = (stopReason: string, willRetry = false) =>
+    parseProviderFrame("pi", {
+      type: "agent_end",
+      messages: [{ role: "assistant", stopReason }],
+      willRetry,
+    });
+  assert.equal(end("stop").outcome, "succeeded");
+  assert.equal(end("error").outcome, "failed");
+  assert.equal(end("length").outcome, "failed");
+  assert.equal(end("error", true).outcome, undefined);
+  assert.equal(parseProviderFrame("pi", { type: "agent_settled", aborted: false }).outcome, undefined);
+  assert.equal(parseProviderFrame("pi", { type: "agent_settled", aborted: true }).outcome, "failed");
+});
+
 test("six real Codex samples reclassify only the drained-reconnect tails", () => {
   for (const [id, sample] of Object.entries(samples)) {
     const runtime = replay(sample.frames),

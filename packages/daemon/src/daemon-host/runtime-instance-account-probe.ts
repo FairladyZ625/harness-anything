@@ -50,13 +50,16 @@ export function probeAccountModelCatalog(
       }),
       (error: unknown) => {
         const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-        const authFailure = code === "runtime_subscription_required" || code === "runtime_auth_probe_failed";
+        const authFailure =
+          code === "runtime_subscription_required" ||
+          code === "runtime_subscription_invalid" ||
+          code === "runtime_auth_probe_failed";
         return {
           availableModels: undefined,
           readiness: authFailure
             ? unavailable(
                 code,
-                code === "runtime_subscription_required"
+                code === "runtime_subscription_required" || code === "runtime_subscription_invalid"
                   ? "ACP requires subscription sign-in for this instance."
                   : "ACP authentication could not determine readiness. Retry the probe.",
               )

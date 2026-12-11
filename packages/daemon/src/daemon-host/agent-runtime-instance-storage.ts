@@ -215,6 +215,7 @@ export function publicConfig(
           ? ("authenticated" as const)
           : [
                 "runtime_subscription_required",
+                "runtime_subscription_invalid",
                 "runtime_subscription_expired",
                 "runtime_authentication_failed",
                 "runtime_refresh_token_invalid",

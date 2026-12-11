@@ -47,6 +47,13 @@ const installations: readonly RuntimeInstallationWitness[] = [
     version: "1.0.0",
     observedAt: "2026-11-13T00:00:00.000Z",
   },
+  {
+    installationId: "pi-install-mcp",
+    kindId: "pi",
+    executablePath: "/opt/runtime-test/pi",
+    version: "1.9.1",
+    observedAt: "2026-11-13T00:00:00.000Z",
+  },
 ];
 
 function createStore(userRoot: string) {
@@ -64,6 +71,7 @@ test("3-tier mcpPolicy precedence prefers dispatch > agent > instance > disabled
   assert.equal(runtimeSupportsMcpPolicy("copilot"), false);
   assert.equal(runtimeSupportsMcpPolicy("codex-acp"), false);
   assert.equal(runtimeSupportsMcpPolicy("agy"), false);
+  assert.equal(runtimeSupportsMcpPolicy("pi"), false);
 
   assert.equal(resolveRuntimeMcpPolicy({ kindId: "codex" }), "disabled");
   assert.equal(resolveRuntimeMcpPolicy({ kindId: "codex", instanceMcpPolicy: "inherit" }), "inherit");
@@ -172,6 +180,31 @@ test("Codex injects --ignore-user-config only in operator-environment when mcpPo
       "disabled",
     );
     assert.equal(probeArgs.includes("--ignore-user-config"), true);
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
+test("Pi launch includes --no-mcp for its disabled MCP policy", async () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-pi-mcp-policy-"));
+  try {
+    const store = createStore(userRoot);
+    store.create({
+      schemaVersion: 2,
+      instanceId: "pi-op",
+      name: "Pi Operator",
+      kindId: "pi",
+      installationId: "pi-install-mcp",
+      providerId: "google-ai-ultra",
+      models: ["gemini-test"],
+      defaultModel: "gemini-test",
+      enabled: true,
+      isolationState: "operator-environment",
+      auth: { mode: "subscription" },
+    });
+
+    const piLaunch = await store.prepareLaunch("pi-op", { cwd: "/workspace/repo", prompt: "go" });
+    assert.ok(piLaunch.args.includes("--no-mcp"));
   } finally {
     removeTempRepository(userRoot);
   }

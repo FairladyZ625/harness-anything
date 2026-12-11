@@ -51,13 +51,18 @@ export function resolveRuntimeMcpPolicy(input: {
 
 export function runtimePermissionMode(
   value: unknown,
-  _kindId: RuntimePermissionKind,
+  kindId: RuntimePermissionKind,
 ): RuntimePermissionMode | undefined {
   if (value === undefined) return "bypass";
   if (typeof value !== "string" || !["bypass", "workspace-write", "read-only"].includes(value))
     throw permissionError(
       "invalid_runtime_permission",
       "Runtime permission mode must be bypass, workspace-write, or read-only.",
+    );
+  if (kindId === "pi" && value !== "bypass")
+    throw permissionError(
+      "pi_permission_mode_unsupported",
+      "Pi has no verified workspace sandbox or read-only tool policy. Select bypass to run Pi unattended.",
     );
   return value as RuntimePermissionMode;
 }

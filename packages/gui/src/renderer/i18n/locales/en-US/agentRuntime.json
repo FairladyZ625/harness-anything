@@ -697,6 +697,8 @@
   "agentRuntime.modelHint_agy-acp": "Gemini-family models only; strength rides the session model selector.",
   "agentRuntime.plane_opencode": "OpenCode login only; connected over ACP.",
   "agentRuntime.modelHint_opencode": "Open, free-form model names configured per instance; models arrive on session start.",
+  "agentRuntime.plane_pi": "Uses the login configured in the installed Pi CLI.",
+  "agentRuntime.modelHint_pi": "Enter a model ID for the selected provider. Harness adds the provider prefix at launch.",
   "agentRuntime.plane_deepseek-harness": "Uses the desktop App login or an isolated API key through ACP.",
   "agentRuntime.modelHint_deepseek-harness": "App login uses its session route value; API-key mode uses the model IDs configured on this instance.",
   "agentRuntime.filterSearchLabel": "Search agents and squads",

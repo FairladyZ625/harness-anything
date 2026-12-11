@@ -556,6 +556,7 @@ export async function prepareRuntimeInstance<T>(
         "runtime_installation_not_found",
         "runtime_credential_unavailable",
         "runtime_subscription_required",
+        "runtime_subscription_invalid",
         "runtime_subscription_expired",
         "runtime_authentication_failed",
         "runtime_quota_unavailable",
