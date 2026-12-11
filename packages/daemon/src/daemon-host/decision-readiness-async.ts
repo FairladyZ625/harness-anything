@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { sha256Text, type DecisionReadinessProjection } from "@harness-anything/kernel";
+import type { DecisionReadinessProjection } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { projectDecisionReadinessAsync } from "@harness-anything/storage";
 import { runProcessExitAsync } from "./process-port.ts";
@@ -98,7 +98,7 @@ function decisionScopeHash(
       `${decision.decisionId}\0${decision.proposedAt}\0${decision.appliesTo.modules.join("\x1f")}\0${decision.appliesTo.productLines.join("\x1f")}`,
     );
   }
-  return sha256Text(parts.join("\x1e"));
+  return parts.join("\x1e");
 }
 
 export async function completeDecisionListReadiness<T extends DaemonDecisionListResult>(

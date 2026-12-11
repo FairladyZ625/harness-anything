@@ -1,4 +1,3 @@
-import { sha256Text, stableStringify } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { attachPreSerializedResultJson } from "./protocol/json-rpc-encoding.ts";
 import type { DaemonGuiReadResultMap, DaemonGuiRpcReadMethod } from "./protocol/daemon-protocol.contract.ts";
@@ -90,23 +89,15 @@ interface InFlightWatermarkLoad {
 const mapDelete = Map.prototype.delete;
 const setDelete = Set.prototype.delete;
 
-function normalizeJsonValue(value: unknown): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(normalizeJsonValue);
+function deterministicParamsKey(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(deterministicParamsKey).join(",")}]`;
   const record = value as Record<string, unknown>;
-  const normalized: Record<string, unknown> = {};
-  for (const key of Object.keys(record).sort()) {
-    const entry = record[key];
-    if (entry !== undefined) normalized[key] = normalizeJsonValue(entry);
-  }
-  return normalized;
-}
-
-function canonicalParamsHash(params: Readonly<Record<string, unknown>> | undefined): string {
-  if (params === undefined) return "empty";
-  const normalized = normalizeJsonValue(params) as Record<string, unknown>;
-  if (Object.keys(normalized).length === 0) return "empty";
-  return sha256Text(stableStringify(normalized));
+  return `{${Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${deterministicParamsKey(record[key])}`)
+    .join(",")}}`;
 }
 
 function buildCompositeKey(key: WatermarkReadCacheKey): string {
@@ -116,7 +107,7 @@ function buildCompositeKey(key: WatermarkReadCacheKey): string {
     key.watermark,
     key.method,
     key.principalScopeKey,
-    canonicalParamsHash(key.params),
+    key.params === undefined ? "empty" : deterministicParamsKey(key.params),
   ]);
 }
 

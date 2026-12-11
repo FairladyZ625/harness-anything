@@ -118,6 +118,14 @@ export class FleetMirrorError extends Error {
   }
 }
 
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  for (let index = 0; index < left.byteLength; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 export function pullBlockedMirrorError(
   result: Pick<FleetMirrorApplyResult, "dirtyPaths" | "conflicts">,
 ): FleetMirrorError {
@@ -400,10 +408,10 @@ export function scanFleetMirrorWorktree(
     // The shared inspector owns route attribution, candidate membership, persisted-policy handling,
     // and the path-specific read cap for both the center and this edge.
     const originalSha = (hasMaterializationBaseline ? marker.entries?.[logical] : undefined) ?? base?.sha256 ?? null,
+      inspectionDigest = inspection.bytes === null ? null : sha256Bytes(inspection.bytes),
       unchanged =
         inspection.bytes !== null &&
-        (sha256Bytes(inspection.bytes) === originalSha ||
-          (base !== undefined && base.sha256 === sha256Bytes(inspection.bytes))),
+        (inspectionDigest === originalSha || (base !== undefined && base.sha256 === inspectionDigest)),
       route = inspection.route;
     // Membership first, then the unchanged check: an untouched file the channel does not carry is
     // simply not a candidate, and an untouched file it does carry is clean. A dirty path outside the
@@ -834,7 +842,7 @@ export function scanEdgeTaskWorktrees(options: {
       if (existing === undefined) {
         changesByPath.set(row.path, candidate);
       } else if (existing.worktreeRoot === undefined) {
-        if (sha256Bytes(existing.bytes) === sha256Bytes(candidate.bytes)) changesByPath.set(row.path, candidate);
+        if (bytesEqual(existing.bytes, candidate.bytes)) changesByPath.set(row.path, candidate);
         else {
           conflictedPaths.add(row.path);
           blockedByPath.set(row.path, {

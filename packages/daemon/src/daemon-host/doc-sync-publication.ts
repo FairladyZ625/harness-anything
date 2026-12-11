@@ -90,6 +90,14 @@ export interface RuntimeDispatchArchive {
   readonly forensics?: RuntimeDispatchForensics;
 }
 
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  for (let index = 0; index < left.byteLength; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
 export function archiveRuntimeDispatch(
   input: Omit<Input, "action"> & { readonly archive: RuntimeDispatchArchive },
 ): DocSettlementReceipt {
@@ -334,7 +342,7 @@ export function archiveRuntimeDispatch(
         const digest = sha256Bytes(document.bytes),
           matchesProjection = read.status === "ready" && read.document?.blobSha256 === digest;
         // A CLI escalation may already be in SQLite while its worktree has yet to settle.
-        identical = matchesProjection || (authoredBody !== null && sha256Bytes(authoredBody) === digest);
+        identical = matchesProjection || (authoredBody !== null && bytesEqual(authoredBody, document.bytes));
       }
       return { document, fresh, identical, isRuling };
     });
@@ -438,12 +446,15 @@ export function publishVerticalScriptChanges(
           path: paths[index],
           baseBlobSha256: reads[index]!.document?.blobSha256 ?? null,
           policyId: classifyTextualArtifactPath(paths[index]!)?.policyId ?? DOC_POLICY_ID,
-          candidate: {
-            ref: `doc-sync-claims/${sha256Bytes(bytes[index]!)}`,
-            sha256: sha256Bytes(bytes[index]!),
-            size: bytes[index]!.byteLength,
-            mediaType: change.mediaType,
-          },
+          candidate: (() => {
+            const digest = sha256Bytes(bytes[index]!);
+            return {
+              ref: `doc-sync-claims/${digest}`,
+              sha256: digest,
+              size: bytes[index]!.byteLength,
+              mediaType: change.mediaType,
+            };
+          })(),
         })),
       },
       input.workspaceId,
