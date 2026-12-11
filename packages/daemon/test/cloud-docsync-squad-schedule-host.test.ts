@@ -16,7 +16,7 @@ import { createCloudQueryHost } from "../src/fleet-sync/cloud-query-host.ts";
 import { validateScheduleRuns } from "../src/daemon-host/protocol/schedule-runs-contract.ts";
 import { validateSchedulesList } from "../src/daemon-host/protocol/schedules-contract.ts";
 import { validateSquadRunRead, validateSquadRunsList } from "../src/daemon-host/squad-run-contract.ts";
-import type { PgTaskQueryReader } from "../../storage/src/pg/pg-task-query-reader.ts";
+import type { PgProjectionReadSession } from "@harness-anything/storage/pg/read-only";
 
 const actor = { principal: { personId: "person_owner" }, executor: null } as const;
 
@@ -240,30 +240,32 @@ function makeFixtureHost(authOutcome: "allowed" | "denied" | "unauthenticated" =
     readScheduleOutputEvents: () => [],
   };
 
-  let inSession = false;
-  const fakeReader = {
+  const asyncSession = {
     path: "memory:cloud-test",
-    withSession: <A>(read: (q: never) => A): A => {
-      assert.equal(inSession, false, "must not nest projection read sessions");
-      inSession = true;
-      try {
-        return read(queries as never);
-      } finally {
-        inSession = false;
-      }
-    },
-    executeCanonical: (req: { operation: string; sha256?: string }) => {
-      assert.equal(inSession, false, "executeCanonical must run outside withSession");
-      if (req.operation === "head") return { revision: 12, opId: "op-12", eventDigest: `sha256:${"a".repeat(64)}` };
-      if (req.operation === "content" && req.sha256) return blobs.get(req.sha256) ?? null;
-      return null;
-    },
-    readContentBlobRange: (sha256: string, offset: number, maxBytes: number) => {
+    readCanonicalHead: async () => ({ revision: 12, opId: "op-12", eventDigest: `sha256:${"a".repeat(64)}` as const }),
+    readContentBlob: async (sha256: string) => blobs.get(sha256) ?? null,
+    readContentBlobRange: async (sha256: string, offset: number, maxBytes: number) => {
       const body = blobs.get(sha256);
       return body ? body.subarray(offset, offset + maxBytes) : null;
     },
-    readContentBlobSize: (sha256: string) => blobs.get(sha256)?.byteLength ?? null,
-  } as unknown as PgTaskQueryReader;
+    readContentBlobSize: async (sha256: string) => blobs.get(sha256)?.byteLength ?? null,
+    readDocumentWithoutBody: async (logical: string, history = false) => {
+      if (history) return queries.readDocumentHistory();
+      const doc = docs.get(logical) ?? null;
+      return {
+        status: "ready" as const,
+        watermark: 12,
+        sourceRevision: 12,
+        document: doc ? { ...doc, body: "" } : null,
+      };
+    },
+    ...Object.fromEntries(
+      Object.entries(queries).map(([key, fn]) => [
+        key,
+        async (...args: readonly unknown[]) => (fn as (...params: readonly unknown[]) => unknown)(...args),
+      ]),
+    ),
+  } as unknown as PgProjectionReadSession;
 
   const host = createCloudQueryHost({
     pool: {} as never,
@@ -272,7 +274,7 @@ function makeFixtureHost(authOutcome: "allowed" | "denied" | "unauthenticated" =
         authOutcome === "allowed" ? { outcome: "allowed", personId: "person_owner" } : { outcome: authOutcome },
     },
     repositories: new Map([["repo", { tenantId: "tenant", projectId: "project", readers: [], policyEpoch: 0 }]]),
-    openQueryReader: () => fakeReader,
+    runReadSession: async (_input, read) => read(asyncSession),
     maxInFlight: 4,
   });
 
@@ -393,46 +395,30 @@ test("cloud query host enforces G38 bounds, error mapping, and authorization acr
   }
 });
 
-test("cloud query host self-heals poisoned reader on readerRoutes and releases readers on close()", async () => {
-  let openCount = 0;
-  let closeCalls = 0;
-  let firstClosed = false;
+test("cloud query host maps transient PG statement_timeout (57014) to 504 without poisoning subsequent requests", async () => {
+  let attempt = 0;
   const host = createCloudQueryHost({
     pool: {} as never,
     authorizer: {
       authorizeRepositoryRead: async () => ({ outcome: "allowed", personId: "person_owner" }),
     },
     repositories: new Map([["repo", { tenantId: "tenant", projectId: "project", readers: [], policyEpoch: 0 }]]),
-    openQueryReader: () => {
-      openCount++;
-      const attempt = openCount;
-      return {
-        path: `memory:doc-test-${attempt}`,
-        isClosed: () => (attempt === 1 ? firstClosed : false),
-        close: () => {
-          closeCalls++;
-          if (attempt === 1) firstClosed = true;
-        },
-        withSession: <A>(read: (q: never) => A): A => {
-          if (attempt === 1) {
-            firstClosed = true;
-            throw Object.assign(new Error("PostgreSQL task query worker timed out"), {
-              code: "pg_query_worker_timeout",
-            });
-          }
-          return read({
-            readDocuments: () => ({
-              status: "ready" as const,
-              watermark: 1,
-              sourceRevision: 1,
-              documents: [
-                { path: "tasks/t1/task_plan.md", blobSha256: "a".repeat(64), size: 10, mediaType: "text/markdown" },
-              ],
-              page: { nextPath: null },
-            }),
-          } as never);
-        },
-      } as unknown as PgTaskQueryReader;
+    runReadSession: async (_input, read) => {
+      attempt++;
+      if (attempt === 1) {
+        throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+      }
+      return read({
+        readDocuments: async () => ({
+          status: "ready" as const,
+          watermark: 1,
+          sourceRevision: 1,
+          documents: [
+            { path: "tasks/t1/task_plan.md", blobSha256: "a".repeat(64), size: 10, mediaType: "text/markdown" },
+          ],
+          page: { nextPath: null },
+        }),
+      } as unknown as PgProjectionReadSession);
     },
     maxInFlight: 4,
   });
@@ -446,15 +432,16 @@ test("cloud query host self-heals poisoned reader on readerRoutes and releases r
 
   const failed = await get();
   assert.equal(failed.status, 504);
-  assert.equal(openCount, 1);
+  assert.equal(attempt, 1);
 
   const recovered = await get();
   assert.equal(recovered.status, 200);
   const body = (await recovered.json()) as { ok: boolean; documents: { path: string }[] };
   assert.equal(body.ok, true);
   assert.equal(body.documents.length, 1);
-  assert.equal(openCount, 2);
+  assert.equal(attempt, 2);
 
   await host.close();
-  assert.ok(closeCalls >= 1, "host.close() must close cached readers");
+  const afterClose = await get();
+  assert.equal(afterClose.status, 503);
 });

@@ -183,6 +183,11 @@ export function verifyAcceptedContent(
   return encoding;
 }
 
+/** True when `verifyAcceptedContent` already holds a verified encoding for this immutable blob digest. */
+export function isAcceptedContentVerified(blobSha256: string, size: number): boolean {
+  return verifiedContent.has(`${blobSha256}:${size}`);
+}
+
 function resolveSubmissionArtifact(
   cell: SubmissionArtifactCell,
   packagePath: string,
