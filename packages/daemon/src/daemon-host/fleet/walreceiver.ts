@@ -1,5 +1,5 @@
 import { copyFile, link, mkdir, open, readdir, readFile, rename, rm, stat, type FileHandle } from "node:fs/promises";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
@@ -271,6 +271,7 @@ export async function tryReuseExistingObject(
   existingRoots: readonly string[],
   sha256: string,
   expectedSize: number,
+  verifyDigest = false,
 ): Promise<boolean> {
   const prefix = sha256.slice(0, 2);
   const rest = sha256.slice(2);
@@ -284,6 +285,12 @@ export async function tryReuseExistingObject(
     if (!existsSync(candidate)) continue;
     const candidateStat = statSync(candidate);
     if (!candidateStat.isFile() || candidateStat.size !== expectedSize) continue;
+    if (verifyDigest) {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(candidate)) hash.update(chunk);
+      const digest = hash.digest("hex");
+      if (digest !== sha256) continue;
+    }
     try {
       await /* @gate-identity non-state/environment-io.2b3c4d5e6f708192 */ link(candidate, stagedTarget);
     } catch (error) {
@@ -297,6 +304,15 @@ export async function tryReuseExistingObject(
     return true;
   }
   return false;
+}
+
+async function tryReuseInterruptedObject(
+  stagedObjectsDir: string,
+  existingRoots: readonly string[],
+  sha256: string,
+  expectedSize: number,
+): Promise<boolean> {
+  return tryReuseExistingObject(stagedObjectsDir, existingRoots, sha256, expectedSize, true);
 }
 
 async function receivePackStream(input: {
@@ -607,7 +623,11 @@ export async function runWalReceiver(input: {
         recursive: true,
       });
       await prepareObjectPrefixDirectories(stagedObjectsDir);
-      const existingRoots = findExistingObjectPaths(path.dirname(input.directory), input.directory, stagedObjectsDir);
+      const viewRoot = path.dirname(input.directory);
+      const interruptedRoots = interruptedStagingObjectRoots(input.directory, stagedObjectsDir);
+      const existingRoots = findExistingObjectPaths(viewRoot, input.directory, stagedObjectsDir).filter(
+        (root) => !interruptedRoots.includes(root),
+      );
       const deferColdBlobs = Boolean(options?.deferColdBlobs);
       const coldBucket = "cold" as const;
       let cumulativeObjectsReceived = 0;
@@ -657,8 +677,12 @@ export async function runWalReceiver(input: {
       const acceptManifest = async (manifest: ManifestFrame) => {
         const wantedSizes = new Map<string, number>();
         const wantSha256s: string[] = [];
-        const reused = await mapWithBoundedConcurrency(manifest.entries, REPLICA_OBJECT_REUSE_CONCURRENCY, (entry) =>
-          tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size),
+        const reused = await mapWithBoundedConcurrency(
+          manifest.entries,
+          REPLICA_OBJECT_REUSE_CONCURRENCY,
+          async (entry) =>
+            (await tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size)) ||
+            tryReuseInterruptedObject(stagedObjectsDir, interruptedRoots, entry.sha256, entry.size),
         );
         for (let index = 0; index < manifest.entries.length; index += 1) {
           const entry = manifest.entries[index]!;
@@ -667,6 +691,9 @@ export async function runWalReceiver(input: {
           const entryWireBytes = entry.size + 72;
           cumulativeObjectsTarget += 1;
           cumulativeBytesTarget += entryWireBytes;
+          if (cumulativeBytesTarget > input.quotaBytes) {
+            throw new ReplicationError("replication objects exceed disk quota", "replica_quota_exceeded");
+          }
           if (have) {
             cumulativeObjectsReceived += 1;
             cumulativeBytesReceived += entryWireBytes;

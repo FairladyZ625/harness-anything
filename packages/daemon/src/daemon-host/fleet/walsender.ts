@@ -313,6 +313,10 @@ async function sendObjectBatches(input: {
         overlap && follow
           ? preparePackGroup(follow, input.readObject, signal, input.supportsPackZstd, assertOwner)
           : null;
+      // Attach a rejection observer immediately. The original promise remains the source of
+      // the error when the next pack is selected, while an abort during this send cannot become
+      // an unhandled rejection on the center process.
+      void preparingNext?.catch(() => undefined);
       try {
         await sending;
       } catch (error) {

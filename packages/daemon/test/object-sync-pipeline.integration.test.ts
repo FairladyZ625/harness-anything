@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -23,6 +23,7 @@ import {
   ReplicationDecoder,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
+  SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY,
   SNAPSHOT_RESUME_CAPABILITY,
   serializeReplicationWireFrame,
   type ReplicationFrame,
@@ -355,17 +356,24 @@ test("pipelined multi-batch sync installs every object byte", { timeout: 180_000
   ]);
 });
 
-test("discardStaging keeps interrupted object directories until an explicit wipe", async (t) => {
+test("discardStaging keeps only the newest interrupted object directory until an explicit wipe", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-object-staging-keep-"));
   t.after(() => removeTempRepository(root));
   const staging = path.join(root, "staging");
   const objects = path.join(staging, `${randomUUID()}-objects`);
+  const olderObjects = path.join(staging, `${randomUUID()}-objects`);
   writeObjectFile(objects, `${"ab"}${"c".repeat(62)}`, Buffer.from("kept"));
+  writeObjectFile(olderObjects, `${"cd"}${"e".repeat(62)}`, Buffer.from("older"));
+  const oldTime = new Date(Date.now() - 60_000);
+  const newTime = new Date();
+  utimesSync(olderObjects, oldTime, oldTime);
+  utimesSync(objects, newTime, newTime);
   mkdirSync(path.join(staging, "snapshots"), { recursive: true });
   writeFileSync(path.join(staging, "snapshots", "junk"), "x");
   const readers = replicaGenerationReaders(root);
   await readers.discardStaging();
   assert.equal(existsSync(objects), true);
+  assert.equal(existsSync(olderObjects), false);
   assert.equal(existsSync(path.join(staging, "snapshots")), false);
   await readers.discardStaging({ preserveResumable: false });
   assert.equal(existsSync(objects), false);
@@ -382,10 +390,15 @@ test(
       removeTempRepository(root);
     });
     const archive = await tinyV4Archive(root);
-    const bodies = [Buffer.from("complete-object"), Buffer.from("partial-object"), Buffer.from("short-object")];
+    const bodies = [
+      Buffer.from("complete-object"),
+      Buffer.from("partial-object"),
+      Buffer.from("short-object"),
+      Buffer.from("same-size-object"),
+    ];
     const entries = bodies.map((body) => ({ sha256: sha256(body), size: body.length, tier: "hot" as const }));
-    const [complete, partial, short] = entries;
-    assert.ok(complete && partial && short);
+    const [complete, partial, short, corrupt] = entries;
+    assert.ok(complete && partial && short && corrupt);
     const view = path.join(root, "edge");
     const staging = path.join(view, "staging");
     const previous = path.join(staging, `${randomUUID()}-objects`);
@@ -394,6 +407,7 @@ test(
     mkdirSync(partialDir, { recursive: true });
     writeFileSync(path.join(partialDir, `${partial.sha256.slice(2)}.tmp-${randomUUID()}`), bodies[1]!);
     writeObjectFile(previous, short.sha256, bodies[2]!.subarray(0, bodies[2]!.length - 1));
+    writeObjectFile(previous, corrupt.sha256, Buffer.alloc(bodies[3]!.length, 0));
     const metadata: BaseBackupMetadata = {
       schema: "fleet-basebackup/v4",
       readerProfile: { personId: "owner", nodeId: "edge" },
@@ -410,12 +424,12 @@ test(
       acknowledged: async () => undefined,
       backup: async () => ({
         metadata,
-        file: archive.file,
-        size: archive.bytes.length,
-        sha256: archive.sha256,
-        mode: "split",
-        objects: entries,
-        objectCount: entries.length,
+          file: archive.file,
+          size: archive.bytes.length,
+          sha256: archive.sha256,
+          mode: "split",
+          objects: entries,
+          objectCount: entries.length,
         release: async () => undefined,
       }),
       object: async function* (digest) {
@@ -462,7 +476,7 @@ test(
         },
       }),
     ]);
-    assert.deepEqual(requested.sort(), [partial.sha256, short.sha256].sort());
+    assert.deepEqual(requested.sort(), [partial.sha256, short.sha256, corrupt.sha256].sort());
     assert.deepEqual(objectStagingDirs(staging), []);
   },
 );
@@ -478,8 +492,8 @@ test(
       removeTempRepository(root);
     });
     const archive = await tinyV4Archive(root);
-    const large = Buffer.alloc(REPLICATION_OBJECT_PACK_MAX_BYTES - 72, 7);
-    const small = Buffer.from("tail-object");
+    const large = Buffer.alloc(5 * 1024 * 1024, 7);
+    const small = Buffer.alloc(4 * 1024 * 1024, 9);
     const largeEntry = { sha256: sha256(large), size: large.length, tier: "hot" as const };
     const smallEntry = { sha256: sha256(small), size: small.length, tier: "hot" as const };
     const metadata: BaseBackupMetadata = {
@@ -528,10 +542,17 @@ test(
     const firstPair = createWirePeerPair();
     const firstRequested: string[] = [];
     let packs = 0;
-    await firstPair.centerPeer.send(accept);
+    const firstCenterPeer: ReplicationPeer = {
+      send: firstPair.centerPeer.send,
+      receive: async (signal) => {
+        const frame = await firstPair.centerPeer.receive(signal);
+        if (frame.type === "replica.start") await firstPair.centerPeer.send(accept);
+        return frame;
+      },
+    };
     await Promise.allSettled([
       runWalSender({
-        peer: firstPair.centerPeer,
+        peer: firstCenterPeer,
         source: source(firstRequested),
         slots,
         lease,
@@ -539,13 +560,23 @@ test(
       }),
       runWalReceiver({
         peer: {
-          send: (frame) => firstPair.edgePeer.send(frame),
+          send: (frame) =>
+            firstPair.edgePeer.send(
+              frame.type === "replica.start"
+                ? {
+                    ...frame,
+                    capabilities: frame.capabilities?.filter(
+                      (capability) => capability !== SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY,
+                    ),
+                  }
+                : frame,
+            ),
           receive: async (signal) => {
             const frame = await firstPair.edgePeer.receive(signal);
             if (frame.type === "replica.objects.pack") {
               packs += 1;
-              if (packs === 2) firstAbort.abort(new Error("cut"));
             }
+            if (frame.type === "replica.objects.pack.end" && packs === 1) firstAbort.abort(new Error("cut"));
             return frame;
           },
         },
@@ -573,10 +604,17 @@ test(
     const secondPair = createWirePeerPair();
     const secondRequested: string[] = [];
     let position: ReplicationPosition | null = null;
-    await secondPair.centerPeer.send(accept);
+    const secondCenterPeer: ReplicationPeer = {
+      send: secondPair.centerPeer.send,
+      receive: async (signal) => {
+        const frame = await secondPair.centerPeer.receive(signal);
+        if (frame.type === "replica.start") await secondPair.centerPeer.send(accept);
+        return frame;
+      },
+    };
     await Promise.allSettled([
       runWalSender({
-        peer: secondPair.centerPeer,
+        peer: secondCenterPeer,
         source: source(secondRequested),
         slots,
         lease,
@@ -597,9 +635,7 @@ test(
           },
           apply: () => undefined,
           installObject: async () => undefined,
-          project: async () => {
-            secondAbort.abort(new Error("done"));
-          },
+          project: async () => secondAbort.abort(new Error("done")),
         },
       }),
     ]);

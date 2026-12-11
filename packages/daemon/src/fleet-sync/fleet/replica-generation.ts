@@ -615,7 +615,10 @@ function createGenerationReaders(root: string) {
     if (retainedObjectDirs.length === 0) {
       await removeStagingDirectory(receiverStaging);
     } else {
-      const retained = new Set(retainedObjectDirs.map((entry) => entry.name));
+      const newest = retainedObjectDirs
+        .map((entry) => ({ name: entry.name, modifiedAt: statSync(path.join(receiverStaging, entry.name)).mtimeMs }))
+        .sort((left, right) => right.modifiedAt - left.modifiedAt || right.name.localeCompare(left.name))[0]!;
+      const retained = new Set([newest.name]);
       for (const entry of readdirSync(receiverStaging, { withFileTypes: true })) {
         if (retained.has(entry.name)) continue;
         await removeStagingDirectory(path.join(receiverStaging, entry.name));
