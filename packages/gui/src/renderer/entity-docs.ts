@@ -274,6 +274,7 @@ export const KERNEL_ENTITY_CONTRACT = Object.freeze({
           "agy-acp",
           "opencode",
           "deepseek-harness",
+          "pi",
         ],
       },
     ],
