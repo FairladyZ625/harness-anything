@@ -39,6 +39,7 @@ import {
   shardWorkerCount,
 } from "../ontology-durable-action-authorization.mjs";
 import { exitCodeFor } from "../ontology-gate-lib.mjs";
+import { baselineFlowGraph, mutatedFlowGraph } from "./authorization-baseline.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 test("authorization admission is bounded by the runner CPU and memory budgets", () => {
@@ -350,7 +351,7 @@ test("unowned descriptors and independent source authority checks cannot disappe
 
 // The entire public source tree is a fresh copy for the changed host module; workspace links
 // remain read-only, as in the existing mutation suite. No shared dependency entry is rewritten.
-function sourceCopy(t, { copyPackages = ["daemon"] } = {}) {
+function sourceCopy(t) {
   const dir = mkdtempSync(path.join(tmpdir(), "incremental-authorization-"));
   const linkType = process.platform === "win32" ? "junction" : "dir";
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -361,7 +362,7 @@ function sourceCopy(t, { copyPackages = ["daemon"] } = {}) {
   mkdirSync(path.join(dir, "packages"));
   for (const entry of readdirSync(path.join(repoRoot, "packages"))) {
     const target = path.join(dir, "packages", entry);
-    if (copyPackages.includes(entry)) {
+    if (entry === "daemon") {
       mkdirSync(target, { recursive: true });
       for (const item of readdirSync(path.join(repoRoot, "packages", entry))) {
         const srcItem = path.join(repoRoot, "packages", entry, item);
@@ -464,9 +465,6 @@ test("sharded incremental cut for daemon/client.ts avoids false positive on unmo
 });
 
 test("CI shards preserve the serial verdict when a multiplexed GUI client is mutated to call an unauthorized route", async (t) => {
-  const dir = sourceCopy(t, {
-    copyPackages: ["gui", "daemon", "authorization", "application", "kernel"],
-  });
   const file = "packages/gui/src/renderer/task-actions.ts";
   const only = [
     "task.start",
@@ -481,10 +479,10 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
   ];
   const inputs = await loadAuthorizationInputs(repoRoot);
   const today = new Date().toISOString().slice(0, 10);
-  const options = { sourceRoot: dir, only, today };
+  const options = { only, today };
   const changedFiles = [file];
-  const serial = () => auditDurableActionAuthorization(repoRoot, inputs, { ...options, changedFiles });
-  const parallel = async () => {
+  const serial = (graph) => auditDurableActionAuthorization(repoRoot, inputs, { ...options, changedFiles, graph });
+  const parallel = async (graph) => {
     const proofs = mkdtempSync(path.join(tmpdir(), "authorization-shards-"));
     t.after(() => rmSync(proofs, { recursive: true, force: true }));
     // The 4-shard CI collector contract is verified above; two partitions here cross shard
@@ -496,6 +494,7 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
       const part = await auditAuthorizationPart(repoRoot, inputs, changedFiles, {
         ...options,
         partition,
+        graph,
         concurrency: 1,
       });
       rowsPerPartition.push(part.rows.length);
@@ -504,20 +503,25 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
         serializeAuthorizationShard({ stamp, partition }, part),
       );
     }
-    const result = collectAuthorizationAudit(repoRoot, inputs, { dir: proofs, stamp }, { ...options, changedFiles });
+    const result = collectAuthorizationAudit(
+      repoRoot,
+      inputs,
+      { dir: proofs, stamp },
+      { ...options, changedFiles, graph },
+    );
     return { result, rowsPerPartition };
   };
-  const { result: green, rowsPerPartition } = await parallel();
+  const baseline = baselineFlowGraph();
+  const { result: green, rowsPerPartition } = await parallel(baseline);
   assert.ok(
     rowsPerPartition.every((count) => count > 0),
     "the valid client scope crosses every partition",
   );
-  assert.deepEqual(green, serial());
+  assert.deepEqual(green, serial(baseline));
   assert.deepEqual(green.findings, []);
   assert.equal(green.rows.find((row) => row.id === "task.start")?.ok, true);
   assert.equal(green.rows.find((row) => row.id === "task.attest")?.ok, true);
-  const target = path.join(dir, file),
-    original = readFileSync(target, "utf8");
+  const original = readFileSync(path.join(repoRoot, file), "utf8");
   const mutated = replaceSourceOnce(
     replaceSourceOnce(
       original,
@@ -529,9 +533,9 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
     'await invoke("unauthorized.route" as never, {',
     file,
   );
-  writeFileSync(target, mutated);
-  const { result: red } = await parallel();
-  assert.deepEqual(red, serial());
+  const graph = mutatedFlowGraph(new Map([[file, mutated]]));
+  const { result: red } = await parallel(graph);
+  assert.deepEqual(red, serial(graph));
   assert.ok(red.findings.length > 0);
   assert.equal(exitCodeFor("ratchet", red.findings.length), 1);
   const clientSource = red.sourceRows.find((row) =>

@@ -154,8 +154,8 @@ export function buildFlowGraph(
           ...sourceOverrides.keys(),
         ]),
       ];
-  const program = shared
-      ? null
+  const { program, resolutionHost } = shared
+      ? { program: null }
       : createSourceProgram(rootDir, { anchorRoot, files, sourceFiles, sourceOverrides, oldProgram }),
     checker = program?.getTypeChecker(),
     programSources = new WeakSet(program?.getSourceFiles() ?? []),
@@ -782,7 +782,7 @@ export function buildFlowGraph(
       binding.from,
       path.join(rootDir, binding.file),
       program.getCompilerOptions(),
-      ts.sys,
+      resolutionHost,
     ).resolvedModule?.resolvedFileName;
     const file = resolved
       ? path.relative(rootDir, resolved).split(path.sep).join("/")

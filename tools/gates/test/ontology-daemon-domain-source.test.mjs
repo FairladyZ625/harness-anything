@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   auditWithBaseline as auditDurableActionAuthorization,
   baselineAuthorizationInputs,
+  mutatedFlowGraph,
 } from "./authorization-baseline.mjs";
 import { replaceSourceOnce, runGit } from "./helpers.mjs";
 
@@ -21,6 +22,12 @@ const repoRoot = path.resolve(import.meta.dirname, "../../.."),
 
 function audit(sourceRoot = repoRoot, only = owners) {
   return auditDurableActionAuthorization(repoRoot, inputs, { sourceRoot, only });
+}
+
+function virtualAudit(file, from, to, only) {
+  const text = readFileSync(path.join(repoRoot, file), "utf8"),
+    graph = mutatedFlowGraph(new Map([[file, replaceSourceOnce(text, from, to, file)]]));
+  return auditDurableActionAuthorization(repoRoot, inputs, { graph, only });
 }
 
 function detachedSource(t, file, from, to) {
@@ -84,7 +91,10 @@ for (const [kind, file, from, to] of [
   ],
 ])
   test(`detaching ${kind} keeps owner authority but rejects its unreachable source`, (t) => {
-    const result = audit(detachedSource(t, file, from, to), [kind]),
+    const result =
+        kind === "settings-update"
+          ? audit(detachedSource(t, file, from, to), [kind])
+          : virtualAudit(file, from, to, [kind]),
       source = effects.find((entry) => entry.route === kind),
       row = result.sourceRows.find((entry) => entry.id === source.candidateId);
     assert.equal(result.rows.find((entry) => entry.id === kind)?.ok, true);
@@ -138,8 +148,8 @@ for (const [label, file, from, to] of [
     ": await cell.service.execute(command, {});",
   ],
 ])
-  test(`canonical task-transition rejects ${label}`, (t) => {
-    const result = audit(detachedSource(t, file, from, to), ["task-transition"]),
+  test(`canonical task-transition rejects ${label}`, () => {
+    const result = virtualAudit(file, from, to, ["task-transition"]),
       row = result.sourceRows.find((entry) => entry.id === effects[1].candidateId);
     assert.equal(row?.ok, false, JSON.stringify(row));
     assert.ok(result.findings.length > 0);

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync, symlinkSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import ts from "typescript";
 import { bindArguments, buildFlowGraph, makeEvaluator } from "../authorization-flow-graph.mjs";
 import {
@@ -26,17 +26,33 @@ import { baselineAuthorizationInputs, baselineFlowGraph, mutatedFlowGraph } from
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const file = "packages/demo/scripts/copy-assets.mjs";
-function fixture(text, scripts = { build: "node scripts/copy-assets.mjs" }, extraFiles = {}) {
-  text = '/// <reference types="node" />\n' + text;
+const defaultScripts = { build: "node scripts/copy-assets.mjs" };
+let fixtureBaseline;
+const activeFixtureGraphs = [];
+afterEach(() => {
+  for (const graph of activeFixtureGraphs.splice(0)) graph.releaseQueries();
+});
+
+function diskFixtureGraph(text, scripts, extraFiles) {
   const { rootDir } = makeRepo({
     "packages/demo/package.json": JSON.stringify({ name: "demo", type: "module", scripts }),
     [file]: text,
     ...extraFiles,
   });
   symlinkSync(realpathSync(path.join(repoRoot, "node_modules")), path.join(rootDir, "node_modules"), "dir");
-  const graph = buildFlowGraph(rootDir, {
+  return buildFlowGraph(rootDir, {
     sourceFiles: [file, ...Object.keys(extraFiles).filter((file) => /\.[cm]?ts$/u.test(file))],
   });
+}
+
+function fixture(text, scripts = defaultScripts, extraFiles = {}) {
+  text = '/// <reference types="node" />\n' + text;
+  let graph;
+  if (scripts === defaultScripts && Object.keys(extraFiles).every((extra) => /\.[cm]?ts$/u.test(extra))) {
+    fixtureBaseline ??= diskFixtureGraph('/// <reference types="node" />\n', defaultScripts, {});
+    graph = fixtureBaseline.withSourceOverrides(new Map([[file, text], ...Object.entries(extraFiles)]));
+  } else graph = diskFixtureGraph(text, scripts, extraFiles);
+  activeFixtureGraphs.push(graph);
   const sources = scanOntologyText(file, text)
     .filter((row) => row.category === "action")
     .map((row) => ({ candidateId: row.id }));

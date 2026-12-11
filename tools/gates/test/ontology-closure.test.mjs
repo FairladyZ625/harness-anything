@@ -13,6 +13,8 @@ import { captureGate, makeRepo, writeRepoFile } from "./helpers.mjs";
 
 const file = "packages/kernel/src/domain/approval.ts";
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
+let closure;
+const repositoryClosure = () => (closure ??= evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" }));
 const fixture = (name) => readFileSync(new URL(`./fixtures/ontology-closure/${name}.ts`, import.meta.url), "utf8");
 const empty = { actions: [], kinds: [] };
 const scan = (name, target = file) => scanOntologyText(target, fixture(name));
@@ -82,7 +84,7 @@ function registered(candidates) {
 }
 
 test("the full repository passes the classified closure gate", (t) => {
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   assert.deepEqual(result.findings, []);
   assert.ok(result.filesScanned > 1000);
   const owned = result.classified.filter(
@@ -125,7 +127,7 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
     /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|edge-loops|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|task-contract-restatement|unique-id-prefix)\.ts)$/u;
   const baseline = loadGateAllowlist("ontology-closure", { report: false }).candidates;
   assertEmpty(baseline.filter((row) => scope.test(row.path)));
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const classified = result.classified.filter((row) => scope.test(row.file));
   // dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires migration-import*.ts (keeping task-contract-restatement.ts):
   // 49 -> 38 files, 188 -> 157 actions, 60 -> 52 policies.
@@ -174,7 +176,7 @@ test("daemon domain service actions and policies are closed under the shared ont
     "dec_7E44897ECDCAEF2B92EC66A260/CH1 requires zero daemon domain service migration entries",
   );
 
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const candidates = result.classified.filter(
     (row) => ["action", "policy"].includes(row.category) && domainPath.test(row.file),
   );
@@ -314,7 +316,7 @@ test("daemon domain service actions and policies are closed under the shared ont
 // dec_7E44897ECDCAEF2B92EC66A260 / S3d: retired debt cannot return to the leaf packages.
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: application, builtin and DSH have no remaining migration debt.
 test("application, builtin authorization and DSH remain closed in every ontology category", () => {
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const baseline = loadGateAllowlist("ontology-closure", { report: false }).candidates;
   for (const scope of ["packages/application/", "packages/authorization/src/builtin/", "packages/dsh-plugin/"]) {
     assertEmpty(
@@ -336,7 +338,7 @@ test("authorization subdomains stay at zero ontology migration debt", () => {
     baseline.filter((row) => row.owner === "packages/authorization"),
     [],
   );
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const policies = loadOntologyClosureSnapshot(repoRoot).kinds.flatMap((kind) => kind.policies ?? []);
   for (const part of ["keycloak", "keycloak-gui"]) {
     const scope = `packages/authorization/src/${part}/`;
@@ -367,7 +369,7 @@ test("daemon protocol and Fleet boundary remains at zero ontology migration debt
       row.path,
     );
   assert.deepEqual(baseline.filter(boundary), []);
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const classified = result.classified.filter(
     (row) =>
       boundary({ owner: "packages/daemon", path: row.file }) &&
@@ -481,7 +483,7 @@ test("leaf action registrations remain exact and do not authorize a neighboring 
 });
 
 test("CLI and preset Policy candidates resolve to the canonical registry without legacy debt", () => {
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const baseline = loadGateAllowlist("ontology-closure", { report: false }).candidates;
   for (const owner of ["packages/cli", "packages/preset"]) {
     assert.deepEqual(
@@ -553,7 +555,7 @@ test("packages/kernel stays at zero ontology baseline and every kernel candidate
     baseline.filter((row) => row.owner === "packages/kernel" || row.path?.startsWith("packages/kernel/")),
     [],
   );
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   for (const category of ["action", "judgment", "policy"]) {
     const candidates = result.classified.filter(
       (row) => row.category === category && row.file.startsWith("packages/kernel/"),
@@ -1087,7 +1089,7 @@ test("tools baseline is permanently zero and new tool execution calls fail close
     baseline.filter((row) => row.owner === "tools" || row.path?.startsWith("tools/")),
     [],
   );
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const tools = result.classified.filter((row) => row.file.startsWith("tools/") && row.category === "action");
   assert.ok(tools.length > 0);
   assert.deepEqual(
@@ -1226,7 +1228,7 @@ test("tool technical syntax is classified without relaxing identical product pol
 });
 
 test("tools Policy debt is cleared without adding exemptions", () => {
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   assert.deepEqual(
     result.classified.filter((row) => row.category === "policy" && row.file.startsWith("tools/")),
     [],
@@ -1428,7 +1430,7 @@ test("daemon protocol, client, home and fleet judgment candidates leave the migr
     [],
   );
 
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const registeredInSlice = result.classified.filter((row) => row.category === "judgment" && s2gPath.test(row.file));
   assert.ok(registeredInSlice.length >= 100);
   assert.deepEqual(
@@ -1476,7 +1478,7 @@ test("dec_7E44897ECDCAEF2B92EC66A260/CH1 S2h: repository-wide judgment baseline 
     "dec_7E44897ECDCAEF2B92EC66A260/CH1 requires 0 judgment allowlist entries across the entire repository",
   );
 
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   assert.equal(result.after.judgment, 0);
   const allJudgments = result.classified.filter((row) => row.category === "judgment");
   assert.ok(allJudgments.length >= 550);
@@ -1526,7 +1528,7 @@ test("dec_7E44897ECDCAEF2B92EC66A260/CH1: daemon repo/writer/submission/doc-sync
     "dec_7E44897ECDCAEF2B92EC66A260/CH1 requires 0 allowlist entries for daemon repo/writer/submission/doc-sync/workspace paths",
   );
 
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const inScope = result.classified.filter((row) => scopePath.test(row.file));
   assert.ok(inScope.length >= 240);
   assert.deepEqual(
@@ -1622,7 +1624,7 @@ test("dec_7E44897ECDCAEF2B92EC66A260/CH1: daemon runtime/terminal/evaluation clo
     "daemon runtime, terminal and evaluation paths must have no migration baseline rows",
   );
 
-  const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
+  const result = repositoryClosure();
   const inScope = result.classified.filter((row) => scopePath.test(row.file));
   // Shared Policy consolidation removes leaf candidates. Verify discovery by
   // subsystem rather than imposing a minimum on the debt that CH1 removes.

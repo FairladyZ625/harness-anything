@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync, symlinkSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import ts from "typescript";
-import { buildFlowGraph } from "../authorization-flow-graph.mjs";
+import { buildFlowGraph, freshEvaluationGraph } from "../authorization-flow-graph.mjs";
 import { loadGateAllowlist } from "../../gate-allowlists/load-gate-allowlist.mjs";
 import { auditOntologyClosure } from "../ontology-closure-audit.mjs";
 import { scanOntologyText } from "../ontology-closure-scan.mjs";
@@ -70,18 +70,35 @@ const sources = [
   };
 });
 
+const sourceFiles = files.filter((file) => file !== `${main}electron-main.ts`);
+let baselineGraph;
+const activeGraphs = [];
+afterEach(() => {
+  for (const graph of activeGraphs.splice(0)) graph.releaseQueries();
+});
+
 function graphFor(mutation) {
+  baselineGraph ??= diskGraph();
+  let graph;
+  if (mutation) {
+    const [file, from, to] = mutation;
+    const text = readFileSync(path.join(repoRoot, file), "utf8");
+    graph = baselineGraph.withSourceOverrides(new Map([[file, replaceSourceOnce(text, from, to, file)]]));
+  } else graph = freshEvaluationGraph(baselineGraph);
+  activeGraphs.push(graph);
+  return graph;
+}
+
+function diskGraph() {
   const texts = Object.fromEntries(files.map((f) => [f, readFileSync(path.join(repoRoot, f), "utf8")]));
-  if (mutation) texts[mutation[0]] = replaceSourceOnce(texts[mutation[0]], mutation[1], mutation[2]);
   const { rootDir } = makeRepo(texts);
   symlinkSync(realpathSync(path.join(repoRoot, "node_modules")), path.join(rootDir, "node_modules"), "dir");
   // Scoped/sharded audits must recover the composition caller even when its support source
   // belongs to another shard. Do not give the proof its composition files by hand.
-  const sourceFiles = files.filter((file) => file !== `${main}electron-main.ts`);
-  const lexicalFiles = guiCallbackCallerFiles(rootDir, sourceFiles);
-  assert.ok(lexicalFiles.includes(`${main}electron-main.ts`));
-  assert.ok(lexicalFiles.includes(bridge));
-  return buildFlowGraph(rootDir, { anchorRoot: repoRoot, sourceFiles, lexicalFiles });
+  const diskLexicalFiles = guiCallbackCallerFiles(rootDir, sourceFiles);
+  assert.ok(diskLexicalFiles.includes(`${main}electron-main.ts`));
+  assert.ok(diskLexicalFiles.includes(bridge));
+  return buildFlowGraph(rootDir, { anchorRoot: repoRoot, sourceFiles, lexicalFiles: diskLexicalFiles });
 }
 
 // dec_89D06D7360CBEC09795F7B12EC/CH3 and dec_7E44897ECDCAEF2B92EC66A260/CH1: forwarding proves every business route, never a local technical port.
@@ -422,15 +439,15 @@ test("dec_AAEC26DBB6F23BDF80876ABB2C/CH5: center-settings preload proves center-
   const centerPreload = "packages/gui/src/preload/center-settings-preload.ts";
   const centerContract = "packages/gui/src/api/center-settings-contract.ts";
   const centerFiles = [centerPreload, centerContract];
-  const graphForCenterPreload = (mutation) => {
-    const texts = Object.fromEntries(
-      centerFiles.map((file) => [file, readFileSync(path.join(repoRoot, file), "utf8")]),
-    );
-    if (mutation) texts[mutation[0]] = replaceSourceOnce(texts[mutation[0]], mutation[1], mutation[2]);
-    const { rootDir } = makeRepo(texts);
-    symlinkSync(realpathSync(path.join(repoRoot, "node_modules")), path.join(rootDir, "node_modules"), "dir");
-    return buildFlowGraph(rootDir, { anchorRoot: repoRoot, sourceFiles: [centerPreload], lexicalFiles: centerFiles });
-  };
+  const texts = Object.fromEntries(centerFiles.map((file) => [file, readFileSync(path.join(repoRoot, file), "utf8")]));
+  const { rootDir } = makeRepo(texts);
+  symlinkSync(realpathSync(path.join(repoRoot, "node_modules")), path.join(rootDir, "node_modules"), "dir");
+  const graph = buildFlowGraph(rootDir, {
+    anchorRoot: repoRoot,
+    sourceFiles: [centerPreload],
+    lexicalFiles: centerFiles,
+  });
+  activeGraphs.push(graph);
   const slice3Cases = [
     {
       fragment: "center-settings-preload.ts#centerSettingsPreloadApi.centerSwitch:",
@@ -460,7 +477,6 @@ test("dec_AAEC26DBB6F23BDF80876ABB2C/CH5: center-settings preload proves center-
       operationLiteral: 'operation: "edge-local-state"',
     },
   ];
-  const graph = graphForCenterPreload();
   for (const entry of slice3Cases) {
     const action = inputs.constants.actionDeclarations.find((candidate) => candidate.kind === entry.actionKind);
     const wrongAction = inputs.constants.actionDeclarations.find(
@@ -501,11 +517,8 @@ test("dec_AAEC26DBB6F23BDF80876ABB2C/CH5: center-settings preload proves center-
     );
     assert.ok(mutatedCandidate, `${entry.fragment} mutated candidate`);
     const mutatedSource = { ...source, candidateId: mutatedCandidate.id };
-    const mutatedGraph = graphForCenterPreload([
-      centerPreload,
-      entry.operationLiteral,
-      'operation: "unmapped-center-op"',
-    ]);
+    const mutatedGraph = graph.withSourceOverrides(new Map([[centerPreload, mutatedPreloadText]]));
+    activeGraphs.push(mutatedGraph);
     const mutatedNode = sourceWitnesses(mutatedGraph, [mutatedSource]).get(mutatedSource.candidateId);
     assert.ok(mutatedNode, `${entry.fragment} mutated witness`);
     assert.equal(
