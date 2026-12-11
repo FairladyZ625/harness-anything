@@ -69,7 +69,6 @@ export type { AuthorizationResource, PolicyGroup } from "./policy-groups.ts";
 export { durableActionKinds, policyActionDeclarations } from "./action-declaration.ts";
 export {
   actionAuthorizationTarget,
-  actorAuthorizationRef,
   createWriteAuthorizationBoundary,
   isAuthorizationScopeMismatch,
   resourceScopeForAuthorizedWrite,
@@ -77,7 +76,6 @@ export {
 } from "./authorization-capability.ts";
 export type {
   AuthorizedCapability,
-  AuthorizedResourceScope,
   AuthorizedTargetCheck,
   AuthorizedWriteScopeInput,
 } from "./authorization-capability.ts";

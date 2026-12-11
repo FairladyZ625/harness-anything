@@ -10,17 +10,19 @@ import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/stor
 import {
   createWriteAuthorizationBoundary,
   resourceScopeForAuthorizedWrite,
-  type ActorIdentity,
-  type AuthorizationDecision,
   type AuthorizedCapability,
   type AuthorizedTargetCheck,
   type AuthorizedWriteScopeInput,
-  type CanonicalEventAppendReceipt,
-  type CanonicalEventCut,
-  type CanonicalEventStore,
-  type CanonicalEventV1,
-  type TaskProjection,
-  type WriteSource,
+} from "@harness-anything/kernel/internal/domain/authorization-capability.ts";
+import type {
+  ActorIdentity,
+  AuthorizationDecision,
+  CanonicalEventAppendReceipt,
+  CanonicalEventCut,
+  CanonicalEventStore,
+  CanonicalEventV1,
+  TaskProjection,
+  WriteSource,
 } from "@harness-anything/kernel";
 import {
   cloudCompletionContext,

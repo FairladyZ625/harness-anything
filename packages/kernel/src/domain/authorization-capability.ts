@@ -176,19 +176,19 @@ function mismatchedField(capability: AuthorizedTargetCheck, actual: AuthorizedTa
  * the capabilities it issued, including when another boundary evaluates the same scope.
  */
 export function createWriteAuthorizationBoundary<
-  Context,
+  Input,
   Decision extends { readonly outcome: string },
   const Action extends string,
 >(
-  evaluate: (context: Context) => Decision | Promise<Decision>,
-  scopeForVerdict: (decision: Decision, context: Context) => AuthorizedWriteScopeInput<Action>,
+  evaluate: (input: Input) => Decision | PromiseLike<Decision>,
+  scopeForVerdict: (decision: Decision, input: Input) => AuthorizedWriteScopeInput<Action>,
 ) {
   const issued = new WeakSet<AuthorizedCapability>();
   return Object.freeze({
-    async authorize(context: Context) {
-      const decision = await evaluate(context);
+    async authorize(input: Input) {
+      const decision = await evaluate(input);
       if (decision.outcome !== "allowed") return { decision, capability: null };
-      const scope = resourceScopeForAuthorizedWrite(scopeForVerdict(decision, context));
+      const scope = resourceScopeForAuthorizedWrite(scopeForVerdict(decision, input));
       const capability = scope as AuthorizedCapability<Action>;
       issued.add(capability);
       return { decision, capability };

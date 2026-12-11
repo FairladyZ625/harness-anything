@@ -4,6 +4,7 @@ import {
   AuthorizationScopeMismatchError,
   createWriteAuthorizationBoundary,
   resourceScopeForAuthorizedWrite,
+  type AuthorizationDecision,
   type AuthorizedCapability,
   type AuthorizedTargetCheck,
   type AuthorizedWriteScopeInput,
@@ -34,15 +35,24 @@ function scopeInput(action: RepoTaskAction, binding: RepoCellBinding, repoId: st
     projectId: binding.executionPrincipal?.projectId ?? coordinates?.projectId,
     claimFence: binding.executionPrincipal?.claimFence,
     writerEpoch:
-      binding.writerEpoch ??
       binding.writerEpochFence?.epoch ??
-      binding.executionPrincipal?.writerEpoch ??
-      coordinates?.writerEpoch,
+      coordinates?.writerEpoch ??
+      binding.writerEpoch ??
+      binding.executionPrincipal?.writerEpoch,
   };
 }
 
+const evaluatedByRequest = new WeakMap<WriteRequest, AuthorizationDecision>();
+
 const boundary = createWriteAuthorizationBoundary(
-  (request: WriteRequest) => evaluateRepoCellAction(request),
+  async (request: WriteRequest) => {
+    const evaluated = evaluatedByRequest.get(request);
+    if (evaluated) {
+      evaluatedByRequest.delete(request);
+      return evaluated;
+    }
+    return evaluateRepoCellAction(request);
+  },
   (decision, { action, binding, repoId, coordinates }) => ({
     ...scopeInput(action, binding, repoId, coordinates),
     actor: decision.actor,
@@ -50,7 +60,22 @@ const boundary = createWriteAuthorizationBoundary(
   }),
 );
 
-export const authorizeRepoCellWrite = boundary.authorize;
+const issuedForDecision = new WeakMap<AuthorizationDecision, AuthorizedCapability>();
+
+export async function authorizeRepoCellWrite(request: WriteRequest) {
+  const result = await boundary.authorize(request);
+  if (result.capability) issuedForDecision.set(result.decision, result.capability);
+  return result;
+}
+
+export async function evaluateRepoCellWriteAction(request: WriteRequest): Promise<AuthorizationDecision> {
+  const decision = await evaluateRepoCellAction(request);
+  const ticket: WriteRequest = { ...request };
+  evaluatedByRequest.set(ticket, decision);
+  const { capability } = await boundary.authorize(ticket);
+  if (capability) issuedForDecision.set(decision, capability);
+  return decision;
+}
 
 const activeWrite = new AsyncLocalStorage<{
   readonly store: CanonicalEventStore;
@@ -72,6 +97,25 @@ export function withAuthorizedRepoCellWrite<Result>(
   const target = resourceScopeForAuthorizedWrite(scopeInput(action, binding, repoId, coordinates));
   const explicitTaskCommand = action.kind.startsWith("task-") && typeof action.taskId === "string";
   return activeWrite.run({ store, capability, target, explicitTaskCommand }, execute);
+}
+
+export function enterAuthorizedRepoCellWrite(
+  store: CanonicalEventStore,
+  decision: AuthorizationDecision,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+  repoId: string,
+  coordinates?: WriteCoordinates,
+): void {
+  const capability = issuedForDecision.get(decision);
+  if (!capability) throw new AuthorizationScopeMismatchError("capability");
+  const target = resourceScopeForAuthorizedWrite(scopeInput(action, binding, repoId, coordinates));
+  const explicitTaskCommand = action.kind.startsWith("task-") && typeof action.taskId === "string";
+  activeWrite.enterWith({ store, capability, target, explicitTaskCommand });
+}
+
+export function exitAuthorizedRepoCellWrite(): void {
+  activeWrite.enterWith(undefined as never);
 }
 
 export function guardRepoCellWriteStore<Store extends CanonicalEventStore>(
