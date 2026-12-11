@@ -34,7 +34,6 @@ import {
 } from "@harness-anything/kernel";
 import { type DaemonStorageConfig } from "@harness-anything/storage";
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
-import { pgliteIntegrationSuite } from "../../storage/test/pglite/pglite-runtime.fixture.ts";
 import { initRepo } from "../../storage/test/store/task-event-store.fixtures.ts";
 import { dispatchStreamPath, openDispatchStream, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { decisionReviewerArtifact, reviewerArtifactFiles } from "../src/daemon-host/reviewer-artifact-publication.ts";
@@ -1985,12 +1984,4 @@ test("decisionReviewerArtifact packetRef falls back to projection when missing a
     writeFileSync(diskPacket, "   ");
     assert.throws(() => decisionReviewerArtifact(baseInput), (err: { code?: string }) => err.code === "review_report_invalid");
   } finally { removeTempRepository(packetRoot); }
-});
-
-// prettier-ignore
-pgliteIntegrationSuite("unmaterialized PGlite center completes decision review loop", () => {
-  test("PGlite materialize=false dispatches to repo-root and closes decision review from projection", async (t) => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-pglite-"));
-    try { await assertUnmaterializedDecisionReviewLoop(t, rootDir, "decision-pglite-unmaterialized", { backend: "pglite", dataDir: path.join(rootDir, "db"), materialize: false, scope: { tenantId: "t", projectId: "p", readers: [], policyEpoch: 1 } }); } finally { removeTempRepository(rootDir); }
-  });
 });

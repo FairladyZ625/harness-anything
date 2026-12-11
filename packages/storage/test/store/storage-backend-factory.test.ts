@@ -44,14 +44,6 @@ test("storage config defaults to SQLite and resolves one nested config field", (
     assert.equal(typeof store.append, "function");
     assert.equal(store.ledgerMetadata().storage, "sqlite");
   });
-  assert.deepEqual(
-    resolveStorageBackend({ storage: { backend: "pglite", dataDir: "memory://backend-route", scope } }),
-    {
-      backend: "pglite",
-      dataDir: "memory://backend-route",
-      scope,
-    },
-  );
 });
 
 test("PostgreSQL canonical store declares postgres storage metadata for receipt acceptance", async () => {
@@ -178,7 +170,6 @@ test("injected entity readers interpret the same accepted declaration for every 
   for (const config of [
     { storage: { backend: "sqlite", scope } },
     { storage: { backend: "postgres", connectionString: "postgres://unused", scope } },
-    { storage: { backend: "pglite", scope } },
   ] satisfies StorageBackendOptions[]) {
     const store = createEntityStore(source, config);
     assert.deepEqual(store.get("agent", "neutral-agent"), expected);
@@ -196,7 +187,6 @@ test("all projection factories reject invalid catch-up limits before opening sto
   for (const storage of [
     { backend: "sqlite" as const },
     { backend: "postgres" as const, connectionString: "postgres://unused", scope },
-    { backend: "pglite" as const, scope },
   ])
     for (const catchUpLimit of [0, 4097, 1.5]) {
       assert.throws(

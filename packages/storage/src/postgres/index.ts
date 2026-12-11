@@ -1,4 +1,4 @@
-// Driver-pure PostgreSQL subpath entrypoint: zero @electric-sql/pglite, zero Git/child_process.
+// Driver-pure PostgreSQL subpath entrypoint: zero Git/child_process.
 import { createPgTaskQueryReader } from "../pg/pg-task-query-reader.ts";
 import { resolvePostgresEventStoreScope } from "../pg/backend.ts";
 import { makePgTaskProjection } from "../pg/pg-task-projection.ts";
@@ -192,11 +192,5 @@ export {
   canonicalLedgerCut,
   validateCanonicalWriteBundle,
 } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
-export {
-  installStorageWorkerContext,
-  prepareStorageWorkerContext,
-  requiresStorageWorkerContext,
-  type StorageWorkerContext,
-} from "../storage-worker-context.ts";
 export * from "../durable-file.ts";
 export type { DaemonStorageConfig } from "../storage-daemon-composition.ts";

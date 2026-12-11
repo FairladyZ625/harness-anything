@@ -24,7 +24,6 @@ export {
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 export { resolveStorageBackend, unsupportedStorageBackendError } from "../storage-backend.ts";
 export type {
-  PGliteStorageBackendConfig,
   PostgresStorageBackendConfig,
   ResolvedStorageBackend,
   SqliteStorageBackendConfig,
@@ -44,7 +43,6 @@ export { makeTaskEventReader, makeTaskEventStore, readCertifiedGitFollower } fro
 export type {
   CertifiedGitFollower,
   PostgresTaskEventStoreOptions,
-  PGliteTaskEventStoreOptions,
   SqliteCanonicalEventStore,
   SqliteTaskEventStoreOptions,
 } from "./task-event-store-factory.ts";

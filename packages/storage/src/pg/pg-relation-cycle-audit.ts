@@ -9,6 +9,7 @@ import type { RelationCycleAudit, RelationCycleIssue } from "@harness-anything/k
 import { checkedPageLimit } from "./pg-query-page.ts";
 import {
   STANDARD_POSTGRES_DIALECT_CAPABILITIES,
+  dialectAddColumnIfNotExistsSql,
   dialectCreateTriggerStatements,
   dialectUpsertSelectSql,
   dialectUpsertValuesSql,
@@ -102,7 +103,7 @@ export function relationCycleAuditDdl(
       PRIMARY KEY (tenant_id,project_id,policy_epoch,reader_key,singleton)
     )`,
     /* @gate-identity state-store/task.projection.ha_relation_cycle_dirty */ `CREATE TABLE IF NOT EXISTS ha_relation_cycle_dirty (
-      ${POSTGRES_SCOPE_COLUMNS_SQL}, reader_key text[] NOT NULL, relation_type text NOT NULL, node_ref text NOT NULL,
+      ${POSTGRES_SCOPE_COLUMNS_SQL}, reader_key text[] NOT NULL, reader_key_text text NOT NULL DEFAULT '', relation_type text NOT NULL, node_ref text NOT NULL,
       PRIMARY KEY (tenant_id,project_id,policy_epoch,reader_key,relation_type,node_ref)
     )`,
     /* @gate-identity state-store/task.projection.ha_relation_cycle_component */ `CREATE TABLE IF NOT EXISTS ha_relation_cycle_component (
@@ -121,6 +122,27 @@ export function relationCycleAuditDdl(
     "CREATE INDEX IF NOT EXISTS ha_relation_cycle_edge_source ON ha_relation_cycle_edge (tenant_id,project_id,policy_epoch,relation_type,source_ref)",
     "CREATE INDEX IF NOT EXISTS ha_relation_cycle_edge_target ON ha_relation_cycle_edge (tenant_id,project_id,policy_epoch,relation_type,target_ref)",
     "CREATE INDEX IF NOT EXISTS ha_relation_cycle_member_component ON ha_relation_cycle_member (tenant_id,project_id,policy_epoch,reader_key,component_id)",
+    dialectAddColumnIfNotExistsSql(
+      capabilities,
+      "ha_relation_cycle_dirty",
+      "reader_key_text",
+      "text NOT NULL DEFAULT ''",
+    ),
+    // Scalar JSON text copy of reader_key: array_eq is not LEAKPROOF in PostgreSQL, so RLS
+    // prevents pushing `reader_key = $4` into B-tree index keys on multi-reader dirty queues.
+    "CREATE INDEX IF NOT EXISTS ha_relation_cycle_dirty_reader_text ON ha_relation_cycle_dirty (tenant_id,project_id,policy_epoch,reader_key_text,relation_type,node_ref)",
+    `CREATE OR REPLACE FUNCTION ha_relation_cycle_dirty_key_text() RETURNS trigger
+      LANGUAGE plpgsql SET search_path FROM CURRENT AS $function$
+      BEGIN
+        NEW.reader_key_text := to_json(NEW.reader_key)::text;
+        RETURN NEW;
+      END $function$`,
+    ...dialectCreateTriggerStatements(capabilities, {
+      triggerName: "ha_relation_cycle_dirty_key_text",
+      tableName: "ha_relation_cycle_dirty",
+      timingAndEvent: "BEFORE INSERT OR UPDATE OF reader_key",
+      functionCall: "ha_relation_cycle_dirty_key_text()",
+    }),
     `CREATE OR REPLACE FUNCTION ha_relation_cycle_mark(tenant text, project text, epoch bigint, kind text, node text, visibility text[])
       RETURNS void LANGUAGE plpgsql SET search_path FROM CURRENT AS $function$
       BEGIN
@@ -448,8 +470,8 @@ async function refreshPgRelationCycleAuditPage(
     if (winners) await winners.publish();
   }
   const remaining = await client.query(
-    "SELECT 1 FROM ha_relation_cycle_dirty WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND reader_key=$4 LIMIT 1",
-    keys,
+    "SELECT 1 FROM ha_relation_cycle_dirty WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND reader_key_text IN ($5, '') AND reader_key=$4 LIMIT 1",
+    [...keys, JSON.stringify(keys[3])],
   );
   return { processed: dirty.rows.length, done: !remaining.rowCount };
 }
@@ -468,15 +490,16 @@ export async function readPgRelationCycleAudit(
   client: PoolClient,
   scope: PgRelationCycleScope,
 ): Promise<RelationCycleAudit> {
-  const keys = [scope.tenantId, scope.projectId, scope.policyEpoch, [...new Set(scope.readers ?? [])].sort()],
+  const readerKey = [...new Set(scope.readers ?? [])].sort(),
+    keys = [scope.tenantId, scope.projectId, scope.policyEpoch, readerKey],
     count = await client.query<{ edge_count: string; backfill_complete: boolean }>(
       "SELECT edge_count::text,backfill_complete FROM ha_relation_cycle_count WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND reader_key=$4 AND singleton",
       keys,
     );
   if (!count.rows[0]?.backfill_complete) throw new PgRelationCyclePendingError();
   const dirty = await client.query(
-    "SELECT 1 FROM ha_relation_cycle_dirty WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND reader_key=$4 LIMIT 1",
-    keys,
+    "SELECT 1 FROM ha_relation_cycle_dirty WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND reader_key_text IN ($5, '') AND reader_key=$4 LIMIT 1",
+    [...keys, JSON.stringify(readerKey)],
   );
   if (dirty.rowCount) throw new PgRelationCyclePendingError();
   const results = await client.query<{ issue_json: RelationCycleIssue }>(

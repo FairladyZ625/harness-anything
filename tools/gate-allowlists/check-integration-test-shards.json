@@ -1032,6 +1032,171 @@
         "value": "packages/daemon/test/task-squad-orchestration.integration.test.ts",
         "ref": "task_ee311f26260dffe0cb9b81d579",
         "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Squad orchestration engine; replaced by persistent Commander threads."
+      },
+      {
+        "value": "packages/daemon/test/pglite-repo-cell.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-artifact-timeline.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-content-blob-range.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-decision-search-edges.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-dispatch-lifecycle.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-document-index.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-document-metadata-upgrade.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-entity-index.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-entity-origin.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-event-index.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-event-shape-warm-projection.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-factory.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-fleet-summary-upgrade.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-foundation.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-inbox.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-migration-content-compatibility.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-owner.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-peer-request.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-projection-rebuild-read-cost.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-query-parity.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-relation-bounded.integration.test.mjs",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-relation-cycle-audit.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-relation-source-owner.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-repository-fence.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-runtime-unsettled-rls.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-session-index.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-storage-contract.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-storage-migration.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-task-status-cost.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-terminal-materialization.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-trace-index-parity.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/pglite-value-index.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "packages/storage/test/pglite/runtime-provider-bytes.integration.test.ts",
+        "ref": "task_5a97b71c77eefb6302128cd22b",
+        "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
       }
     ],
     "overBudgetFiles": []

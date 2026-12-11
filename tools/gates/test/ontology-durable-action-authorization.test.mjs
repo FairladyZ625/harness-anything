@@ -367,8 +367,8 @@ partitionedTest("an effect callback that runs before the authorization denial ex
         second = edit(
           dir,
           queuedRoute,
-          "context.withHumanSummary(await execute(queuedDecision))",
-          "context.withHumanSummary(alreadyExecuted)",
+          "executedDraft = await execute(queuedDecision);",
+          "executedDraft = alreadyExecuted;",
         );
       return () => {
         second();

@@ -1,5 +1,5 @@
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { prepareStorageWorkerContext, daemonWriterSupportsCommitPhase } from "@harness-anything/storage";
+import { daemonWriterSupportsCommitPhase } from "@harness-anything/storage";
 import { MessageChannel, Worker } from "node:worker_threads";
 import type { RepoWriterBootstrapV1 } from "./repo-writer-protocol.ts";
 
@@ -54,26 +54,20 @@ export function connectRepoWriterHost(
               (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
             ),
           },
-        )),
-    context = prepareStorageWorkerContext(bootstrap.config.storage, bootstrap.config.repoId);
+        ));
   let sharedEntry: SharedOrchestrationHostEntry | undefined;
   let currentHost: Worker;
-  try {
-    if (dedicated) {
-      currentHost = createHost();
-    } else {
-      let existing = sharedShards[shardIndex];
-      if (!existing) {
-        existing = { host: createHost(), connections: 0 };
-        sharedShards[shardIndex] = existing;
-      }
-      existing.connections += 1;
-      sharedEntry = existing;
-      currentHost = existing.host;
+  if (dedicated) {
+    currentHost = createHost();
+  } else {
+    let existing = sharedShards[shardIndex];
+    if (!existing) {
+      existing = { host: createHost(), connections: 0 };
+      sharedShards[shardIndex] = existing;
     }
-  } catch (error) {
-    context.close();
-    throw error;
+    existing.connections += 1;
+    sharedEntry = existing;
+    currentHost = existing.host;
   }
   const channel = new MessageChannel(),
     nativePost = writer.postMessage.bind(writer),
@@ -115,7 +109,6 @@ export function connectRepoWriterHost(
     Atomics.store(commitState, 0, -1);
     Atomics.notify(commitState, 0);
     channel.port1.close();
-    context.close();
     cleanupHostListeners();
     if (dedicated) {
       void currentHost.terminate();
@@ -138,11 +131,10 @@ export function connectRepoWriterHost(
     {
       bootstrap: {
         ...bootstrap,
-        storageContext: context.context,
         commitState: commitState.buffer as SharedArrayBuffer,
       },
       port: channel.port2,
     },
-    [channel.port2, ...context.transferList],
+    [channel.port2],
   );
 }

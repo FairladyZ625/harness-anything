@@ -374,8 +374,7 @@ describe("terminal split panes (PLT-TerminalWorkspace W1)", () => {
   it.each(["Electron", "Browser"])(
     "recovers a mounted %s pane across daemon shutdown with a draining writer",
     async (client) => {
-      // Use the Node loader for the real servers. The renderer's Vite worker transform
-      // treats PGlite's dynamically resolved worker URL as a browser asset.
+      // Use the Node loader for the real servers.
       const loadNode = createRequire(import.meta.url);
       const { daemonFixtureFetch, startTerminalRestartFixture } = loadNode(
         "../../daemon/test/fixtures/terminal-restart.ts",

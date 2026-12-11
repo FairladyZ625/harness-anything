@@ -6,7 +6,6 @@ import { analyzeModuleClosure } from "./analyze-module-closure.mjs";
 export const writerEntries = [
   { mode: "sqlite", entry: "packages/daemon/src/writer-cell/repo-writer-worker.ts" },
   { mode: "pg", entry: "packages/daemon/src/writer-cell/repo-writer-worker-pg.ts" },
-  { mode: "pglite", entry: "packages/daemon/src/writer-cell/repo-writer-worker-pglite.ts" },
   { mode: "cloud", entry: "packages/daemon/src/writer-cell/cloud-writer-shard.ts" },
   { mode: "pg", entry: "packages/daemon/src/writer-cell/cloud-writer-pg-repository.ts" },
 ];
@@ -52,7 +51,7 @@ export function checkWriterIsolate(root = process.cwd(), entries = writerEntries
     samples = [];
   for (const { mode, entry } of entries) {
     const analysis = analyzeModuleClosure({ root, entry }),
-      usesPgAdapter = mode === "pg" || mode === "pglite",
+      usesPgAdapter = mode === "pg",
       unprivileged = usesPgAdapter ? withoutPgTransport(analysis) : null,
       daemonModules = analysis.modules.filter((m) => m.path.startsWith("packages/daemon/")).length;
     samples.push({ mode, entry, modules: analysis.moduleCount, daemonModules });
@@ -63,7 +62,7 @@ export function checkWriterIsolate(root = process.cwd(), entries = writerEntries
         violations.push(`${entry}: forbidden module ${target}`);
       if (
         mode === "sqlite" &&
-        /(?:node_modules\/(?:pg(?:-[^/]+)?|@electric-sql\/pglite)\/|packages\/storage\/src\/(?:pg|postgres|pglite)\/)/u.test(
+        /(?:node_modules\/(?:pg(?:-[^/]+)?|@electric-sql\/pglite)\/|packages\/storage\/src\/(?:pg|postgres)\/)/u.test(
           target,
         )
       )

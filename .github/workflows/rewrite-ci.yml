@@ -508,31 +508,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # dec_09C1CE4481EEF4096867FA034E: PGlite requires the repaired V8 in Node 26.
-  # Node 24 integration shards exercise refusal; this lane runs all database assertions.
-  # Install separately because native dependencies in the shared artifact target Node 24.
-  pglite-node26:
-    needs: install
-    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: npm
-      - uses: ./.github/actions/electron-runtime-cache
-      - name: Cache managed PostgreSQL binaries
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/harness-managed-postgres
-          key: managed-postgres-${{ runner.os }}-${{ runner.arch }}-pg18.3.0-2cf5eecc764e
-      - run: echo "npm_package_config_node_gyp_nodedir=$(dirname "$(dirname "$(command -v node)")")" >> "$GITHUB_ENV"
-      - run: npm ci
-      - env:
-          HARNESS_MANAGED_POSTGRES_CACHE_DIR: ${{ runner.temp }}/harness-managed-postgres
-        run: node tools/run-manifest-gates.mjs --workflow-job pglite-node26
-
   # dec_DBEC28020550D3F11A21C15FB4/CH2 (G6 / HA-06): native linux-arm64 clean build, native module load
   # (node-pty + node:sqlite), CLI/daemon tarball verification + isolated install executing public ha /
   # harness-anything bins, and external OIDC center daemon + Fleet edge smoke on ubuntu-24.04-arm within
@@ -773,12 +748,13 @@ jobs:
       - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
         if: needs.install.result == 'success' && github.event_name != 'schedule'
       - run: node tools/run-manifest-gates.mjs --workflow-job clean-build
-  # dec_72FADB86879F5EBF366F46F162/CH3; owner 2026-11-04 + CEO 2026-11-05 ruling.
-  # The same G38 entrypoint splits backend/collection setup and rejoins the complete matrix.
+  # dec_72FADB86879F5EBF366F46F162/CH3 + dec_7AA16C3758FA4E0C4C177CEBBA/CH2.
+  # The same G38 entrypoint splits backend/collection setup on Node 24 (SQLite + managed PostgreSQL 18.3)
+  # and rejoins the complete matrix.
   cost-budget-reads:
     needs: install
     if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    name: cost-budget-reads (pglite, set ${{ matrix.set }})
+    name: cost-budget-reads (postgres, set ${{ matrix.set }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -789,30 +765,42 @@ jobs:
           - set: 2
             dimensions: task-outputs,relations,event-bytes
     steps:
+      - name: Fail fast when the shared install did not succeed
+        if: needs.install.result != 'success'
+        run: echo "::error::Upstream install job ended with result=${{ needs.install.result }}; skipping artifact download" && exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
-          cache: npm
+          node-version: 24
       - uses: ./.github/actions/electron-runtime-cache
-      # Follow pglite-node26: the shared dependency artifact contains Node 24 native modules.
-      - run: echo "npm_package_config_node_gyp_nodedir=$(dirname "$(dirname "$(command -v node)")")" >> "$GITHUB_ENV"
-      - run: npm ci
+      - uses: actions/download-artifact@v4
+        if: needs.install.result == 'success'
+        with:
+          name: node-modules-${{ hashFiles('package-lock.json') }}
+          path: ${{ runner.temp }}
+      - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
+        if: needs.install.result == 'success'
+      - name: Cache managed PostgreSQL binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/harness-managed-postgres
+          key: managed-postgres-${{ runner.os }}-${{ runner.arch }}-pg18.3.0-2cf5eecc764e
       # dec_127E3F9C47D2842DA7AB86E0F4/CH1: four dimensions per job, in the declared order, one
       # budget verdict per dimension. The timeout is four times the old single-dimension 5-minute
       # cap: the per-set budget does not shrink because the sets share a process.
-      - name: Reject PGlite history-dependent reads (G38 set ${{ matrix.set }}/2)
+      - name: Reject PostgreSQL history-dependent reads (G38 set ${{ matrix.set }}/2)
         timeout-minutes: 20
         env:
           G38_PHASE: read
-          G38_BACKEND: pglite
+          G38_BACKEND: postgres
           G38_DIMENSION: ${{ matrix.dimensions }}
-          G38_OUTPUT: ${{ runner.temp }}/g38/pglite-set-${{ matrix.set }}.json
+          G38_OUTPUT: ${{ runner.temp }}/g38/postgres-set-${{ matrix.set }}.json
+          HARNESS_MANAGED_POSTGRES_CACHE_DIR: ${{ runner.temp }}/harness-managed-postgres
         run: node tools/gates/cost-budget.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: g38-read-pglite-set-${{ matrix.set }}
+          name: g38-read-postgres-set-${{ matrix.set }}
           path: ${{ runner.temp }}/g38/*.json
           if-no-files-found: error
   cost-budget-reads-sqlite:
@@ -821,15 +809,21 @@ jobs:
     name: cost-budget-reads-sqlite
     runs-on: ubuntu-latest
     steps:
+      - name: Fail fast when the shared install did not succeed
+        if: needs.install.result != 'success'
+        run: echo "::error::Upstream install job ended with result=${{ needs.install.result }}; skipping artifact download" && exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
-          cache: npm
+          node-version: 24
       - uses: ./.github/actions/electron-runtime-cache
-      # Follow pglite-node26: the shared dependency artifact contains Node 24 native modules.
-      - run: echo "npm_package_config_node_gyp_nodedir=$(dirname "$(dirname "$(command -v node)")")" >> "$GITHUB_ENV"
-      - run: npm ci
+      - uses: actions/download-artifact@v4
+        if: needs.install.result == 'success'
+        with:
+          name: node-modules-${{ hashFiles('package-lock.json') }}
+          path: ${{ runner.temp }}
+      - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
+        if: needs.install.result == 'success'
       # dec_127E3F9C47D2842DA7AB86E0F4/CH1: all eight SQLite dimensions in one job, declared order.
       # The path trigger above still decides whether this job runs on a pull request (dec_7467B04D/CH2).
       - name: Reject SQLite history-dependent reads (G38)
@@ -859,15 +853,15 @@ jobs:
       - name: Check the G38 read jobs
         uses: actions/github-script@v7
         env:
-          PGLITE_RESULT: ${{ needs.cost-budget-reads.result }}
+          POSTGRES_RESULT: ${{ needs.cost-budget-reads.result }}
           SQLITE_RESULT: ${{ needs.cost-budget-reads-sqlite.result }}
         with:
           script: |
-            const { G38_SKIP_READS, PGLITE_RESULT, SQLITE_RESULT } = process.env;
+            const { G38_SKIP_READS, POSTGRES_RESULT, SQLITE_RESULT } = process.env;
             if (G38_SKIP_READS === "true") {
-              core.notice("G38 read-cost skipped because no changed path affects the Node 26 storage lanes.");
-            } else if (PGLITE_RESULT !== "success" || SQLITE_RESULT !== "success") {
-              core.setFailed(`G38 read jobs must pass (PGlite: ${PGLITE_RESULT}, SQLite: ${SQLITE_RESULT})`);
+              core.notice("G38 read-cost skipped because no changed path affects the storage lanes.");
+            } else if (POSTGRES_RESULT !== "success" || SQLITE_RESULT !== "success") {
+              core.setFailed(`G38 read jobs must pass (PostgreSQL: ${POSTGRES_RESULT}, SQLite: ${SQLITE_RESULT})`);
             }
       - uses: actions/checkout@v4
         if: env.G38_SKIP_READS != 'true'

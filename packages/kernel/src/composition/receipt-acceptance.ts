@@ -232,7 +232,7 @@ function resolveAcceptanceStorage(store: CanonicalEventStore, declared: unknown)
     throw new Error(`store storage backend is invalid: ${String(declared)}`);
   }
   if (typeof store.canonicalRef === "string") {
-    if (store.canonicalRef.startsWith("postgres:") || store.canonicalRef.startsWith("pglite:")) return "postgres";
+    if (store.canonicalRef.startsWith("postgres:")) return "postgres";
     if (store.canonicalRef.startsWith("sqlite:")) return "sqlite";
   }
   throw new Error("store storage backend is missing or invalid");

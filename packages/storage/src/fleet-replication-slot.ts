@@ -132,21 +132,16 @@ export function openReplicationSlots(
   file: string,
   storageByRepo?: Readonly<Record<string, StorageBackendConfig>>,
 ): ReplicationSlots {
-  if (
-    !storageByRepo ||
-    !Object.values(storageByRepo).some((storage) => storage.backend === "postgres" || storage.backend === "pglite")
-  )
+  if (!storageByRepo || !Object.values(storageByRepo).some((storage) => storage.backend === "postgres"))
     return openSqliteReplicationSlots(file);
   let local: ReplicationSlots | undefined;
   const stores = new Map<string, ReplicationSlots>(),
     usesSqlStore = (repoId: string): boolean => {
-      const backend = storageByRepo[repoId]?.backend;
-      return backend === "postgres" || backend === "pglite";
+      return storageByRepo[repoId]?.backend === "postgres";
     },
     forRepo = (repoId: string): ReplicationSlots => {
       const storage = storageByRepo[repoId];
-      if (storage?.backend !== "postgres" && storage?.backend !== "pglite")
-        return (local ??= openSqliteReplicationSlots(file));
+      if (storage?.backend !== "postgres") return (local ??= openSqliteReplicationSlots(file));
       let slots = stores.get(repoId);
       if (!slots) {
         slots = openPgReplicationSlots(repoId, storage);
@@ -156,7 +151,7 @@ export function openReplicationSlots(
     },
     openSqlStores = () => {
       for (const [repoId, storage] of Object.entries(storageByRepo))
-        if (storage.backend === "postgres" || storage.backend === "pglite") forRepo(repoId);
+        if (storage.backend === "postgres") forRepo(repoId);
     },
     all = () => {
       openSqlStores();

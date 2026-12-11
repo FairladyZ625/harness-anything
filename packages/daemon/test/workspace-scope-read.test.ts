@@ -212,7 +212,6 @@ test("workspace scope filters projected summaries by membership", () => {
 
 if (process.env.FLEET_STRESS_G38_P1 === "1") {
   test("G38 P1 original-scale production probes, first and warm", { timeout: 1_200_000 }, async () => {
-    assert.ok(Number(process.versions.node.split(".")[0]) >= 26, "G38 PGlite requires Node 26");
     const { measureReadScale } = await import("./fixtures/g38-read-cost.mjs");
     const groups = {
       "task-history": [
@@ -248,7 +247,7 @@ if (process.env.FLEET_STRESS_G38_P1 === "1") {
     };
     for (const [dimension, probeIds] of Object.entries(groups))
       for (const size of [200, 2000]) {
-        const measured = await measureReadScale("pglite", dimension, size, { probeIds });
+        const measured = await measureReadScale("postgres", dimension, size, { probeIds });
         process.stdout.write(
           `G38_P1_ORIGINAL ${JSON.stringify({ node: process.versions.node, dimension, size, measured })}\n`,
         );

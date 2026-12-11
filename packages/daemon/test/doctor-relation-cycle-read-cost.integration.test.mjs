@@ -6,10 +6,6 @@ import { READ_PROBES } from "./fixtures/g38-read-cost.mjs";
 
 if (process.env.FLEET_STRESS_G38_READ_SCALES === "1")
   test("doctor's completed cycle audit stays flat at the original 200 and 2000 scales", async () => {
-    assert.ok(
-      Number(process.versions.node.split(".")[0]) >= 26,
-      "G38 PGlite requires Node 26; no database measurement ran",
-    );
     const id = "cli-doctor-health",
       probe = READ_PROBES[id],
       dimensions = ["relations", "runtime-sessions", "dispatches"],
@@ -21,13 +17,13 @@ if (process.env.FLEET_STRESS_G38_READ_SCALES === "1")
           notApplicable: [],
         },
       },
-      { measured } = await measureReadCosts(process.cwd(), { probeIds: [id], backends: ["pglite"], dimensions }),
+      { measured } = await measureReadCosts(process.cwd(), { probeIds: [id], backends: ["postgres"], dimensions }),
       result = evaluateReadMeasurements({
         section,
         inventory: probe.reads.map((read) => ({ id: read })),
         probes: { [id]: probe },
         measured,
-        backends: ["pglite"],
+        backends: ["postgres"],
         dimensions,
       });
     assert.deepEqual(result.errors, []);
@@ -35,6 +31,6 @@ if (process.env.FLEET_STRESS_G38_READ_SCALES === "1")
 else
   test(
     "original-scale doctor measurement is opt-in",
-    { skip: "requires FLEET_STRESS_G38_READ_SCALES=1 (Node 26 PGlite lane)" },
+    { skip: "requires FLEET_STRESS_G38_READ_SCALES=1 (PostgreSQL G38 lane)" },
     () => {},
   );

@@ -128,7 +128,7 @@ test(
             Number(
               (
                 await client.query<{ count: string }>(
-                  "SELECT count(*) FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND ((model='runtime-session' AND read_index_version<2) OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0))",
+                  "SELECT count(*) FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND ((model='runtime-session' AND read_index_version<3) OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0))",
                   keys,
                 )
               ).rows[0]!.count,
@@ -166,7 +166,7 @@ test(
                 "SELECT read_index_version FROM ha_projection_values WHERE model='runtime-session' AND entity_id='upgrade-session-129'",
               )
             ).rows[0]!.read_index_version,
-            2,
+            3,
           );
         },
         scope,

@@ -1,5 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -18,7 +19,7 @@ import { makeTaskProjection, makeTaskProjectionReader } from "../../src/projecti
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { withTempStoreAsync } from "../store/helpers.ts";
 import { initRepo } from "../store/task-event-store.fixtures.ts";
-import { pgliteIntegrationSuite } from "./pglite-runtime.fixture.ts";
+import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
 
 const repoId = "snapshot-entity-origin";
 const typeIdentity = "entity-kind/KND-1f5c0a7e9b3d4c6a8e2f0b1d3c5a7e94";
@@ -105,26 +106,27 @@ test("SQLite attributes a snapshot import to its first observer after an update 
   });
 });
 
-pgliteIntegrationSuite("PGlite snapshot entity origin", () => {
-  test("PGlite attributes a snapshot import to its first observer after an update", async () => {
-    await withTempStoreAsync(async (rootDir) => {
-      initRepo(rootDir);
-      const storage = {
-        backend: "pglite" as const,
-        dataDir: join(rootDir, "database"),
-        materialize: false,
-        scope: { tenantId: repoId, projectId: repoId, policyEpoch: 1 },
-      };
-      const eventStore = makeTaskEventStore({ repoId, rootDir, storage }),
-        reader = makeTaskProjectionReader({ repoId, storage });
-      try {
-        eventStore.append(snapshotObservation(1, "person_alice", "edge-a"));
-        eventStore.append(snapshotObservation(2, "person_bob", "edge-b"));
-        reader.withSession(assertSnapshotOrigin);
-      } finally {
-        reader.close();
-        await eventStore.drain();
-      }
-    });
-  });
+test("PostgreSQL attributes a snapshot import to its first observer after an update", async () => {
+  const fixture = await pgRuntimeFixture();
+  const rootDir = join(fixture.root, "workspace");
+  mkdirSync(rootDir, { recursive: true });
+  initRepo(rootDir);
+  const storage = {
+    backend: "postgres" as const,
+    connectionString: fixture.connectionString,
+    materialize: false,
+    scope: { tenantId: repoId, projectId: repoId, policyEpoch: 1 },
+  };
+  const eventStore = makeTaskEventStore({ repoId, rootDir, storage }),
+    reader = makeTaskProjectionReader({ repoId, storage });
+  try {
+    eventStore.append(snapshotObservation(1, "person_alice", "edge-a"));
+    eventStore.append(snapshotObservation(2, "person_bob", "edge-b"));
+    reader.withSession(assertSnapshotOrigin);
+  } finally {
+    reader.close();
+    await eventStore.drain();
+    await fixture.pool.end();
+    await fixture.close();
+  }
 });

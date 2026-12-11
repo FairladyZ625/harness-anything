@@ -2,7 +2,7 @@
  * Canonical Inbox aggregate (dec_7CE3162BF9BFB157DAB9F9B6C0 CH1, workspaceRevision 281198).
  *
  * One Inbox item is one aggregate row keyed by `(inboxId, itemId)` and unique by `(inboxId, dedupeKey)`.
- * Every backend projection (SQLite increment and rebuild, PGlite, PostgreSQL) folds the same five
+ * Every backend projection (SQLite increment and rebuild, PostgreSQL) folds the same five
  * `agent-runtime-event/v1` events through {@link reduceInboxItem}, so the fold cost of one event is
  * bounded by one item and never by the inbox's history. `inbox_item_enqueued` is an ordinary canonical
  * event: a source command appends it in the same publication as its source event (`preceding`), so a
@@ -580,7 +580,6 @@ export function validateInboxEventPayload(type: InboxEventType, value: unknown):
 const inboxFixtures = [
   "packages/kernel/test/inbox.test.ts",
   "packages/storage/test/store/inbox-projection.test.ts",
-  "packages/storage/test/pglite/pglite-inbox.integration.test.ts",
   "packages/storage/test/postgres/pg-inbox.integration.test.ts",
 ];
 const inboxSource = (symbol: string) => `policy:packages/kernel:packages/kernel/src/domain/inbox.ts#${symbol}`;

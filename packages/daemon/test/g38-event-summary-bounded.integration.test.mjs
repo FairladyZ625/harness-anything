@@ -27,7 +27,6 @@ import { compileEntityDocumentRematerialization } from "@harness-anything/kernel
 import { compileFactWrite } from "@harness-anything/kernel/internal/domain/fact-event.ts";
 import { normalizeHistoricalEvent } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
 import { lifecycleFixture } from "../../kernel/test/store/task-lifecycle-fixture.ts";
-import { createPGliteStorageBackend } from "../../storage/src/pglite/storage-backend.ts";
 import { createPgStorageBackend } from "../../storage/src/pg/backend.ts";
 import {
   backfillPgDefaultEventSummaries,
@@ -133,26 +132,19 @@ if (!isMainThread) {
         return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
       },
     };
-    if (workerData.backend === "postgres") {
-      nativeFixture = await pgRuntimeFixture();
-      backend = {
-        ...createPgStorageBackend({
-          ...backendOptions,
-          pool: nativeFixture.pool,
-          scope: { tenantId: "g38", projectId: "read", policyEpoch: 0, readers: [] },
-        }),
-        pool: nativeFixture.pool,
-        close: async () => {
-          await nativeFixture.pool.end();
-          await nativeFixture.close();
-        },
-      };
-    } else {
-      backend = await createPGliteStorageBackend({
+    nativeFixture = await pgRuntimeFixture();
+    backend = {
+      ...createPgStorageBackend({
         ...backendOptions,
-        storage: { backend: "pglite", scope: { tenantId: "g38", projectId: "read", policyEpoch: 0 } },
-      });
-    }
+        pool: nativeFixture.pool,
+        scope: { tenantId: "g38", projectId: "read", policyEpoch: 0, readers: [] },
+      }),
+      pool: nativeFixture.pool,
+      close: async () => {
+        await nativeFixture.pool.end();
+        await nativeFixture.close();
+      },
+    };
     const bundles = [],
       writerFence = { repoId: "g38-read", holderId: "read-fixture", epoch: 1 };
     let collecting = false;
@@ -217,7 +209,7 @@ if (!isMainThread) {
     }
   });
 } else {
-  async function tracePgProbe(dimension, size, probeId, backend = "pglite") {
+  async function tracePgProbe(dimension, size, probeId, backend = "postgres") {
     installReadProbe();
     const rootDir = mkdtempSync(path.join(tmpdir(), "ha-g38-p2-trace-"));
     initRepo(rootDir);
@@ -249,7 +241,7 @@ if (!isMainThread) {
       wait();
       const projection = new Proxy(
           {},
-          { get: (_, key) => (key === "path" ? "pglite:read-fixture" : (...args) => request(key, ...args)) },
+          { get: (_, key) => (key === "path" ? "postgres:read-fixture" : (...args) => request(key, ...args)) },
         ),
         canonical = (operation, extra = {}) => request("canonical", { operation, ...extra }),
         store = {
@@ -258,7 +250,7 @@ if (!isMainThread) {
           currentCommit: () => null,
           ledgerMetadata: () => ({ repoId: "g38-read", generation: 3, revision: canonical("head")?.revision ?? 0 }),
           publication: (event) => ({ commitSha: null, cut: canonicalEventCut("g38-read", event) }),
-          canonicalRef: "pglite:canonical",
+          canonicalRef: "postgres:canonical",
           read: () => canonical("stream"),
           readEvents: (afterRevision, limit, query) => canonical("events", { afterRevision, limit, query }),
           readEvent: (value) => canonical("event", { key: "op_id", value }),
@@ -1048,153 +1040,144 @@ if (!isMainThread) {
     },
   );
 
-  test(
-    "R8 event-tail (event-bytes) and R9 repo.workspace.scope.read (task-outputs) have zero PGlite scale growth and use bounded plans",
-    {
-      skip:
-        Number(process.versions.node.split(".")[0]) < 26
-          ? "G38 PGlite measurement is pinned to Node 26; cost-budget-reads runs on Node 26"
-          : false,
-    },
-    async (t) => {
-      const fullScale = process.env.FLEET_STRESS_G38_READ_SCALES === "1";
+  test("R8 event-tail (event-bytes) and R9 repo.workspace.scope.read (task-outputs) have zero PostgreSQL scale growth and use bounded plans", async (t) => {
+    const fullScale = process.env.FLEET_STRESS_G38_READ_SCALES === "1";
 
-      // 1. R8: event-tail on event-bytes at full 200 -> 2000 with zero exemptions.
-      const eventTailPair = {};
+    // 1. R8: event-tail on event-bytes at full 200 -> 2000 with zero exemptions.
+    const eventTailPair = {};
+    for (const [scale, size] of Object.entries(READ_SCALES)) {
+      eventTailPair[scale] = (await measureReadScale("postgres", "event-bytes", size, { probeIds: ["event-tail"] }))[
+        "event-tail"
+      ];
+    }
+    const eventTailEval = evaluateReadMeasurements({
+      section: {
+        schema: "read-cost-scaling-budget/v1",
+        knownScaling: [],
+        readCoverage: {
+          measured: { "method:observe.tail": { measurements: ["event-tail"] } },
+          notApplicable: [],
+        },
+      },
+      inventory: [{ id: "method:observe.tail" }],
+      probes: { "event-tail": READ_PROBES["event-tail"] },
+      backends: ["postgres"],
+      dimensions: ["event-bytes"],
+      measured: { postgres: { "event-bytes": { "event-tail": eventTailPair } } },
+    });
+    assert.deepEqual(eventTailEval.errors, []);
+    assert.equal(eventTailEval.ok, true);
+    assert.equal(eventTailPair.large.counts.sqlResultBytes - eventTailPair.small.counts.sqlResultBytes, 0);
+    assert.equal(eventTailPair.large.firstCall.sqlResultBytes - eventTailPair.small.firstCall.sqlResultBytes, 0);
+
+    // 2. R9: repo.workspace.scope.read on task-outputs at 340 -> 3400 (plus full 3400 -> 34000 when FLEET_STRESS_G38_READ_SCALES=1).
+    const outputScales = fullScale ? READ_OUTPUT_SCALES : { small: 340, large: 3400 };
+    const scopePair = {};
+    for (const [scale, size] of Object.entries(outputScales)) {
+      scopePair[scale] = (
+        await measureReadScale("postgres", "task-outputs", size, { probeIds: ["repo.workspace.scope.read"] })
+      )["repo.workspace.scope.read"];
+    }
+    assert.equal(scopePair.small.resultSize, scopePair.large.resultSize);
+    for (const phase of ["counts", "firstCall"]) {
+      for (const [metric, margin] of Object.entries(READ_MARGINS)) {
+        assert.ok(
+          scopePair.large[phase][metric] <= scopePair.small[phase][metric] + margin,
+          `repo.workspace.scope.read (${phase}.${metric}): ${scopePair.small[phase][metric]} -> ${scopePair.large[phase][metric]} exceeded +${margin}`,
+        );
+      }
+    }
+    assert.equal(scopePair.large.counts.sqlRowsRead - scopePair.small.counts.sqlRowsRead, 0);
+    assert.equal(scopePair.large.firstCall.sqlRowsRead - scopePair.small.firstCall.sqlRowsRead, 0);
+
+    let sqliteControl = null;
+    if (fullScale) {
+      const sqliteTailPair = {};
       for (const [scale, size] of Object.entries(READ_SCALES)) {
-        eventTailPair[scale] = (await measureReadScale("pglite", "event-bytes", size, { probeIds: ["event-tail"] }))[
+        sqliteTailPair[scale] = (await measureReadScale("sqlite", "event-bytes", size, { probeIds: ["event-tail"] }))[
           "event-tail"
         ];
       }
-      const eventTailEval = evaluateReadMeasurements({
+      const sqliteScopePair = {};
+      for (const [scale, size] of Object.entries(READ_OUTPUT_SCALES)) {
+        sqliteScopePair[scale] = (
+          await measureReadScale("sqlite", "task-outputs", size, { probeIds: ["repo.workspace.scope.read"] })
+        )["repo.workspace.scope.read"];
+      }
+      sqliteControl = { sqliteTailPair, sqliteScopePair };
+      const scopeEval = evaluateReadMeasurements({
         section: {
           schema: "read-cost-scaling-budget/v1",
           knownScaling: [],
           readCoverage: {
-            measured: { "method:observe.tail": { measurements: ["event-tail"] } },
+            measured: { "method:repo.workspace.scope.read": { measurements: ["repo.workspace.scope.read"] } },
             notApplicable: [],
           },
         },
-        inventory: [{ id: "method:observe.tail" }],
-        probes: { "event-tail": READ_PROBES["event-tail"] },
-        backends: ["pglite"],
-        dimensions: ["event-bytes"],
-        measured: { pglite: { "event-bytes": { "event-tail": eventTailPair } } },
+        inventory: [{ id: "method:repo.workspace.scope.read" }],
+        probes: { "repo.workspace.scope.read": READ_PROBES["repo.workspace.scope.read"] },
+        backends: ["sqlite", "postgres"],
+        dimensions: ["task-outputs"],
+        measured: {
+          sqlite: { "task-outputs": { "repo.workspace.scope.read": sqliteScopePair } },
+          postgres: { "task-outputs": { "repo.workspace.scope.read": scopePair } },
+        },
       });
-      assert.deepEqual(eventTailEval.errors, []);
-      assert.equal(eventTailEval.ok, true);
-      assert.equal(eventTailPair.large.counts.sqlResultBytes - eventTailPair.small.counts.sqlResultBytes, 0);
-      assert.equal(eventTailPair.large.firstCall.sqlResultBytes - eventTailPair.small.firstCall.sqlResultBytes, 0);
+      assert.deepEqual(scopeEval.errors, []);
+      assert.equal(scopeEval.ok, true);
+    }
 
-      // 2. R9: repo.workspace.scope.read on task-outputs at 340 -> 3400 (plus full 3400 -> 34000 when FLEET_STRESS_G38_READ_SCALES=1).
-      const outputScales = fullScale ? READ_OUTPUT_SCALES : { small: 340, large: 3400 };
-      const scopePair = {};
-      for (const [scale, size] of Object.entries(outputScales)) {
-        scopePair[scale] = (
-          await measureReadScale("pglite", "task-outputs", size, { probeIds: ["repo.workspace.scope.read"] })
-        )["repo.workspace.scope.read"];
-      }
-      assert.equal(scopePair.small.resultSize, scopePair.large.resultSize);
-      for (const phase of ["counts", "firstCall"]) {
-        for (const [metric, margin] of Object.entries(READ_MARGINS)) {
-          assert.ok(
-            scopePair.large[phase][metric] <= scopePair.small[phase][metric] + margin,
-            `repo.workspace.scope.read (${phase}.${metric}): ${scopePair.small[phase][metric]} -> ${scopePair.large[phase][metric]} exceeded +${margin}`,
-          );
-        }
-      }
-      assert.equal(scopePair.large.counts.sqlRowsRead - scopePair.small.counts.sqlRowsRead, 0);
-      assert.equal(scopePair.large.firstCall.sqlRowsRead - scopePair.small.firstCall.sqlRowsRead, 0);
+    // 3. Per-statement SQL & EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) plan proof.
+    const tailTraceSmall = await tracePgProbe("event-bytes", 200, "event-tail");
+    const tailTraceLarge = await tracePgProbe("event-bytes", 2000, "event-tail");
+    const tailEventSelects = tailTraceLarge.warmStatements.filter((stmt) =>
+      stmt.sql.includes("default_summary_json AS summary_json"),
+    );
+    assert.equal(tailEventSelects.length, 1, "history event-tail must read ha_events summaries once per call");
+    assert.equal(tailTraceLarge.counts.sqlResultBytes, tailTraceSmall.counts.sqlResultBytes);
 
-      let sqliteControl = null;
-      if (fullScale) {
-        const sqliteTailPair = {};
-        for (const [scale, size] of Object.entries(READ_SCALES)) {
-          sqliteTailPair[scale] = (await measureReadScale("sqlite", "event-bytes", size, { probeIds: ["event-tail"] }))[
-            "event-tail"
-          ];
-        }
-        const sqliteScopePair = {};
-        for (const [scale, size] of Object.entries(READ_OUTPUT_SCALES)) {
-          sqliteScopePair[scale] = (
-            await measureReadScale("sqlite", "task-outputs", size, { probeIds: ["repo.workspace.scope.read"] })
-          )["repo.workspace.scope.read"];
-        }
-        sqliteControl = { sqliteTailPair, sqliteScopePair };
-        const scopeEval = evaluateReadMeasurements({
-          section: {
-            schema: "read-cost-scaling-budget/v1",
-            knownScaling: [],
-            readCoverage: {
-              measured: { "method:repo.workspace.scope.read": { measurements: ["repo.workspace.scope.read"] } },
-              notApplicable: [],
-            },
+    const scopeTraceSmall = await tracePgProbe("task-outputs", outputScales.small, "repo.workspace.scope.read");
+    const scopeTraceLarge = await tracePgProbe("task-outputs", outputScales.large, "repo.workspace.scope.read");
+    const canonicalTaskSelect = scopeTraceLarge.warmStatements.find((stmt) =>
+      stmt.sql.includes("canonical_task_id = $6"),
+    );
+    assert.ok(canonicalTaskSelect, "workspace scope read must query canonical_task_id");
+    const canonicalScan = canonicalTaskSelect.scanNodes.find((node) => node.relationName === "ha_events");
+    assert.ok(canonicalScan?.indexCond?.includes("canonical_task_id ="));
+    assert.equal(canonicalScan?.rowsRemovedByFilter, 0);
+
+    t.diagnostic(
+      JSON.stringify({
+        postFix: {
+          fullScale,
+          eventTailPair,
+          scopePair,
+          sqliteControl,
+          tailTraceSmall: {
+            firstCall: tailTraceSmall.firstCall,
+            counts: tailTraceSmall.counts,
+            warmStatements: tailTraceSmall.warmStatements,
           },
-          inventory: [{ id: "method:repo.workspace.scope.read" }],
-          probes: { "repo.workspace.scope.read": READ_PROBES["repo.workspace.scope.read"] },
-          backends: ["sqlite", "pglite"],
-          dimensions: ["task-outputs"],
-          measured: {
-            sqlite: { "task-outputs": { "repo.workspace.scope.read": sqliteScopePair } },
-            pglite: { "task-outputs": { "repo.workspace.scope.read": scopePair } },
+          tailTraceLarge: {
+            firstCall: tailTraceLarge.firstCall,
+            counts: tailTraceLarge.counts,
+            warmStatements: tailTraceLarge.warmStatements,
           },
-        });
-        assert.deepEqual(scopeEval.errors, []);
-        assert.equal(scopeEval.ok, true);
-      }
-
-      // 3. Per-statement SQL & EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) plan proof.
-      const tailTraceSmall = await tracePgProbe("event-bytes", 200, "event-tail");
-      const tailTraceLarge = await tracePgProbe("event-bytes", 2000, "event-tail");
-      const tailEventSelects = tailTraceLarge.warmStatements.filter((stmt) =>
-        stmt.sql.includes("default_summary_json AS summary_json"),
-      );
-      assert.equal(tailEventSelects.length, 1, "history event-tail must read ha_events summaries once per call");
-      assert.equal(tailTraceLarge.counts.sqlResultBytes, tailTraceSmall.counts.sqlResultBytes);
-
-      const scopeTraceSmall = await tracePgProbe("task-outputs", outputScales.small, "repo.workspace.scope.read");
-      const scopeTraceLarge = await tracePgProbe("task-outputs", outputScales.large, "repo.workspace.scope.read");
-      const canonicalTaskSelect = scopeTraceLarge.warmStatements.find((stmt) =>
-        stmt.sql.includes("canonical_task_id = $6"),
-      );
-      assert.ok(canonicalTaskSelect, "workspace scope read must query canonical_task_id");
-      const canonicalScan = canonicalTaskSelect.scanNodes.find((node) => node.relationName === "ha_events");
-      assert.ok(canonicalScan?.indexCond?.includes("canonical_task_id ="));
-      assert.equal(canonicalScan?.rowsRemovedByFilter, 0);
-
-      t.diagnostic(
-        JSON.stringify({
-          postFix: {
-            fullScale,
-            eventTailPair,
-            scopePair,
-            sqliteControl,
-            tailTraceSmall: {
-              firstCall: tailTraceSmall.firstCall,
-              counts: tailTraceSmall.counts,
-              warmStatements: tailTraceSmall.warmStatements,
-            },
-            tailTraceLarge: {
-              firstCall: tailTraceLarge.firstCall,
-              counts: tailTraceLarge.counts,
-              warmStatements: tailTraceLarge.warmStatements,
-            },
-            scopeTraceSmall: {
-              size: scopeTraceSmall.size,
-              firstCall: scopeTraceSmall.firstCall,
-              counts: scopeTraceSmall.counts,
-            },
-            scopeTraceLarge: {
-              size: scopeTraceLarge.size,
-              firstCall: scopeTraceLarge.firstCall,
-              counts: scopeTraceLarge.counts,
-              canonicalTaskSelect,
-            },
+          scopeTraceSmall: {
+            size: scopeTraceSmall.size,
+            firstCall: scopeTraceSmall.firstCall,
+            counts: scopeTraceSmall.counts,
           },
-        }),
-      );
-    },
-  );
+          scopeTraceLarge: {
+            size: scopeTraceLarge.size,
+            firstCall: scopeTraceLarge.firstCall,
+            counts: scopeTraceLarge.counts,
+            canonicalTaskSelect,
+          },
+        },
+      }),
+    );
+  });
 
   test(
     "F7: PostgreSQL sparse observe.tail history traverses >64-revision filtered gaps and follow advances over filtered tails",

@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { checkedPageLimit } from "./pg-query-page.ts";
-import { assertPgReadIndexReady, pgRuntimeObservedAtSql } from "./pg-read-index-migration.ts";
+import { assertPgReadIndexReady } from "./pg-read-index-migration.ts";
 import { assertPgEventReadIndexReady } from "./pg-event-read-index-migration.ts";
 import type { RuntimeSession, RuntimeSessionReadQuery } from "@harness-anything/kernel";
 import { runtimeSessionInActivityWindow } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
@@ -182,7 +182,7 @@ export function pgRuntimeSessionReadStatement(
       AND (cardinality($4::text[])=0 OR address.readers && $4::text[]))`);
   if (query.providerSessionId !== undefined)
     where.push(`ha_read_index_json(v.value)->>'providerSessionId'=${bind(query.providerSessionId)}`);
-  const observed = pgRuntimeObservedAtSql("v.value");
+  const observed = "v.order_at";
   for (const [boundary, operator] of [
     [query.observedAfter, ">="],
     [query.observedBefore, "<="],
@@ -249,7 +249,13 @@ export async function listPgRuntimeSessions(
   repoId: string,
   query: RuntimeSessionReadQuery = {},
 ): Promise<readonly RuntimeSession[]> {
-  if (query.unsettledOnly || query.nonExitedOnly || query.activitySince !== undefined)
+  if (
+    query.unsettledOnly ||
+    query.nonExitedOnly ||
+    query.activitySince !== undefined ||
+    query.observedAfter !== undefined ||
+    query.observedBefore !== undefined
+  )
     await assertPgReadIndexReady(client, scope, "runtime-session");
   if (query.executionOwnerNodeId !== undefined) await assertPgEventReadIndexReady(client, scope, repoId);
   const statement = pgRuntimeSessionReadStatement(scope, repoId, query, getClientDialectCapabilities(client)),

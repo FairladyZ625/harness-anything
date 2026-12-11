@@ -210,11 +210,6 @@ test("attachReceiptAcceptance reflects PostgreSQL and SQLite store backends and 
       "postgres",
     ],
     [
-      "canonicalRef pglite",
-      { canonicalRef: "pglite:canonical", ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2 }) },
-      "postgres",
-    ],
-    [
       "canonicalRef sqlite",
       { canonicalRef: "sqlite:generation-3", ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2 }) },
       "sqlite",

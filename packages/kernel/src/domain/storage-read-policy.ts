@@ -55,7 +55,7 @@ export const storageReadPolicy = {
     },
   },
   version: 1,
-  scope: "Canonical store and projection reads across SQLite, PostgreSQL and PGlite",
+  scope: "Canonical store and projection reads across SQLite and PostgreSQL",
   reason: "Keep one definition of the existing read window and I/O budgets across storage implementations.",
   fixtures: ["packages/kernel/test/contracts/storage-read-policy.test.ts"],
   sources: [

@@ -243,8 +243,8 @@ export async function ensurePoolDialectCapabilities(pool: Pool, client: PoolClie
     clientCapabilitiesCache.set(client, cached);
     return cached;
   }
-  // PGlite adapters and unit-test mock clients are not node-pg network sockets; skip probing so
-  // mock SQL assertions and embedded PG paths observe zero extra round-trips.
+  // Unit-test mock clients are not node-pg network sockets; skip probing so
+  // mock SQL assertions observe zero extra round-trips.
   if (!isRealPgNetworkClient(client)) {
     poolCapabilitiesCache.set(pool, STANDARD_POSTGRES_DIALECT_CAPABILITIES);
     clientCapabilitiesCache.set(client, STANDARD_POSTGRES_DIALECT_CAPABILITIES);
@@ -462,7 +462,7 @@ export function dialectRuntimeRoleUnsafeQuery(capabilities: PgDialectCapabilitie
 
 /**
  * Install minimal SQL compatibility helpers only on dialects missing PG 9.4-13 built-ins.
- * Standard PostgreSQL 16+ / PGlite receives an empty list (zero schema changes).
+ * Standard PostgreSQL 16+ receives an empty list (zero schema changes).
  */
 export function dialectCompatibilityPreludeStatements(capabilities: PgDialectCapabilities): readonly string[] {
   const statements: string[] = [];

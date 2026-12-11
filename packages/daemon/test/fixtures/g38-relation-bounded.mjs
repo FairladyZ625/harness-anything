@@ -14,7 +14,6 @@ import {
 } from "node:worker_threads";
 import pg from "pg";
 import { canonicalEventCut, canonicalLedgerCut } from "@harness-anything/kernel";
-import { createPGliteStorageBackend } from "../../../storage/src/pglite/storage-backend.ts";
 import { createPgStorageBackend } from "../../../storage/src/pg/backend.ts";
 import { PG_PROJECTION_TABLES } from "../../../storage/src/pg/pg-projection-schema.ts";
 import { POSTGRES_EVENT_LEDGER_TABLES } from "../../../storage/src/postgres/index.ts";
@@ -100,8 +99,8 @@ if (!isMainThread) {
     Atomics.store(state, 0, 1);
     Atomics.notify(state, 0);
   };
-  let backend, nativeFixture, embeddedFixture;
-  async function prepare({ dimension, size, rootDir, backendKind }) {
+  let backend, nativeFixture;
+  async function prepare({ dimension, size, rootDir }) {
     measuring = false;
     const lowVisibility = dimension === "relation-visibility";
     const scope = {
@@ -117,27 +116,16 @@ if (!isMainThread) {
         return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
       },
     };
-    if (backendKind === "postgres") {
-      nativeFixture ??= await pgRuntimeFixture();
-      backend = {
-        ...createPgStorageBackend({
-          ...backendOptions,
-          pool: nativeFixture.pool,
-          scope,
-        }),
-        pool: nativeFixture.pool,
-      };
-    } else {
-      embeddedFixture ??= await createPGliteStorageBackend({
+    nativeFixture ??= await pgRuntimeFixture();
+    backend = {
+      ...createPgStorageBackend({
         ...backendOptions,
-        storage: { backend: "pglite", scope },
-      });
-      backend = {
-        ...createPgStorageBackend({ ...backendOptions, pool: embeddedFixture.pool, scope }),
-        pool: embeddedFixture.pool,
-      };
-    }
-    const adminPool = backendKind === "postgres" ? nativeFixture.adminPool : backend.pool;
+        pool: nativeFixture.pool,
+        scope,
+      }),
+      pool: nativeFixture.pool,
+    };
+    const adminPool = nativeFixture.adminPool;
     // Reuse the schema, not prior samples: tiny-table sequential plans must see the same
     // isolated cardinalities as the original fresh-database fixture at both scales.
     await adminPool.query(`TRUNCATE ${[...POSTGRES_EVENT_LEDGER_TABLES, ...PG_PROJECTION_TABLES].join(",")}`);
@@ -193,7 +181,6 @@ if (!isMainThread) {
           statements,
         };
       } else if (method === "close") {
-        await embeddedFixture?.close();
         if (nativeFixture) {
           await nativeFixture.pool.end();
           await nativeFixture.close();
@@ -250,7 +237,7 @@ if (isMainThread)
     }
   });
 
-async function tracePgProbe(dimension, size, probeIds, backend = "pglite") {
+async function tracePgProbe(dimension, size, probeIds, backend = "postgres") {
   installReadProbe();
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-g38-p4-trace-"));
   initRepo(rootDir);
@@ -264,7 +251,7 @@ async function tracePgProbe(dimension, size, probeIds, backend = "pglite") {
     request("prepare", { dimension, size, rootDir, backendKind: backend });
     const projection = new Proxy(
         {},
-        { get: (_, key) => (key === "path" ? "pglite:read-fixture" : (...args) => request(key, ...args)) },
+        { get: (_, key) => (key === "path" ? "postgres:read-fixture" : (...args) => request(key, ...args)) },
       ),
       canonical = (operation, extra = {}) => request("canonical", { operation, ...extra }),
       store = {
@@ -273,7 +260,7 @@ async function tracePgProbe(dimension, size, probeIds, backend = "pglite") {
         currentCommit: () => null,
         ledgerMetadata: () => ({ repoId: "g38-read", generation: 3, revision: canonical("head")?.revision ?? 0 }),
         publication: (event) => ({ commitSha: null, cut: canonicalEventCut("g38-read", event) }),
-        canonicalRef: "pglite:canonical",
+        canonicalRef: "postgres:canonical",
         read: () => canonical("stream"),
         readEvents: (afterRevision, limit, query) => canonical("events", { afterRevision, limit, query }),
         readEvent: (value) => canonical("event", { key: "op_id", value }),
@@ -338,7 +325,7 @@ export const P4_RELATION_READ_CASES = {
   "relation-visibility": ["relation-page-low-visibility"],
 };
 
-export const P4_READ_BACKENDS = (process.env.FLEET_STRESS_G38_P4_BACKENDS ?? "pglite,postgres").split(",");
+export const P4_READ_BACKENDS = (process.env.FLEET_STRESS_G38_P4_BACKENDS ?? "postgres").split(",");
 
 function summarizeP4TraceMeasurements(measurements) {
   return Object.fromEntries(
@@ -400,11 +387,12 @@ export async function verifyPgRelationReadCost(t, backend, dimension) {
           `${id}/${phase}/${metric}: ${pair.small[id][phase][metric]} -> ${pair.large[id][phase][metric]}`,
         );
   }
-  if (backend === "pglite") {
+  if (backend === "postgres") {
     const probes = Object.fromEntries(probeIds.map((id) => [id, READ_PROBES[id]])),
       reads = [...new Set(probeIds.flatMap((id) => READ_PROBES[id].reads))],
       result = evaluateReadMeasurements({
         section: {
+          schema: "read-cost-scaling-budget/v1",
           knownScaling: [],
           readCoverage: {
             measured: Object.fromEntries(

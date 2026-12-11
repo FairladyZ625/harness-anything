@@ -344,7 +344,7 @@ test("exportCenterRelocation selects active generation 3 over retained historica
   }
 });
 
-test("retire fences per-repo tombstones without breaking sibling repos, enforces retired.json seals, and guards pglite/postgres writer epochs", () => {
+test("retire fences per-repo tombstones without breaking sibling repos, enforces retired.json seals, and guards postgres writer epochs", () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-center-retire-")),
     stateRoot = path.join(root, "fleet");
   try {
@@ -401,11 +401,15 @@ test("retire fences per-repo tombstones without breaking sibling repos, enforces
       sealAuthority.close();
     }
 
-    // External SQL backends (pglite/postgres) are guarded before delegating acquire/withAppendFence.
+    // External SQL backends (postgres) are guarded before delegating acquire/withAppendFence.
     let externalAcquireCalls = 0;
-    const pgliteStorage = { backend: "pglite" as const, dataDir: path.join(root, "pglite-data") };
-    configureWriterEpochStorage({ stateRoot, repoId: "center-test" }, pgliteStorage);
-    configureWriterEpochStorage({ stateRoot, repoId: "pglite-live" }, pgliteStorage);
+    const postgresStorage = {
+      backend: "postgres" as const,
+      connectionString: "postgres://fixture.invalid/runtime",
+      authorityConnectionString: "postgres://fixture.invalid/authority",
+    };
+    configureWriterEpochStorage({ stateRoot, repoId: "center-test" }, postgresStorage);
+    configureWriterEpochStorage({ stateRoot, repoId: "pg-live" }, postgresStorage);
     registerSqlBackendAdapters(
       {
         openPgWriterEpoch: () => ({
@@ -420,12 +424,12 @@ test("retire fences per-repo tombstones without breaking sibling repos, enforces
           close: () => undefined,
         }),
       },
-      "pglite",
+      "postgres",
     );
     const externalAuthority = openPersistentWriterEpoch({
       stateRoot,
       holderId: "pg-holder",
-      storage: pgliteStorage,
+      storage: postgresStorage,
     });
     try {
       assert.throws(() => externalAuthority.acquire("center-test"), { code: "CENTER_MOVED" });
@@ -433,7 +437,7 @@ test("retire fences per-repo tombstones without breaking sibling repos, enforces
       assert.throws(() => externalAuthority.withAppendFence("center-test", 4, "pg-holder", () => "unreachable"), {
         code: "CENTER_MOVED",
       });
-      assert.equal(externalAuthority.acquire("pglite-live").epoch, 11);
+      assert.equal(externalAuthority.acquire("pg-live").epoch, 11);
       assert.equal(externalAcquireCalls, 1);
     } finally {
       externalAuthority.close();

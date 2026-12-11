@@ -154,35 +154,11 @@
         "explain": "Tenant/project/policy/model-scoped physical projection index completion witness; does not evaluate entity state or admission.",
         "sources": [
           {
-            "candidateId": "judgment:packages/storage:packages/storage/src/pg/pg-read-index-migration.ts#assertPgReadIndexReady:59df985254ae23ea25e9d41b35708035",
+            "candidateId": "judgment:packages/storage:packages/storage/src/pg/pg-read-index-migration.ts#assertPgReadIndexReady:140aae5a33f8158be7b9398ea08733a9",
             "route": "packages/storage/src/pg/pg-read-index-migration.ts#assertPgReadIndexReady"
           }
         ],
         "order": 87
-      },
-      {
-        "id": "storage/src/pglite/query-owner-epochs.ts#assertActive",
-        "symbol": "packages/storage/src/pglite/query-owner-epochs.ts#assertActive",
-        "explain": "PGlite connection lifetime witness after waiting for the owner group; rejects a closed physical connection without judging entity admission.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#assertActive:2075cab90be8eb0f71896b805cf97073",
-            "route": "packages/storage/src/pglite/query-owner-epochs.ts#assertActive"
-          }
-        ],
-        "order": 88
-      },
-      {
-        "id": "storage/src/pglite/transaction.ts#assertPGliteRuntime",
-        "symbol": "packages/storage/src/pglite/transaction.ts#assertPGliteRuntime",
-        "explain": "PGlite native runtime compatibility boundary before WASM construction, preserving pglite_runtime_unsupported on unsupported Node versions.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/pglite/transaction.ts#assertPGliteRuntime:c6dc8d8c6bc1eb1443b8105f11dfc30d",
-            "route": "packages/storage/src/pglite/transaction.ts#assertPGliteRuntime"
-          }
-        ],
-        "order": 89
       },
       {
         "id": "storage/src/projection/event-summary-read-index.ts#assertEventSummaryReadIndexReady",
@@ -336,7 +312,7 @@
       {
         "id": "storage/src/migration/sqlite-control.ts#assertSqliteMigrationWritable",
         "symbol": "packages/storage/src/migration/sqlite-control.ts#assertSqliteMigrationWritable",
-        "explain": "SQLite transaction-local seal witness reads the persisted migration control before a write; migrationWritable remains shared with PostgreSQL and PGlite.",
+        "explain": "SQLite transaction-local seal witness reads the persisted migration control before a write; migrationWritable remains shared with PostgreSQL.",
         "sources": [
           {
             "candidateId": "judgment:packages/storage:packages/storage/src/migration/sqlite-control.ts#assertSqliteMigrationWritable:735da5d5dc5fcb68e81832edb6ced17b",

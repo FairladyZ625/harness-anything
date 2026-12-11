@@ -55,7 +55,7 @@ test("rewrite CI runs the integration tier on every PR and merges the boundary g
   // so the tier runs on every PR again; nothing may re-scope it by base branch.
   const integrationBlock = workflow.slice(
     workflow.indexOf("  integration-shard:"),
-    workflow.indexOf("  pglite-node26:"),
+    workflow.indexOf("  linux-arm64-smoke:"),
   );
   assert.doesNotMatch(integrationBlock, /base_ref/u);
 

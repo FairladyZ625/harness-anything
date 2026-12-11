@@ -30,8 +30,8 @@ import {
   type MaterializationRequest,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { validateContentRange } from "../content-blob-range.ts";
-import type { PGliteStorageBackendConfig, PostgresStorageBackendConfig } from "../storage-backend.ts";
-import type { PostgresTaskEventStoreOptions, PGliteTaskEventStoreOptions } from "../store/task-event-store-factory.ts";
+import type { PostgresStorageBackendConfig } from "../storage-backend.ts";
+import type { PostgresTaskEventStoreOptions } from "../store/task-event-store-factory.ts";
 
 export interface PgGitFollowerHandle {
   readonly currentCommit: () => LedgerCommitSha | null;
@@ -44,7 +44,7 @@ export interface PgGitFollowerHandle {
 }
 
 export interface PgGitFollowerMountContext {
-  readonly options: PostgresTaskEventStoreOptions | PGliteTaskEventStoreOptions;
+  readonly options: PostgresTaskEventStoreOptions;
   readonly rootInput: HarnessLayoutInput | undefined;
   readonly reader: PgTaskQueryReader;
   readonly head: CanonicalEventStore["readHead"];
@@ -64,14 +64,14 @@ export interface PgGitFollowerMountContext {
 
 export type PgSqlQueryReaderFactory = (
   options: Omit<PgQueryConnectionOptions, "scope"> & {
-    readonly storage: PostgresStorageBackendConfig | PGliteStorageBackendConfig;
+    readonly storage: PostgresStorageBackendConfig;
     readonly requireRuntimeRole?: boolean;
     readonly epochAuthority?: boolean;
   },
 ) => PgTaskQueryReader;
 
-export type PgCanonicalEventStoreOptions = (PostgresTaskEventStoreOptions | PGliteTaskEventStoreOptions) & {
-  /** Override query reader owner (e.g. PGlite injection from @harness-anything/storage/pglite). */
+export type PgCanonicalEventStoreOptions = PostgresTaskEventStoreOptions & {
+  /** Override query reader owner. */
   readonly createReader?: PgSqlQueryReaderFactory;
   /** Optional host/legacy Git follower attachment. Pure PG writer-cells omit this to stay subprocess-free. */
   readonly attachGitFollower?: (context: PgGitFollowerMountContext) => PgGitFollowerHandle;
@@ -269,14 +269,11 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
 
 function openPostgresOnlyReader(
   options: Omit<PgQueryConnectionOptions, "scope"> & {
-    readonly storage: PostgresStorageBackendConfig | PGliteStorageBackendConfig;
+    readonly storage: PostgresStorageBackendConfig;
     readonly requireRuntimeRole?: boolean;
     readonly epochAuthority?: boolean;
   },
 ): PgTaskQueryReader {
-  if (options.storage.backend !== "postgres") {
-    throw new Error("makePgCanonicalEventStore requires createReader injection for non-Postgres SQL backends");
-  }
   const { storage, requireRuntimeRole, epochAuthority, ...connection } = options;
   return createPgTaskQueryReader({
     ...connection,

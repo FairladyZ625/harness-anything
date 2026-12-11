@@ -37,7 +37,7 @@ export function readScalesForProbe(section, id, backend, dimension) {
   );
   return scales;
 }
-export const READ_BACKENDS = Object.freeze(["sqlite", "pglite"]);
+export const READ_BACKENDS = Object.freeze(["sqlite", "postgres"]);
 export const READ_DIMENSIONS = Object.freeze([
   "task-history",
   "runtime-sessions",
