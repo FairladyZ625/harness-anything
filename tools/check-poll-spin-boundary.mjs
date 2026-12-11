@@ -68,6 +68,13 @@ const lanes = [
   { patterns: ["packages/*/src/**/*.{ts,tsx,js,mjs}", "tools/gates/**/*.{js,mjs}"], tests: false },
   { patterns: testPatterns, tests: true },
 ];
+function matchesLane(file, tests) {
+  // ESLint scans dotfiles, while path.matchesGlob excludes hidden path segments.
+  if (tests) {
+    return /^(?:packages\/.*\.(?:test|spec)\.(?:ts|tsx|mjs|js)|tools\/.*\.(?:test|spec)\.(?:ts|mjs|js))$/su.test(file);
+  }
+  return /^(?:packages\/[^/]+\/src\/.*\.(?:ts|tsx|js|mjs)|tools\/gates\/.*\.(?:js|mjs))$/su.test(file);
+}
 // Rule and tier-parser changes can affect unchanged files. The full CI entry
 // also uses the original scan, while quick-static supplies NUL-delimited paths.
 const sharedInputs = [
@@ -82,9 +89,7 @@ const keys = new Set();
 for (const lane of lanes) {
   const files = scoped
     ? changedPaths.filter(
-        (file) =>
-          lane.patterns.some((pattern) => path.posix.matchesGlob(file, pattern)) &&
-          statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile(),
+        (file) => matchesLane(file, lane.tests) && statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile(),
       )
     : lane.patterns;
   if (files.length === 0) continue;

@@ -87,11 +87,16 @@ it("applies poll-spin to each changed lane and rescans when its shared inputs ch
   const allowlist = "tools/gate-allowlists/check-poll-spin-boundary.json";
   const production = "packages/example/src/short wait.mjs";
   const integration = "tools/clock.spec.mjs";
-  for (const file of [allowlist, production, integration]) {
+  const hiddenTest = "tools/.hidden.spec.mjs";
+  for (const file of [allowlist, production, integration, hiddenTest]) {
     mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
   }
   writeFileSync(path.join(cwd, allowlist), '{"entries":{"exceptions":[]}}');
-  writeFileSync(path.join(cwd, production), "await new Promise((resolve) => setTimeout(resolve, 20));\n");
+  writeFileSync(path.join(cwd, production), "await new Promise((resolve) => setTimeout(resolve, 10));\n");
+  writeFileSync(
+    path.join(cwd, hiddenTest),
+    "// harness-test-tier: integration\nsetInterval(() => child.send('probe'), 5);\n",
+  );
   writeFileSync(
     path.join(cwd, integration),
     "// harness-test-tier: integration\nsetInterval(() => child.send('probe'), 5);\n",
@@ -105,6 +110,9 @@ it("applies poll-spin to each changed lane and rescans when its shared inputs ch
   assert.equal(productionResult.status, 1);
   assert.match(productionResult.stderr, /unlisted: .*short wait\.mjs/u);
   assert.doesNotMatch(productionResult.stderr, /clock\.spec\.mjs/u);
+  const hiddenResult = check(hiddenTest);
+  assert.equal(hiddenResult.status, 1);
+  assert.match(hiddenResult.stderr, /unlisted: .*hidden\.spec\.mjs/u);
   const integrationResult = check(integration);
   assert.equal(integrationResult.status, 1);
   assert.match(integrationResult.stderr, /unlisted: tools\/clock\.spec\.mjs#<module>#scheduled-timer/u);
