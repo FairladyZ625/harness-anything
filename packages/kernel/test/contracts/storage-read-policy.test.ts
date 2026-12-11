@@ -27,3 +27,9 @@ test("storage read windows preserve endpoint ceilings and reject invalid rows an
 test("storage read policy declares per-worker SQLite read-runtime LRU capacity (dec_25C40712521008951E7EBDF56B/CH1)", () => {
   assert.equal(storageReadPolicy.defaultValue.readRuntimeCache.sqliteMaxPerWorker, 8);
 });
+
+test("storage read policy declares daemon watermark read-cache limits (dec_25C40712521008951E7EBDF56B/CH1)", () => {
+  assert.equal(storageReadPolicy.defaultValue.watermarkReadCache.maxBytes, 64 * 1024 * 1024);
+  assert.equal(storageReadPolicy.defaultValue.watermarkReadCache.maxEntries, 512);
+  assert.equal(storageReadPolicy.defaultValue.watermarkReadCache.maxEntryBytes, 4 * 1024 * 1024);
+});

@@ -24,6 +24,7 @@ import type { RemoteProxyManager } from "./remote-proxy.ts";
 import type { WriterEpochFenceDescriptor, WriterEpochLease } from "@harness-anything/storage";
 import type { openDecisionProviderService } from "./decision-provider.ts";
 import type { openDecisionPointExecutor } from "./decision-point-executor.ts";
+import type { RepoWatermarkReadCache } from "./watermark-read-cache.ts";
 
 export interface DaemonPoint extends JsonObject {
   readonly daemonId: string;
@@ -114,6 +115,7 @@ export interface DaemonHostRegistryContext extends HostMaps, DaemonHostAdmission
   readonly forwardRuntime: (input: RuntimeForwardingRequest) => Promise<JsonObject | null>;
   readonly invalidRepoId: (repo: InvalidDaemonRegistryRepo) => string;
   readonly closeCell: (repoId: string) => Promise<void>;
+  readonly watermarkReadCache?: RepoWatermarkReadCache;
   readonly unavailableProbes: Map<string, ReturnType<typeof makeRecoveryProbe>>;
   readonly latchUnavailable: (repoId: string, status: RepoCellStatus) => void;
   readonly invalidRegistryStatus: (repo: InvalidDaemonRegistryRepo) => RepoCellStatus;
@@ -186,6 +188,7 @@ export interface DaemonHostApiContext extends HostMaps, DaemonHostAdmissionConte
   readonly localOnly: typeof import("./daemon-host-status.ts").localOnly;
   readonly settleWarming: (repoId: string) => void;
   readonly closeCell: (repoId: string) => Promise<void>;
+  readonly watermarkReadCache?: RepoWatermarkReadCache;
   readonly publicRegistryRepo: typeof import("./daemon-host-status.ts").publicRegistryRepo;
   readonly rejectHostAction: typeof import("./daemon-host-errors.ts").rejectHostAction;
   readonly attemptHostRecovery: (repoId: string) => Promise<void>;

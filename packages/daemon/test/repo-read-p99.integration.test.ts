@@ -124,7 +124,9 @@ async function measure(entryThread: boolean, frozenRoot?: string, slowReadMs = 0
   try {
     await transport.start();
     await host.attachmentsSettled();
-    await rpc(host, { transportKind: "unix-socket" }, "repo.workspace.summary.read", { repo: { repoId } });
+    // Use uncached repo.settings.read so each paired slow-read sample enters the read-worker
+    // barrier instead of being served from the daemon host watermark read cache.
+    await rpc(host, { transportKind: "unix-socket" }, "repo.settings.read", { repo: { repoId } });
     probe = new Worker(new URL("./fixtures/read-p99-probe-worker.ts", import.meta.url), {
       workerData: { endpoint, repoId, samples: frozenRoot ? 5 : 20, barrier: barrier.buffer },
     });
@@ -137,7 +139,7 @@ async function measure(entryThread: boolean, frozenRoot?: string, slowReadMs = 0
     await once(probe, "message");
     for (let sequence = 1; sequence <= (frozenRoot ? 5 : 20); sequence++) {
       Atomics.store(barrier, 0, sequence);
-      await rpc(host, { transportKind: "unix-socket" }, "repo.workspace.summary.read", { repo: { repoId } });
+      await rpc(host, { transportKind: "unix-socket" }, "repo.settings.read", { repo: { repoId } });
       while (Atomics.load(barrier, 3) < sequence) await Atomics.waitAsync(barrier, 3, sequence - 1).value;
     }
     const metrics = Object.fromEntries(

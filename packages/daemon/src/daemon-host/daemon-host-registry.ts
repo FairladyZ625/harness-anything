@@ -14,12 +14,15 @@ import type { RepoCell } from "./repo-cell-types.ts";
 import type { RuntimeAttemptTerminal } from "./runtime-spawn.ts";
 import { triggerExpiredRuntimeExecutionClientSweep } from "./runtime-execution-credential.ts";
 import type { DaemonHostRegistryContext } from "./daemon-host-context.ts";
+import { observeRepoStatusForWatermarkCache } from "./watermark-read-cache.ts";
 
 export async function closeCell(context: DaemonHostRegistryContext, repoId: string): Promise<void> {
+  context.watermarkReadCache?.invalidateRepo(repoId);
   const cell = context.cells.get(repoId),
     closing = cell?.close();
   if (closing) await closing;
   context.cells.delete(repoId);
+  context.watermarkReadCache?.invalidateRepo(repoId);
   await context.scheduleScheduler.refresh();
 }
 
@@ -182,6 +185,7 @@ export async function performOpenRegistered(
   const resolvedRoot = canonicalRoot(repo.canonicalRoot),
     ledgerMode = ledgerRepoMode(context.input.userRoot, context.input.daemonId, repo.mode);
   let opened: RepoCell | undefined, publishedState: ReturnType<RepoCell["status"]>["state"] | undefined;
+  const observeWatermarkStatus = observeRepoStatusForWatermarkCache(context.watermarkReadCache, repo.repoId);
   const closeOpenedCell = async (cell: RepoCell | undefined): Promise<void> => {
     if (cell && typeof cell.close === "function") await cell.close();
   };
@@ -244,6 +248,7 @@ export async function performOpenRegistered(
       onStatus: (status) => {
         const previousState = publishedState;
         publishedState = status.state;
+        observeWatermarkStatus(status);
         if (context.warming.has(repo.repoId)) context.warming.set(repo.repoId, status);
         else context.publishRepoStatus?.(repo.repoId, status);
         context.input.onRepoStatusChange?.();
