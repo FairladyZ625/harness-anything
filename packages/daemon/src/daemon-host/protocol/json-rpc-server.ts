@@ -315,6 +315,9 @@ export function createJsonRpcProtocolServer(options: {
     const daemonControl =
       method === "daemon.status" ||
       method === "daemon.stop" ||
+      method === "daemon.gui.system.read" ||
+      method === "daemon.gui.home.read" ||
+      method === "daemon.gui.control.receipt" ||
       method === "daemon.nodeAutoClaim.configure" ||
       method === "daemon.edgeAutoUpgrade.configure" ||
       method === "daemon.fleet.edge.backup.pull" ||
@@ -590,6 +593,7 @@ export function createJsonRpcProtocolServer(options: {
               code: "repo_namespace_unknown",
             });
         }
+        markDaemonOperationPhase("runtime-instance");
         return reply(
           method,
           await options.host.runtimeInstance(

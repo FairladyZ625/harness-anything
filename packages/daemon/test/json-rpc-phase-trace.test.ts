@@ -135,3 +135,48 @@ test("JSON-RPC traffic records the frame bytes and the encoded reply bytes on th
   assert.ok(Number(entry.replyBytes) > 0);
   assert.equal(entry.nodeId, null);
 });
+
+test("runtimeInstance calls attribute execution time to the runtime-instance phase", async () => {
+  const observed = observer();
+  const authContext: DaemonAuthenticationContext = {
+    transportKind: "unix-socket",
+    unixSocketOwnerBoundary: { ownerUid: 501, source: "unix-socket-filesystem-owner-boundary" },
+  };
+  const protocol = createJsonRpcProtocolServer({
+    operationObserver: observed.sink,
+    host: {
+      runtimeInstance: async () => {
+        const until = performance.now() + 25;
+        while (performance.now() < until) {
+          /* simulate runtime instance probe work */
+        }
+        return { ok: true, command: "runtime-instance-show" };
+      },
+    } as unknown as DaemonHost,
+    build: { loadedBuildId: null, commit: null, builtAt: null },
+    authContext,
+    emit: async () => undefined,
+  });
+  await protocol.handle({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "protocol.hello",
+    params: { protocolVersion: currentDaemonProtocolVersion },
+  });
+  const response = await protocol.handle({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "daemon.runtimeInstance.show",
+    params: { payload: { instanceId: "codex-1", probe: true } },
+  });
+  assert.equal((response as { result?: { ok?: boolean } }).result?.ok, true);
+  const trace = observed.traces.at(-1)!;
+  assert.deepEqual(
+    trace.phases.slice(0, 4).map((phase) => phase.name),
+    ["authentication", "authorization", "repository-admission", "runtime-instance"],
+  );
+  const runtimePhase = trace.phases.find((phase) => phase.name === "runtime-instance")!;
+  const admissionPhase = trace.phases.find((phase) => phase.name === "repository-admission")!;
+  assert.ok(runtimePhase.endedAtMs - runtimePhase.startedAtMs >= 20, JSON.stringify(trace.phases));
+  assert.ok(admissionPhase.endedAtMs - admissionPhase.startedAtMs < 20, JSON.stringify(trace.phases));
+});
