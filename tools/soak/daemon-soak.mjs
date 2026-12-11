@@ -56,7 +56,7 @@ import {
   waitForMissing,
   daemonServeLaunch,
 } from "./daemon-soak-support.mjs";
-import { renderTimeline } from "../logs/log-timeline.mjs";
+import { renderTimeline } from "./log-timeline.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const workloadFailureEvidenceLimit = 20;

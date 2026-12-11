@@ -62,6 +62,7 @@ export function readIndexDdl(
         IF NEW.model='runtime-session' THEN
           NEW.runtime_liveness := v->>'liveness';
           NEW.runtime_outcome := v->>'outcome';
+          NEW.order_at := left(v->>'lastObservedAt',19)||'.'||rpad(left(split_part(split_part(v->>'lastObservedAt','.',2),'Z',1),3),3,'0');
         ELSIF NEW.model='pin' THEN NEW.order_at := v->>'pinnedAt';
         ELSIF NEW.model='lease-interval' THEN
           NEW.order_revision := (v->>'acquiredRevision')::bigint;
@@ -70,7 +71,7 @@ export function readIndexDdl(
         ELSIF NEW.model='relation-write' THEN
           NEW.fact_edge := starts_with(v->>'ownerRef','fact/') OR starts_with(v->>'targetRef','fact/');
         END IF;
-        NEW.read_index_version := CASE WHEN NEW.model='runtime-session' THEN 2 ELSE 1 END;
+        NEW.read_index_version := CASE WHEN NEW.model='runtime-session' THEN 3 ELSE 1 END;
         RETURN NEW;
       END $function$`,
     ...dialectCreateTriggerStatements(capabilities, {
@@ -116,6 +117,10 @@ export function readIndexDdl(
       (tenant_id,project_id,policy_epoch,model,owner_id,entity_id)
       WHERE (model='runtime-session' AND read_index_version<2)
          OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`,
+    `CREATE INDEX IF NOT EXISTS ha_projection_read_index_pending_v3 ON ha_projection_values
+      (tenant_id,project_id,policy_epoch,model,owner_id,entity_id)
+      WHERE (model='runtime-session' AND read_index_version<3)
+         OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`,
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_unsettled_order ON ha_projection_values
       (tenant_id,project_id,policy_epoch,entity_id,owner_id) WHERE model='runtime-session' AND runtime_outcome IS NULL`,
     // A resume names its native provider session. The expression is built with the schema, so no
@@ -125,6 +130,11 @@ export function readIndexDdl(
       WHERE model='runtime-session' AND owner_id=''`,
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_observed ON ha_projection_values
       (tenant_id,project_id,policy_epoch,${pgRuntimeObservedAtSql()},entity_id)
+      WHERE model='runtime-session' AND owner_id=''`,
+    // Materialized scalar timestamp: non-LEAKPROOF expression indexes (ha_read_index_json)
+    // cannot be pushed below runtime RLS policies by non-superuser roles.
+    `CREATE INDEX IF NOT EXISTS ha_projection_runtime_observed_at ON ha_projection_values
+      (tenant_id,project_id,policy_epoch,order_at,entity_id)
       WHERE model='runtime-session' AND owner_id=''`,
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_live ON ha_projection_values
       (tenant_id,project_id,policy_epoch,entity_id) WHERE model='runtime-session' AND owner_id='' AND runtime_liveness='live'`,
@@ -146,7 +156,7 @@ export function readIndexDdl(
         WITH batch AS (
           SELECT tenant_id,project_id,policy_epoch,model,owner_id,entity_id FROM ha_projection_values
           WHERE tenant_id=tenant AND project_id=project AND policy_epoch=epoch
-            AND ((model='runtime-session' AND read_index_version<2)
+            AND ((model='runtime-session' AND read_index_version<3)
               OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0))
           ORDER BY model,owner_id,entity_id LIMIT 64 FOR UPDATE
         ), filled AS (
@@ -178,7 +188,7 @@ export async function assertPgReadIndexReady(
 ): Promise<void> {
   const pending = await client.query(
     `SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-      AND model=$4 AND ((model='runtime-session' AND read_index_version<2)
+      AND model=$4 AND ((model='runtime-session' AND read_index_version<3)
         OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)) LIMIT 1`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, model],
   );

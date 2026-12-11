@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { daemonRuntimeScopedEnvironmentKeys } from "../../packages/cli/src/daemon/client.ts";
 import { requestDaemonJsonRpcAt } from "../../packages/daemon/src/daemon-host/client/local-json-rpc-client.ts";
-import { buildTimeline, discoverConnLogFiles, loadConnLogRecords } from "../logs/log-timeline.mjs";
+import { buildTimeline, discoverConnLogFiles, loadConnLogRecords } from "./log-timeline.mjs";
 
 const daemonHostEntry = path.resolve(import.meta.dirname, "../../packages/daemon/src/daemon-host/bin.ts");
 

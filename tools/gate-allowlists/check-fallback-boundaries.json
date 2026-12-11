@@ -128,24 +128,6 @@
       "errors": "execution_missing on an ordinary late edge callback; review_admission_denied or review_target_missing on an edge reviewer settlement",
       "reason": "An ordinary edge callback can arrive after its task execution has already settled and its lease is gone. In that state there is no active execution that a ruling could block, so settlement preserves the ordinary terminal result. Reviewer callbacks and the escalation-specific stop propagate execution_missing. An edge reviewer's task-context read re-admits its review target at the center; when the task already left review (task_ac9b227bfdb707ca994490faa0) the refusal is not substituted with a result: it becomes the supersession reason, and settlement ends the runtime superseded with reasonCode review_cut_superseded unless the reviewer's own Review is registered. Every other error propagates."
     },
-    "packages/storage/src/pglite/query-owner-worker.ts#startOwner": {
-      "task": "task_b8a3cd12e10741592471c378a3",
-      "decision": null,
-      "errors": "PGlite initialization failure",
-      "reason": "Serialize the original startup error onto the synchronous RPC response and wake the waiting caller. The caller restores the original code and throws; no fallback backend, retry or result is produced."
-    },
-    "packages/storage/src/pglite/query-owner-worker.ts#connect": {
-      "task": "task_b8a3cd12e10741592471c378a3",
-      "decision": null,
-      "errors": "logical session disposal failure",
-      "reason": "Escalate a failed logical-session disposal to a fatal owner response, preserving the error code and waking all clients. Disposal never substitutes successful rows or silently reopens the database."
-    },
-    "packages/storage/src/pglite/query-owner-worker.ts#dispatch": {
-      "task": "task_b8a3cd12e10741592471c378a3",
-      "decision": null,
-      "errors": "physical owner shutdown failure",
-      "reason": "Serialize an unsuccessful physical shutdown as a fatal owner response. The synchronous close caller observes the original error rather than a replacement close receipt."
-    },
     "packages/daemon/src/daemon-host/agent-runtime-web-search.ts#readCodexManagedPolicyTexts": {
       "task": "task_c5b96e5608961824adbc138aa8",
       "decision": null,
@@ -518,9 +500,6 @@
       "packages/storage/src/authored-node-read.ts#readAuthoredNode",
       "packages/storage/src/pg/pg-task-query-worker.ts#handle",
       "packages/storage/src/pg/pg-task-query-worker.ts#startWorker",
-      "packages/storage/src/pglite/query-owner-worker.ts#connect",
-      "packages/storage/src/pglite/query-owner-worker.ts#dispatch",
-      "packages/storage/src/pglite/query-owner-worker.ts#startOwner",
       "packages/storage/src/projection/cold-rebuild-source.ts#parseLegacyFactEvent",
       "packages/storage/src/projection/cold-rebuild-source.ts#readAuthoredEvents",
       "packages/storage/src/projection/entity-declaration-replay.ts#interpretReplayDeclaration",

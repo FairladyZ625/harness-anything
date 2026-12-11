@@ -565,10 +565,10 @@ export function openPersistentWriterEpoch(options: {
   readonly storageByRepo?: Readonly<Record<string, StorageBackendConfig>>;
   readonly initialEpochFloor?: number;
 }): PersistentWriterEpoch {
-  if (options.storage?.backend === "postgres" || options.storage?.backend === "pglite")
+  if (options.storage?.backend === "postgres")
     return guardRetiredWriterEpoch(
       options.stateRoot,
-      requireExternalWriterEpochOpener(options.storage.backend)({ ...options, storage: options.storage }),
+      requireExternalWriterEpochOpener("postgres")({ ...options, storage: options.storage }),
     );
   /* @gate-identity state-store/execution.source.storage.src.writer-epoch.filesystem-store */ mkdirSync(
     options.stateRoot,
@@ -589,10 +589,10 @@ export function openPersistentWriterEpoch(options: {
     let authority = authorities.get(repoId);
     if (!authority) {
       const storage = options.storageByRepo?.[repoId];
-      if (storage?.backend === "postgres" || storage?.backend === "pglite") {
+      if (storage?.backend === "postgres") {
         authority = guardRetiredWriterEpoch(
           options.stateRoot,
-          requireExternalWriterEpochOpener(storage.backend)({ ...options, storage }),
+          requireExternalWriterEpochOpener("postgres")({ ...options, storage }),
         );
         authorities.set(repoId, authority);
         return authority;
@@ -768,8 +768,8 @@ export function advancePersistentWriterEpochFloor(input: {
     throw new WriterEpochError("writer_epoch_invalid", `repoId ${input.repoId} is invalid for a writer epoch database`);
   if (!Number.isSafeInteger(input.minimumEpoch) || input.minimumEpoch < 1)
     throw new WriterEpochError("writer_epoch_invalid", "minimumEpoch must be a positive safe integer");
-  if (input.storage?.backend === "postgres" || input.storage?.backend === "pglite") {
-    const authority = requireExternalWriterEpochOpener(input.storage.backend)({
+  if (input.storage?.backend === "postgres") {
+    const authority = requireExternalWriterEpochOpener("postgres")({
       stateRoot: input.stateRoot,
       storage: input.storage,
       now: input.now,
@@ -803,7 +803,7 @@ export function readLedgerWriterEpoch(
   rootDir: string | null | undefined,
   storage?: StorageBackendConfig,
 ): number {
-  if (storage?.backend === "postgres" || storage?.backend === "pglite") return 0;
+  if (storage?.backend === "postgres") return 0;
   if (typeof rootDir !== "string") return 0;
   const generation = resolveActiveGeneration({ rootInput: rootDir, repoId }),
     databasePath = sqliteLedgerPath(rootDir, generation);

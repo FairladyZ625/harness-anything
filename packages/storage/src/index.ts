@@ -11,7 +11,6 @@ export {
 } from "./storage-backend.ts";
 export type {
   ContentBlobStoreConfig,
-  PGliteStorageBackendConfig,
   PostgresStorageBackendConfig,
   ResolvedStorageBackend,
   S3BlobStoreConfig,
@@ -29,8 +28,6 @@ export {
   ProjectionIdentityMismatchError,
 } from "./projection/rebuildable-task-projection.ts";
 export type {
-  PGliteTaskProjectionFactoryOptions,
-  PGliteTaskProjectionReaderFactoryOptions,
   PostgresTaskProjectionFactoryOptions,
   PostgresTaskProjectionReaderFactoryOptions,
   TaskProjectionFactoryOptions,
@@ -279,13 +276,7 @@ export type {
 
 export { openReplicaProjection } from "./replica-projection.ts";
 
-export {
-  prepareStorageWorkerContext,
-  installStorageWorkerContext,
-  requiresStorageWorkerContext,
-  supportsPooledReadRuntimeCache,
-} from "./storage-worker-context.ts";
-export type { StorageWorkerContext } from "./storage-worker-context.ts";
+export { supportsPooledReadRuntimeCache } from "./storage-worker-context.ts";
 
 export {
   attachSqliteGitFollower,

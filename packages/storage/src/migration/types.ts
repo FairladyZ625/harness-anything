@@ -123,7 +123,7 @@ export interface MigrationImportOptions {
 }
 export interface MigrationEndpoint {
   readonly id: string;
-  readonly backend: "sqlite" | "postgres" | "pglite";
+  readonly backend: "sqlite" | "postgres";
   readonly state: () => Promise<StorageMigrationRecord | null>;
   readonly marker: (runId: string) => Promise<boolean>;
   readonly empty: () => Promise<boolean>;

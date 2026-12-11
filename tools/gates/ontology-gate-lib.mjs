@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -137,14 +137,79 @@ function loadCatalogSnapshotUncached(rootDir) {
     "    ...(Object.hasOwn(action, 'concurrency') ? { concurrency: action.concurrency } : {}),",
     "  })),",
     "}));",
-    "const contracts = new Map(result.flatMap(row => row.actions.map(action => [row.kind + '/' + action.id, action])));",
-    "for (const declaration of declarations.actionDeclarations.filter(row => row.ontology?.sources.some(source => source.role !== 'support'))) {",
-    "  const contract = contracts.get(declaration.catalogId);",
-    "  result.push({ kind: declaration.kind, source: 'ontology', available: [declaration.kind], actions: [{ id: declaration.kind, execution: contract ? contract.execution : declaration.ontology.execution ?? null, concurrency: contract ? contract.concurrency : declaration.ontology.concurrency }] });",
-    "}",
-    "process.stdout.write(JSON.stringify(result));",
+    "process.stdout.write(JSON.stringify({ result, actionDeclarations: declarations.actionDeclarations }));",
   ].join("\n");
-  return JSON.parse(runTypeScriptProbe(modulePath, script, declarationPath));
+  const raw = JSON.parse(runTypeScriptProbe(modulePath, script, declarationPath));
+  const result = raw.result;
+  const contracts = new Map(result.flatMap((row) => row.actions.map((action) => [`${row.kind}/${action.id}`, action])));
+  const hydrated = hydrateActionDeclarations(rootDir, raw.actionDeclarations);
+  for (const declaration of hydrated.filter((row) =>
+    row.ontology?.sources.some((source) => source.role !== "support"),
+  )) {
+    const contract = contracts.get(declaration.catalogId);
+    result.push({
+      kind: declaration.kind,
+      source: "ontology",
+      available: [declaration.kind],
+      actions: [
+        {
+          id: declaration.kind,
+          execution: contract ? contract.execution : (declaration.ontology.execution ?? null),
+          concurrency: contract ? contract.concurrency : declaration.ontology.concurrency,
+        },
+      ],
+    });
+  }
+  return result;
+}
+
+export function loadActionSourceFacetsFromDisk(rootDir) {
+  const facetsDir = path.join(rootDir, "packages/kernel/src/domain/action-source-facets");
+  if (!existsSync(facetsDir)) return null;
+  const kernelPath = path.join(facetsDir, "kernel.json");
+  if (!existsSync(kernelPath)) return null;
+  const kernel = JSON.parse(readFileSync(kernelPath, "utf8"));
+  const actionMetadata = kernel.actions ?? {};
+  const sourcesByAction = new Map(Object.keys(actionMetadata).map((kind) => [kind, []]));
+  const files = readdirSync(facetsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => entry.name)
+    .sort();
+  for (const file of files) {
+    const shard = JSON.parse(readFileSync(path.join(facetsDir, file), "utf8"));
+    for (const [kind, rows] of Object.entries(shard.sources ?? {})) {
+      const actionSources = sourcesByAction.get(kind);
+      if (!actionSources) throw new Error(`Ontology source shard references undeclared action ${kind}`);
+      actionSources.push(...rows);
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(actionMetadata).map(([kind, metadata]) => {
+      const rows = sourcesByAction.get(kind);
+      rows.sort((left, right) => {
+        const difference = (left.order ?? Number.MAX_SAFE_INTEGER) - (right.order ?? Number.MAX_SAFE_INTEGER);
+        if (difference !== 0) return difference;
+        return left.candidateId < right.candidateId ? -1 : left.candidateId > right.candidateId ? 1 : 0;
+      });
+      return [kind, { ...metadata, sources: rows.map(({ order: _order, ...row }) => row) }];
+    }),
+  );
+}
+
+export function hydrateActionDeclarations(rootDir, actionDeclarations, artifactIngressKinds = []) {
+  if (!Array.isArray(actionDeclarations)) return actionDeclarations;
+  const facets = loadActionSourceFacetsFromDisk(rootDir);
+  if (!facets) return actionDeclarations;
+  const hydrated = actionDeclarations.map((action) =>
+    facets[action.kind] ? { ...action, ontology: facets[action.kind] } : action,
+  );
+  const artifactDeclarations = artifactIngressKinds.flatMap((kind) => {
+    const facet = facets[kind];
+    return facet?.sources.length
+      ? [{ kind, executionClass: "repo-write", ontology: { owner: facet.owner, sources: facet.sources } }]
+      : [];
+  });
+  return withArtifactActionIngressDeclarations(hydrated, artifactDeclarations);
 }
 
 export function withArtifactActionIngressDeclarations(actionDeclarations, artifactDeclarations = []) {
@@ -167,13 +232,13 @@ function loadOntologyClosureSnapshotUncached(rootDir) {
     "const [registry, actions] = await Promise.all(process.argv.slice(1, 3).map((url) => import(url)));",
     "process.stdout.write(JSON.stringify({",
     "  actions: actions.actionDeclarations,",
-    "  artifactDeclarations: actions.artifactActionSourceDeclarations,",
+    "  artifactIngressKinds: [...(actions.artifactActionIngressKinds ?? [])],",
     "  kinds: registry.entityKindContracts.map(({ kind, judgments, sourceContracts, policies, ontologyExemptions }) => ({ kind, judgments, sourceContracts, policies, ontologyExemptions })),",
     "}));",
   ].join("\n");
   const raw = JSON.parse(runTypeScriptProbe(modules[0], script, modules[1]));
   return {
-    actions: withArtifactActionIngressDeclarations(raw.actions, raw.artifactDeclarations),
+    actions: hydrateActionDeclarations(rootDir, raw.actions, raw.artifactIngressKinds),
     kinds: raw.kinds,
   };
 }
@@ -207,13 +272,31 @@ function loadActionCoverageSnapshotUncached(rootDir) {
     "  declarations: declarations.actionDeclarations.map((entry) => ({ kind: entry.kind,",
     "    executionClass: entry.executionClass, residency: entry.residency.scope })),",
     "  artifactIngress: [...(declarations.artifactActionIngressKinds ?? [])],",
-    "  ingress: [...commands.daemonProtocolCommands, ...gui.daemonActionRoutes, ...declarations.actionDeclarations.flatMap(row => (row.ontology?.sources ?? []).filter(source => source.role !== 'support').map(source => ({ actionKind: row.kind, method: source.route, commandClass: row.executionClass })))]",
-    "    .filter((entry) => entry.commandClass !== 'repo-read')",
-    "    .map((entry) => ({ kind: entry.actionKind ?? entry.id, method: entry.method })),",
+    "  actionDeclarations: declarations.actionDeclarations,",
+    "  protocolIngress: [...commands.daemonProtocolCommands, ...gui.daemonActionRoutes],",
     "};",
     "process.stdout.write(JSON.stringify(result));",
   ].join("\n");
-  return JSON.parse(runTypeScriptProbe(modules[0], script, ...modules.slice(1)));
+  const raw = JSON.parse(runTypeScriptProbe(modules[0], script, ...modules.slice(1)));
+  const hydratedDeclarations = hydrateActionDeclarations(rootDir, raw.actionDeclarations);
+  const ingress = [
+    ...raw.protocolIngress,
+    ...hydratedDeclarations.flatMap((row) =>
+      (row.ontology?.sources ?? [])
+        .filter((source) => source.role !== "support")
+        .map((source) => ({ actionKind: row.kind, method: source.route, commandClass: row.executionClass })),
+    ),
+  ]
+    .filter((entry) => entry.commandClass !== "repo-read")
+    .map((entry) => ({ kind: entry.actionKind ?? entry.id, method: entry.method }));
+  return {
+    kinds: raw.kinds,
+    stateStores: raw.stateStores,
+    effects: raw.effects,
+    declarations: raw.declarations,
+    artifactIngress: raw.artifactIngress,
+    ingress,
+  };
 }
 
 export function loadStateAuthoritySnapshot(rootDir) {

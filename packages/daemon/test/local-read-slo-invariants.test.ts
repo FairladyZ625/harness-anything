@@ -19,7 +19,6 @@ import type { DaemonTaskSnapshotListResult } from "@harness-anything/application
 import {
   buildEntityKindCatalog,
   buildVerticalDeclarationRead,
-  createScheduleV1,
   type DecisionListFilters,
   type DecisionProjectionRow,
   type EntityKindCatalogV1,
@@ -28,6 +27,7 @@ import {
   type TaskProjection,
   type TaskRelationProjectionRead,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { decodeVerticalDefinition } from "@harness-anything/kernel/schemas";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";

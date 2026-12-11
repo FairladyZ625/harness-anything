@@ -11,7 +11,7 @@ import {
   parseReplicationCommit,
   serializeReplicationFrame,
 } from "../../packages/daemon/src/fleet-sync/fleet/protocol.ts";
-import { withWatchdog } from "../stress/core/controller.mjs";
+import { withWatchdog } from "./watchdog.mjs";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "../../packages/kernel/src/index.ts";
 import { daemonBuildStamp } from "../../packages/daemon/src/daemon-host/build-identity.ts";
 

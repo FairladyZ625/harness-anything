@@ -24,7 +24,6 @@
       "script": "tools/refresh-ontology-facets.mjs",
       "files": [
         "tools/refresh-ontology-facets.mjs",
-        "packages/kernel/src/domain/action-source-facets.generated.ts",
         "packages/kernel/src/domain/{action-source-facets,source-contract-facets}/**"
       ],
       "message": "Ontology facet consistency check may be needed: npm run harness:check-ontology-facets"

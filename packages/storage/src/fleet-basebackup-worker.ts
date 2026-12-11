@@ -1,4 +1,3 @@
-import type { StorageWorkerContext } from "./storage-worker-context.ts";
 import { parentPort, workerData } from "node:worker_threads";
 import { backup, DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -24,25 +23,12 @@ import { BASE_BACKUP_ARCHIVE_ROOT } from "./fleet-basebackup-layout.ts";
 import { DEFAULT_REPLICA_LOG_WINDOW_COMMITS, openReplicaStore } from "./store/replica-store.ts";
 import { sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
 
-const { storageContext, ...input } = workerData as BaseBackupInput & { readonly storageContext?: StorageWorkerContext };
-if (storageContext) {
-  const { installPGliteWorkerContext } = await import("./pglite/query-owner.ts");
-  installPGliteWorkerContext(storageContext);
-}
+const input = workerData as BaseBackupInput;
 const sqlBackup = async () => {
   if (!("storage" in input)) throw new TypeError("SQL backup requires storage");
   const pinned = (metadata: BaseBackupMetadata) => parentPort!.postMessage({ kind: "pinned", metadata });
-  if (input.storage.backend === "postgres") {
-    const { preparePgBaseBackup } = await import("./postgres/pg-basebackup.ts");
-    return preparePgBaseBackup(input, pinned);
-  }
-  const { pgliteOwnerService } = await import("./pglite/owner-service.ts");
-  const service = pgliteOwnerService(input.repoId, input.storage);
-  try {
-    return await service.call<BaseBackupMetadata>({ service: "backup", input }, pinned);
-  } finally {
-    service.close();
-  }
+  const { preparePgBaseBackup } = await import("./postgres/pg-basebackup.ts");
+  return preparePgBaseBackup(input, pinned);
 };
 const mode = input.mode ?? "monolithic";
 const format: BaseBackupFormat = input.format ?? "v3";

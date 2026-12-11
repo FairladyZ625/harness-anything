@@ -56,16 +56,13 @@ export async function openPgMigrationEndpoint(input: {
   readonly pool: Pool;
   readonly repoId: string;
   readonly scope: PostgresEventStoreScope;
-  readonly backend?: "postgres" | "pglite";
+  readonly backend?: "postgres";
   readonly identity?: string;
   readonly blobStore?: ContentBlobStore;
   /** Mint in the healthy phase; the caller owns cleanup after synchronous replication recovers. */
   readonly preparedGrant?: Awaited<ReturnType<typeof createMigrationGrant>>;
 }): Promise<MigrationEndpoint> {
-  if (
-    input.backend !== "pglite" &&
-    (await input.pool.query<{ replica: boolean }>("SELECT pg_is_in_recovery() AS replica")).rows[0]!.replica
-  )
+  if ((await input.pool.query<{ replica: boolean }>("SELECT pg_is_in_recovery() AS replica")).rows[0]!.replica)
     throw new StorageMigrationError("storage_migration_primary_required", "migration requires the PostgreSQL primary");
   await withPostgresTransaction(input.pool, async (client) => {
     for (const statement of postgresStorageMigrationSchema(getClientDialectCapabilities(client)))

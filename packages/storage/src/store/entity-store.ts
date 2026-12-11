@@ -23,7 +23,6 @@ import { openSqliteEventStore } from "./sqlite-event-store.ts";
 import type { CanonicalEventStore } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import {
   type PostgresStorageBackendConfig,
-  type PGliteStorageBackendConfig,
   type SqliteStorageBackendConfig,
   type StorageBackendOptions,
   type StorageScope,
@@ -62,7 +61,7 @@ export type PostgresEntityDeclarationStoreOptions = {
   readonly repoId?: string;
 };
 export type SqlEntityStoreOptions = {
-  readonly storage: PostgresStorageBackendConfig | PGliteStorageBackendConfig;
+  readonly storage: PostgresStorageBackendConfig;
   readonly repoId?: string;
 };
 export type OpenedEntityStore = EntityStore & { readonly close: () => void };
@@ -194,10 +193,10 @@ export function openEntityStore(
   options: StorageBackendOptions & { readonly repoId?: string } = {},
 ): OpenedEntityStore {
   const storage = options.storage;
-  if (storage?.backend === "postgres" || storage?.backend === "pglite") {
+  if (storage?.backend === "postgres") {
     resolvePostgresEventStoreScope(storage.scope);
     if (!options.repoId) throw new TypeError("SQL entity store requires explicit repoId");
-    const reader = requireSqlTaskQueryReader(storage.backend)({
+    const reader = requireSqlTaskQueryReader("postgres")({
         storage,
         repoId: options.repoId,
         requireRuntimeRole: true,

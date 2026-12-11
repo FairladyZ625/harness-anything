@@ -122,7 +122,7 @@ function fixture() {
 }
 const exemption = {
   probe: "fixture",
-  backend: "pglite",
+  backend: "postgres",
   dimension: "runtime-sessions",
   metric: "sqlRowsRead",
   reason: "Pre-existing whole-class read",
@@ -172,22 +172,22 @@ test("G38 requires matching production probes and rejects blank or duplicate ina
 test("G38 relation visibility applies only to the permission-aware PostgreSQL projection", async () => {
   const { READ_PROBES } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs"),
     probe = READ_PROBES["relation-page-low-visibility"];
-  assert.equal(readProbeAppliesTo(probe, "pglite", "relation-visibility"), true);
+  assert.equal(readProbeAppliesTo(probe, "postgres", "relation-visibility"), true);
   assert.equal(readProbeAppliesTo(probe, "sqlite", "relation-visibility"), false);
-  assert.equal(readProbeAppliesTo(probe, "pglite", "relations"), false);
+  assert.equal(readProbeAppliesTo(probe, "postgres", "relations"), false);
 });
 
 test("G38 judges the full backend × dimension × probe matrix without silently dropping a measurement", () => {
   const f = fixture();
   assert.equal(evaluateReadMeasurements(f).ok, true);
-  delete f.measured.pglite.relations;
-  assert.throws(() => evaluateReadMeasurements(f), /missing read measurement pglite\/relations/u);
+  delete f.measured.postgres.relations;
+  assert.throws(() => evaluateReadMeasurements(f), /missing read measurement postgres\/relations/u);
 });
 
 test("G38 whole-class positive control is red with a fixed result k", (t) => {
   const f = fixture();
-  f.measured.pglite["runtime-sessions"].fixture.small.counts.sqlRowsRead = 200;
-  f.measured.pglite["runtime-sessions"].fixture.large.counts.sqlRowsRead = 2000;
+  f.measured.postgres["runtime-sessions"].fixture.small.counts.sqlRowsRead = 200;
+  f.measured.postgres["runtime-sessions"].fixture.large.counts.sqlRowsRead = 2000;
   const result = evaluateReadMeasurements(f);
   assert.equal(result.ok, false);
   assert.match(result.errors.join("\n"), /200 at 200 grew to 2000 at 2000.*no knownScaling/u);
@@ -208,7 +208,7 @@ test("G38 catches growing bytes even if SQL returns one row", () => {
 
 test("G38 exemptions bind an exact backend/dimension/metric and expire or become stale", () => {
   const f = fixture();
-  f.measured.pglite["runtime-sessions"].fixture.large.counts.sqlRowsRead = 2000;
+  f.measured.postgres["runtime-sessions"].fixture.large.counts.sqlRowsRead = 2000;
   f.section.knownScaling = [{ ...exemption }];
   assert.equal(evaluateReadMeasurements(f).ok, true);
   f.measured.sqlite["runtime-sessions"].fixture.large.counts.sqlRowsRead = 2000;
@@ -217,7 +217,7 @@ test("G38 exemptions bind an exact backend/dimension/metric and expire or become
   f.section.knownScaling[0].expiresAt = "2026-11-04T00:00:00Z";
   assert.match(evaluateReadMeasurements(f).errors.join("\n"), /expired/u);
   f.section.knownScaling[0] = { ...exemption };
-  f.measured.pglite["runtime-sessions"].fixture.large.counts.sqlRowsRead = 0;
+  f.measured.postgres["runtime-sessions"].fixture.large.counts.sqlRowsRead = 0;
   assert.match(evaluateReadMeasurements(f).errors.join("\n"), /stale/u);
 });
 
@@ -238,7 +238,7 @@ test("G38 rejects incomplete exemption provenance, duplicate exemptions and inva
 test("G38 bounds only the exact exempt probe and restores full scales when its exemption is removed", () => {
   const f = fixture();
   f.section.knownScaling = [{ ...exemption, measurementScales: { small: 5, large: 50 } }];
-  const pair = f.measured.pglite["runtime-sessions"].fixture;
+  const pair = f.measured.postgres["runtime-sessions"].fixture;
   pair.small.size = 5;
   pair.large.size = 50;
   pair.large.counts.sqlRowsRead = 45;
@@ -269,7 +269,7 @@ test("G38 refuses inconsistent, non-10x and source-audit exemption bounds", () =
   ];
   assert.throws(() => evaluateReadMeasurements(f), /inconsistent or invalid/u);
   f.section.knownScaling = [{ ...exemption, dimension: "source-events", measurementScales: { small: 5, large: 50 } }];
-  assert.throws(() => readScalesForProbe(f.section, "fixture", "pglite", "source-events"), /invalid/u);
+  assert.throws(() => readScalesForProbe(f.section, "fixture", "postgres", "source-events"), /invalid/u);
 });
 
 test("G38 measures bounded scans separately while keeping every other probe at full history", async (t) => {
@@ -289,13 +289,13 @@ test("G38 measures bounded scans separately while keeping every other probe at f
      }`,
   );
   // 20/200 shares the 200 middle scale with the full 200/2000 pair, the shape
-  // pglite/task-outputs uses (340/3400 vs 3400/34000): one fixture can serve both.
+  // postgres/task-outputs uses (340/3400 vs 3400/34000): one fixture can serve both.
   const section = {
     knownScaling: [{ ...exemption, probe: "bounded", measurementScales: { small: 20, large: 200 } }],
   };
   const { measured } = await measureReadCosts(rootDir, {
     dimensions: ["runtime-sessions"],
-    backends: ["sqlite", "pglite"],
+    backends: ["sqlite", "postgres"],
     section,
   });
   for (const backend of READ_BACKENDS) {
@@ -303,12 +303,12 @@ test("G38 measures bounded scans separately while keeping every other probe at f
     assert.deepEqual([pairs.regular.small.size, pairs.regular.large.size], [200, 2000]);
     assert.deepEqual(
       [pairs.bounded.small.size, pairs.bounded.large.size],
-      backend === "pglite" ? [20, 200] : [200, 2000],
+      backend === "postgres" ? [20, 200] : [200, 2000],
     );
   }
   const opens = globalThis.__g38FixtureOpens;
   assert.equal(new Set(opens).size, opens.length, "each backend/dimension/size fixture is built once");
-  assert.equal(opens.length, 5, "sqlite builds 200/2000 once; pglite builds 20/200/2000 once");
+  assert.equal(opens.length, 5, "sqlite builds 200/2000 once; postgres builds 20/200/2000 once");
 });
 
 test("PG scan accounting sees rows hidden by aggregates, filters and repeated loops", () => {
@@ -350,10 +350,10 @@ test("G38 source audits enforce linear input slope and an absolute per-input cei
       value.firstCall.sqlRowsRead = value.size * 2;
     }
   assert.equal(evaluateReadMeasurements(f).ok, true);
-  f.measured.pglite["source-events"].fixture.large.counts.sqlRowsRead = 5000;
+  f.measured.postgres["source-events"].fixture.large.counts.sqlRowsRead = 5000;
   assert.match(evaluateReadMeasurements(f).errors.join("\n"), /source audit.*linear slope/u);
-  f.measured.pglite["source-events"].fixture.small.counts.sqlRowsRead = 3000;
-  f.measured.pglite["source-events"].fixture.large.counts.sqlRowsRead = 30000;
+  f.measured.postgres["source-events"].fixture.small.counts.sqlRowsRead = 3000;
+  f.measured.postgres["source-events"].fixture.large.counts.sqlRowsRead = 30000;
   assert.match(evaluateReadMeasurements(f).errors.join("\n"), /per-input ceiling/u);
 });
 
@@ -374,16 +374,16 @@ test("G38 shard join rejects missing, duplicate and unknown backend/dimension sl
   );
 });
 
-test("G38 cannot report a measured verdict with only PGlite shards", () => {
+test("G38 cannot report a measured verdict with only PostgreSQL shards", () => {
   const f = fixture();
   const shards = READ_DIMENSIONS.map((dimension) => ({
     schema: "g38-read-shard/v1",
-    measured: { pglite: { [dimension]: f.measured.pglite[dimension] } },
+    measured: { postgres: { [dimension]: f.measured.postgres[dimension] } },
   }));
   assert.throws(() => combineReadShards(shards), /missing G38 shard sqlite/u);
 });
 
-test("G38 CI retains the legacy budget and joins every Node26 backend/collection shard", () => {
+test("G38 CI retains the legacy budget and joins every Node24 backend/collection shard", () => {
   const workflow = parse(readFileSync(new URL("../../../.github/workflows/rewrite-ci.yml", import.meta.url), "utf8"));
   const jobs = workflow.jobs;
   const reads = jobs["cost-budget-reads"],
@@ -391,24 +391,24 @@ test("G38 CI retains the legacy budget and joins every Node26 backend/collection
     summary = jobs["cost-budget-read-summary"];
   const quick = jobs["quick-gates"];
   assert.ok(quick.steps.some((step) => step.env?.G38_PHASE === "legacy"));
-  const pgliteSets = reads.strategy.matrix.include;
+  const pgSets = reads.strategy.matrix.include;
   assert.deepEqual(
-    pgliteSets.map((set) => set.set),
+    pgSets.map((set) => set.set),
     [1, 2],
   );
-  const pgliteDimensions = pgliteSets.flatMap((set) => set.dimensions.split(","));
-  assert.equal(new Set(pgliteDimensions).size, pgliteDimensions.length, "PGlite sets must be pairwise disjoint");
+  const pgDimensions = pgSets.flatMap((set) => set.dimensions.split(","));
+  assert.equal(new Set(pgDimensions).size, pgDimensions.length, "PostgreSQL sets must be pairwise disjoint");
   assert.deepEqual(
-    [...pgliteDimensions].sort(),
+    [...pgDimensions].sort(),
     [...READ_DIMENSIONS].sort(),
-    "the two PGlite sets cover every dimension exactly once",
+    "the two PostgreSQL sets cover every dimension exactly once",
   );
   assert.equal(reads.strategy["fail-fast"], false);
   assert.match(reads.name, /set \$\{\{ matrix\.set \}\}/u);
-  assert.ok(reads.steps.some((step) => step.with?.["node-version"] === 26));
+  assert.ok(reads.steps.some((step) => step.with?.["node-version"] === 24));
   assert.ok(
-    reads.steps.some((step) => step.run === "npm ci"),
-    "Node26 read shards build their own native modules",
+    reads.steps.some((step) => step.uses === "actions/download-artifact@v4"),
+    "Node24 read shards reuse the shared dependency artifact",
   );
   assert.ok(
     summary.steps.some((step) => step.with?.["node-version"] === 24),
@@ -417,13 +417,17 @@ test("G38 CI retains the legacy budget and joins every Node26 backend/collection
   assert.ok(
     reads.steps.some(
       (step) =>
-        step.run === "node tools/gates/cost-budget.mjs" && step.env?.G38_PHASE === "read" && !step["continue-on-error"],
+        step.run === "node tools/gates/cost-budget.mjs" &&
+        step.env?.G38_PHASE === "read" &&
+        step.env?.G38_BACKEND === "postgres" &&
+        !step["continue-on-error"],
     ),
   );
   assert.equal(sqliteReads.strategy, undefined, "the SQLite set is one job, not a matrix");
   const sqliteRead = sqliteReads.steps.find((step) => step.env?.G38_BACKEND === "sqlite");
   assert.equal(sqliteRead.env.G38_DIMENSION, READ_DIMENSIONS.join(","));
-  assert.equal(sqliteReads.steps.find((step) => step.run === "npm ci") !== undefined, true);
+  assert.ok(sqliteReads.steps.some((step) => step.with?.["node-version"] === 24));
+  assert.ok(sqliteReads.steps.some((step) => step.uses === "actions/download-artifact@v4"));
   assert.ok(
     sqliteReads.steps.some(
       (step) => step.run === "node tools/gates/cost-budget.mjs" && step.env?.G38_BACKEND === "sqlite",
@@ -437,15 +441,15 @@ test("G38 CI retains the legacy budget and joins every Node26 backend/collection
   const [check, ...verification] = summary.steps;
   assert.equal(check.uses, "actions/github-script@v7");
   assert.equal(check.if, undefined);
-  assert.equal(check.env.PGLITE_RESULT, "${{ needs.cost-budget-reads.result }}");
+  assert.equal(check.env.POSTGRES_RESULT, "${{ needs.cost-budget-reads.result }}");
   assert.equal(check.env.SQLITE_RESULT, "${{ needs.cost-budget-reads-sqlite.result }}");
   assert.equal(check["continue-on-error"], undefined);
   for (const step of verification) assert.match(step.if, /env\.G38_SKIP_READS != 'true'/u);
-  const checkResults = (skip, pglite, sqlite) => {
+  const checkResults = (skip, postgres, sqlite) => {
     const notices = [],
       failures = [];
     runInNewContext(check.with.script, {
-      process: { env: { G38_SKIP_READS: skip, PGLITE_RESULT: pglite, SQLITE_RESULT: sqlite } },
+      process: { env: { G38_SKIP_READS: skip, POSTGRES_RESULT: postgres, SQLITE_RESULT: sqlite } },
       core: { notice: (message) => notices.push(message), setFailed: (message) => failures.push(message) },
     });
     return { notices, failures };
@@ -454,12 +458,12 @@ test("G38 CI retains the legacy budget and joins every Node26 backend/collection
   assert.match(skipped.notices.join(), /G38 read-cost skipped/u);
   assert.deepEqual(skipped.failures, []);
   assert.deepEqual(checkResults("false", "success", "success"), { notices: [], failures: [] });
-  for (const [pglite, sqlite] of [
+  for (const [postgres, sqlite] of [
     ["failure", "success"],
     ["success", "cancelled"],
     ["skipped", "skipped"],
   ])
-    assert.match(checkResults("false", pglite, sqlite).failures.join(), /G38 read jobs must pass/u);
+    assert.match(checkResults("false", postgres, sqlite).failures.join(), /G38 read jobs must pass/u);
   assert.ok(
     summary.steps.some(
       (step) =>

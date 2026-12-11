@@ -86,9 +86,9 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
   worker.on("error", () => {}); // wait() reports the terminal error to the synchronous caller.
   const wait = () => {
     if (Atomics.wait(state, 0, 0, FIXTURE_WAIT_TIMEOUT_MS) === "timed-out")
-      throw new Error(`G38 PGlite fixture timed out after ${FIXTURE_WAIT_TIMEOUT_MS / 1000}s`);
+      throw new Error(`G38 PG fixture timed out after ${FIXTURE_WAIT_TIMEOUT_MS / 1000}s`);
     const response = receiveMessageOnPort(port1)?.message;
-    if (!response) throw new Error("G38 PGlite fixture returned no response");
+    if (!response) throw new Error("G38 PG fixture returned no response");
     if (response.error) throw Object.assign(new Error(response.error.message), response.error);
     return response.result;
   };
@@ -102,7 +102,7 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
     installReadProbe();
     const projection = new Proxy(
         {},
-        { get: (_, key) => (key === "path" ? "pglite:read-fixture" : (...args) => request(key, ...args)) },
+        { get: (_, key) => (key === "path" ? "postgres:read-fixture" : (...args) => request(key, ...args)) },
       ),
       canonical = (operation, extra = {}) => request("canonical", { operation, ...extra }),
       store = {
@@ -111,7 +111,7 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
         currentCommit: () => null,
         ledgerMetadata: () => ({ repoId: "g38-read", generation: 3, revision: canonical("head")?.revision ?? 0 }),
         publication: (event) => ({ commitSha: null, cut: canonicalEventCut("g38-read", event) }),
-        canonicalRef: "pglite:canonical",
+        canonicalRef: "postgres:canonical",
         read: () => canonical("stream"),
         readEvents: (afterRevision, limit, query) => canonical("events", { afterRevision, limit, query }),
         readEvent: (value) => canonical("event", { key: "op_id", value }),

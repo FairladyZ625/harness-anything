@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { actionDeclarations } from "@harness-anything/kernel";
 import { buildFlowGraph } from "../../../tools/gates/authorization-flow-graph.mjs";
 import { declaredPortKey } from "../../../tools/gates/authorization-gui-source-proof.mjs";
 import {
@@ -18,7 +17,8 @@ import { loadAuthorizationInputs } from "../../../tools/gates/ontology-durable-a
 // compiler-resolved client ports and retain the existing server authorization route.
 test("Agenda action sources bind actual typed ports and reject an unrelated RPC route", async () => {
   const root = path.resolve(import.meta.dirname, "../../..");
-  const bindings = actionDeclarations.flatMap((action) =>
+  const { descriptors, constants } = await loadAuthorizationInputs(root);
+  const bindings = constants.actionDeclarations.flatMap((action) =>
     (action.ontology?.sources ?? [])
       .filter(
         (source) =>
@@ -35,7 +35,6 @@ test("Agenda action sources bind actual typed ports and reject an unrelated RPC 
   const files = [...new Set(sources.map(sourceFileOf))];
   const graph = buildFlowGraph(root, { sourceFiles: files, lexicalFiles: guiCallbackCallerFiles(root, files) });
   const witnesses = sourceWitnesses(graph, sources);
-  const { descriptors } = await loadAuthorizationInputs(root);
   const failures = [];
   for (const { action, source } of bindings) {
     const node = witnesses.get(source.candidateId);

@@ -11,7 +11,6 @@ import {
   type WriterEpochFenceDescriptor,
 } from "@harness-anything/storage";
 import { withTempStoreAsync } from "../../storage/test/store/helpers.ts";
-import { pgliteIntegrationSuite } from "../../storage/test/pglite/pglite-runtime.fixture.ts";
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { openPgCloudWriterRepository } from "../src/writer-cell/cloud-writer-pg-repository.ts";
 import {
@@ -24,10 +23,10 @@ import { allowOwner, cloudOwner, cloudRequest, seedCloudTask } from "./fixtures/
 
 const repoId = "cloud-writer";
 const source = { kind: "node", nodeId: "cloud-writer-a" } as const;
-type Backend = "sqlite" | "pglite";
+type Backend = "sqlite";
 
 async function withCloudRepository(
-  backend: Backend,
+  _backend: Backend,
   run: (input: {
     readonly repository: (fence: WriterEpochFenceDescriptor) => CloudWriterRepository;
     readonly acquire: (holderId: string) => WriterEpochFenceDescriptor;
@@ -40,23 +39,12 @@ async function withCloudRepository(
       stateRoot = path.join(root, "state");
     initRepo(rootDir);
     mkdirSync(stateRoot, { recursive: true });
-    const storage =
-        backend === "pglite"
-          ? ({
-              backend: "pglite",
-              dataDir: path.join(root, "database"),
-              materialize: false,
-              scope: { tenantId: "tenant", projectId: "cloud", readers: [], policyEpoch: 0 },
-            } as const)
-          : undefined,
-      store = makeTaskEventStore({ repoId, rootDir, ...(storage ? { storage } : {}) }),
+    const store = makeTaskEventStore({ repoId, rootDir }),
       taskIds = ["task_cloud_one", "task_cloud_two"] as const;
     seedCloudTask(store, rootDir, taskIds[0], "Cloud task");
     // Work owners append progress without a lease, so the cloud progress route needs no edge-held execution.
     seedCloudTask(store, rootDir, taskIds[1], "Cloud work", "work");
-    const projection = storage
-      ? makeTaskProjection({ rootDir, storage, eventStore: store })
-      : makeTaskProjection({ rootDir, eventStore: store });
+    const projection = makeTaskProjection({ rootDir, eventStore: store });
     projection.rebuild();
     const authorities: { close: () => void }[] = [];
     try {
@@ -511,7 +499,6 @@ function shardSuite(backend: Backend): void {
 }
 
 shardSuite("sqlite");
-pgliteIntegrationSuite("cloud writer shard on PGlite", () => shardSuite("pglite"));
 
 test("postgres: openPgCloudWriterRepository enforces PG writer-epoch preemption, idempotency, progress and outbox without SQLite", async () => {
   const fixture = await pgRuntimeFixture();

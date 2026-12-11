@@ -38,7 +38,7 @@ import {
 } from "./authorization-flow-graph.mjs";
 import { makeAuthorizationTracer } from "./authorization-flow-trace.mjs";
 import { processNativeSourceSites } from "./authorization-process-source-sites.mjs";
-import { withArtifactActionIngressDeclarations } from "./ontology-gate-lib.mjs";
+import { hydrateActionDeclarations } from "./ontology-gate-lib.mjs";
 import {
   sourceFileOf,
   sourceSite,
@@ -284,9 +284,10 @@ export async function loadAuthorizationInputs(rootDir) {
     functions = {};
   for (const [name, value] of Object.entries(kernel))
     (typeof value === "function" ? functions : constants)[name] = value;
-  const actionDeclarations = withArtifactActionIngressDeclarations(
+  const actionDeclarations = hydrateActionDeclarations(
+    rootDir,
     kernel.actionDeclarations ?? [],
-    domainDeclarations?.artifactActionSourceDeclarations,
+    domainDeclarations?.artifactActionIngressKinds ?? [],
   );
   constants.actionDeclarations = actionDeclarations;
   constants.entityKindContracts = entityKinds?.entityKindContracts ?? [];

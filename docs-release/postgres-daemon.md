@@ -95,10 +95,7 @@ all mirror-owned authored files, including locally edited copies; re-grant permi
 normal resnapshot. Submit local candidates before removing a node's read grant if
 they must be retained.
 
-Use real PostgreSQL evidence for deployment readiness. PGlite is a test adapter,
-available only on the supported Node runtime; it does not establish PostgreSQL RLS,
-role, lock or multi-node deployment behavior. No production storage switch is
-performed by this change.
+Use real PostgreSQL evidence for deployment readiness (RLS, role, lock, and multi-node deployment behavior). No production storage switch is performed by this change.
 
 ## PostgreSQL-compatible dialect support (openGauss 5.0+)
 

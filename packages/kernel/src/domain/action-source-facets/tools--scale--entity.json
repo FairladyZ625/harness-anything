@@ -1,0 +1,45 @@
+{
+  "sources": {
+    "daemon-stop": [
+      {
+        "candidateId": "action:tools:tools/scale/entity-cli-calibration.fixture.mjs#fixture.close.stopped:aa9d25046e84d3e704e529e1f3669b4d",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/scale/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 4
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/scale/entity-cli-calibration.fixture.mjs#fixture.close:47bc549676564f8b3b98d5aac30347b0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 360
+      },
+      {
+        "candidateId": "action:tools:tools/scale/entity-cli-calibration.fixture.mjs#fixture:2c30cbdced8b5122264de6fb6f5274af",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 358
+      },
+      {
+        "candidateId": "action:tools:tools/scale/entity-cli-calibration.fixture.mjs#fixture:4a40a8c22040f37a7d19b0fc3cad05b3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 359
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/scale/entity-cli-calibration.fixture.mjs#fixture.publish.published:3256bdac31184b92deda25f319a0d2f8",
+        "route": "receipt-show",
+        "role": "client",
+        "port": "tools/scale/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 129
+      }
+    ]
+  }
+}

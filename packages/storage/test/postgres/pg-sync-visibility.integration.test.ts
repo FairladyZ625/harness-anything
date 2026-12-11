@@ -28,8 +28,6 @@ import { createMigrationGrant } from "../../src/migration/postgres-grant.ts";
 import { createPgStorageBackend } from "../../src/pg/backend.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
 import { tracedPgReads, explainNodes } from "./pg-explain.fixture.ts";
-import { pgliteIntegrationSuite } from "../pglite/pglite-runtime.fixture.ts";
-import { createPGliteStorageBackend } from "../../src/pglite/storage-backend.ts";
 
 function attemptAt(revision: number) {
   const id = randomUUID(),
@@ -130,18 +128,6 @@ async function assertBoundedCutLookup(pool: Pool, adminPool: Pool, engine: strin
 
 test("hot confirmed-cut lookup stays bounded as replication and outcome history grow", async () => {
   await assertBoundedCutLookup(fixture.pool, fixture.adminPool, "postgres");
-});
-
-pgliteIntegrationSuite("confirmed-cut PGlite costs", () => {
-  test("hot confirmed-cut lookup stays bounded on PGlite", async () => {
-    const scope = { tenantId: "cut-cost", projectId: "cut-cost", readers: [], policyEpoch: 1 },
-      backend = await createPGliteStorageBackend({ repoId: "cut-cost", storage: { backend: "pglite", scope } });
-    try {
-      await assertBoundedCutLookup(backend.pool, backend.pool, "pglite");
-    } finally {
-      await backend.close();
-    }
-  });
 });
 
 test("SyncRep notice classification does not depend on translated message text", () => {

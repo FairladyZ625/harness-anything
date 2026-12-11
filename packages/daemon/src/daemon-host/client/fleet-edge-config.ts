@@ -17,7 +17,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/center-switchover.ts";
 // The durable-write helper is imported from its module, not the storage barrel: this file is
 // loaded by the thin CLI on every task read/write command, and the barrel pulls the whole
-// storage graph (pglite, pg, projections) into that process for one synchronous write.
+// storage graph (pg, projections) into that process for one synchronous write.
 import { removeFileDurably, writeFileDurably } from "../../../../storage/src/durable-file.ts";
 export { mergeFleetEdgeTrustAnchors, type FleetEdgeTrustAnchors };
 export type FleetEdgeCenterCandidate = {

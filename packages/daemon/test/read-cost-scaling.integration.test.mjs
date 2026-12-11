@@ -34,18 +34,14 @@ if (process.env.FLEET_STRESS_G38_LEGACY_BENCH === "1") {
     : READ_DIMENSIONS;
   for (const backend of process.env.FLEET_STRESS_G38_BACKEND
     ? [process.env.FLEET_STRESS_G38_BACKEND]
-    : ["sqlite", "pglite"])
+    : ["sqlite", "postgres"])
     test(
       `G38 ${backend} executes all production read probes`,
       {
-        skip:
-          (!full && sqliteWorkProbeUnavailableReason()) ||
-          (!full && backend === "pglite" && Number(process.versions.node.split(".")[0]) < 26
-            ? "G38 PGlite measurement is pinned to Node 26; the dual-backend CI lane fails closed on older Node"
-            : false),
+        skip: !full && sqliteWorkProbeUnavailableReason(),
       },
       async (t) => {
-        assert.ok(["sqlite", "pglite"].includes(backend));
+        assert.ok(["sqlite", "postgres"].includes(backend));
         const started = performance.now();
         if (full) {
           assert.equal(
@@ -78,7 +74,7 @@ if (process.env.FLEET_STRESS_G38_LEGACY_BENCH === "1") {
 }
 
 if (process.env.FLEET_STRESS_G38_POSITIVE_CONTROL === "1") {
-  for (const backend of ["sqlite", "pglite"])
+  for (const backend of ["sqlite", "postgres"])
     test(`G38 ${backend} real whole-class SQL is red at fixed k`, async (t) => {
       const pair = {};
       for (const [scale, size] of Object.entries(READ_SCALES))

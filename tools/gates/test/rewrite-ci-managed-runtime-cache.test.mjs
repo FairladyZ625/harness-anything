@@ -127,8 +127,8 @@ test("all rewrite-ci jobs that download managed PostgreSQL or Keycloak configure
         "needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false')",
     },
     {
-      jobId: "pglite-node26",
-      testCommand: "node tools/run-manifest-gates.mjs --workflow-job pglite-node26",
+      jobId: "cost-budget-reads",
+      testCommand: "node tools/gates/cost-budget.mjs",
       requiresKeycloak: false,
     },
     {
