@@ -1128,7 +1128,7 @@ test("tools baseline is permanently zero and new tool execution calls fail close
       "runtime-run",
     ],
     [
-      "action:tools:tools/stress/fleet/fleet-fixture.mjs#openFleetCampaignFixture.installed:b9f242adbf5b1d237e75b2129b9c9ebd",
+      "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:aae1206508d25e53509b286dc3c3567d",
       "agent-install",
       "agent-install",
     ],
@@ -1881,12 +1881,6 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
     for (const reference of references)
       assert.match(source, new RegExp(reference.replaceAll(".", "\\.")), `${target} must read ${reference}`);
   }
-  const spawnLimits = readFileSync(
-    path.join(repoRoot, "packages/daemon/src/runtime-engine/runtime-spawn-limits.ts"),
-    "utf8",
-  );
-  assert.match(spawnLimits, /daemonRuntimePolicy\.defaultValue\.process/u);
-  assert.doesNotMatch(spawnLimits, /(?:64 \* 1024|30_000)/u, "the compatibility exports must not own defaults");
   const cloudRelay = readFileSync(
     path.join(repoRoot, "packages/daemon/src/daemon-host/runtime/cloud-dispatch-relay.ts"),
     "utf8",

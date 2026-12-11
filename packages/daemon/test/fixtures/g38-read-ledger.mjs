@@ -13,11 +13,11 @@ import {
   sha256Text,
   stableStringify,
   compileEntityUpsert,
-  createScheduleV1,
   canonicalEventCut,
   canonicalLedgerCut,
   compileScheduleDefinitionEvent,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { decodeVerticalDefinition } from "@harness-anything/kernel/schemas";
 import { compileDossierSynthesis } from "@harness-anything/kernel/internal/domain/dossier-synthesis-event.ts";
 import { compileKbDocumentUpserted } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";

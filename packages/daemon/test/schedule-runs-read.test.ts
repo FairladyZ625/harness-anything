@@ -1,7 +1,8 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createScheduleV1, type CanonicalEventV1, type ScheduleV1 } from "@harness-anything/kernel";
+import type { CanonicalEventV1, ScheduleV1 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { compileScheduleRunEvent } from "@harness-anything/kernel/internal/domain/schedule-event";
 import { readScheduleRuns } from "@harness-anything/application/internal/queries/schedule-runs-read.ts";
 import { validateScheduleRuns } from "../src/daemon-host/protocol/schedule-runs-contract.ts";

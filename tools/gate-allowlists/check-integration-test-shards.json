@@ -1197,6 +1197,81 @@
         "value": "packages/storage/test/pglite/runtime-provider-bytes.integration.test.ts",
         "ref": "task_5a97b71c77eefb6302128cd22b",
         "reason": "Decision dec_7AA16C3758FA4E0C4C177CEBBA/CH2 retires PGlite WASM backend; unique PG/SQLite invariants ported to managed PostgreSQL 18.3 tests."
+      },
+      {
+        "value": "tools/evals/user-journey-acceptance.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/evals and tools/retro suites."
+      },
+      {
+        "value": "tools/stress/campaign.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/daemon-campaign.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/entity-cli-calibration.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/entity-v2-scale.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet-campaign.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet-upload.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet/operator-center.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet/scale-calibration.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet/scale-seed-1.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet/scale-seed-2.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/fleet/scale-seed-3.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/release-installation.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving release-installation coverage remains in tools/release-installation.integration.test.mjs."
+      },
+      {
+        "value": "tools/stress/storage-campaign.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
+      },
+      {
+        "value": "tools/stress/storage-matrix.integration.test.mjs",
+        "ref": "task_a505db2a8f0327be09974fa5b2",
+        "reason": "Decision dec_D4E17008698EDF708A9FB1CFF7/CH1 (Codebase Slimming Green Slice G1+G3) retires zero-CI historical tools/stress campaign suites; surviving scale benchmarks remain under tools/scale/."
       }
     ],
     "overBudgetFiles": []

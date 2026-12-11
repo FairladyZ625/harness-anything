@@ -683,7 +683,7 @@ partitionedTest("root tools clients preserve their business command routes", () 
     sourceIds: witnesses,
   });
   const clientRows = clientAudit.sourceRows.filter((row) => row.id.startsWith("action:tools:"));
-  assert.equal(clientRows.length, 15);
+  assert.equal(clientRows.length, 13);
   assert.deepEqual(
     clientRows.filter((row) => !row.ok),
     [],
@@ -719,7 +719,7 @@ partitionedTest("root tools clients preserve their business command routes", () 
 partitionedTest("document upload clients cannot hide in the build bucket", () => {
   const docSubmit = inputs.constants.actionDeclarations.find((action) => action.kind === "doc-submit");
   const uploadClients = docSubmit.ontology.sources.filter(
-    (source) => source.role === "client" && source.candidateId.includes("tools/stress/fleet/upload-boundary.mjs#"),
+    (source) => source.role === "client" && source.candidateId.includes("tools/smoke-cli-package.mjs#"),
   );
   assert.equal(uploadClients.length, 2);
   assert.deepEqual(
@@ -1396,22 +1396,24 @@ partitionedTest("descriptor rows reject a source service whose allowed-decision 
   );
 });
 
-partitionedTest("authorization rejects a foreign route in a runtime action bundle", async (t) => {
+partitionedTest("authorization rejects a foreign route in a runtime action shard", async (t) => {
   const root = worktreeCopy(t);
-  const file = path.join(root, "packages/kernel/src/domain/action-source-facets/runtime-gui.generated.json");
-  const bundles = JSON.parse(readFileSync(file, "utf8"));
+  const file = path.join(root, "packages/kernel/src/domain/action-source-facets/gui--main.json");
+  const shard = JSON.parse(readFileSync(file, "utf8"));
   const baseline = inputs.constants.actionDeclarations.find(({ kind }) => kind === "task-submit");
-  const expectedSource = baseline.ontology.sources.find(({ route }) => route === "task.submit");
-  const [source] = bundles
-    .flatMap(({ sources }) => sources["task-submit"] ?? [])
-    .filter(({ candidateId }) => candidateId === expectedSource.candidateId);
+  const expectedSource = baseline.ontology.sources.find(
+    ({ route, candidateId }) => route === "task.submit" && candidateId.includes("packages/gui/src/main/"),
+  );
+  const [source] = (shard.sources["task-submit"] ?? []).filter(
+    ({ candidateId }) => candidateId === expectedSource.candidateId,
+  );
   assert.equal(
     baseline.ontology.sources.find(({ candidateId }) => candidateId === source.candidateId).route,
     source.route,
   );
 
   source.route = "task-start";
-  writeFileSync(file, JSON.stringify(bundles));
+  writeFileSync(file, JSON.stringify(shard));
   await assert.rejects(loadAuthorizationInputs(root), (error) => {
     assert.equal(
       error.message,

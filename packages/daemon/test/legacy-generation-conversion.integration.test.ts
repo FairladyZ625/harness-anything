@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -28,7 +29,6 @@ import {
   canonicalEventWritePlan,
   compileSettingsChangedEvent,
   compileScheduleDefinitionEvent,
-  createScheduleV1,
   validateScheduleV1,
   currentTaskForWrite,
   deriveRelationId,

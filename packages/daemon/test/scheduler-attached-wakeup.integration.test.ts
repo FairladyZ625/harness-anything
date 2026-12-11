@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createScheduleV1 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { closeCell, performOpenRegistered } from "../src/daemon-host/daemon-host-registry.ts";
 import type { DaemonHostRegistryContext } from "../src/daemon-host/daemon-host-context.ts";
 import type { RepoCell, RepoCellStatus } from "../src/daemon-host/repo-cell-types.ts";

@@ -333,7 +333,7 @@ export type { TaskReadSet, TaskReadSetCounterpart } from "./task-read-set.ts";
 export { DomainConflictError, normalizeDomainError } from "./errors.ts";
 export type { CoreDomainError } from "./errors.ts";
 
-export { createScheduleV1, nextScheduleOccurrence, validateScheduleV1 } from "./schedule.ts";
+export { nextScheduleOccurrence, validateScheduleV1 } from "./schedule.ts";
 export type {
   ScheduleActiveRunV1,
   ScheduleBuiltinParamsV1,

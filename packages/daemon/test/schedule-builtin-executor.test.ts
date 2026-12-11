@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { Worker, type WorkerOptions } from "node:worker_threads";
 import { makeTaskEventReader, readVerifiedLedgerBackup } from "@harness-anything/storage";
-import { createScheduleV1, nextScheduleOccurrence, type ScheduleV1 } from "@harness-anything/kernel";
+import { nextScheduleOccurrence, type ScheduleV1 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import {
   openBootstrappedRepoCell as openRepoCell,

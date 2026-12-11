@@ -16,7 +16,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fixture, resourceSnapshot } from "../stress/entity-cli-calibration.fixture.mjs";
+import { fixture, resourceSnapshot } from "./entity-cli-calibration.fixture.mjs";
 import { cli } from "../../packages/cli/test/cli-process.fixture.mjs";
 import { benchKinds, commandTable, registryId } from "./cli-entity-bench.commands.mjs";
 import { runOracles, runNegativeControls } from "./cli-entity-bench.oracles.mjs";
