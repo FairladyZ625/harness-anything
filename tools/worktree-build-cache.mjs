@@ -10,6 +10,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +26,6 @@ const workspaceReferences = [
   "daemon",
   "cli",
   "gui",
-  "gui-fde",
 ];
 
 export function isLinkedWorktree(repoRoot) {
@@ -60,6 +60,9 @@ export function prewarmWorkspaceBuildCache({
     try {
       cpSync(distSource, stagedDist, { recursive: true, errorOnExist: true });
       copyFileSync(infoSource, stagedInfo);
+      const now = new Date();
+      for (const file of sourceFiles(stagedDist)) utimesSync(file, now, now);
+      utimesSync(stagedInfo, now, now);
       if (existsSync(distTarget) || existsSync(infoTarget)) continue;
       renameSync(stagedDist, distTarget);
       renameSync(stagedInfo, infoTarget);
