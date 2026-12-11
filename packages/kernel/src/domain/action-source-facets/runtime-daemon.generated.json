@@ -4319,6 +4319,13 @@
           "order": 391
         },
         {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run.enqueuePublication.pending:1822a991692ab36e35599a32a05d7dfc",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run.enqueuePublication.execute",
+          "order": 391
+        },
+        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run:6a7d68811e2bab5a3d015921bf3b2898",
           "route": "daemon-local-state",
           "role": "technical-port",

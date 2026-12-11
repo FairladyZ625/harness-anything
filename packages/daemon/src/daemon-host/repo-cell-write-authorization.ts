@@ -42,13 +42,13 @@ function scopeInput(action: RepoTaskAction, binding: RepoCellBinding, repoId: st
   };
 }
 
-const evaluatedByRequest = new WeakMap<WriteRequest, AuthorizationDecision>();
+const evaluatedByRequest = new WeakMap<WriteRequest, AuthorizationDecision | null>();
 
 const boundary = createWriteAuthorizationBoundary(
   async (request: WriteRequest) => {
     const evaluated = evaluatedByRequest.get(request);
     if (evaluated) {
-      evaluatedByRequest.delete(request);
+      evaluatedByRequest.set(request, null);
       return evaluated;
     }
     return evaluateRepoCellAction(request);
