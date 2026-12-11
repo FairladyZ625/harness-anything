@@ -1,3 +1,5 @@
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import { supportsPooledReadRuntimeCache } from "@harness-anything/storage";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 import { makeRepoReadRuntime } from "./repo-read-runtime.ts";
 import { isPoisonedReaderError } from "./pg-reader-poison.ts";
@@ -5,7 +7,7 @@ import { withBorrowedReplicaGeneration } from "../fleet-sync/fleet/replica-gener
 import { MissingGitFactsError, withGitReadFacts } from "./task-delivery-containment-async.ts";
 import type { RepoReadPayload, RepoWriterRequestV1 } from "./repo-writer-protocol.ts";
 
-export const PG_READ_RUNTIME_CACHE_LIMIT = 32;
+export const PG_READ_RUNTIME_CACHE_CAPACITY = storageReadPolicy.defaultValue.pageSizes.sessions;
 
 const pgRuntimes = new Map<string, ReturnType<typeof makeRepoReadRuntime>>();
 let singleRuntime: ReturnType<typeof makeRepoReadRuntime> | null = null;
@@ -15,7 +17,11 @@ let frame: RepoReadPayload;
 type ReadRuntimeFactory = (input: Parameters<typeof makeRepoReadRuntime>[0]) => ReturnType<typeof makeRepoReadRuntime>;
 
 function isPostgresConfig(config: RepoReadPayload["config"]): boolean {
-  return config.storage?.backend === "postgres";
+  return supportsPooledReadRuntimeCache(config.storage);
+}
+
+function dropCachedRuntime(key: string): void {
+  pgRuntimes.delete(key);
 }
 
 export async function closeAllRepoReadRuntimes(): Promise<void> {
@@ -27,26 +33,16 @@ export async function closeAllRepoReadRuntimes(): Promise<void> {
   }
   for (const cached of pgRuntimes.values()) runtimes.push(cached);
   pgRuntimes.clear();
-  let firstError: unknown;
-  let hasError = false;
-  for (const current of runtimes) {
-    try {
-      await current.close();
-    } catch (error) {
-      if (!hasError) {
-        hasError = true;
-        firstError = error;
-      }
-    }
-  }
-  if (hasError) throw firstError;
+  const outcomes = await Promise.allSettled(runtimes.map((current) => current.close()));
+  const failure = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === "rejected");
+  if (failure) throw failure.reason;
 }
 
 /** Executed by the existing worker request handler, with its shared receipt/error boundary. */
 export async function executeRepoReadRequest(
   request: RepoWriterRequestV1,
   createRuntime: ReadRuntimeFactory = makeRepoReadRuntime,
-  maxPgRuntimes: number = PG_READ_RUNTIME_CACHE_LIMIT,
+  maxPgRuntimes: number = PG_READ_RUNTIME_CACHE_CAPACITY,
 ): Promise<unknown> {
   frame = request.payload as RepoReadPayload;
   if (frame.method === "close") {
@@ -68,7 +64,7 @@ export async function executeRepoReadRequest(
     if (postgres) {
       const cached = pgRuntimes.get(key);
       if (cached) {
-        pgRuntimes.delete(key);
+        dropCachedRuntime(key);
         pgRuntimes.set(key, cached);
         activeRuntime = cached;
       } else {
@@ -77,7 +73,7 @@ export async function executeRepoReadRequest(
           const oldestKey = pgRuntimes.keys().next().value;
           if (oldestKey === undefined) break;
           const evicted = pgRuntimes.get(oldestKey);
-          pgRuntimes.delete(oldestKey);
+          dropCachedRuntime(oldestKey);
           await evicted?.close();
         }
         activeRuntime = createRuntime(runtimeInput);
@@ -115,7 +111,7 @@ async function discardRuntime(
   if (postgres) {
     const cached = pgRuntimes.get(key) ?? null;
     if (cached && (expected === null || cached === expected)) {
-      pgRuntimes.delete(key);
+      dropCachedRuntime(key);
       current = cached;
     }
   } else if (singleRuntime && (expected === null || singleRuntime === expected)) {

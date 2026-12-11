@@ -672,7 +672,7 @@
     ],
     "repository-read": [
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-read-pool.ts#openRepoReadClient.request.job.settled:d6be87a1ada55d2111056fb29af5e364",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-read-pool.ts#openRepoReadClient.request:dfe078468ed77d7dc1a2dd26eb53461a",
         "route": "repository-read",
         "role": "support",
         "order": 127
@@ -682,6 +682,12 @@
         "route": "repository-read",
         "role": "support",
         "order": 128
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-read-worker.ts#dropCachedRuntime:252dd40a70ae7bbc94d0cafa52dbe56d",
+        "route": "repository-read",
+        "role": "support",
+        "order": 129
       }
     ],
     "runtime-cancel": [

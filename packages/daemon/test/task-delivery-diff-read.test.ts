@@ -268,11 +268,15 @@ test("completeTaskDeliveryDiff enforces concurrency cap (4), queue overflow (64)
   assert.equal(peakActive, MAX_GIT_PROCESSES);
 });
 
-test("4 concurrent blocking Git diff calls do not starve repo.tasks.list (< 100ms)", async () => {
+test("4 concurrent blocking Git diff calls do not starve repo.tasks.list", async () => {
   const blockers: Array<() => void> = [];
+  let settledDiffs = 0;
   const slowGitRunner = () =>
     new Promise<string>((resolve) => {
-      blockers.push(() => resolve(""));
+      blockers.push(() => {
+        settledDiffs++;
+        resolve("");
+      });
     });
 
   // Occupy all 4 Git process slots concurrently.
@@ -282,7 +286,7 @@ test("4 concurrent blocking Git diff calls do not starve repo.tasks.list (< 100m
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(blockers.length, MAX_GIT_PROCESSES);
 
-  // Run repo.tasks.list through the repo read pool while all 4 Git diff slots are blocked.
+  // Run repo.tasks.list through the repo read pool while all 4 Git diff slots remain blocked.
   const worker = new EventEmitter();
   Object.assign(worker, {
     ref() {},
@@ -314,14 +318,9 @@ test("4 concurrent blocking Git diff calls do not starve repo.tasks.list (< 100m
     },
   );
   try {
-    const started = performance.now();
     const result = await client.request("read", ["repo.tasks.list", {}]);
-    const elapsedMs = performance.now() - started;
     assert.deepEqual(result, { ok: true, tasks: [], watermark: 1 });
-    assert.ok(
-      elapsedMs < 100,
-      `repo.tasks.list must not be starved by blocking Git diffs (took ${elapsedMs.toFixed(1)}ms)`,
-    );
+    assert.equal(settledDiffs, 0, "repo.tasks.list must complete while all 4 Git diff slots are still blocked");
   } finally {
     blockers.forEach((release) => release());
     await Promise.all(slowDiffs);

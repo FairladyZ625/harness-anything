@@ -1,7 +1,6 @@
 import type { TaskGitProbe } from "@harness-anything/application/internal/queries/task-query-ports.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
-import { runProcessExitAsync, runProcessTextAsync } from "./process-port.ts";
+import { runProcessExitAsync, type ProcessExitResult } from "./process-port.ts";
 import { EMPTY_TREE_SHA, type DeliveryContainment } from "./task-delivery-containment.ts";
 import { withBoundedGitSlot } from "./task-delivery-diff-async.ts";
 
@@ -92,7 +91,7 @@ export function createEmptyMutableGitFacts(): MutableSerializedGitFacts {
  * any missing git fact throws MissingGitFactsError so the worker releases its DB
  * transaction and lets the async host resolve the questions via the bounded Git pool.
  */
-export function withGitReadFacts<T>(facts: SerializedGitFacts | undefined, run: () => T): T {
+export function withGitReadFacts<T>(facts: SerializedGitFacts | undefined, read: () => T): T {
   const hasCommitFacts = facts?.hasCommit ?? {};
   const isAncestorFacts = facts?.isAncestor ?? {};
   const rebaseFacts = facts?.rebaseEquivalentDelivery ?? {};
@@ -123,6 +122,8 @@ export function withGitReadFacts<T>(facts: SerializedGitFacts | undefined, run: 
     }
   >();
 
+  let collecting = false;
+
   const snapshotMissing = (): SerializedGitQuestions => ({
     hasCommit: [...missingHasCommit.values()],
     isAncestor: [...missingIsAncestor.values()],
@@ -133,39 +134,54 @@ export function withGitReadFacts<T>(facts: SerializedGitFacts | undefined, run: 
   const hasMissing = () =>
     missingHasCommit.size > 0 || missingIsAncestor.size > 0 || missingRebase.size > 0 || missingContainment.size > 0;
 
+  const lookupFact = <V, Q>(
+    table: Readonly<Record<string, V>>,
+    missing: Map<string, Q>,
+    key: string,
+    question: Q,
+    fallback: V,
+  ): V => {
+    if (Object.hasOwn(table, key)) return table[key]!;
+    missing.set(key, question);
+    if (collecting) return fallback;
+    throw new MissingGitFactsError(snapshotMissing());
+  };
+
   const probe: ReadWorkerGitProbe = {
-    hasCommit: (rootDir, sha) => {
-      const k = factKey(rootDir, sha);
-      if (Object.hasOwn(hasCommitFacts, k)) return hasCommitFacts[k]!;
-      missingHasCommit.set(k, { rootDir, sha });
-      throw new MissingGitFactsError(snapshotMissing());
-    },
-    isAncestor: (rootDir, ancestor, descendant) => {
-      const k = factKey(rootDir, ancestor, descendant);
-      if (Object.hasOwn(isAncestorFacts, k)) return isAncestorFacts[k]!;
-      missingIsAncestor.set(k, { rootDir, ancestor, descendant });
-      throw new MissingGitFactsError(snapshotMissing());
-    },
-    rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) => {
-      const k = factKey(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead);
-      if (Object.hasOwn(rebaseFacts, k)) return rebaseFacts[k]!;
-      missingRebase.set(k, { rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead });
-      throw new MissingGitFactsError(snapshotMissing());
-    },
-    deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) => {
-      const k = factKey(rootDir, baseline, deliveryCommit, mergeCommit);
-      if (Object.hasOwn(containmentFacts, k)) return containmentFacts[k]!;
-      missingContainment.set(k, { rootDir, baseline, deliveryCommit, mergeCommit });
-      throw new MissingGitFactsError(snapshotMissing());
-    },
+    hasCommit: (rootDir, sha) =>
+      lookupFact(hasCommitFacts, missingHasCommit, factKey(rootDir, sha), { rootDir, sha }, false),
+    isAncestor: (rootDir, ancestor, descendant) =>
+      lookupFact(
+        isAncestorFacts,
+        missingIsAncestor,
+        factKey(rootDir, ancestor, descendant),
+        { rootDir, ancestor, descendant },
+        false,
+      ),
+    rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) =>
+      lookupFact(
+        rebaseFacts,
+        missingRebase,
+        factKey(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead),
+        { rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead },
+        false,
+      ),
+    deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) =>
+      lookupFact(
+        containmentFacts,
+        missingContainment,
+        factKey(rootDir, baseline, deliveryCommit, mergeCommit),
+        { rootDir, baseline, deliveryCommit, mergeCommit },
+        "unavailable",
+      ),
     collectQuestions: (judgments) => {
-      for (const judgment of judgments) {
-        try {
+      collecting = true;
+      try {
+        for (const judgment of judgments) {
           judgment(probe);
-        } catch (error) {
-          if (!(error instanceof MissingGitFactsError)) throw error;
-          consumeKnownError(error);
         }
+      } finally {
+        collecting = false;
       }
       if (hasMissing()) throw new MissingGitFactsError(snapshotMissing());
     },
@@ -174,31 +190,18 @@ export function withGitReadFacts<T>(facts: SerializedGitFacts | undefined, run: 
   const previous = activeReadGitProbe;
   activeReadGitProbe = probe;
   try {
-    return run();
+    return read();
   } finally {
     activeReadGitProbe = previous;
   }
 }
 
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  return error instanceof Error && (error.name === "AbortError" || (error as { code?: unknown }).code === "ABORT_ERR");
-}
-
-async function runGitTextBounded(rootDir: string, args: readonly string[], signal?: AbortSignal): Promise<string> {
+async function runGitOutcomeBounded(
+  rootDir: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+): Promise<ProcessExitResult> {
   return await withBoundedGitSlot(
-    () =>
-      runProcessTextAsync("git", args, rootDir, undefined, undefined, signal, {
-        timeoutMs: storageReadPolicy.defaultValue.deadlines.query,
-        maxBuffer: 2 * 1024 * 1024,
-      }),
-    signal,
-    "Git containment queue is full.",
-  );
-}
-
-async function runGitExitBounded(rootDir: string, args: readonly string[], signal?: AbortSignal): Promise<number> {
-  const result = await withBoundedGitSlot(
     () =>
       runProcessExitAsync("git", args, rootDir, undefined, undefined, signal, {
         timeoutMs: storageReadPolicy.defaultValue.deadlines.query,
@@ -207,7 +210,6 @@ async function runGitExitBounded(rootDir: string, args: readonly string[], signa
     signal,
     "Git containment queue is full.",
   );
-  return result.exitCode;
 }
 
 async function hasCommitAsync(
@@ -218,16 +220,10 @@ async function hasCommitAsync(
 ): Promise<boolean> {
   const k = factKey(rootDir, sha);
   if (Object.hasOwn(cache, k)) return cache[k]!;
-  let result = false;
-  try {
-    result = (await runGitExitBounded(rootDir, ["cat-file", "-e", `${sha}^{commit}`], signal)) === 0;
-  } catch (error) {
-    if (isAbortError(error, signal)) throw error;
-    consumeKnownError(error);
-    result = false;
-  }
-  cache[k] = result;
-  return result;
+  const outcome = await runGitOutcomeBounded(rootDir, ["cat-file", "-e", `${sha}^{commit}`], signal);
+  const present = outcome.exitCode === 0;
+  cache[k] = present;
+  return present;
 }
 
 async function isRawAncestorAsync(
@@ -236,13 +232,8 @@ async function isRawAncestorAsync(
   descendant: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  try {
-    return (await runGitExitBounded(rootDir, ["merge-base", "--is-ancestor", ancestor, descendant], signal)) === 0;
-  } catch (error) {
-    if (isAbortError(error, signal)) throw error;
-    consumeKnownError(error);
-    return false;
-  }
+  const outcome = await runGitOutcomeBounded(rootDir, ["merge-base", "--is-ancestor", ancestor, descendant], signal);
+  return outcome.exitCode === 0;
 }
 
 async function verifiedDeliveryMergeOnTargetAsync(
@@ -254,17 +245,12 @@ async function verifiedDeliveryMergeOnTargetAsync(
 ): Promise<boolean> {
   if (!targetRef.startsWith("refs/") || !/^[0-9a-f]{40}$/u.test(mergeSha)) return false;
   const mergeRef = `refs/harness/delivery/merge/${mergeSha}`;
-  let listed: string;
-  try {
-    listed = (
-      await runGitTextBounded(rootDir, ["for-each-ref", "--format=%(refname) %(objectname)", mergeRef], signal)
-    ).trim();
-  } catch (error) {
-    if (isAbortError(error, signal)) throw error;
-    consumeKnownError(error);
-    return false;
-  }
-  if (listed !== `${mergeRef} ${mergeSha}`) return false;
+  const listedOutcome = await runGitOutcomeBounded(
+    rootDir,
+    ["for-each-ref", "--format=%(refname) %(objectname)", mergeRef],
+    signal,
+  );
+  if (listedOutcome.exitCode !== 0 || listedOutcome.stdout.trim() !== `${mergeRef} ${mergeSha}`) return false;
   if (
     !(await hasCommitAsync(rootDir, `${mergeSha}^1`, hasCommitCache, signal)) ||
     !(await hasCommitAsync(rootDir, `${mergeSha}^2`, hasCommitCache, signal)) ||
@@ -283,7 +269,9 @@ async function regularFileOrAbsentAsync(
   target: string,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const entry = (await runGitTextBounded(rootDir, ["ls-tree", "-z", tree, "--", target], signal)).trim();
+  const outcome = await runGitOutcomeBounded(rootDir, ["ls-tree", "-z", tree, "--", target], signal);
+  if (outcome.exitCode !== 0) return false;
+  const entry = outcome.stdout.trim();
   if (entry.length === 0) return true;
   const metadata = entry.split("\0", 1)[0]?.split("\t", 1)[0]?.split(" ");
   return metadata?.[1] === "blob" && metadata[0] === "100644";
@@ -296,15 +284,13 @@ async function rebaseEquivalentTreesAllowedAsync(
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (replayedTree === headTree) return true;
-  const differingPaths = (
-    await runGitTextBounded(
-      rootDir,
-      ["diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", replayedTree, headTree, "--"],
-      signal,
-    )
-  )
-    .split("\0")
-    .filter((target) => target.length > 0);
+  const diffOutcome = await runGitOutcomeBounded(
+    rootDir,
+    ["diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", replayedTree, headTree, "--"],
+    signal,
+  );
+  if (diffOutcome.exitCode !== 0) return false;
+  const differingPaths = diffOutcome.stdout.split("\0").filter((target) => target.length > 0);
   if (differingPaths.length === 0) return false;
   for (const target of differingPaths) {
     if (target !== "package-lock.json" && !toolingFacetPath.test(target)) return false;
@@ -333,29 +319,35 @@ async function rebaseEquivalentDeliveryAsync(
     !(await isRawAncestorAsync(rootDir, rebasedBase, rebasedHead, signal))
   )
     return false;
-  try {
-    const comparisonBase =
-      frozenBase ||
-      (await runGitTextBounded(rootDir, ["merge-base", "--all", frozenCommit, rebasedBase], signal)).trim();
-    if (
-      !/^[0-9a-f]{40}$/u.test(comparisonBase) ||
-      !(await hasCommitAsync(rootDir, comparisonBase, hasCommitCache, signal))
-    )
-      return false;
-    const replayedTree = (
-      await runGitTextBounded(
-        rootDir,
-        ["merge-tree", "--write-tree", "--merge-base", comparisonBase, rebasedBase, frozenCommit],
-        signal,
-      )
-    ).trim();
-    const headTree = (await runGitTextBounded(rootDir, ["rev-parse", `${rebasedHead}^{tree}`], signal)).trim();
-    return await rebaseEquivalentTreesAllowedAsync(rootDir, replayedTree, headTree, signal);
-  } catch (error) {
-    if (isAbortError(error, signal)) throw error;
-    consumeKnownError(error);
-    return false;
+  let comparisonBase = frozenBase;
+  if (!comparisonBase) {
+    const mergeBaseOutcome = await runGitOutcomeBounded(
+      rootDir,
+      ["merge-base", "--all", frozenCommit, rebasedBase],
+      signal,
+    );
+    if (mergeBaseOutcome.exitCode !== 0) return false;
+    comparisonBase = mergeBaseOutcome.stdout.trim();
   }
+  if (
+    !/^[0-9a-f]{40}$/u.test(comparisonBase) ||
+    !(await hasCommitAsync(rootDir, comparisonBase, hasCommitCache, signal))
+  )
+    return false;
+  const replayedOutcome = await runGitOutcomeBounded(
+    rootDir,
+    ["merge-tree", "--write-tree", "--merge-base", comparisonBase, rebasedBase, frozenCommit],
+    signal,
+  );
+  if (replayedOutcome.exitCode !== 0) return false;
+  const headOutcome = await runGitOutcomeBounded(rootDir, ["rev-parse", `${rebasedHead}^{tree}`], signal);
+  if (headOutcome.exitCode !== 0) return false;
+  return await rebaseEquivalentTreesAllowedAsync(
+    rootDir,
+    replayedOutcome.stdout.trim(),
+    headOutcome.stdout.trim(),
+    signal,
+  );
 }
 
 async function pathsMatchAsync(
@@ -369,18 +361,12 @@ async function pathsMatchAsync(
   let bytes = 0;
   const compare = async (): Promise<boolean> => {
     if (batch.length === 0) return true;
-    try {
-      const code = await runGitExitBounded(
-        rootDir,
-        ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-renames", left, right, "--", ...batch],
-        signal,
-      );
-      return code === 0;
-    } catch (error) {
-      if (isAbortError(error, signal)) throw error;
-      consumeKnownError(error);
-      return false;
-    }
+    const outcome = await runGitOutcomeBounded(
+      rootDir,
+      ["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-renames", left, right, "--", ...batch],
+      signal,
+    );
+    return outcome.exitCode === 0;
   };
   for (const target of targets) {
     const size = Buffer.byteLength(target) + 1;
@@ -409,15 +395,13 @@ async function deliveryContainmentAsync(
     (baseline !== EMPTY_TREE_SHA && !(await hasCommitAsync(rootDir, baseline, hasCommitCache, signal)))
   )
     return "unavailable";
-  const changedPaths = (
-    await runGitTextBounded(
-      rootDir,
-      ["diff", "--no-renames", "--name-only", "-z", baseline, deliveryCommit, "--"],
-      signal,
-    )
-  )
-    .split("\0")
-    .filter((target) => target.length > 0);
+  const diffOutcome = await runGitOutcomeBounded(
+    rootDir,
+    ["diff", "--no-renames", "--name-only", "-z", baseline, deliveryCommit, "--"],
+    signal,
+  );
+  if (diffOutcome.exitCode !== 0) return "missing";
+  const changedPaths = diffOutcome.stdout.split("\0").filter((target) => target.length > 0);
   if (changedPaths.length === 0) return "missing";
   return (await pathsMatchAsync(rootDir, deliveryCommit, mergeCommit, changedPaths, signal)) ? "contained" : "missing";
 }

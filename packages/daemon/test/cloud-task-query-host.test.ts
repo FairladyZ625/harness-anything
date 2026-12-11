@@ -429,7 +429,6 @@ test("ranged doc-show uses omitDocumentBody and bounded content-range/content-si
   const fullBody = Buffer.from("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
   const blobSha = createHash("sha256").update(fullBody).digest("hex");
   const rangeCalls: Array<{ sha256: string; offset: number; maxBytes: number }> = [];
-  let sizeCalls = 0;
 
   const handler = createCloudQueryWorkerHandler({
     maxReaders: 2,
@@ -468,10 +467,7 @@ test("ranged doc-show uses omitDocumentBody and bounded content-range/content-si
           rangeCalls.push({ sha256, offset, maxBytes });
           return fullBody.subarray(offset, offset + maxBytes);
         },
-        readContentBlobSize: (sha256: string) => {
-          sizeCalls++;
-          return sha256 === blobSha ? fullBody.byteLength : null;
-        },
+        readContentBlobSize: (sha256: string) => (sha256 === blobSha ? fullBody.byteLength : null),
         withSession: <A>(read: (q: never) => A, options?: { omitDocumentBody?: boolean }): A => {
           observedSessionOptions.push(options);
           return read(queries as never);
