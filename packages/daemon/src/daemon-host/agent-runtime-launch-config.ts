@@ -16,7 +16,7 @@ import type {
   RuntimeInstallationWitness,
   RuntimeAuthReadiness,
 } from "./agent-runtime-instance-types.ts";
-import { runExecutable } from "./agent-runtime-installation-discovery.ts";
+import { runExecutable, runExecutableResult } from "./agent-runtime-installation-discovery.ts";
 import { providerConfigDirectory, tomlString } from "./agent-runtime-instance-storage.ts";
 import {
   isRuntimeInstanceRecord,
@@ -558,17 +558,19 @@ export async function providerSubscriptionReadiness(
             "runtime_auth_probe_failed",
             "Provider authentication probe could not determine readiness.",
           );
-        const output = await runExecutable(
+        const result = await runExecutableResult(
           platform,
           input.installation.executablePath,
           probe.args.map((argument) => (argument === "$providerId" ? providerId : argument)),
-          {
-            env: input.env,
-            timeoutMs: declaration.auth.subscriptionProbeTimeoutMs,
-            captureOutput: true,
-          },
+          { env: input.env, timeoutMs: declaration.auth.subscriptionProbeTimeoutMs },
         );
-        const state: unknown = JSON.parse(output);
+        if (result.exitCode !== 0)
+          return result.exitCode === probe.invalidExitCode
+            ? unavailable("runtime_subscription_invalid", "Provider subscription authentication is invalid.")
+            : result.exitCode === 1
+              ? unavailable("runtime_subscription_required", hint)
+              : unavailable("runtime_auth_probe_failed", "Provider authentication probe exited unexpectedly.");
+        const state: unknown = JSON.parse(result.stdout.trim());
         if (typeof state !== "object" || state === null || Array.isArray(state))
           return unavailable("runtime_auth_probe_failed", "Provider authentication state is not an object.");
         const record = state as Record<string, unknown>;

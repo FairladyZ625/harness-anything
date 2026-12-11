@@ -775,6 +775,33 @@ test("DeepSeek Harness retains distinct PATH and bundle installations", async ()
   }
 });
 
+test("Pi auth exit codes distinguish missing and invalid provider credentials", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pi-auth-exit-"));
+  t.after(() => removeTempRepository(root));
+  const executablePath = writeProviderExecutable(
+    path.join(root, "pi-auth"),
+    `const code = Number(process.env.PI_AUTH_EXIT_CODE);
+console.log(JSON.stringify({ status: code === 0 ? "ready" : code === 2 ? "invalid" : "missing", provider: "google-ai-ultra", authType: "oauth" }));
+process.exitCode = code;
+`,
+  );
+  const installation = { ...observed, kindId: "pi" as const, executablePath };
+  const probe = (exitCode: number) =>
+    providerSubscriptionReadiness(
+      {
+        installation,
+        env: { PATH: process.env.PATH, HOME: root, PI_AUTH_EXIT_CODE: String(exitCode) },
+        isolationState: "operator-environment",
+        providerId: "google-ai-ultra",
+      },
+      process.platform,
+    );
+
+  assert.equal((await probe(0)).status, "ready");
+  assert.equal((await probe(1)).code, "runtime_subscription_required");
+  assert.equal((await probe(2)).code, "runtime_subscription_invalid");
+});
+
 test(
   "DeepSeek Harness deduplicates a PATH symlink to its bundle and keeps the PATH identity",
   { skip: process.platform === "win32" ? "requires POSIX file-symbolic-link semantics" : false },
@@ -1080,12 +1107,12 @@ process.exit(2);
       writeProviderExecutable(
         path.join(bin, "pi"),
         `const args = process.argv.slice(2);
-if (args[0] === "--version") { console.log("1.9.1"); process.exit(0); }
+if (args[0] === "--version") { console.log("1.9.1"); process.exitCode = 0; return; }
 if (args[0] === "auth" && args[1] === "check" && args[2] === "--provider" && args[4] === "--json") {
   console.log(JSON.stringify({ status: process.env.PROBE_READY === "1" ? "ready" : "missing", provider: args[3], authType: "oauth" }));
-  process.exit(0);
+  process.exitCode = process.env.PROBE_READY === "2" ? 2 : process.env.PROBE_READY === "0" ? 1 : 0;
+  return;
 }
-process.exit(2);
 `,
       );
       const piWitness = (
@@ -1116,6 +1143,22 @@ process.exit(2);
         "win32",
       );
       assert.equal(piMissing.code, "runtime_subscription_required");
+
+      const piInvalidExecutable = writeProviderExecutable(
+        path.join(bin, "pi-invalid"),
+        `process.exitCode = 2;
+`,
+      );
+      const piInvalid = await providerSubscriptionReadiness(
+        {
+          installation: { ...piWitness, executablePath: piInvalidExecutable },
+          env: { ...mixedCaseEnv, PROBE_READY: "2" },
+          isolationState: "operator-environment",
+          providerId: "google-ai-ultra",
+        },
+        "win32",
+      );
+      assert.equal(piInvalid.code, "runtime_subscription_invalid");
 
       const okFixture = probeSuccessExecutable(root);
       const fixtureReady = await providerSubscriptionReadiness(

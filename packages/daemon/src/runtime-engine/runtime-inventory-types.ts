@@ -84,6 +84,7 @@ export interface RuntimeProviderDeclaration {
           readonly providerIdField?: string;
           readonly authTypeField?: string;
           readonly readyStatus: string;
+          readonly invalidExitCode?: number;
         }
       | {
           readonly kind: "json-auth-state";

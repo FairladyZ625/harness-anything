@@ -31,14 +31,15 @@ test("Pi declares its headless JSON launch, provider auth probe, and PATH execut
     providerIdField: "provider",
     authTypeField: "authType",
     readyStatus: "ready",
+    invalidExitCode: 2,
   });
   assert.deepEqual(pi.launch.argumentTemplate, [
     "-p",
     "--no-session",
+    "--no-mcp",
     "--mode",
     "json",
     "$pi-tools",
-    "--model",
     "$model",
     "--",
   ]);
@@ -70,11 +71,11 @@ test("Pi launch selects provider-qualified models and platform shell tools", () 
       [
         "-p",
         "--no-session",
+        "--no-mcp",
         "--mode",
         "json",
         "--tools",
         `read,${shellTool},edit,write`,
-        "--model",
         "google-ai-ultra/gemini-4-hydrogen",
         "--",
       ],

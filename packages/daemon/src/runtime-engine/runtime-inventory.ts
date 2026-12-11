@@ -1202,6 +1202,7 @@ export const runtimeKinds = withRuntimeSteering([
         providerIdField: "provider",
         authTypeField: "authType",
         readyStatus: "ready",
+        invalidExitCode: 2,
       },
       subscriptionProbeTimeoutMs: daemonRuntimePolicy.defaultValue.runtime.subscriptionProbeTimeoutMs.status,
       endpoints: { baseUrl: "none" },
@@ -1212,7 +1213,7 @@ export const runtimeKinds = withRuntimeSteering([
     launch: {
       input: "stdin",
       streamFormat: "jsonl",
-      argumentTemplate: ["-p", "--no-session", "--mode", "json", "$pi-tools", "--model", "$model", "--"],
+      argumentTemplate: ["-p", "--no-session", "--no-mcp", "--mode", "json", "$pi-tools", "$model", "--"],
       permissionArgs: { bypass: [], "workspace-write": [], "read-only": [] },
     },
     sessionIdentity: {
