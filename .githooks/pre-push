@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+head_sha=$(git rev-parse HEAD)
+should_check=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/*)
+      if [ "$remote_ref" != refs/heads/main ] && [ "$local_sha" != "0000000000000000000000000000000000000000" ]; then
+        should_check=1
+        if [ "$local_sha" != "$head_sha" ]; then
+          printf 'Cannot verify pushed commit %s for %s from the current checkout at %s. Check out the pushed commit and retry.\n' "$local_sha" "$remote_ref" "$head_sha" >&2
+          exit 1
+        fi
+      fi
+      ;;
+  esac
+done
+
+if [ "$should_check" -eq 0 ]; then
+  exit 0
+fi
+
+worktree_status=$(git status --porcelain --untracked-files=all)
+if [ -n "$worktree_status" ]; then
+  printf 'Cannot verify the pushed commit while the worktree has uncommitted or untracked changes. Commit or remove those changes and retry.\n' >&2
+  exit 1
+fi
+
+# Managed pushes capture each output stream in a 1 KiB buffer. Keep the full
+# diagnostic local and return a short excerpt with the actual check status.
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+if node tools/check-quick-static.mjs > "$log" 2>&1; then
+  exit 0
+else
+  status=$?
+  printf 'Quick static checks failed (exit %s). Run npm run check:quick-static for details.\n' "$status" >&2
+  tail -c 600 "$log" >&2
+  printf '\n' >&2
+  exit "$status"
+fi

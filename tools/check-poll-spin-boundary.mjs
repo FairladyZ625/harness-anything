@@ -38,6 +38,7 @@
  * unmarked integration fixture names.
  */
 import { readFile, writeFile } from "node:fs/promises";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { ESLint } from "eslint";
 import tsParser from "@typescript-eslint/parser";
@@ -45,8 +46,12 @@ import noPollSpin from "./gates/eslint-rules/no-poll-spin.js";
 
 const gateId = "check-poll-spin-boundary";
 const allowlistPath = `tools/gate-allowlists/${gateId}.json`;
-const update = process.argv.includes("--update");
-const rootArg = process.argv.slice(2).find((argument) => argument !== "--update");
+const args = process.argv.slice(2);
+const update = args.includes("--update");
+const changed = args.includes("--changed");
+const rootArg = args.find((argument) => argument !== "--update" && argument !== "--changed");
+if (changed && (update || rootArg !== undefined))
+  throw new Error("--changed cannot be combined with --update or a fixture root");
 const root = path.resolve(rootArg ?? process.cwd());
 // Shrink-only ratchet. Keep this equal to the current exception count: a batch that converts waits
 // and deletes entries lowers it in the same commit, so "the exemptions stopped shrinking" is visible
@@ -63,10 +68,34 @@ const lanes = [
   { patterns: ["packages/*/src/**/*.{ts,tsx,js,mjs}", "tools/gates/**/*.{js,mjs}"], tests: false },
   { patterns: testPatterns, tests: true },
 ];
+function matchesLane(file, tests) {
+  // ESLint scans dotfiles, while path.matchesGlob excludes hidden path segments.
+  if (tests) {
+    return /^(?:packages\/.*\.(?:test|spec)\.(?:ts|tsx|mjs|js)|tools\/.*\.(?:test|spec)\.(?:ts|mjs|js))$/su.test(file);
+  }
+  return /^(?:packages\/[^/]+\/src\/.*\.(?:ts|tsx|js|mjs)|tools\/gates\/.*\.(?:js|mjs))$/su.test(file);
+}
+// Rule and tier-parser changes can affect unchanged files. The full CI entry
+// also uses the original scan, while quick-static supplies NUL-delimited paths.
+const sharedInputs = [
+  "tools/gates/eslint-rules/no-poll-spin.js",
+  "tools/test-tier-manifest.mjs",
+  "package-lock.json",
+  allowlistPath,
+];
+const changedPaths = changed ? readFileSync(0, "utf8").split("\0").filter(Boolean) : [];
+const scoped = changed && allowlistCeiling === 0 && !changedPaths.some((file) => sharedInputs.includes(file));
 const keys = new Set();
 for (const lane of lanes) {
+  const files = scoped
+    ? changedPaths.filter(
+        (file) => matchesLane(file, lane.tests) && statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile(),
+      )
+    : lane.patterns;
+  if (files.length === 0) continue;
   const eslint = new ESLint({
     cwd: root,
+    globInputPaths: !scoped,
     overrideConfigFile: true,
     errorOnUnmatchedPattern: false,
     overrideConfig: [
@@ -84,10 +113,10 @@ for (const lane of lanes) {
       },
     ],
   });
-  for (const result of await eslint.lintFiles(lane.patterns)) {
+  for (const result of await eslint.lintFiles(files)) {
     if (result.filePath.endsWith("no-poll-spin.js")) continue;
     for (const message of result.messages) {
-      const key = /Baseline key: (\S+)/u.exec(message.message)?.[1];
+      const key = /Baseline key: (.+)$/su.exec(message.message)?.[1];
       if (key) keys.add(key);
     }
   }
