@@ -10,18 +10,21 @@ import {
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import type { BaseBackupObjectEntry, BaseBackupObjectTier } from "./fleet-basebackup.ts";
 
-/** Retained for callers that explicitly configure a minimum cold-blob size. */
+/**
+ * Opt-in floor for callers that still want small terminal payloads kept hot.
+ * The classifier default (option omitted, or `0`) defers every cold-eligible size.
+ */
 export const COLD_BLOB_SIZE_THRESHOLD_BYTES = 64 * 1024;
 
 /**
  * Version stamp for `fleet-basebackup/v4` split hot/cold manifest semantics.
- * Bump whenever hot-set classification widens so Center discards stale pre-upgrade v4 `pin.json`
- * snapshots on boot instead of continuing to serve manifests that deferred required blobs.
+ * Bump whenever hot/cold membership changes so Center discards cached v4 `pin.json`
+ * snapshots instead of serving a manifest built by the previous classifier.
  */
-export const FLEET_BASEBACKUP_V4_HOTSET_VERSION = 2;
+export const FLEET_BASEBACKUP_V4_HOTSET_VERSION = 3;
 
 const TERMINAL_TASK_STATUSES = new Set(["done", "cancelled", "archived", "completed", "closed", "abandoned"]);
-const TASK_ARTIFACT_PATH_RE = /^tasks\/([^/]+)\/artifacts\//u;
+const TASK_FOLDER_PATH_RE = /^tasks\/([^/]+)(?:\/|$)/u;
 const TASK_ID_PREFIX_RE = /^(task_[A-Za-z0-9_]+)/u;
 const HOT_OBJECT_BUCKET: BaseBackupObjectTier = "hot";
 const COLD_OBJECT_BUCKET: BaseBackupObjectTier = "cold";
@@ -66,6 +69,12 @@ function extractTaskIdFromFolder(folder: string, knownTaskIds?: ReadonlyMap<stri
 
 function normalizedDocumentPath(documentPath: string): string {
   return documentPath.replace(/^harness\//u, "");
+}
+
+/** Task-package folder (`tasks/<id-or-slug>/...`), or null for shared ledger documents. */
+function taskFolderOf(documentPath: string): string | null {
+  const match = TASK_FOLDER_PATH_RE.exec(normalizedDocumentPath(documentPath));
+  return match ? match[1]! : null;
 }
 
 function extractTaskIdFromEvent(event: PersistedCanonicalEventV1): string | null {
@@ -149,9 +158,11 @@ function updateTaskStatusFromEvent(
 }
 
 /**
- * Resolves the cold-eligible task ID for a content claim if and only if the claim is an
- * artifact/runtime/historical payload tied to a task. Core documents (task_plan, closeout,
- * decisions, facts, agents, squads, schedules, settings, KB, etc.) always return null (= hot).
+ * Resolves the cold-eligible task ID when the claim belongs only to a task package.
+ * Shared ledger documents (decisions, facts, agents, squads, schedules, settings, KB, and any
+ * path outside `tasks/`) return null so they stay hot. Live `document_head` bytes are restored
+ * to hot later: `hydrateDocumentRow` and `applyCanonicalTree` read them from local CAS during
+ * the replica stream, before `fleet.blob.get/v1` heal runs.
  */
 function coldEligibleTaskIdForDigest(
   event: PersistedCanonicalEventV1,
@@ -204,13 +215,12 @@ function coldEligibleTaskIdForDigest(
   if (matchedPaths.length > 0) {
     let resolvedTaskId: string | null = null;
     for (const logicalPath of matchedPaths) {
-      const normalized = logicalPath.replace(/^harness\//u, "");
-      const match = TASK_ARTIFACT_PATH_RE.exec(normalized);
-      if (!match) {
-        // Any reference to a non-artifact path (e.g. task_plan.md, closeout.md, decisions/*, facts/*) is hot.
+      const folder = taskFolderOf(logicalPath);
+      if (folder === null) {
+        // A shared ledger path (decisions, facts, agents, settings, KB, ...) keeps the object hot.
         return null;
       }
-      resolvedTaskId = extractTaskIdFromEvent(event) ?? extractTaskIdFromFolder(match[1]!, taskStatuses);
+      resolvedTaskId = extractTaskIdFromEvent(event) ?? extractTaskIdFromFolder(folder, taskStatuses);
     }
     return resolvedTaskId;
   }
@@ -247,16 +257,18 @@ export interface HotSetTracker {
  * Deterministic single-pass hot/cold classifier for `fleet-basebackup/v4`.
  *
  * Hot set (always eagerly transferred during Edge Join):
- * - Every currently reachable `document_head` blob (including `artifacts/dispatches/*.json` and
- *   all non-retired task artifacts), required by Schema v40 synchronous `hydrateDocumentRow` and
- *   `applyCanonicalTree` mirror materialization.
- * - Every non-artifact canonical document blob, including superseded revisions.
- * - Every blob belonging to an active/non-terminal task.
+ * - Every currently reachable `document_head` blob, including terminal-task plans, logs, and
+ *   artifacts. Schema v40 `hydrateDocumentRow` and `applyCanonicalTree` read those bytes from
+ *   local CAS during the replica stream; cold deferral would fail closed before blob fetch.
+ * - Every shared ledger document outside `tasks/` (decisions, facts, agents, squads, schedules,
+ *   settings, KB), including superseded revisions.
+ * - Every blob belonging to an active/non-terminal task, including its historical revisions.
  * - Any blob shared between a cold payload and any hot reference (hot wins).
  *
  * Cold set (deferred for on-demand `fleet.blob.get/v1` or explicit `prefetch --all`):
- * - Non-document terminal-task runtime/CI/handoff payloads and retired/superseded terminal-task
- *   artifact revisions not referenced by any live `document_head`.
+ * - Terminal-task content that is not a live `document_head`: superseded task documents
+ *   (`task_plan.md`, `closeout.md`, logs), retired or replaced artifacts, and runtime/CI/handoff
+ *   payloads. Size is not a floor unless the caller passes a positive `coldThresholdBytes`.
  */
 export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetTracker {
   const coldThresholdBytes = options.coldThresholdBytes ?? COLD_BLOB_SIZE_THRESHOLD_BYTES;
@@ -285,10 +297,8 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
       for (const retirement of canonicalDocumentRetirements(event)) {
         documentHeads.set(normalizedDocumentPath(retirement.path), null);
       }
-      const nonArtifactDocumentDigests = new Set(
-        docClaims
-          .filter((claim) => !TASK_ARTIFACT_PATH_RE.test(normalizedDocumentPath(claim.path)))
-          .map((claim) => claim.sha256),
+      const sharedLedgerDigests = new Set(
+        docClaims.filter((claim) => taskFolderOf(claim.path) === null).map((claim) => claim.sha256),
       );
       for (const ref of contentClaims(event)) {
         let tracked = objects.get(ref.sha256);
@@ -304,7 +314,7 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
           tracked.size = ref.size;
         }
         if (tracked.pinnedHot) continue;
-        if (nonArtifactDocumentDigests.has(ref.sha256)) {
+        if (sharedLedgerDigests.has(ref.sha256)) {
           tracked.pinnedHot = true;
           continue;
         }

@@ -17,29 +17,37 @@ export interface DecisionReadinessSource {
   ) => { readonly ok: boolean; readonly stdout: string };
 }
 
-export function projectDecisionReadiness(
-  input: {
-    readonly rootDir: string;
-    readonly commitSha: string;
-    readonly decisions: readonly ScopedDecision[];
-  },
-  source: DecisionReadinessSource,
-): readonly DecisionReadinessProjection[] {
-  const basis = input.commitSha,
-    tree = /^[0-9a-f]{40}$/u.test(basis)
-      ? source.run(input.rootDir, ["ls-tree", "-r", "--name-only", basis])
-      : { ok: false as const, stdout: "" };
-  if (!tree.ok) return input.decisions.map(() => unknown(basis, "The canonical Git cut is unavailable."));
-  const fileSet = new Set(tree.stdout.split("\n").filter(Boolean)),
+export interface AsyncDecisionReadinessSource {
+  readonly query: (
+    rootDir: string,
+    args: readonly string[],
+    allowNoMatch?: boolean,
+  ) => Promise<{ readonly ok: boolean; readonly stdout: string }>;
+}
+
+interface ScopedReadinessEntry {
+  readonly index: number;
+  readonly decision: ScopedDecision;
+  readonly scope: ReturnType<typeof resolveScope>;
+  readonly since: number;
+}
+
+function prepareReadinessScope(
+  basis: string,
+  treeStdout: string,
+  decisions: readonly ScopedDecision[],
+): {
+  readonly files: readonly string[];
+  readonly projected: DecisionReadinessProjection[];
+  readonly scoped: readonly ScopedReadinessEntry[];
+  readonly roots: readonly string[];
+  readonly earliest: ScopedReadinessEntry | undefined;
+} {
+  const fileSet = new Set(treeStdout.split("\n").filter(Boolean)),
     files = [...fileSet].sort(),
-    projected = new Array<DecisionReadinessProjection>(input.decisions.length),
-    scoped: Array<{
-      readonly index: number;
-      readonly decision: ScopedDecision;
-      readonly scope: ReturnType<typeof resolveScope>;
-      readonly since: number;
-    }> = [];
-  input.decisions.forEach((decision, index) => {
+    projected = new Array<DecisionReadinessProjection>(decisions.length),
+    scoped: ScopedReadinessEntry[] = [];
+  decisions.forEach((decision, index) => {
     const scope = resolveScope(decision.appliesTo.modules, files, fileSet);
     if (!scope.ranges.length) {
       projected[index] = unknown(basis, scope.reason);
@@ -52,27 +60,21 @@ export function projectDecisionReadiness(
       since: Date.parse(decision.proposedAt),
     });
   });
-  if (!scoped.length) return projected;
   const roots = unique(scoped.flatMap(({ scope }) => scope.roots)),
     valid = scoped.filter(({ since }) => Number.isFinite(since)),
     earliest = valid.reduce((found, row) => (row.since < found.since ? row : found), valid[0]);
-  const driftRead = earliest
-    ? source.run(input.rootDir, [
-        "log",
-        "--format=%x1e%cI",
-        "--name-only",
-        `--since=${earliest.decision.proposedAt}`,
-        basis,
-        "--",
-        ...roots,
-      ])
-    : { ok: false as const, stdout: "" };
-  const conflictRead = source.run(
-      input.rootDir,
-      ["grep", "-n", "-I", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...roots],
-      true,
-    ),
-    conflicts = conflictRead.ok ? conflictPaths(conflictRead.stdout) : new Set<string>();
+  return { files, projected, scoped, roots, earliest };
+}
+
+function finalizeReadinessProjection(
+  basis: string,
+  files: readonly string[],
+  projected: DecisionReadinessProjection[],
+  scoped: readonly ScopedReadinessEntry[],
+  driftRead: { readonly ok: boolean; readonly stdout: string },
+  conflictRead: { readonly ok: boolean; readonly stdout: string },
+): readonly DecisionReadinessProjection[] {
+  const conflicts = conflictRead.ok ? conflictPaths(conflictRead.stdout) : new Set<string>();
   const { maxCommittedAtMsByPath, firstHistoryIndexByPath, commitTimes } = indexHistory(
     files,
     driftRead.ok ? driftRead.stdout : "",
@@ -144,6 +146,72 @@ export function projectDecisionReadiness(
     };
   }
   return projected;
+}
+
+export function projectDecisionReadiness(
+  input: {
+    readonly rootDir: string;
+    readonly commitSha: string;
+    readonly decisions: readonly ScopedDecision[];
+  },
+  source: DecisionReadinessSource,
+): readonly DecisionReadinessProjection[] {
+  const basis = input.commitSha,
+    tree = /^[0-9a-f]{40}$/u.test(basis)
+      ? source.run(input.rootDir, ["ls-tree", "-r", "--name-only", basis])
+      : { ok: false as const, stdout: "" };
+  if (!tree.ok) return input.decisions.map(() => unknown(basis, "The canonical Git cut is unavailable."));
+  const { files, projected, scoped, roots, earliest } = prepareReadinessScope(basis, tree.stdout, input.decisions);
+  if (!scoped.length) return projected;
+  const driftRead = earliest
+    ? source.run(input.rootDir, [
+        "log",
+        "--format=%x1e%cI",
+        "--name-only",
+        `--since=${earliest.decision.proposedAt}`,
+        basis,
+        "--",
+        ...roots,
+      ])
+    : { ok: false as const, stdout: "" };
+  const conflictRead = source.run(
+    input.rootDir,
+    ["grep", "-n", "-I", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...roots],
+    true,
+  );
+  return finalizeReadinessProjection(basis, files, projected, scoped, driftRead, conflictRead);
+}
+
+export async function projectDecisionReadinessAsync(
+  input: {
+    readonly rootDir: string;
+    readonly commitSha: string;
+    readonly decisions: readonly ScopedDecision[];
+  },
+  source: AsyncDecisionReadinessSource,
+): Promise<readonly DecisionReadinessProjection[]> {
+  const basis = input.commitSha,
+    tree = /^[0-9a-f]{40}$/u.test(basis)
+      ? await source.query(input.rootDir, ["ls-tree", "-r", "--name-only", basis])
+      : { ok: false as const, stdout: "" };
+  if (!tree.ok) return input.decisions.map(() => unknown(basis, "The canonical Git cut is unavailable."));
+  const { files, projected, scoped, roots, earliest } = prepareReadinessScope(basis, tree.stdout, input.decisions);
+  if (!scoped.length) return projected;
+  const [driftRead, conflictRead] = await Promise.all([
+    earliest
+      ? source.query(input.rootDir, [
+          "log",
+          "--format=%x1e%cI",
+          "--name-only",
+          `--since=${earliest.decision.proposedAt}`,
+          basis,
+          "--",
+          ...roots,
+        ])
+      : Promise.resolve({ ok: false as const, stdout: "" }),
+    source.query(input.rootDir, ["grep", "-n", "-I", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...roots], true),
+  ]);
+  return finalizeReadinessProjection(basis, files, projected, scoped, driftRead, conflictRead);
 }
 
 function resolveScope(

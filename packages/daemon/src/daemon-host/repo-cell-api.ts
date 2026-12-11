@@ -44,7 +44,6 @@ import { decisionStateWords } from "./protocol/daemon-protocol-vocabulary.ts";
 import { settingsLastChanged, settingsSingletonRevision } from "./repo-cell-settings-state.ts";
 import { settleWriteReceipt } from "@harness-anything/application/internal/commands/write-receipt-settlement.ts";
 import { repoCellStatus, repoCellStatusCuts } from "./repo-cell-status.ts";
-import { projectDecisionReadiness } from "@harness-anything/storage";
 import {
   assertCurrentWriter,
   buildVerticalDeclarationRead,
@@ -92,7 +91,7 @@ import {
 } from "./protocol/daemon-protocol-results.ts";
 import { listProjectedTaskDocuments, readProjectedDocument } from "./doc-sync-actions.ts";
 import { readArtifactsGui } from "./artifacts-gui-read.ts";
-import { makeGitReadinessSource } from "./process-port.ts";
+import { completeDecisionListReadiness } from "./decision-readiness-async.ts";
 import { readObserveTail } from "./observe-tail.ts";
 import { readSchedulesGui } from "./schedules-gui-read.ts";
 import { readCollaboratorSchedules } from "@harness-anything/application/internal/queries/schedule-projection.ts";
@@ -288,12 +287,6 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         : reject("unsupported_command");
   };
   const agentVersionPorts = (): AgentVersionPorts => ({ projection: context.projection, store: context.store });
-  let readinessCache:
-    | {
-        readonly key: string;
-        readonly rows: ReturnType<typeof projectDecisionReadiness>;
-      }
-    | undefined;
   const readHandlers = {
     "repo.dossier.status": () => dossierReads(context.extracted).status(),
     "repo.dossier.read": (payload: Readonly<Record<string, unknown>>) =>
@@ -598,23 +591,10 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         warnings: [],
       };
     {
-      const source = makeGitReadinessSource(),
-        projectHead = source.run(context.rootDir, ["rev-parse", "HEAD"]),
-        commitSha = projectHead.ok ? projectHead.stdout : "",
-        cacheKey = JSON.stringify([
-          commitSha,
-          read.decisions.map(({ decisionId, proposedAt, appliesTo }) => [decisionId, proposedAt, appliesTo]),
-        ]);
-      if (readinessCache?.key !== cacheKey)
-        readinessCache = {
-          key: cacheKey,
-          rows: projectDecisionReadiness({ rootDir: context.rootDir, commitSha, decisions: read.decisions }, source),
-        };
       const decisions = decisionFullListRows({
         rootDir: context.rootDir,
         projection: context.projection,
         decisions: read.decisions,
-        readiness: readinessCache.rows,
         requirement: context.settings.readRepository().decisionReviewRequirement,
       });
       const reviewedIds = decisions.flatMap(({ reviewDispatches, decisionId }) =>
@@ -668,7 +648,17 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
     }
     return context.dispatchRead(readHandlers, method, payload, binding) as DaemonGuiReadResultMap[typeof method];
   };
-  const read: RepoCell["read"] = async (method, payload = {}, binding) => readNow(method, payload, binding);
+  const read: RepoCell["read"] = async (method, payload = {}, binding) => {
+    const result = readNow(method, payload, binding);
+    if (method === "repo.decisions.list") {
+      return (await completeDecisionListReadiness(
+        context.input.repoId,
+        context.rootDir,
+        result as DaemonDecisionListResult,
+      )) as DaemonGuiReadResultMap[typeof method];
+    }
+    return result;
+  };
   /**
    * The single serving point for every named use-case projection. Selector admission happens once,
    * in `admitUseCaseProjectionSelector`, so an unknown name, an inadmissible facet and a smuggled

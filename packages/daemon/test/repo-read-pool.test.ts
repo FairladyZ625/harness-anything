@@ -3,11 +3,20 @@ import assert from "node:assert/strict";
 import { EventEmitter, getEventListeners } from "node:events";
 import test from "node:test";
 import type { Worker } from "node:worker_threads";
-import { openRepoReadClient } from "../src/daemon-host/repo-read-pool.ts";
-import { closeAllRepoReadRuntimes, executeRepoReadRequest } from "../src/daemon-host/repo-read-worker.ts";
+import { openRepoReadClient, REPO_READ_WORKERS } from "../src/daemon-host/repo-read-pool.ts";
+import {
+  closeAllRepoReadRuntimes,
+  executeRepoReadRequest,
+  SQLITE_READ_RUNTIME_CACHE_CAPACITY,
+} from "../src/daemon-host/repo-read-worker.ts";
 import { daemonTaskCoreQueryPorts } from "../src/daemon-host/task-core-query-ports.ts";
 import { isGitFactsNeeded } from "../src/daemon-host/task-delivery-containment-async.ts";
-import { REPO_WRITER_PROTOCOL_VERSION, type RepoWriterRequestV1 } from "../src/daemon-host/repo-writer-protocol.ts";
+import {
+  REPO_WRITER_PROTOCOL_VERSION,
+  serializeWriterError,
+  type RepoReadPayload,
+  type RepoWriterRequestV1,
+} from "../src/daemon-host/repo-writer-protocol.ts";
 
 class Reader extends EventEmitter {
   readonly received: RepoWriterRequestV1[] = [];
@@ -267,7 +276,8 @@ test("close drains an active read and reserves its worker until release is ackno
     worker.reply(worker.held.shift()!);
     await read;
     await turn();
-    assert.equal((worker.held[0]!.payload as { method: string }).method, "close");
+    assert.equal((worker.held[0]!.payload as RepoReadPayload).method, "closeReader");
+    assert.ok((worker.held[0]!.payload as RepoReadPayload).readerId, "closeReader must target the closing readerId");
     worker.release();
     await closing;
     assert.equal(worker.stopped, false);
@@ -309,7 +319,7 @@ test("the previous owner waits for an in-flight repository handoff before close 
   }
 });
 
-test("a failed repository handoff quarantines the reader until termination releases old handles", async () => {
+test("an eviction close failure quarantines the reader until termination releases leaked handles", async () => {
   let worker!: Reader;
   const terminated = Promise.withResolvers<number>(),
     factory = () => {
@@ -330,7 +340,7 @@ test("a failed repository handoff quarantines the reader until termination relea
       return terminated.promise;
     };
     const next = second.request("probe", []),
-      rejected = assert.rejects(next, { code: "handoff_failed" });
+      rejected = assert.rejects(next, { code: "eviction_close_failed" });
     await turn();
     let closed = false;
     const closing = first.close().then(() => {
@@ -339,11 +349,15 @@ test("a failed repository handoff quarantines the reader until termination relea
     worker.emit("message", {
       requestId: worker.held[0]!.requestId,
       outcome: "error",
-      error: { code: "handoff_failed", message: "Previous query runtime did not close." },
+      error: {
+        code: "eviction_close_failed",
+        message: "Evicted query runtime did not close.",
+        data: { evictionCloseFailed: true },
+      },
     });
     await rejected;
     await turn();
-    assert.equal(worker.stopped, true, "an error receipt does not prove the old runtime released its handles");
+    assert.equal(worker.stopped, true, "an eviction close failure must quarantine the worker");
     assert.equal(closed, false, "the previous owner must wait for worker termination");
     terminated.resolve(0);
     await closing;
@@ -478,7 +492,7 @@ test("client.close awaits in-flight async deliveryDiff git completion before res
     worker = new Reader();
     worker.reply = (request: RepoWriterRequestV1) => {
       const payload = request.payload as { method: string; args: readonly unknown[] };
-      if (payload.method === "close") {
+      if (payload.method === "close" || payload.method === "closeReader") {
         queueMicrotask(() => worker.emit("message", { requestId: request.requestId, outcome: "ok", value: undefined }));
         return;
       }
@@ -523,5 +537,277 @@ test("client.close awaits in-flight async deliveryDiff git completion before res
   } finally {
     await client.close();
     worker?.emit("exit", 0);
+  }
+});
+
+// Regression suite for S1 bounded SQLite multi-repo LRU, repo-affinity scheduling,
+// and leak-free targeted closeReader (dec_25C40712521008951E7EBDF56B/CH1).
+test("executeRepoReadRequest caches 8 SQLite repos across 200 interleaved reads with >=95% warm hit rate", async () => {
+  assert.equal(SQLITE_READ_RUNTIME_CACHE_CAPACITY, 8);
+  assert.equal(SQLITE_READ_RUNTIME_CACHE_CAPACITY * REPO_READ_WORKERS, 32);
+  const created: string[] = [];
+  const closed: string[] = [];
+  const createRuntime = (input: { readonly repoId: string }) => {
+    created.push(input.repoId);
+    return {
+      read: (method: string) => ({ repoId: input.repoId, method }),
+      close: async () => {
+        closed.push(input.repoId);
+      },
+    } as never;
+  };
+  const makeSqliteRequest = (repoId: string, method = "read", readerId = `reader-${repoId}`): RepoWriterRequestV1 => ({
+    schema: "harness-repo-writer-request/v1",
+    protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
+    requestId: `req-${repoId}-${method}`,
+    method: "read",
+    payload: {
+      readerId,
+      config: { repoId: repoId as never, rootDir: `/repos/${repoId}` as never },
+      method,
+      args: ["repo.tasks.list", {}],
+    },
+    writerEpoch: null,
+  });
+
+  await closeAllRepoReadRuntimes();
+  try {
+    const repoIds = Array.from({ length: 8 }, (_, index) => `sqlite-repo-${index}`);
+    const totalReads = 200;
+    for (let i = 0; i < totalReads; i++) {
+      const repoId = repoIds[i % repoIds.length]!;
+      const result = (await executeRepoReadRequest(makeSqliteRequest(repoId), createRuntime)) as {
+        repoId: string;
+        method: string;
+      };
+      assert.deepEqual(result, { repoId, method: "repo.tasks.list" });
+    }
+    assert.equal(created.length, 8, "each of 8 SQLite repos must open its runtime exactly once across 200 reads");
+    assert.equal(closed.length, 0, "interleaving 8 SQLite repos must not trigger eviction or reopen thrashing");
+    const hitRate = (totalReads - created.length) / totalReads;
+    assert.ok(hitRate >= 0.95, `expected warm LRU hit rate >= 95%, observed ${(hitRate * 100).toFixed(1)}%`);
+
+    // Touch sqlite-repo-0 so it moves to MRU; sqlite-repo-1 becomes LRU.
+    await executeRepoReadRequest(makeSqliteRequest("sqlite-repo-0"), createRuntime);
+    assert.equal(created.length, 8);
+
+    // Exceeding per-worker SQLite LRU capacity (9th repo) must deterministically evict and close sqlite-repo-1.
+    await executeRepoReadRequest(makeSqliteRequest("sqlite-repo-8"), createRuntime);
+    assert.equal(created.length, 9);
+    assert.deepEqual(closed, ["sqlite-repo-1"], "exceeding 8 SQLite repos must evict LRU and call close()");
+
+    // Targeted closeReader closes ONLY the requested readerId without wiping other warm repos.
+    await executeRepoReadRequest(makeSqliteRequest("sqlite-repo-2", "closeReader"), createRuntime);
+    assert.deepEqual(closed, ["sqlite-repo-1", "sqlite-repo-2"]);
+    await executeRepoReadRequest(makeSqliteRequest("sqlite-repo-0"), createRuntime);
+    assert.equal(created.length, 9, "closeReader(repo-2) must leave repo-0 warm in the LRU");
+
+    // Full worker shutdown closes all remaining cached SQLite runtimes.
+    await executeRepoReadRequest(makeSqliteRequest("sqlite-repo-8", "close"), createRuntime);
+    assert.equal(closed.length, 9, "shutdown close must drain every remaining SQLite runtime");
+  } finally {
+    await closeAllRepoReadRuntimes();
+  }
+});
+
+test("Slot 0 A -> B -> A.close() closes A with zero handle leak while B stays warm, and B error does not wipe A", async () => {
+  await closeAllRepoReadRuntimes();
+  const created: string[] = [];
+  const closed: string[] = [];
+  let failRepoB = false;
+  const createRuntime = (input: { readonly repoId: string }) => {
+    created.push(input.repoId);
+    return {
+      read: (method: string) => {
+        if (input.repoId === "repo-b" && failRepoB) {
+          throw Object.assign(new Error("projection_pending"), { code: "projection_pending" });
+        }
+        return { repoId: input.repoId, method };
+      },
+      close: async () => {
+        closed.push(input.repoId);
+      },
+    } as never;
+  };
+  const workers: Reader[] = [];
+  const factory = () => {
+    const worker = new Reader();
+    worker.reply = (request: RepoWriterRequestV1) => {
+      void executeRepoReadRequest(request, createRuntime).then(
+        (value) => worker.emit("message", { requestId: request.requestId, outcome: "ok", value }),
+        (error) =>
+          worker.emit("message", {
+            requestId: request.requestId,
+            outcome: "error",
+            error: serializeWriterError(error),
+          }),
+      );
+    };
+    workers.push(worker);
+    queueMicrotask(() => worker.ready());
+    return worker as unknown as Worker;
+  };
+
+  const clientA = openRepoReadClient(
+    { repoId: "repo-a" as never, rootDir: "/repos/a" as never, ownerId: "test" },
+    factory,
+  );
+  const clientB = openRepoReadClient(
+    { repoId: "repo-b" as never, rootDir: "/repos/b" as never, ownerId: "test" },
+    factory,
+  );
+  try {
+    // Repo A runs on Slot 0.
+    assert.deepEqual(await clientA.request("read", ["repo.tasks.list", {}]), {
+      repoId: "repo-a",
+      method: "repo.tasks.list",
+    });
+    assert.equal(workers.length, 1);
+
+    // Repo B runs on Slot 0 and throws a normal query error.
+    failRepoB = true;
+    await assert.rejects(clientB.request("read", ["repo.tasks.list", {}]), { code: "projection_pending" });
+    assert.equal(workers[0]!.stopped, false, "a normal query error on Repo B must NOT kill the worker");
+    assert.deepEqual(closed, [], "a normal query error on Repo B must NOT close Repo A's cached runtime");
+
+    // Repo A still hits its warm cached runtime (zero reopens!).
+    assert.deepEqual(await clientA.request("read", ["repo.tasks.list", {}]), {
+      repoId: "repo-a",
+      method: "repo.tasks.list",
+    });
+    assert.deepEqual(created, ["repo-a", "repo-b"], "Repo A must stay warm after Repo B query error");
+
+    // Repo B succeeds on Slot 0 (making Slot 0's last owner = clientB).
+    failRepoB = false;
+    assert.deepEqual(await clientB.request("read", ["repo.tasks.list", {}]), {
+      repoId: "repo-b",
+      method: "repo.tasks.list",
+    });
+    assert.deepEqual(created, ["repo-a", "repo-b"]);
+
+    // Repo A calls close(): targeted closeReader(readerA) MUST run on Slot 0 even though Slot 0's last owner was B.
+    await clientA.close();
+    assert.deepEqual(closed, ["repo-a"], "Repo A's runtime must be closed on Slot 0 with zero handle leak");
+    assert.equal(workers[0]!.stopped, false, "closing Repo A must keep Slot 0 alive for Repo B");
+
+    // Repo B remains warm and serves its next read without reopening.
+    assert.deepEqual(await clientB.request("read", ["repo.tasks.list", {}]), {
+      repoId: "repo-b",
+      method: "repo.tasks.list",
+    });
+    assert.deepEqual(created, ["repo-a", "repo-b"], "Repo B must stay warm after Repo A closes");
+
+    await clientB.close();
+    assert.deepEqual(closed, ["repo-a", "repo-b"], "closing Repo B drains its runtime cleanly");
+  } finally {
+    await Promise.all([clientA.close(), clientB.close()]);
+    workers.forEach((worker) => worker.emit("exit", 0));
+    await closeAllRepoReadRuntimes();
+  }
+});
+
+test("host pool routes by repo affinity across 4 workers, avoids busy-slot starvation, and broadcasts closeReader to all touched slots", async () => {
+  type MockWorkerState = {
+    readonly worker: Reader;
+    readonly lru: Map<string, string>;
+    opens: number;
+    closes: string[];
+    hits: number;
+    misses: number;
+  };
+  const states: MockWorkerState[] = [];
+  const factory = () => {
+    const worker = new Reader();
+    const state: MockWorkerState = { worker, lru: new Map(), opens: 0, closes: [], hits: 0, misses: 0 };
+    worker.reply = (request: RepoWriterRequestV1) => {
+      const payload = request.payload as RepoReadPayload;
+      if (payload.method === "closeReader" && payload.readerId) {
+        if (state.lru.delete(payload.readerId)) state.closes.push(payload.config.repoId);
+      } else if (payload.method === "close") {
+        for (const repoId of state.lru.values()) state.closes.push(repoId);
+        state.lru.clear();
+      } else if (payload.readerId) {
+        if (state.lru.has(payload.readerId)) {
+          const repoId = state.lru.get(payload.readerId)!;
+          state.lru.delete(payload.readerId);
+          state.lru.set(payload.readerId, repoId);
+          state.hits += 1;
+        } else {
+          state.misses += 1;
+          while (state.lru.size >= SQLITE_READ_RUNTIME_CACHE_CAPACITY) {
+            const oldestKey = state.lru.keys().next().value!;
+            state.closes.push(state.lru.get(oldestKey)!);
+            state.lru.delete(oldestKey);
+          }
+          state.lru.set(payload.readerId, payload.config.repoId);
+          state.opens += 1;
+        }
+      }
+      queueMicrotask(() =>
+        worker.emit("message", { requestId: request.requestId, outcome: "ok", value: payload.config.repoId }),
+      );
+    };
+    states.push(state);
+    queueMicrotask(() => worker.ready());
+    return worker as unknown as Worker;
+  };
+
+  // Create 12 SQLite repos across 4 workers (3 repos/worker < 8 per-worker LRU limit).
+  const clients = Array.from({ length: 12 }, (_, index) =>
+    openRepoReadClient(
+      { repoId: `pool-repo-${index}` as never, rootDir: `/pool/${index}` as never, ownerId: "test" },
+      factory,
+    ),
+  );
+  try {
+    // Boot all 4 workers concurrently with 4 simultaneous reads.
+    await Promise.all(clients.slice(0, 4).map((client) => client.request("read", ["repo.tasks.list", {}])));
+    assert.equal(states.length, REPO_READ_WORKERS, "4 concurrent reads boot all 4 reader workers");
+
+    // Interleave 240 sequential reads across all 12 repos; affinity + fewest-warm placement
+    // should spread the 12 repos across the 4 workers and keep hit rate >= 95% (<= 1 open per repo).
+    const totalReads = 240;
+    for (let i = 0; i < totalReads; i++) {
+      await clients[i % clients.length]!.request("read", ["repo.tasks.list", {}]);
+    }
+    const totalOpens = states.reduce((sum, s) => sum + s.opens, 0);
+    const totalHits = states.reduce((sum, s) => sum + s.hits, 0);
+    const totalMisses = states.reduce((sum, s) => sum + s.misses, 0);
+    assert.equal(
+      totalOpens,
+      12,
+      "each of 12 repos must open exactly once across 4 workers (affinity keeps handles warm)",
+    );
+    assert.ok(
+      totalHits / (totalHits + totalMisses) >= 0.95,
+      `expected pool-wide warm hit rate >= 95%, got ${totalHits}/${totalHits + totalMisses}`,
+    );
+
+    // No-starvation check: hold the warm slot for client[0], issue a read for client[0] ->
+    // must immediately run on another idle slot instead of blocking on the busy warm slot!
+    const warmState = states.find((s) => [...s.lru.values()].includes("pool-repo-0"))!;
+    warmState.worker.hold = true;
+    const blocker = clients[0]!.request("read", ["repo.tasks.list", {}]);
+    await turn();
+    assert.equal(warmState.worker.held.length, 1, "first read routes to warm slot");
+
+    const nonStarved = await clients[0]!.request("read", ["repo.tasks.list", {}]);
+    assert.equal(nonStarved, "pool-repo-0", "second concurrent read must run on an idle slot instead of starving");
+    warmState.worker.release();
+    await blocker;
+
+    // client[0] has now touched 2 different slots; closing client[0] must broadcast closeReader
+    // to EVERY slot it touched, draining all handles for pool-repo-0 while leaving other repos warm.
+    const slotsWithRepo0Before = states.filter((s) => [...s.lru.values()].includes("pool-repo-0")).length;
+    assert.equal(slotsWithRepo0Before, 2, "pool-repo-0 should be cached on 2 slots after concurrent overflow");
+    await clients[0]!.close();
+    const slotsWithRepo0After = states.filter((s) => [...s.lru.values()].includes("pool-repo-0")).length;
+    assert.equal(slotsWithRepo0After, 0, "close() must broadcast closeReader to every touched slot (zero handle leak)");
+    const remainingCached = states.reduce((sum, s) => sum + s.lru.size, 0);
+    assert.equal(remainingCached, 11, "closing pool-repo-0 must leave all 11 other repos warm");
+  } finally {
+    states.forEach((s) => s.worker.release());
+    await Promise.all(clients.map((client) => client.close()));
+    states.forEach((s) => s.worker.emit("exit", 0));
   }
 });
