@@ -248,6 +248,7 @@ const CHIP_W = 216;
 const CHIP_H = 46;
 const GAP_X = 72;
 const GAP_Y = 36;
+const COLLISION_EPS = 1e-6;
 const H_CAP_FOCUS = 640;
 const H_CAP_PERIPH = 480;
 
@@ -418,8 +419,7 @@ export function layoutEgoCanvas(input: EgoCanvasInput): EgoCanvasLayout {
   // 列基准(上面的 pos)只按 chip 排布,不随展开态变化;摆放时每个节点按真实当前
   // 尺寸(chip 或展开卡片)让开已落位者。落位顺序:焦点(钉在原点,相机不动)→
   // 已展开卡片按展开先后(先读的先落位,后展开的找空位)→ 其余 chip 按列内自上
-  // 而下。被挡住的一方沿 y 向下让到清除冲突为止;已落位集合有限且 y 单调增,
-  // 必然终止。摆放是状态的纯函数:收起卡片障碍消失,节点回到列内原位(回收)。
+  // 而下。被挡住的一方沿 y 向下让到清除冲突为止。收起卡片后重新按原位摆放。
   const dims = new Map<string, { w: number; h: number }>();
   for (const id of vis) {
     const meta = byId.get(id)!;
@@ -433,24 +433,19 @@ export function layoutEgoCanvas(input: EgoCanvasInput): EgoCanvasLayout {
   for (const id of order) {
     const center = { ...pos.get(id)! };
     const self = dims.get(id)!;
-    let conflicts: string[];
-    do {
-      conflicts = [...placed.keys()].filter((other) => {
-        const at = placed.get(other)!;
-        const size = dims.get(other)!;
-        return (
-          Math.abs(center.x - at.x) < (self.w + size.w) / 2 + GAP_X &&
-          Math.abs(center.y - at.y) < (self.h + size.h) / 2 + GAP_Y
-        );
-      });
-      if (conflicts.length)
-        center.y = Math.max(
-          ...conflicts.map((other) => {
-            const at = placed.get(other)!;
-            return at.y + (self.h + dims.get(other)!.h) / 2 + GAP_Y;
-          }),
-        );
-    } while (conflicts.length > 0);
+    const obstacles: { top: number; bottom: number }[] = [];
+    for (const [other, at] of placed) {
+      const size = dims.get(other)!;
+      if (Math.abs(center.x - at.x) >= (self.w + size.w) / 2 + GAP_X) continue;
+      const clearance = (self.h + size.h) / 2 + GAP_Y;
+      obstacles.push({ top: at.y - clearance, bottom: at.y + clearance });
+    }
+    // A later move reaches at least the bottom of every earlier obstacle.
+    // Visiting in that order therefore needs at most one step per placed node.
+    obstacles.sort((a, b) => a.bottom - b.bottom);
+    for (const { top, bottom } of obstacles) {
+      if (center.y > top + COLLISION_EPS && center.y < bottom - COLLISION_EPS) center.y = bottom;
+    }
     placed.set(id, center);
   }
 

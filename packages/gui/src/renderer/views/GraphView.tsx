@@ -188,7 +188,7 @@ function GraphViewInner({
       const height = entries[0]?.contentRect.height ?? 0;
       if (height > 0)
         setCardHeightCap(
-          (height * Number.parseFloat(getComputedStyle(host).getPropertyValue("--long-content-cap"))) / 100,
+          Math.floor((height * Number.parseFloat(getComputedStyle(host).getPropertyValue("--long-content-cap"))) / 100),
         );
       setContainerWidth((prev) => (Math.abs(prev - width) > 1 ? width : prev));
     });
