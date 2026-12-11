@@ -1,7 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import {
   RAW_ARTIFACT_POLICY_ID,
   sha256Bytes,
