@@ -4326,11 +4326,11 @@
           "order": 391
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run.enqueuePublication.pending.executed:1822a991692ab36e35599a32a05d7dfc",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run.enqueuePublication.pending:1822a991692ab36e35599a32a05d7dfc",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run.enqueuePublication.execute",
-          "order": 389
+          "order": 391
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#makeRepoCellCommandRunner.run:6a7d68811e2bab5a3d015921bf3b2898",
@@ -4631,6 +4631,20 @@
           "role": "technical-port",
           "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
           "order": 432
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-write-authorization.ts#guardRepoCellWriteStore.guarded.append.persist:aca15e02146445d36e47128025d8565d",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+          "order": 20002
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-write-authorization.ts#withAuthorizedRepoCellWrite:8ed3fc44d606c6c7ef0be9205d5d7225",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+          "order": 20001
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell.ts#chainRepoCellWrite:1bf1a85c4aacea32a818272521107e2c",
@@ -5455,18 +5469,18 @@
           "order": 4
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.pending.result:c5c1aa693494d88bf54edfbbbe274d24",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.execute",
-          "order": 758
-        },
-        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.pending:a8845217146238950bed7daa12dda416",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
           "order": 757
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.pending:c5c1aa693494d88bf54edfbbbe274d24",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.execute",
+          "order": 758
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-recovery-watch.ts#runtimeRecoveryError:065d1f530ff276025104399896471009",

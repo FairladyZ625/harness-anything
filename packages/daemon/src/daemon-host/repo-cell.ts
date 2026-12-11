@@ -69,6 +69,7 @@ import {
   type WriterEpochFenceDescriptor,
 } from "@harness-anything/storage";
 import { writePortExternalObservation } from "./write-port-external-observation.ts";
+import { guardRepoCellWriteStore, repoCellWriteCoordinates } from "./repo-cell-write-authorization.ts";
 
 export { causeClassOf, latchReprobeThrottleMs } from "./repo-cell-lock.ts";
 export type {
@@ -247,7 +248,7 @@ export async function initializeRepoCell(context: RepoCellCoreInput): Promise<Re
     if (!fence) throw new Error("writer epoch fence is unavailable for canonical acceptance");
     return fence;
   };
-  const store = makeTaskEventStore({
+  const eventStore = makeTaskEventStore({
     mode: context.input.ledgerMode ?? context.mode,
     withMaterializationProjection,
     canonicalWriter: context.input.canonicalWriter?.({ writerFence }),
@@ -282,6 +283,10 @@ export async function initializeRepoCell(context: RepoCellCoreInput): Promise<Re
     withAppendFence: (operation) =>
       context.activeWriterEpochFence ? context.activeWriterEpochFence(operation) : operation(),
   });
+  const store = guardRepoCellWriteStore(eventStore, context.input.repoId, () => ({
+    ...repoCellWriteCoordinates(context.input),
+    writerEpoch: context.activeWriterEpochFenceDescriptor?.epoch,
+  }));
   const migrationProgressOffset = openProgressSequence;
   let attachRecoveryProgress = migrationProgressOffset;
   try {

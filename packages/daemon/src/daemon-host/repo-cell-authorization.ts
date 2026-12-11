@@ -6,6 +6,7 @@ import { isCurrentSubmittedWorkerWrite, requireCurrentExecutionScope } from "./r
 import { composeDurableActionEnvelope } from "@harness-anything/application/internal/durable-action-envelope";
 import path from "node:path";
 import {
+  actionAuthorizationTarget,
   currentSubmittedExecutions,
   durableActionKinds,
   actionDeclarations,
@@ -1224,24 +1225,7 @@ function delegationFailureExpectation(
 }
 
 function actionTarget(action: RepoTaskAction): EntityRef {
-  if (typeof action.entityRef === "string" && parseEntityRef(action.entityRef) !== null)
-    return action.entityRef as EntityRef;
-  const candidates = [
-    ["task", action.taskId],
-    ["decision", action.decisionId],
-    ["fact", action.factId],
-    ["todo", action.todoId],
-    ["execution", action.executionId],
-    ["schedule", action.scheduleId],
-    ["agent", action.agentId],
-    ["squad", action.squadId],
-  ] as const;
-  for (const [kind, id] of candidates) {
-    if (typeof id !== "string") continue;
-    const ref = `${kind}/${id}`;
-    if (parseEntityRef(ref) !== null) return ref as EntityRef;
-  }
-  return repositoryTarget;
+  return actionAuthorizationTarget(action);
 }
 
 function invalidExecutorBindingFor(

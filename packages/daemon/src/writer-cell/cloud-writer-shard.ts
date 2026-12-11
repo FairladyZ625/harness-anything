@@ -7,6 +7,13 @@ import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/i
 import type { CanonicalWriteBundle } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import {
+  createWriteAuthorizationBoundary,
+  resourceScopeForAuthorizedWrite,
+  type AuthorizedCapability,
+  type AuthorizedTargetCheck,
+  type AuthorizedWriteScopeInput,
+} from "@harness-anything/kernel/internal/domain/authorization-capability.ts";
 import type {
   ActorIdentity,
   AuthorizationDecision,
@@ -34,6 +41,7 @@ export interface CloudNativeCommit {
 
 /** One repository this shard owns as its single writer. */
 export interface CloudWriterRepository {
+  readonly writeScope?: Pick<AuthorizedWriteScopeInput, "tenantId" | "projectId" | "writerEpoch">;
   readonly store: CanonicalEventStore;
   readonly projection: TaskProjection;
   /** Runs one write turn while this shard's writer epoch is current; a successor's epoch makes it
@@ -122,6 +130,31 @@ export function createCloudWriterShard(options: CloudWriterShardOptions): CloudW
     fenced = new Set<string>(),
     acceptedFingerprints: FingerprintCache = { active: new Map(), previous: new Map() },
     now = options.now ?? (() => new Date().toISOString());
+  const boundary = createWriteAuthorizationBoundary(
+    async ({
+      token,
+      repoId,
+      signal,
+      request,
+    }: {
+      token: string;
+      repoId: string;
+      signal: AbortSignal;
+      request: Request;
+    }) => {
+      const verdict = await authorize(options.authorizer, token, repoId, signal);
+      const repository = repositories.get(repoId);
+      if (!repository) throw new WriteFault(404, "repository_not_found");
+      if (fenced.has(repoId)) throw new WriteFault(409, "writer_epoch_stale");
+      const action = parseAction(await request.json().catch(() => null));
+      return { ...verdict, repository, action };
+    },
+    (verdict, { repoId }) => ({
+      ...cloudWriteScope(repoId, verdict.action, verdict.actor, verdict.repository),
+      actor: verdict.authorizationDecision?.actor ?? verdict.actor,
+      targetEntityRef: verdict.authorizationDecision?.subject ?? cloudTaskTarget(verdict.action.taskId),
+    }),
+  );
   let inFlight = 0,
     // One ordered outbox chain: records publish in acceptance order, after their write turn.
     outbox: Promise<void> = Promise.resolve();
@@ -151,22 +184,29 @@ export function createCloudWriterShard(options: CloudWriterShardOptions): CloudW
     inFlight++;
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(authorizationTimeoutMs)]);
     try {
-      const actor = await authorize(options.authorizer, token, repoId, signal);
-      const repository = repositories.get(repoId);
-      if (!repository) return fault(404, "repository_not_found");
-      if (fenced.has(repoId)) return fault(409, "writer_epoch_stale");
-      const action = parseAction(await request.json().catch(() => null));
+      const { decision, capability } = await boundary.authorize({ token, repoId, signal, request });
+      if (!capability) return fault(403, "authorization_denied");
+      const { repository, action, actor, authorizationDecision } = decision;
       const binding = {
-        actor: actor.actor,
+        actor,
         source: options.source,
-        ...(actor.authorizationDecision ? { authorizationDecision: actor.authorizationDecision } : {}),
+        ...(authorizationDecision ? { authorizationDecision } : {}),
       };
-      const opId = `cloud-${sha256Text(stableStringify({ repoId, person: actor.actor.principal, idempotencyKey }))}`;
+      const opId = `cloud-${sha256Text(stableStringify({ repoId, person: actor.principal, idempotencyKey }))}`;
+      const persistence = {
+        capability,
+        commit: boundary.commit,
+        scope: cloudWriteScope(repoId, action, actor, repository),
+      };
       const result = repository.native
-        ? await executeWriteYielding(repository, repoId, action, binding, opId, now, acceptedFingerprints)
-        : repository.withAppendFence(() =>
-            executeWrite(repository, repoId, action, binding, opId, now, acceptedFingerprints),
-          );
+        ? await executeWriteYielding(repository, repoId, action, binding, opId, now, acceptedFingerprints, persistence)
+        : repository.withAppendFence(() => {
+            const store: CanonicalEventStore = {
+              ...repository.store,
+              append: (bundle) => persistCloudWrite(persistence, bundle, repository.store.append),
+            };
+            return executeWrite({ ...repository, store }, repoId, action, binding, opId, now, acceptedFingerprints);
+          });
       if (result.appended) schedulePublication({ repoId, ...result.appended });
       return Response.json(
         { receipt: result.receipt, replayed: result.appended === null },
@@ -214,6 +254,48 @@ type CloudBinding = {
   readonly authorizationDecision?: AuthorizationDecision;
 };
 
+function cloudTaskTarget(taskId: unknown): string {
+  return `task/${requiredCellText(taskId, "taskId")}`;
+}
+
+function cloudWriteScope(
+  repoId: string,
+  action: Readonly<Record<string, unknown>> & { readonly kind: string },
+  actor: ActorIdentity,
+  repository: CloudWriterRepository,
+): AuthorizedWriteScopeInput {
+  return {
+    ...repository.writeScope,
+    action: action.kind,
+    repoId,
+    actor,
+    targetEntityRef: cloudTaskTarget(action.taskId),
+  };
+}
+
+type CloudWritePersistence = {
+  readonly capability: AuthorizedCapability;
+  readonly scope: AuthorizedWriteScopeInput;
+  readonly commit: <Result>(
+    capability: AuthorizedCapability,
+    target: AuthorizedTargetCheck,
+    persist: () => Result,
+  ) => Result;
+};
+
+function persistCloudWrite<Result>(
+  { capability, scope, commit }: CloudWritePersistence,
+  bundle: CanonicalWriteBundle,
+  persist: (bundle: CanonicalWriteBundle) => Result,
+): Result {
+  const target = resourceScopeForAuthorizedWrite({
+    ...scope,
+    actor: bundle.event.actor,
+    targetEntityRef: cloudTaskTarget(cloudEventTaskId(bundle.event)),
+  });
+  return commit(capability, target, () => persist(bundle));
+}
+
 type FingerprintCache = {
   active: Map<string, string>;
   previous: Map<string, string>;
@@ -227,13 +309,9 @@ async function executeWriteYielding(
   opId: string,
   now: () => string,
   acceptedFingerprints: FingerprintCache,
+  persistence: CloudWritePersistence,
 ): Promise<{ readonly receipt: CloudWriteReceipt; readonly appended: Omit<CloudOutboxRecord, "repoId"> | null }> {
-  const native = repository.native;
-  if (!native) {
-    return repository.withAppendFence(() =>
-      executeWrite(repository, repoId, action, binding, opId, now, acceptedFingerprints),
-    );
-  }
+  const native = repository.native!;
   const staged = new Map<string, CanonicalEventV1>();
   let bundle: CanonicalWriteBundle | undefined;
   const recording: CloudWriterRepository = {
@@ -266,7 +344,7 @@ async function executeWriteYielding(
   return await native.withFence(async () => {
     const prepared = executeWrite(recording, repoId, action, binding, opId, now, acceptedFingerprints, true);
     if (bundle) {
-      await native.commit(bundle);
+      await persistCloudWrite(persistence, bundle, native.commit);
       if (prepared.fingerprint !== undefined) {
         rememberFingerprint(acceptedFingerprints, opId, prepared.fingerprint);
       }
@@ -407,20 +485,19 @@ function rememberFingerprint(fingerprints: FingerprintCache, opId: string, finge
 
 /** The accepted receipt is a function of the stored event alone, so a replay returns it unchanged. */
 function receiptFor(event: CanonicalEventV1, opId: string): CloudWriteReceipt {
-  const taskId =
-    "taskId" in event && typeof event.taskId === "string"
-      ? event.taskId
-      : isTaskProgressEvent(event)
-        ? event.payload.taskId
-        : "";
   return {
     outcome: "applied",
     opId,
     revision: event.workspaceRevision,
-    taskId,
+    taskId: cloudEventTaskId(event),
     eventType:
       "type" in event && typeof event.type === "string" ? event.type : (event as { readonly schema: string }).schema,
   };
+}
+
+function cloudEventTaskId(event: CanonicalEventV1): string {
+  if ("taskId" in event && typeof event.taskId === "string") return event.taskId;
+  return isTaskProgressEvent(event) ? event.payload.taskId : "";
 }
 
 function parseAction(value: unknown): Readonly<Record<string, unknown>> & { readonly kind: string } {
@@ -452,7 +529,8 @@ async function authorize(
   if (decision.outcome === "unauthenticated")
     throw new WriteFault(401, "authentication_required", BEARER_CHALLENGE_HEADERS);
   if (decision.outcome === "unavailable") throw new WriteFault(503, "identity_unavailable");
-  if (decision.outcome !== "allowed") throw new WriteFault(403, "authorization_denied");
+  if (decision.outcome !== "allowed" || decision.authorizationDecision?.outcome === "denied")
+    throw new WriteFault(403, "authorization_denied");
   return decision;
 }
 

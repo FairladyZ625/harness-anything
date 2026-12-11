@@ -67,6 +67,18 @@ export {
 } from "./policy-groups.ts";
 export type { AuthorizationResource, PolicyGroup } from "./policy-groups.ts";
 export { durableActionKinds, policyActionDeclarations } from "./action-declaration.ts";
+export {
+  actionAuthorizationTarget,
+  createWriteAuthorizationBoundary,
+  isAuthorizationScopeMismatch,
+  resourceScopeForAuthorizedWrite,
+  AuthorizationScopeMismatchError,
+} from "./authorization-capability.ts";
+export type {
+  AuthorizedCapability,
+  AuthorizedTargetCheck,
+  AuthorizedWriteScopeInput,
+} from "./authorization-capability.ts";
 export { REPLAY_TASK_GRAPH } from "./task-graph.ts";
 export { TASK_LIFECYCLE_TRANSITIONS } from "./task-lifecycle.contract.ts";
 export type { CompleteTaskCommand } from "./task-lifecycle.contract.ts";

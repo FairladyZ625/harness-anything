@@ -10,6 +10,7 @@ import noManualContractProjection from "./tools/gates/eslint-rules/no-manual-con
 import noWriterBypass from "./tools/gates/eslint-rules/no-writer-bypass.js";
 import processPortOnly from "./tools/gates/eslint-rules/process-port-only.js";
 import noPollSpin from "./tools/gates/eslint-rules/no-poll-spin.js";
+import noAuthorizedCapabilityCast from "./tools/gates/eslint-rules/no-authorized-capability-cast.js";
 import { readFileSync } from "node:fs";
 import { noSwallowedFailureBaseline } from "./tools/gates/no-swallowed-failure-baseline.mjs";
 import { processPortOnlyBaseline } from "./tools/gates/process-port-only-baseline.mjs";
@@ -303,12 +304,14 @@ export default tseslint.config(
           "no-swallowed-failure": noSwallowedFailure,
           "process-port-only": processPortOnly,
           "no-poll-spin": noPollSpin,
+          "no-authorized-capability-cast": noAuthorizedCapabilityCast,
         },
       },
     },
     rules: {
       "ha/no-manual-contract-projection": "error",
       "ha/no-writer-bypass": "error",
+      "ha/no-authorized-capability-cast": "error",
       "ha/no-swallowed-failure": [
         "error",
         { baseline: noSwallowedFailureBaseline, substitutionBaseline: fallbackBaseline },

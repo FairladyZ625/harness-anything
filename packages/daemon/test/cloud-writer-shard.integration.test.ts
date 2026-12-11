@@ -20,7 +20,7 @@ import {
   type CloudWriterRepository,
 } from "../src/writer-cell/cloud-writer-shard.ts";
 import { initRepo } from "./migration-import.fixtures.ts";
-import { allowOwner, cloudRequest, seedCloudTask } from "./fixtures/cloud-writer-shard.fixture.ts";
+import { allowOwner, cloudOwner, cloudRequest, seedCloudTask } from "./fixtures/cloud-writer-shard.fixture.ts";
 
 const repoId = "cloud-writer";
 const source = { kind: "node", nodeId: "cloud-writer-a" } as const;
@@ -94,6 +94,57 @@ function amend(taskId: string, title: string) {
 }
 
 function shardSuite(backend: Backend): void {
+  test(`${backend}: a capability for another task cannot reach the synchronous or native append`, async () => {
+    await withCloudRepository(backend, async ({ repository, acquire, head, taskIds }) => {
+      const base = repository(acquire("shard-scope")),
+        subject = `task/${taskIds[0]}` as const,
+        authorizer = {
+          authorizeRepositoryWrite: async () => ({
+            outcome: "allowed" as const,
+            actor: cloudOwner,
+            authorizationDecision: {
+              policyRef: "test-policy@1",
+              actor: cloudOwner,
+              subject,
+              bindingsUsed: [],
+              outcome: "allowed" as const,
+              reasonCodes: [],
+              nextActions: [],
+              evaluatedAtCut: `canonical:${head()}`,
+            },
+          }),
+        };
+      let nativeCommits = 0;
+      const native: NonNullable<CloudWriterRepository["native"]> = {
+        withFence: (operation) => operation(),
+        commit: async (bundle) => {
+          nativeCommits++;
+          base.store.append(bundle);
+        },
+      };
+      for (const writer of [base, { ...base, native }]) {
+        const shard = createCloudWriterShard({
+          repositories: new Map([[repoId, writer]]),
+          authorizer,
+          source,
+          maxInFlight: 1,
+        });
+        const before = head();
+        const denied = await shard.handle(
+          cloudRequest(
+            repoId,
+            { ...amend(taskIds[1], "Wrong target"), entityRef: subject },
+            { idempotencyKey: "wrong-target" },
+          ),
+        );
+        assert.equal(denied.status, 422, await denied.clone().text());
+        assert.equal((await denied.json()).error.code, "authorization_scope_mismatch");
+        assert.equal(head(), before);
+        assert.equal(nativeCommits, 0);
+      }
+    });
+  });
+
   test(`${backend}: an idempotency key replays the accepted receipt without appending again`, async () => {
     await withCloudRepository(backend, async ({ repository, acquire, head, taskIds }) => {
       const published: CloudOutboxRecord[] = [];

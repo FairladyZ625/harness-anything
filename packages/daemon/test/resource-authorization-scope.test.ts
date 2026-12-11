@@ -9,6 +9,13 @@ import {
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { fakeKeycloak } from "./keycloak.fixtures.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
+import {
+  authorizeRepoCellWrite,
+  guardRepoCellWriteStore,
+  withAuthorizedRepoCellWrite,
+} from "../src/daemon-host/repo-cell-write-authorization.ts";
+import type { CanonicalEventStore } from "@harness-anything/kernel";
+import { provisionPolicyTestRepository, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 
 function projection(
   tasks: Record<string, { taskId: string; taskClass: "work" | "standard"; parentTaskId: string | null }>,
@@ -188,4 +195,44 @@ test("evaluateRepoCellAction skips readTask for task-create without targetOverri
     ["task_child_1", "task_work_1"],
     "explicit targetOverride must retain ancestor resolution",
   );
+});
+
+test("RepoCell checks capability identity and task scope before appending", async () => {
+  const repoId = "repo-capability";
+  provisionPolicyTestRepository(repoId);
+  const actor = { principal: { personId: "person-test-scope" }, executor: null },
+    action = { kind: "task-create", taskId: "task_allowed", title: "Test" },
+    binding = withPolicyGroup({ actor, source: "local" as const }, "contributor"),
+    { capability } = await authorizeRepoCellWrite({
+      action,
+      binding,
+      repoId,
+      actionId: "op-create",
+      revision: 1,
+      now: "2026-11-27T00:00:00.000Z",
+    });
+  assert.ok(capability);
+  let appends = 0;
+  const store = guardRepoCellWriteStore<CanonicalEventStore>(
+    {
+      append: () => {
+        appends++;
+      },
+    } as never,
+    repoId,
+  );
+  const append = (taskId: string) => () =>
+    Reflect.apply(store.append, store, [{ event: { schema: "task-event/v1", taskId } }]);
+  const forged = Object.freeze(Object.create(null, Object.getOwnPropertyDescriptors(capability)));
+  assert.throws(() => withAuthorizedRepoCellWrite(store, forged, action, binding, repoId, append(action.taskId)), {
+    code: "authorization_scope_mismatch",
+    field: "capability",
+  });
+  assert.throws(() => withAuthorizedRepoCellWrite(store, capability, action, binding, repoId, append("task_other")), {
+    code: "authorization_scope_mismatch",
+    field: "targetEntityRef",
+  });
+  assert.equal(appends, 0);
+  withAuthorizedRepoCellWrite(store, capability, action, binding, repoId, append(action.taskId));
+  assert.equal(appends, 1);
 });

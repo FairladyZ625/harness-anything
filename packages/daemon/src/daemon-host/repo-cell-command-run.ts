@@ -6,6 +6,7 @@ import { executeRuntimeCollectAction } from "./runtime-report-collect-action.ts"
 import { executionDelegationPath, readExecutionDelegations } from "./execution-delegation-store.ts";
 import {
   assertCurrentWriter,
+  isAuthorizationScopeMismatch,
   stableStringify,
   durableActionKinds,
   getExecutableEntityAction,
@@ -18,11 +19,14 @@ import {
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
+import { bindVerifiedExecutorClaim, withAuthorizationDecision } from "./repo-cell-authorization.ts";
 import {
-  evaluateRepoCellAction,
-  bindVerifiedExecutorClaim,
-  withAuthorizationDecision,
-} from "./repo-cell-authorization.ts";
+  currentAuthorizedRepoCellWrite,
+  enterAuthorizedRepoCellWrite,
+  evaluateRepoCellWriteAction as evaluateRepoCellAction,
+  exitAuthorizedRepoCellWrite,
+  repoCellWriteCoordinates,
+} from "./repo-cell-write-authorization.ts";
 import { cellErrorCode } from "./repo-cell-errors.ts";
 import type {
   RepoCellBinding,
@@ -233,7 +237,18 @@ export function makeRepoCellCommandRunner(
         entityActionCommandTopology(commandDescriptorForAction(action.kind), action),
         targetsBuiltinSchedule(context, action),
       ),
-      authorizeAtCurrentCut = (): Promise<AuthorizationDecision> | null => {
+      bindAuthorizedWitnesses = async (authorizedAction: RepoTaskAction, decision: AuthorizationDecision) => {
+        if (decision.outcome === "allowed" && authorizedAction.kind !== "task-review-execution")
+          binding = await bindCurrentPersonIdentityWitnesses(
+            authorizedAction,
+            binding,
+            context.projection,
+            context.rootDir,
+            context.input.repoId,
+            context.now(),
+          );
+      },
+      authorizeAtCurrentCut = (): Promise<AuthorizationDecision> => {
         const revision = context.store.readHead()?.revision ?? 0,
           actionId = context.operationId(action, binding, context.input.repoId, revision);
         return evaluateRepoCellAction({
@@ -243,17 +258,10 @@ export function makeRepoCellCommandRunner(
           repoId: context.input.repoId,
           revision,
           now: context.now(),
+          coordinates: repoCellWriteCoordinates(context.input),
           readTask: (taskId) => (context.state === "closed" ? null : context.projection.read(taskId).snapshot.task),
         }).then(async (decision) => {
-          if (decision.outcome === "allowed" && action.kind !== "task-review-execution")
-            binding = await bindCurrentPersonIdentityWitnesses(
-              action,
-              binding,
-              context.projection,
-              context.rootDir,
-              context.input.repoId,
-              context.now(),
-            );
+          await bindAuthorizedWitnesses(action, decision);
           return decision;
         });
       },
@@ -343,7 +351,7 @@ export function makeRepoCellCommandRunner(
       let queuedDecision: AuthorizationDecision | undefined,
         replaceAfterPublication = false;
       const recordRejection = (receipt: WriteReceipt): WriteReceipt => {
-        if (receipt.outcome !== "op_rejected") return receipt;
+        if (receipt.outcome !== "op_rejected" || receipt.code === "authorization_scope_mismatch") return receipt;
         if (context.mode === "remote-edge") return receipt;
         const rejectionCode = receipt.code ?? "operation_rejected",
           envelope = normalizeCommandEnvelope({
@@ -409,7 +417,23 @@ export function makeRepoCellCommandRunner(
           // opens: a failed execution must never adopt one of them as its accepted outcome.
           ingest?.(queuedDecision);
           try {
-            const executed = context.withHumanSummary(await execute(queuedDecision)),
+            let executedDraft: WriteReceiptDraft;
+            const previousAuthorizedWrite = currentAuthorizedRepoCellWrite();
+            try {
+              if (durable && queuedDecision)
+                enterAuthorizedRepoCellWrite(
+                  context.store,
+                  queuedDecision,
+                  action,
+                  binding,
+                  context.input.repoId,
+                  repoCellWriteCoordinates(context.input),
+                );
+              executedDraft = await execute(queuedDecision);
+            } finally {
+              if (durable) exitAuthorizedRepoCellWrite(previousAuthorizedWrite);
+            }
+            const executed = context.withHumanSummary(executedDraft),
               receipt = recordRejection(
                 queuedDecision ? withAuthorizationDecision(executed, queuedDecision) : (executed as WriteReceipt),
               );
@@ -428,6 +452,7 @@ export function makeRepoCellCommandRunner(
             context.replica.kick();
             return receipt;
           } catch (error) {
+            if (isAuthorizationScopeMismatch(error)) return failAction(context, action, binding, error, queuedDecision);
             // A coded rejection is this command's own determinate verdict, even after an earlier step
             // (one of several ingested runs, a facade's witness) was accepted as its own command.
             const code = cellErrorCode(error);
