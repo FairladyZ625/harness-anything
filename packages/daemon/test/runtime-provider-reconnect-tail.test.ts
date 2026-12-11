@@ -168,7 +168,16 @@ test("Pi JSON session and terminal events produce stable identity and outcome", 
     finalText: "Task complete",
     signals: [{ type: "activity", activity: "message", content: "Task complete" }],
   });
-  assert.deepEqual(parseProviderFrame("pi", { type: "agent_settled", aborted: false }), { outcome: "succeeded" });
+  const end = (stopReason: string, willRetry = false) => parseProviderFrame("pi", {
+    type: "agent_end",
+    messages: [{ role: "assistant", stopReason }],
+    willRetry,
+  });
+  assert.equal(end("stop").outcome, "succeeded");
+  assert.equal(end("error").outcome, "failed");
+  assert.equal(end("length").outcome, "failed");
+  assert.equal(end("error", true).outcome, undefined);
+  assert.equal(parseProviderFrame("pi", { type: "agent_settled", aborted: false }).outcome, undefined);
   assert.equal(parseProviderFrame("pi", { type: "agent_settled", aborted: true }).outcome, "failed");
 });
 

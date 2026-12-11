@@ -377,8 +377,16 @@ export function parsePiFrame(value: Record<string, unknown>, providerSessionId: 
   }
   if (value.type === "tool_execution_end")
     return { toolCallSucceeded: value.isError === false, localCommandSucceeded: value.isError === false };
-  if (value.type === "agent_settled")
-    return value.aborted === true ? { outcome: "failed", failureText: "Pi agent run aborted" } : { outcome: "succeeded" };
+  if (value.type === "agent_end" && value.willRetry !== true && Array.isArray(value.messages)) {
+    const response = value.messages.findLast((message: unknown): message is Record<string, unknown> =>
+      isPlainRecord(message) && message.role === "assistant",
+    );
+    if (response?.stopReason === "stop") return { outcome: "succeeded" };
+    if (response?.stopReason === "error" || response?.stopReason === "aborted" || response?.stopReason === "length")
+      return { outcome: "failed", failureText: `Pi assistant stopped with reason: ${response.stopReason}` };
+  }
+  if (value.type === "agent_settled" && value.aborted === true)
+    return { outcome: "failed", failureText: "Pi agent run aborted" };
   return {};
 }
 
