@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { watch, type FSWatcher } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -39,6 +40,8 @@ import type {
 import { runProcessTextAsync } from "./process-port.ts";
 import { requestProcessGroupStop } from "./runtime/process-group-reconciler.ts";
 import { minimalWindowsPowerShellEnv } from "./runtime/windows-process-group-port.ts";
+import { createDurableEvidencePipe, createOperationalLogRing } from "./graded-log-channel.ts";
+import { acquireRuntimeProcessPermit, RuntimeAdmissionRefused } from "./process-admission.ts";
 
 const { providerErrorLimit, resumeAdmissionTimeoutMs, exitNotificationTimeoutMs } =
   daemonRuntimePolicy.defaultValue.process;
@@ -76,10 +79,29 @@ export async function launchRuntimeProcess(
   providerSessionId?: string | null,
 ): Promise<{ process: RuntimeProcess; resumeObservation?: ResumeProcessObservation }> {
   let process: RuntimeProcess | undefined;
+  let permit: { readonly release: () => void } | undefined;
   try {
     try {
+      try {
+        permit = await acquireRuntimeProcessPermit(persistence.rootDir);
+      } catch (error) {
+        if (error instanceof RuntimeAdmissionRefused) throw new RuntimeProcessStartRejected(error);
+        throw error;
+      }
       process = launch(prepared, persistence);
+      const started = process;
+      const innerRelease = started.release?.bind(started);
+      process = {
+        ...started,
+        release: () => {
+          permit?.release();
+          permit = undefined;
+          innerRelease?.();
+        },
+      };
     } catch (error) {
+      permit?.release();
+      permit = undefined;
       if (isRuntimeProcessStartRejected(error))
         appendRuntimeWorkerRecord(persistence.rootDir, persistence.dispatchId, {
           kind: "process_start_rejected",
@@ -699,13 +721,30 @@ function observeDispatchProcess(
   let lossReason: string | undefined, processObservation: RuntimeProcessObservation | undefined;
   let exited = false;
   let released = false;
-  const emitOutput = (chunk: string): void => {
-    if (outputListener) outputListener(chunk, true);
-    else outputs.push({ chunk, persisted: true });
+  const evidence = createDurableEvidencePipe<string>({ cap: 8192 });
+  const stderrRing = createOperationalLogRing({ cap: 4096 });
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let watcher: FSWatcher | undefined;
+  const stopWatchers = (): void => {
+    if (poll) clearInterval(poll);
+    watcher?.close();
+    poll = undefined;
+    watcher = undefined;
+  };
+  const emitOutput = (chunk: string): boolean => {
+    if (outputListener) {
+      outputListener(chunk, true);
+      return true;
+    }
+    return evidence.tryPush(chunk);
   };
   const emitError = (chunk: string): void => {
-    if (errorListener) errorListener(chunk);
-    else errors.push(chunk);
+    if (errorListener) {
+      errorListener(chunk);
+      return;
+    }
+    if (!stderrRing.tryAdmit()) return;
+    errors.push(chunk);
   };
   const emitSteerOutcome = (outcome: RuntimeSteerOutcome): void => {
     if (steerOutcomeListener) steerOutcomeListener(outcome);
@@ -717,7 +756,7 @@ function observeDispatchProcess(
     exitCode = code;
     lossReason = reason;
     processObservation = observation;
-    clearInterval(timer);
+    stopWatchers();
     if (exitListener) exitListener(code, lossReason, processObservation);
   };
   const drain = (): void => {
@@ -757,14 +796,26 @@ function observeDispatchProcess(
       buffer += decoder.write(bytes);
       const lines = buffer.split(/\r?\n/u);
       buffer = lines.pop() ?? "";
-      for (const line of lines) {
+      const park = (index: number): void => {
+        const pending = lines.slice(index);
+        if (buffer.length > 0) pending.push(buffer);
+        buffer = pending.join("\n");
+      };
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index] ?? "";
         const record = parseDispatchProcessRecord(line);
         if (record?.kind === "provider_event") {
           if (skippedOutputRecords < skipPersistedOutputRecords) skippedOutputRecords += 1;
-          else emitOutput(`${JSON.stringify(record.event)}\n`);
+          else if (!emitOutput(`${JSON.stringify(record.event)}\n`)) {
+            park(index);
+            return;
+          }
         } else if (record?.kind === "provider_output_invalid") {
           if (skippedOutputRecords < skipPersistedOutputRecords) skippedOutputRecords += 1;
-          else emitOutput(`${String(record.output)}\n`);
+          else if (!emitOutput(`${String(record.output)}\n`)) {
+            park(index);
+            return;
+          }
         } else if (record?.kind === "provider_stderr") emitError(String(record.chunk));
         else if (
           record?.kind === "steer_resumed" &&
@@ -810,18 +861,40 @@ function observeDispatchProcess(
       consumeKnownError(error);
     }
   };
-  const timer = setInterval(drain, daemonRuntimePolicy.defaultValue.process.streamPollMs);
-  timer.unref();
+  const streamPollMs = daemonRuntimePolicy.defaultValue.process.streamPollMs;
+  const armPoll = (): void => {
+    if (poll) return;
+    poll = setInterval(drain, streamPollMs);
+    poll.unref();
+  };
+  const opened = openDispatchStreamWatch(stream, () => drain());
+  if (opened.watcher) {
+    watcher = opened.watcher;
+    watcher.on("error", () => {
+      watcher?.close();
+      watcher = undefined;
+    });
+  }
+  // Watch is a fast path. The interval stays armed: mocked tests advance it, and a silent
+  // Windows watch must not hold live transcript lines until the process dies.
+  armPoll();
   queueMicrotask(drain);
   return {
     pid,
     onOutput: (listener) => {
       outputListener = listener;
       for (const value of outputs.splice(0)) listener(value.chunk, value.persisted);
+      for (const line of evidence.snapshot()) {
+        listener(line, true);
+        evidence.ack();
+      }
     },
     onErrorOutput: (listener) => {
       errorListener = listener;
-      for (const value of errors.splice(0)) listener(value);
+      for (const value of errors.splice(0)) {
+        stderrRing.release();
+        listener(value);
+      }
     },
     onExit: (listener) => {
       exitListener = listener;
@@ -845,9 +918,17 @@ function observeDispatchProcess(
     liveDescendantPids: () => liveDescendantPidsOf(pid),
     release: () => {
       released = true;
-      clearInterval(timer);
+      stopWatchers();
     },
   };
+}
+
+function openDispatchStreamWatch(stream: string, onChange: () => void): { readonly watcher?: FSWatcher } {
+  try {
+    return { watcher: watch(stream, onChange) };
+  } catch {
+    return { watcher: undefined };
+  }
 }
 
 function parseDispatchProcessRecord(line: string): Record<string, unknown> | null {

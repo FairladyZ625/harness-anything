@@ -14,7 +14,6 @@ import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS, ResourceBudgetExceeded } 
 import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-environment-io.ts";
 import { prepareCenterTaskDeliveryCommand } from "./center-delivery-bundle.ts";
 import {
-  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -25,6 +24,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { open as openUploadChunk } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createServer, type Server, type TLSSocket } from "node:tls";
@@ -40,7 +40,6 @@ import {
   readFileWindow,
   sha256File,
   syncDirectory,
-  syncFile,
   openFleetStorage,
   type BaseBackupArchive,
   type BaseBackupFormat,
@@ -126,6 +125,8 @@ import { createNodeRetirementAdmission } from "./node-retirement.ts";
 import { createNodeSessionStatus } from "./node-session-status.ts";
 import { createReplicaStatusTracker } from "./replica-status.ts";
 import { acquireBaseBackupForRepo, createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
+import { SNAPSHOT_SLOT_COUNT } from "./basebackup-guard.ts";
+import { createReplicationWakeHub } from "./replication-wakeup.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "./forwarding-intent.ts";
 import {
   fleetErrorCode,
@@ -133,18 +134,11 @@ import {
   sendCenterMovedReplicaReject,
 } from "./center-listener-errors.ts";
 import { centerSqliteBaseBackupCacheDirectory } from "./center-sqlite-basebackup-cache.ts";
-import {
-  awaitWithSignal,
-  bindTlsServer,
-  closeFleetListenerResources,
-  waitForReplicationHead,
-} from "./center-listener-async.ts";
+import { awaitWithSignal, bindTlsServer, closeFleetListenerResources } from "./center-listener-async.ts";
 import { fleetFrameBusinessOutcome } from "./frame-business-outcome.ts";
 import { handleSwitchoverFleetFrame, resolveListenerSwitchoverControl } from "./center-switchover-transport.ts";
 import { handleCenterReadFrame } from "./center-listener-read-frames.ts";
 import { readCenterDisasterBackup } from "./center-disaster-backup.ts";
-/** The replication head poll interval: commit-to-edge latency floor versus idle reads. */
-const REPLICATION_HEAD_POLL_MS = 50;
 /** Edges treat three missed keepalives as a dead connection (peer.ts). */
 export const REPLICATION_KEEPALIVE_MS = 15_000;
 /** Active (unfinished) uploads one node may hold across all of its sessions. */
@@ -160,6 +154,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   /* @gate-identity non-state/environment-io.f4d8382218704581 */ mkdirSync(options.stateRoot, { recursive: true });
   const closing = new AbortController(),
     centerRelocated = readListenerCenterRelocated(options);
+  const wakeHub = createReplicationWakeHub({ subscribe: options.subscribeReplicationHints });
   const nodeAdmission = createNodeRetirementAdmission();
   const deliveries = createFleetDeliveryDrain(options.onDeliverySettled);
   const resourceBudget = options.commandResourceBudget ?? createResourceBudget(DOC_SHOW_BUDGET_LIMITS);
@@ -245,6 +240,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     return found.rootDir;
   };
   const readReplicationHead = (repoId: string) => {
+    const shared = wakeHub.peekStore(repoId);
+    if (shared) return shared.replicationPosition();
     const rootDir = repoRoot(repoId),
       store = openFleetStorage({ rootDir, repoId, storage: options.storage?.[repoId] });
     try {
@@ -272,10 +269,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     markDaemonOperationPhase(commandClassForAction(action.kind) === "repo-read" ? "projection-read" : "write-queue");
     return runCenterWriter(repoId, action, auth);
   };
-  const writeReplicationSequence = (repoId: string, receipt: unknown): number | null =>
-    typeof receipt === "object" && receipt !== null && "outcome" in receipt && receipt.outcome === "applied"
-      ? replicationHead(repoId)
-      : null;
+  const writeReplicationSequence = (repoId: string, receipt: unknown): number | null => {
+    if (!(typeof receipt === "object" && receipt !== null && "outcome" in receipt && receipt.outcome === "applied"))
+      return null;
+    const head = readReplicationHead(repoId);
+    wakeHub.publishHint({ repoId, headRevision: head.revision });
+    return head.sequence;
+  };
   // A Fleet request opId is correlation, not the stored command id. Keep a bounded, process-local
   // request -> canonical-op mapping so a caller that lost the response can recover the committed
   // receipt by its request id. Losing this map on restart only drops the correlation; the write
@@ -304,7 +304,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       const value = receipt as { readonly outcome?: unknown; readonly event?: unknown };
       return value.outcome === "applied" || (value.event !== null && value.event !== undefined);
     };
-  const backupBuildQueue = createBaseBackupQueue(options.replicationBaseBackupConcurrency ?? 2);
+  const backupBuildQueue = createBaseBackupQueue(options.replicationBaseBackupConcurrency ?? SNAPSHOT_SLOT_COUNT);
   const snapshotPinTtlMs = options.replicationSnapshotPinTtlMs ?? 24 * 60 * 60 * 1000;
   const snapshotMaxPins = options.replicationSnapshotMaxPins ?? 16;
   const snapshotMaxBytes = options.replicationSnapshotMaxBytes ?? 16 * 1024 * 1024 * 1024;
@@ -727,15 +727,25 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
       ...(acceptedCapabilities.length > 0 ? { capabilities: acceptedCapabilities } : {}),
     });
-    const rootDir = repoRoot(frame.repoId);
-    const store = openFleetStorage({ rootDir, repoId: frame.repoId, storage: options.storage?.[frame.repoId] });
+    let sessionReread = false;
     const slots = replicationSlots;
     signal.throwIfAborted();
     nodeAdmission.assertOpen(nodeId);
-    const owned = ownedEpochFor(frame.repoId),
-      lease = writerEpoch.withAppendFence(frame.repoId, owned.epoch, owned.holderId, () =>
-        slots.claim({ repoId: frame.repoId, nodeId }, store.replicationPosition().history),
-      );
+    const owned = ownedEpochFor(frame.repoId);
+    const rootDir = repoRoot(frame.repoId);
+    const store = wakeHub.acquireStore(frame.repoId, rootDir, () =>
+      openFleetStorage({ rootDir, repoId: frame.repoId, storage: options.storage?.[frame.repoId] }),
+    );
+    const lease = (() => {
+      try {
+        return writerEpoch.withAppendFence(frame.repoId, owned.epoch, owned.holderId, () =>
+          slots.claim({ repoId: frame.repoId, nodeId }, store.replicationPosition().history),
+        );
+      } catch (error) {
+        wakeHub.releaseStore(frame.repoId);
+        throw error;
+      }
+    })();
     const retention = retentionFor(frame.repoId);
     let activeBackup: CachedBackup | null = null;
     const attachBackupUser = (cached: CachedBackup, archive: BaseBackupArchive, resumeOffset: number) => {
@@ -769,15 +779,16 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         }
       },
       read: (after: import("@harness-anything/storage").ReplicationPosition) => {
-        const head = store.replicationPosition();
+        const head = wakeHub.observeHead(frame.repoId, () => store.replicationPosition());
         // A slot beyond the retention cap has lost its suffix (max_slot_wal_keep_size): resync.
         if (head.sequence - after.sequence > retentionWindowCommits) return null;
+        if (head.sequence === after.sequence) return { commits: [], done: true, head };
         return store.replicationCommits(after, 64);
       },
       acknowledged: async (ackSeq?: number) => {
         // The persisted slot ACK is already visible to overview readers while retention advances.
         if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
-        await retention.advance(store.replicationPosition());
+        await retention.advance(wakeHub.observeHead(frame.repoId, () => store.replicationPosition()));
         if (
           activeBackup &&
           ackSeq !== undefined &&
@@ -788,19 +799,22 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         }
         evictSnapshotsIfNeeded(frame.repoId, store);
       },
-      // Commits land in the repo writer process, so this process polls the head on a short timer; an
-      // idle stream costs one indexed read per interval, never a spinning event loop.
-      // Returning without a new commit makes the sender emit `replica.progress`: the idle keepalive.
-      wait: (after: import("@harness-anything/storage").ReplicationPosition, waitSignal: AbortSignal) =>
-        waitForReplicationHead({
+      // Commits land in the repo writer process. One shared cursor per repository wakes every
+      // stream; the hint is never the cursor. `"keepalive"` lets the sender emit progress
+      // without another head read.
+      wait: (after: import("@harness-anything/storage").ReplicationPosition, waitSignal: AbortSignal) => {
+        const force = !sessionReread;
+        sessionReread = true;
+        return wakeHub.waitForAdvance({
+          repoId: frame.repoId,
+          afterSequence: after.sequence,
+          force,
           keepaliveMs: options.replicationKeepaliveMs ?? REPLICATION_KEEPALIVE_MS,
-          pollMs: REPLICATION_HEAD_POLL_MS,
           waitSignal,
-          registerWakeWait: control?.registerWakeWait,
-          hasAdvanced: () =>
-            store.replicationPosition().sequence > after.sequence ||
-            readListenerCenterRelocated(options, frame.repoId) !== null,
-        }),
+          registerExternalWake: control?.registerWakeWait,
+          relocated: () => readListenerCenterRelocated(options, frame.repoId) !== null,
+        });
+      },
       backup: async (
         backupSignal: AbortSignal,
         resumeSnapshot?: { readonly snapshotId: string; readonly offset: number },
@@ -923,7 +937,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         },
       });
     } finally {
-      store.close();
+      wakeHub.releaseStore(frame.repoId);
     }
   };
   const findOwnedClaim = (nodeId: string, repoId: string, descriptor: Parameters<typeof findOwnedClaimImpl>[3]) =>
@@ -936,6 +950,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     ) => discardOwnedClaimsImpl(extracted, nodeId, repoId, changes, expectedGenerations);
   const persist = () => writeCenterDurableJson(stateFile, state),
     auth = writerAuth;
+  const syncingUploads = new Set<string>();
   const versionWarnings = new Map<string, string>();
   // Every frame after the hello belongs to one TLS session, and that session's hello named the
   // interactive client Identity minted its human token under. Carrying it here means each branch
@@ -1130,6 +1145,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             descriptor: null,
           };
         const file = uploadPath(uploadId, upload);
+        if (syncingUploads.has(uploadId))
+          throw new FleetFault("upload_busy", "Another session is flushing the upload prefix.", true);
         if (!upload.descriptor) {
           /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(file), {
             recursive: true,
@@ -1154,6 +1171,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       return runFleetCenterWrite(frame, async () => {
         const initial = ownedUpload(state, nodeId, frame.uploadId);
         await repoAdmission({ nodeId, repoId: initial.repoId, accessToken: frame.accessToken });
+        if (syncingUploads.has(frame.uploadId))
+          throw new FleetFault("upload_busy", "Another session is flushing the upload prefix.", true);
         const upload = ownedUpload(state, nodeId, frame.uploadId),
           file = uploadPath(frame.uploadId, upload),
           bytes = Buffer.from(frame.dataBase64, "base64");
@@ -1173,8 +1192,22 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           if (!readFileWindow(file, frame.offset, bytes.length).equals(bytes))
             throw new FleetFault("upload_replay_mismatch", "Replayed chunk differs from durable bytes.");
         } else {
-          /* @gate-identity state-store/document.fleet-upload-staging */ appendFileSync(file, bytes);
-          syncFile(file);
+          syncingUploads.add(frame.uploadId);
+          try {
+            const chunkHandle = await /* @gate-identity state-store/document.fleet-upload-staging */ openUploadChunk(
+              file,
+              "a",
+            );
+            try {
+              const appendChunk = chunkHandle.writeFile.bind(chunkHandle);
+              await appendChunk(bytes);
+              await chunkHandle.sync();
+            } finally {
+              await chunkHandle.close();
+            }
+          } finally {
+            syncingUploads.delete(frame.uploadId);
+          }
         }
         return immediate({
           schema: "fleet.upload.ready/v1",
@@ -1195,6 +1228,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         await readerAuth({ nodeId, repoId: initial.repoId, accessToken: frame.accessToken });
         const a = await nodeContext(nodeId, initial.repoId, frame.accessToken),
           upload = state.uploads[frame.uploadId];
+        if (syncingUploads.has(frame.uploadId))
+          throw new FleetFault("upload_busy", "Another session is flushing the upload prefix.", true);
         if (!upload || upload.nodeId !== nodeId || upload.repoId !== a.repoId)
           throw new FleetFault("upload_unknown", "Upload is unknown or belongs to another node.", true);
         const wasStaged = upload.descriptor !== null,
@@ -1801,7 +1836,12 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   try {
     address = await bindTlsServer(server, options.port ?? 0, options.hostname ?? "127.0.0.1");
   } catch (error) {
-    await closeResources();
+    try {
+      await closeResources();
+    } finally {
+      nodeSessions.close();
+      wakeHub.close();
+    }
     throw error;
   }
   snapshotWarmer.start();
@@ -1848,8 +1888,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     close: async () => {
       if (closed) return;
       closed = true;
-      nodeSessions.close();
-      await closeResources();
+      try {
+        await closeResources();
+        await nodeSessions.flush();
+      } finally {
+        nodeSessions.close();
+        wakeHub.close();
+      }
     },
     replicaReceipt: () => {
       throw new Error("replica receipt is retired");

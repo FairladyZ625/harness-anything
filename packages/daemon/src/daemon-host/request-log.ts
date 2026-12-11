@@ -3,6 +3,7 @@ import { mkdir, open, readdir, rename, rm, type FileHandle } from "node:fs/promi
 import path from "node:path";
 import { consumeKnownError, resolveHarnessLayout } from "@harness-anything/kernel";
 import { daemonLogDefaultMaxBytes } from "./lifecycle-log.ts";
+import { createOperationalLogRing } from "./graded-log-channel.ts";
 import { resolveOwnedLocalDirectory } from "./local-root-paths.ts";
 // Classification lives here rather than at the dispatch point: the schema registry names the
 // protocol server as a writer, so schema-closure imports it without node_modules and it must stay
@@ -91,6 +92,7 @@ export function agentActorForLog(
 export interface DaemonRequestLog {
   readonly record: (entry: DaemonRequestLogEntry) => void;
   readonly settle: () => Promise<void>;
+  readonly dropped: () => number;
 }
 
 export interface DaemonRequestLogOptions {
@@ -101,6 +103,8 @@ export interface DaemonRequestLogOptions {
   readonly now?: () => Date;
   readonly onFailure?: (error: unknown) => void;
   readonly openFile?: typeof open;
+  /** In-flight async lines. Further records are dropped instead of growing the chain. */
+  readonly maxPending?: number;
 }
 
 export function daemonRequestLogPath(rootDir: string): string {
@@ -116,6 +120,7 @@ export function openDaemonRequestLog(options: DaemonRequestLogOptions): DaemonRe
   const keptDays = options.keptDays ?? defaultKeptDays;
   const now = options.now ?? (() => new Date());
   const openFile = options.openFile ?? open;
+  const ring = createOperationalLogRing({ cap: options.maxPending ?? 4096 });
   // resolveHarnessLayout walks the filesystem for harness.yaml; hold the resolved path per repo so
   // that cost is paid once instead of on every request.
   const layouts = new Map<string, LogLayout>();
@@ -129,8 +134,15 @@ export function openDaemonRequestLog(options: DaemonRequestLogOptions): DaemonRe
       if (settled) return;
       const layout = resolveLogLayout(entry.repoId);
       if (!layout) return;
-      chain = chain.then(() => writeRequestLogLine(layout, `${JSON.stringify(buildRecord(entry, now()))}\n`));
+      if (!ring.tryAdmit()) return;
+      chain = chain
+        .then(() => writeRequestLogLine(layout, `${JSON.stringify(buildRecord(entry, now()))}\n`))
+        .then(
+          () => ring.release(),
+          () => ring.release(),
+        );
     },
+    dropped: () => ring.dropped,
     settle: async () => {
       settled = true;
       let tail: Promise<void>;

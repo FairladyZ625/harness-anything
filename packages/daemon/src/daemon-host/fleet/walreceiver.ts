@@ -17,6 +17,7 @@ import { openReplicationCommitFile } from "../../fleet-sync/fleet/commit-file.ts
 import { daemonBuildStamp } from "../build-identity.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { recordReplicaHealth, type ReplicaSyncProgress } from "../../fleet-sync/fleet/replica-health.ts";
+import { assessSnapshotAdmission, snapshotFreeBytes } from "./basebackup-guard.ts";
 import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-environment-io.ts";
 import {
   BASEBACKUP_V4_CAPABILITY,
@@ -793,6 +794,11 @@ export async function runWalReceiver(input: {
       if (frame.type === "replica.backup") {
         if (frame.size > input.quotaBytes)
           throw new ReplicationError("base backup exceeds disk quota", "replica_quota_exceeded");
+        const disk = assessSnapshotAdmission({
+          snapshotBytes: frame.size,
+          availableBytes: await snapshotFreeBytes(input.directory),
+        });
+        if (!disk.admit) throw new ReplicationError(disk.reason, "replica_quota_exceeded");
         if (frame.metadata.schema === "fleet-basebackup/v4") {
           // fleet-basebackup/v4: stream zstd archive directly into staging directory without archive.part.
           await clearStagedSnapshots(snapshotsRoot);

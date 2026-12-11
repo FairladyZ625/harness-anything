@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
+import { createOperationalLogRing } from "./graded-log-channel.ts";
 import type { DaemonEntry } from "./build-identity.ts";
 import { readLatestLineInTail } from "./dispatch-stream-tail.ts";
 
@@ -136,8 +137,10 @@ export function openDaemonLifecycleLog(input: {
     pid = input.pid ?? process.pid;
   let preparedDirectory = false,
     reportedFailure = false;
+  const ring = createOperationalLogRing({ cap: 4096 });
   return {
     record: (entry) => {
+      if (!ring.tryAdmit()) return;
       try {
         if (!preparedDirectory) {
           /* @gate-identity non-state/environment-io.ec7a202fd7b6fd10 */ mkdirSync(path.dirname(logPath), {
@@ -158,6 +161,8 @@ export function openDaemonLifecycleLog(input: {
         if (reportedFailure) return;
         reportedFailure = true;
         (input.onFailure ?? defaultLifecycleFailureReporter)(error);
+      } finally {
+        ring.release();
       }
     },
   };

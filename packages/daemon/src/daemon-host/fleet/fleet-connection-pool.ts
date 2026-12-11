@@ -1,0 +1,208 @@
+import { hash } from "node:crypto";
+import type { FleetFrameV1 } from "./command-protocol.ts";
+import type { FleetPeer, FleetPeerOptions } from "./peer.ts";
+
+export type FleetPoolOptions = Omit<FleetPeerOptions, "repoId">;
+
+export interface FleetConnectionPool {
+  acquire(options: FleetPoolOptions): Promise<FleetPeer>;
+  readonly handshakeCount: number;
+  close(): void;
+}
+
+interface PoolEntry {
+  readonly peer: FleetPeer;
+  refs: number;
+  dead: boolean;
+  active: number;
+  chain: Promise<void>;
+}
+
+function poolKey(options: FleetPoolOptions): string {
+  return JSON.stringify([
+    options.nodeId,
+    options.hostname ?? "",
+    String(options.port),
+    options.servername ?? "",
+    options.spkiSha256 ?? "",
+    options.spkiPinOnly === true,
+    hash("sha256", options.ca),
+    hash("sha256", options.credential),
+    options.buildCommit,
+    options.sessionCapabilities,
+  ]);
+}
+
+function forget<K>(bag: { delete(key: K): boolean }, key: K): boolean {
+  const drop = bag.delete.bind(bag);
+  return drop(key);
+}
+
+function connectionDead(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  // A parsed remote error consumed a whole frame, so the FIFO stream is still aligned.
+  if (error.name === "FleetRemoteError") return false;
+  // Timeout and cancel pull the waiter off the socket and leave the late frame queued.
+  // The next RPC on that socket would read the orphan. Drop the connection instead.
+  if (
+    error.message === "Fleet response timeout" ||
+    error.message === "Fleet request cancelled" ||
+    error.message === "Fleet send cancelled"
+  )
+    return true;
+  const code = "code" in error ? String(error.code) : "";
+  return code === "ECONNRESET" || code === "EPIPE" || /closed|ECONNRESET|EPIPE/u.test(error.message);
+}
+
+/**
+ * Post-hello TLS sessions for one center address. Frames on a session stay in FIFO order.
+ * A session that already has a frame in flight is left alone: the next RPC opens another
+ * handshake, so one hung call cannot stall the others. An idle session stays shared.
+ * When that shared socket dies, a later RPC opens another handshake. The call that saw
+ * the dead socket still fails, so a frame that might have landed is not sent twice.
+ * `close` on a holder drops its ref and leaves that socket up for a later RPC.
+ */
+export function createFleetConnectionPool(
+  connect: (options: FleetPoolOptions) => Promise<FleetPeer>,
+): FleetConnectionPool {
+  const sockets = new Map<string, PoolEntry[]>();
+  const inflight = new Map<string, Promise<PoolEntry>>();
+  let handshakeCount = 0;
+  let closed = false;
+
+  const evict = (key: string, entry: PoolEntry): void => {
+    if (entry.dead) return;
+    entry.dead = true;
+    const list = sockets.get(key);
+    if (list) {
+      const kept = list.filter((item) => item !== entry);
+      if (kept.length === 0) forget(sockets, key);
+      else sockets.set(key, kept);
+    }
+    entry.peer.close();
+  };
+
+  const pickIdle = (key: string): PoolEntry | undefined =>
+    (sockets.get(key) ?? []).find((entry) => !entry.dead && entry.active === 0);
+
+  const dialEntry = (key: string, options: FleetPoolOptions): Promise<PoolEntry> => {
+    if (closed) return Promise.reject(new Error("Fleet connection pool is closed"));
+    const idle = pickIdle(key);
+    if (idle) return Promise.resolve(idle);
+    let pending = inflight.get(key);
+    if (!pending) {
+      handshakeCount += 1;
+      const { readAccessToken, onFrame, signal, ...handshakeOptions } = options;
+      void readAccessToken;
+      void onFrame;
+      void signal;
+      pending = connect(handshakeOptions).then((peer) => {
+        if (closed) {
+          peer.close();
+          throw new Error("Fleet connection pool is closed");
+        }
+        const created: PoolEntry = { peer, refs: 0, dead: false, active: 0, chain: Promise.resolve() };
+        const list = sockets.get(key);
+        if (list) list.push(created);
+        else sockets.set(key, [created]);
+        return created;
+      });
+      inflight.set(key, pending);
+      void pending.then(
+        () => {
+          if (inflight.get(key) === pending) forget(inflight, key);
+        },
+        () => {
+          if (inflight.get(key) === pending) forget(inflight, key);
+        },
+      );
+    }
+    return pending.then((created) => {
+      if (created.dead || closed || created.active > 0) return dialEntry(key, options);
+      return created;
+    });
+  };
+
+  const facade = (key: string, entry: PoolEntry, options: FleetPoolOptions): FleetPeer => {
+    let spent = false;
+    let bound = entry;
+    const runSerial = <T>(run: (held: PoolEntry) => Promise<T>): Promise<T> => {
+      if (bound.dead) return followLive(run);
+      const current = bound;
+      current.active += 1;
+      const runCall = (): Promise<T> => (current.dead ? followLive(run) : run(current));
+      const result = current.chain.then(runCall, runCall).finally(() => {
+        current.active -= 1;
+      });
+      current.chain = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
+    };
+    const followLive = <T>(run: (held: PoolEntry) => Promise<T>): Promise<T> =>
+      dialEntry(key, options).then((fresh) => {
+        if (fresh !== bound) {
+          bound.refs = Math.max(0, bound.refs - 1);
+          fresh.refs += 1;
+          bound = fresh;
+        }
+        return runSerial(run);
+      });
+    const guard = async <T>(held: PoolEntry, run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run();
+      } catch (error) {
+        if (connectionDead(error)) evict(key, held);
+        throw error;
+      }
+    };
+    return {
+      ...entry.peer,
+      messageId: () => bound.peer.messageId(),
+      send: (frame, signal, rejectedAccessToken) =>
+        runSerial((held) => guard(held, () => held.peer.send(frame, signal, rejectedAccessToken, options))),
+      next: (responseTimeoutMs, signal) =>
+        runSerial((held) => guard(held, () => held.peer.next(responseTimeoutMs, signal ?? options.signal, options))),
+      // The shared socket keeps the first handshake's wait. This holder's own
+      // wait has to win, or a later write inherits a short read wait.
+      request: (frame: FleetFrameV1, responseTimeoutMs?: number | null) =>
+        runSerial((held) =>
+          guard(held, () =>
+            held.peer.request(
+              frame,
+              responseTimeoutMs === undefined ? (options.timeoutMs ?? 5_000) : responseTimeoutMs,
+              options,
+            ),
+          ),
+        ),
+      close: () => {
+        if (spent) return;
+        spent = true;
+        bound.refs = Math.max(0, bound.refs - 1);
+      },
+    };
+  };
+
+  return {
+    get handshakeCount() {
+      return handshakeCount;
+    },
+    async acquire(options: FleetPoolOptions): Promise<FleetPeer> {
+      const key = poolKey(options);
+      const entry = await dialEntry(key, options);
+      entry.refs += 1;
+      return facade(key, entry, options);
+    },
+    close(): void {
+      closed = true;
+      for (const list of sockets.values()) {
+        for (const entry of list) {
+          entry.dead = true;
+          entry.peer.close();
+        }
+      }
+      sockets.clear();
+    },
+  };
+}

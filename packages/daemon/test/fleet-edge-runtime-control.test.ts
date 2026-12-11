@@ -591,7 +591,6 @@ test("F4: G38 bounded cursor reads over large active session set and long histor
 
 test("F4: real SQLite partial indexes & watermark advancement avoid scanning non-matching tails and deferred suffixes", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-f4-sqlite-"));
-  t.after(() => removeTempRepository(rootDir));
   execFileSync("git", ["-C", rootDir, "init", "-q"]);
   execFileSync("git", ["-C", rootDir, "config", "user.name", "Runtime Test"]);
   execFileSync("git", ["-C", rootDir, "config", "user.email", "runtime@example.invalid"]);
@@ -599,10 +598,15 @@ test("F4: real SQLite partial indexes & watermark advancement avoid scanning non
   const repoId = "f4-sqlite-repo",
     sessionId = "runtime_000000000000000000000042",
     store = makeTaskEventStore({ rootDir, repoId }),
-    projection = makeTaskProjection({ rootDir, eventStore: store });
+    projection = makeTaskProjection({ rootDir, eventStore: store }),
+    opened: { db?: DatabaseSync } = {};
+  // One hook closes every handle before the tree is removed. Separate hooks can run the
+  // remove while the sqlite projection is still open, and Windows then refuses it.
   t.after(async () => {
+    opened.db?.close();
     projection.close();
     await store.drain();
+    removeTempRepository(rootDir);
   });
   let rev = 1;
   const appendEvent = (event: Omit<AgentRuntimeEventV1, "workspaceRevision">) => {
@@ -701,7 +705,7 @@ test("F4: real SQLite partial indexes & watermark advancement avoid scanning non
 
   // Verify SQLite query planner uses the partial indexes (zero full-session non-control scans).
   const db = new DatabaseSync(projection.path, { readOnly: true });
-  t.after(() => db.close());
+  opened.db = db;
   const controlPlan = db
     .prepare(
       "EXPLAIN QUERY PLAN SELECT workspace_revision FROM event_index WHERE workspace_revision > ? AND event_schema = 'agent-runtime-event/v1' AND runtime_session_id = ? AND (event_type IN ('runtime_cancel_requested', 'runtime_steer_requested') OR (event_type = 'runtime_session_liveness_changed' AND has_control_request = 1)) ORDER BY workspace_revision LIMIT ?",
@@ -1131,7 +1135,6 @@ test("F12: unified durable controlCursorRevision survives daemon restart across 
 
 test("F13: full page of deferred steers never blocks or starves a subsequent cancel event (with SQLite partial index)", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-f13-cancel-priority-"));
-  t.after(() => removeTempRepository(rootDir));
   execFileSync("git", ["-C", rootDir, "init", "-q"]);
   execFileSync("git", ["-C", rootDir, "config", "user.name", "Runtime Test"]);
   execFileSync("git", ["-C", rootDir, "config", "user.email", "runtime@example.invalid"]);
@@ -1139,10 +1142,13 @@ test("F13: full page of deferred steers never blocks or starves a subsequent can
   const repoId = "f13-repo",
     sessionId = "runtime_131313131313131313131313",
     store = makeTaskEventStore({ rootDir, repoId }),
-    projection = makeTaskProjection({ rootDir, eventStore: store });
+    projection = makeTaskProjection({ rootDir, eventStore: store }),
+    opened: { db?: DatabaseSync } = {};
   t.after(async () => {
+    opened.db?.close();
     projection.close();
     await store.drain();
+    removeTempRepository(rootDir);
   });
   let rev = 1;
   const appendEvent = (event: Omit<AgentRuntimeEventV1, "workspaceRevision">) => {
@@ -1217,7 +1223,7 @@ test("F13: full page of deferred steers never blocks or starves a subsequent can
 
   // Verify SQLite uses event_index_runtime_cancel_control for cancel_control_request filter!
   const db = new DatabaseSync(projection.path, { readOnly: true });
-  t.after(() => db.close());
+  opened.db = db;
   const cancelPlan = db
     .prepare(
       "EXPLAIN QUERY PLAN SELECT workspace_revision FROM event_index WHERE workspace_revision > ? AND event_schema = 'agent-runtime-event/v1' AND runtime_session_id = ? AND (event_type = 'runtime_cancel_requested' OR (event_type = 'runtime_session_liveness_changed' AND control_request_action = 'cancel')) ORDER BY workspace_revision ASC LIMIT ?",
@@ -1769,7 +1775,6 @@ test("F18: controlRequest and controlReceipt carrier events preserve exact unkno
 
 test("F19: controlReceipts cursor pagination reaches >500 receipts and requestOpId point lookup uses partial index", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-f19-receipts-page-"));
-  t.after(() => removeTempRepository(rootDir));
   execFileSync("git", ["-C", rootDir, "init", "-q"]);
   execFileSync("git", ["-C", rootDir, "config", "user.name", "Runtime Test"]);
   execFileSync("git", ["-C", rootDir, "config", "user.email", "runtime@example.invalid"]);
@@ -1777,10 +1782,13 @@ test("F19: controlReceipts cursor pagination reaches >500 receipts and requestOp
   const repoId = "f19-repo",
     sessionId = "runtime_191919191919191919191919",
     store = makeTaskEventStore({ rootDir, repoId }),
-    projection = makeTaskProjection({ rootDir, eventStore: store });
+    projection = makeTaskProjection({ rootDir, eventStore: store }),
+    opened: { db?: DatabaseSync } = {};
   t.after(async () => {
+    opened.db?.close();
     projection.close();
     await store.drain();
+    removeTempRepository(rootDir);
   });
   let rev = 1;
   const appendEvent = (event: Omit<AgentRuntimeEventV1, "workspaceRevision">) => {
@@ -1905,7 +1913,7 @@ test("F19: controlReceipts cursor pagination reaches >500 receipts and requestOp
 
   // Verify SQLite uses event_index_runtime_control_receipt_req partial index for requestOpId lookup!
   const db = new DatabaseSync(projection.path, { readOnly: true });
-  t.after(() => db.close());
+  opened.db = db;
   const reqPlan = db
     .prepare(
       "EXPLAIN QUERY PLAN SELECT workspace_revision FROM event_index WHERE workspace_revision > ? AND event_schema = 'agent-runtime-event/v1' AND runtime_session_id = ? AND event_type IN ('runtime_session_provider_bound', 'runtime_session_liveness_changed') AND control_receipt_request_op_id IS NOT NULL AND control_receipt_request_op_id = ? ORDER BY workspace_revision ASC LIMIT ?",

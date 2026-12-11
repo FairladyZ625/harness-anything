@@ -13,10 +13,10 @@ import { managedRbacReceiptJournal } from "../src/daemon-host/access-admin-state
 import { retiredNodeExecutions } from "../src/daemon-host/fleet/node-retirement.ts";
 import { fakeKeycloak, keycloakUserRoot, keycloakUrl, keycloakRealm, signInAt } from "./keycloak.fixtures.ts";
 
-function retirementFixture(t: TestContext, ownerExists = true) {
+function retirementFixture(t: TestContext, ownerExists = true, deferCleanup = false) {
   const keycloak = fakeKeycloak(),
     user = keycloakUserRoot();
-  t.after(user.cleanup);
+  if (!deferCleanup) t.after(user.cleanup);
   keycloak.accessAdmin();
   if (ownerExists) keycloak.account("person-owner");
   const credential = keycloak.node("retired-test-node", "person-owner"),
@@ -26,7 +26,7 @@ function retirementFixture(t: TestContext, ownerExists = true) {
       { url: keycloakUrl, realm: keycloakRealm, resourceServerClientId: "harness-center" },
       keycloak.fetch,
     );
-  return { admin, provider, credential, userRoot: user.root, fetch: keycloak.fetch, keycloak };
+  return { admin, provider, credential, userRoot: user.root, fetch: keycloak.fetch, keycloak, cleanup: user.cleanup };
 }
 
 test("node-unregister without explicit confirmation previews without changing access or recording a write", async (t) => {
@@ -52,11 +52,14 @@ test("confirmed retirement revokes a device even when its owner account no longe
 });
 
 test("retirement preview enumerates all repository slots; confirmed removal fences old ACKs and preserves other nodes", async (t) => {
-  const { admin, userRoot } = retirementFixture(t, false),
+  const { admin, userRoot, cleanup } = retirementFixture(t, false, true),
     slots = openReplicationSlots(path.join(userRoot, "fleet", "replication-slots.sqlite")),
     old = slots.claim({ repoId: "repo-a", nodeId: "retired-test-node" }, "history"),
     other = slots.claim({ repoId: "repo-a", nodeId: "other-node" }, "history");
-  t.after(() => slots.close());
+  t.after(() => {
+    slots.close();
+    cleanup();
+  });
   slots.claim({ repoId: "repo-b", nodeId: "retired-test-node" }, "history");
   const position = { history: "history", sequence: 1, revision: 1 },
     ack = { durable: position, applied: position };
@@ -199,9 +202,12 @@ test("busy admission checks online, lease and execution independently; force rem
 });
 
 test("orphan slots with no registry client can be retired without making their old identity reusable", async (t) => {
-  const { admin, keycloak, provider, userRoot } = retirementFixture(t, false),
+  const { admin, keycloak, provider, userRoot, cleanup } = retirementFixture(t, false, true),
     slots = openReplicationSlots(path.join(userRoot, "fleet", "replication-slots.sqlite"));
-  t.after(() => slots.close());
+  t.after(() => {
+    slots.close();
+    cleanup();
+  });
   keycloak.nodeClients.delete("harness-node-retired-test-node");
   slots.claim({ repoId: "orphan-repo", nodeId: "retired-test-node" }, "orphan-history");
   const preview = await admin.run({ operation: "node-unregister", nodeId: "retired-test-node" });
@@ -227,12 +233,15 @@ test("orphan slots with no registry client can be retired without making their o
 });
 
 test("reconcile does not mistake a later rename for a failed retirement at the same revision", async (t) => {
-  const { provider, credential, userRoot, keycloak } = retirementFixture(t),
+  const { provider, credential, userRoot, keycloak, cleanup } = retirementFixture(t, true, true),
     slots = openReplicationSlots(path.join(userRoot, "fleet", "replication-slots.sqlite")),
     nodeId = "retired-test-node",
     slot = slots.claim({ repoId: "repo-a", nodeId }, "history"),
     before = slots.list();
-  t.after(() => slots.close());
+  t.after(() => {
+    slots.close();
+    cleanup();
+  });
   let failDisable = true;
   const fetchPort: typeof fetch = (input, init) =>
       failDisable && init?.method === "PUT" && String(input).includes("/clients/")

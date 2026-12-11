@@ -49,7 +49,7 @@ test("edge Git preflight verifies center history instead of requiring matching r
     commit(wrongSource, "unrelated repository");
     git(root, "clone", "--bare", "-q", wrongSource, wrong);
     git(wrong, "symbolic-ref", "HEAD", "refs/heads/main");
-    symlinkSync(origin, alternateOrigin, "dir");
+    symlinkSync(origin, alternateOrigin, process.platform === "win32" ? "junction" : "dir");
     git(root, "init", "-b", "main", "-q", center);
     git(center, "remote", "add", "origin", origin);
     commit(center, "initial");

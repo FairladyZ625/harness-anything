@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { type TLSSocket } from "node:tls";
 import { consumeKnownError, TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import { daemonBuildStamp } from "../build-identity.ts";
-import { writeFileDurably } from "@harness-anything/storage";
+import { writeFileDurably, writeFileDurablyAsync } from "@harness-anything/storage";
 import type { Delivery, FleetCenterOptions, SessionWindow, State, Upload } from "./center-types.ts";
 import { FleetFault } from "./center-types.ts";
 import {
@@ -975,6 +975,11 @@ export function loadState(file: string): State {
 
 export function writeCenterDurableJson(file: string, value: unknown): void {
   writeFileDurably(file, `${JSON.stringify(value)}\n`);
+}
+
+/** Same bytes as {@link writeCenterDurableJson}, flushed off the main thread. */
+export function writeCenterDurableJsonAsync(file: string, value: unknown): Promise<void> {
+  return writeFileDurablyAsync(file, `${JSON.stringify(value)}\n`);
 }
 
 export function ownedUpload(state: State, nodeId: string, uploadId: string): Upload {

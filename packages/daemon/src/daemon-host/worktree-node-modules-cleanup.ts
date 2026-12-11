@@ -15,6 +15,27 @@ export function removeWorktreeAfterNodeModulesCleanup<T>(worktreeDir: string, re
   return remove();
 }
 
+/** How many `.worktrees` checkouts a repo may keep. */
+export const WORKTREE_RECYCLE_CAP = 256;
+
+/** Names past the cap, oldest-first when the caller already sorted them. Never removes anything. */
+export function planWorktreeRecycle(entries: readonly string[], budget = WORKTREE_RECYCLE_CAP): readonly string[] {
+  if (entries.length <= budget) return [];
+  return entries.slice(budget);
+}
+
+/**
+ * Remove planned checkouts only through the node_modules-first boundary.
+ * Callers pass the Git worktree remove. This helper does not scan a live repository.
+ */
+export function removeWorktreesInOrder(
+  worktrees: readonly string[],
+  removeCheckout: (worktreeDir: string) => void,
+): void {
+  for (const worktreeDir of worktrees)
+    removeWorktreeAfterNodeModulesCleanup(worktreeDir, () => removeCheckout(worktreeDir));
+}
+
 function removeNodeModulesEntry(entryPath: string): void {
   const entry = lstatSync(entryPath, { throwIfNoEntry: false });
   if (entry === undefined) return;

@@ -2269,13 +2269,6 @@
           "order": 560
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.handle:6e106db80b61c316175c4a366028f16e",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
-          "order": 562
-        },
-        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.handle:c741955cb710b3129d6379354eedf09f",
           "route": "daemon-local-state",
           "role": "technical-port",
@@ -2288,6 +2281,13 @@
           "role": "technical-port",
           "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
           "order": 561
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.handle:f4402745c14bdf5300149ceafa057245",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+          "order": 10035
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls.observedHandle.onComplete:e04a41a0486d95720106c840d4c29323",
@@ -2703,6 +2703,18 @@
           "order": 615
         },
         {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-connection-pool.ts#createFleetConnectionPool.facade.guard:973c6c969683351bc4fdb5c8534d57f0",
+          "route": "daemon-local-state",
+          "role": "support",
+          "order": 10037
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-connection-pool.ts#createFleetConnectionPool.facade.runSerial.runCall:9b2aada91fc936e4018132e7160069c5",
+          "route": "daemon-local-state",
+          "role": "support",
+          "order": 10036
+        },
+        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/forwarding-port.ts#forward.receipt:651cc4390de729a41dbc3d3629c7cd3f",
           "route": "daemon-local-state",
           "role": "technical-port",
@@ -2801,7 +2813,7 @@
           "order": 10017
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#openPeer.send:af93db67dc59cb2fc8c517440de98f74",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#openDedicatedPeer.send:af93db67dc59cb2fc8c517440de98f74",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "node_modules/@types/node/net.d.ts#net.Socket.write",

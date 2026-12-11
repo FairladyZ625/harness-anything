@@ -180,8 +180,6 @@ export class FleetTransferAssembler {
         throw new FleetContractError("Fleet transfer direction differs");
       if (this.#active.has(frame.messageId)) throw new FleetContractError("Fleet transfer id is already active");
       if (this.#active.size >= this.#maxConcurrent) throw new FleetContractError("Fleet transfer concurrency exceeded");
-      if (this.#rejected.size >= this.#maxConcurrent)
-        throw new FleetContractError("Fleet rejected-transfer drain limit exceeded");
       let reservation: { readonly release: () => void } | undefined;
       try {
         reservation = this.#reserve?.(frame.repoId, frame.totalBytes);
