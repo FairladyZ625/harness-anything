@@ -175,7 +175,6 @@
     "packages/storage/src/migration/engine.ts",
     "packages/storage/src/migration/projection.ts",
     "packages/storage/src/migration/sqlite-endpoint.ts",
-    "packages/storage/src/pglite/data-dir-mutex.ts",
     "packages/daemon/src/runtime-engine/probe-log-sink.ts"
   ]
 }

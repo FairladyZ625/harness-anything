@@ -254,7 +254,7 @@ export const READ_PROBES = Object.freeze({
   "relation-page-all-visible": {
     reads: ["command:relation-list", "method:repo.triadic.relationGraph"],
     dimensions: ["relations"],
-    backends: ["pglite"],
+    backends: ["postgres"],
     run: ({ runtime }) =>
       runtime.read("repo.triadic.relationGraph", {
         facet: "edges",
@@ -267,7 +267,7 @@ export const READ_PROBES = Object.freeze({
   "relation-page-low-visibility": {
     reads: ["command:relation-list", "method:repo.triadic.relationGraph"],
     dimensions: ["relation-visibility"],
-    backends: ["pglite"],
+    backends: ["postgres"],
     run: ({ runtime }) =>
       runtime.read("repo.triadic.relationGraph", {
         facet: "edges",
@@ -296,7 +296,7 @@ export const READ_PROBES = Object.freeze({
   },
   "ledger-audit-export-date-multipage": {
     // Multi-page full-window date export (limit=50: 4 pages at 200 -> 40 pages at 2000).
-    // Proves O(N_window) linear scaling instead of O(N_window * pages) on both SQLite and PGlite.
+    // Proves O(N_window) linear scaling instead of O(N_window * pages) on both SQLite and PostgreSQL.
     reads: ["command:ledger-audit-export"],
     sourceAudit: {
       inputCollection: "matching date-window events across multiple pages",

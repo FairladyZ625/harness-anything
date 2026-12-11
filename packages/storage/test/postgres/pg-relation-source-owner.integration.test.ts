@@ -1,25 +1,19 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Pool } from "pg";
 import { readVersionedRelationsInTransaction } from "../../src/pg/pg-relation-queries.ts";
-import { createPGliteStorageBackend } from "../../src/pglite/storage-backend.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
-import { explainNodes, tracedPgReads } from "../postgres/pg-explain.fixture.ts";
+import { explainNodes, tracedPgReads } from "./pg-explain.fixture.ts";
+import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
 
 const scope = { tenantId: "owner", projectId: "awaits", policyEpoch: 1, readers: ["one"] };
 const NOISE_EDGES = 150;
 
-test("pglite answered-awaits pages filter the source owner before LIMIT and probe owners by primary key", async (context) => {
-  if (Number(process.versions.node.split(".")[0]) < 26) {
-    context.skip("PGlite integration requires Node.js 26 or newer.");
-    return;
-  }
-  const backend = await createPGliteStorageBackend({ repoId: "owner", storage: { backend: "pglite", scope } });
-  const pool = backend.pool as unknown as Pool;
+test("PostgreSQL answered-awaits pages filter the source owner before LIMIT and probe owners by primary key", async () => {
+  const fixture = await pgRuntimeFixture();
   try {
     const task = (taskId: string, personId: string, readers = scope.readers) =>
-      pool.query(
+      fixture.adminPool.query(
         `INSERT INTO ha_task_snapshots(tenant_id,project_id,policy_epoch,readers,task_id,workspace_revision,snapshot)
          VALUES($1,$2,$3,$4,$5,1,$6)`,
         [
@@ -32,7 +26,7 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
         ],
       );
     const decision = (decisionId: string, personId: string) =>
-      pool.query(
+      fixture.adminPool.query(
         `INSERT INTO ha_decisions(tenant_id,project_id,policy_epoch,readers,decision_id,workspace_revision,value)
          VALUES($1,$2,$3,$4,$5,1,$6)`,
         [
@@ -45,7 +39,7 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
         ],
       );
     const edge = (relationId: string, source: string) =>
-      pool.query(
+      fixture.adminPool.query(
         `INSERT INTO ha_relations(tenant_id,project_id,policy_epoch,readers,relation_id,source_ref,target_ref,
            relation_type,relation_state,workspace_revision,value,freshness)
          VALUES($1,$2,$3,$4,$5,$6,'person/owner','awaits','retired',1,$7,'current')`,
@@ -87,11 +81,11 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
     await edge("rel_902_noise_decision", "decision/dec_noise");
     await edge("rel_903_hidden_owner_task", "task/task_mine_hidden");
     await edge("rel_904_claim_anchor", "decision/dec_mine/CH1");
-    await pool.query("ANALYZE");
+    await fixture.adminPool.query("ANALYZE");
 
     const plans: { readonly sql: string; readonly plan: unknown }[] = [];
-    const traced = tracedPgReads(pool, plans, (sql) => sql.includes("owner_task"));
-    const read = (database: Pool, sourceOwnerPersonId?: string) =>
+    const traced = tracedPgReads(fixture.pool, plans, (sql) => sql.includes("owner_task"));
+    const read = (database: typeof fixture.pool, sourceOwnerPersonId?: string) =>
       withPostgresTransaction(
         database,
         async (client) => {
@@ -105,7 +99,7 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
         },
         scope,
       );
-    const global = await read(pool);
+    const global = await read(fixture.pool);
     assert.equal(global.length, 51);
     assert.equal(
       global.some(({ sourceRef }) => sourceRef === "task/task_mine"),
@@ -119,7 +113,6 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
       "an owner task the reader cannot see never qualifies its edge",
     );
     const nodes = plans.flatMap(({ plan }) => explainNodes(plan));
-    console.log(`EXPLAIN ANALYZE (pglite answeredForYou page): ${JSON.stringify(plans.map(({ plan }) => plan))}`);
     const scans = nodes.filter((node) => typeof node["Relation Name"] === "string");
     for (const relation of ["ha_task_snapshots", "ha_decisions"])
       assert.ok(
@@ -137,6 +130,7 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
       JSON.stringify(scans),
     );
   } finally {
-    await backend.close();
+    await fixture.pool.end();
+    await fixture.close();
   }
 });

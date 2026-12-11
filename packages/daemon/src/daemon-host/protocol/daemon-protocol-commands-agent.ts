@@ -212,7 +212,7 @@ export const agentProtocolCommands = Object.freeze([
     phase: "Migration-A",
     path: ["migrate", "storage"],
     summary:
-      "Cold-switch a frozen ledger between SQLite, PostgreSQL and PGlite; preserves source and never edits configuration.",
+      "Cold-switch a frozen ledger between SQLite and PostgreSQL; preserves source and never edits configuration.",
     method: "repo.task.run",
     inputs: [
       cliInput(
@@ -220,14 +220,14 @@ export const agentProtocolCommands = Object.freeze([
         "single",
         true,
         { code: "missing_field" },
-        { pathKind: "non-path", enum: ["sqlite", "postgres", "pglite"], field: "from" },
+        { pathKind: "non-path", enum: ["sqlite", "postgres"], field: "from" },
       ),
       cliInput(
         "--to",
         "single",
         true,
         { code: "missing_field" },
-        { pathKind: "non-path", enum: ["sqlite", "postgres", "pglite"], field: "to" },
+        { pathKind: "non-path", enum: ["sqlite", "postgres"], field: "to" },
       ),
       cliInput(
         "--source",

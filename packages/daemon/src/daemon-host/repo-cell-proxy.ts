@@ -81,7 +81,7 @@ export async function openRepoCellProxy(
     readonly requestTimeoutMs?: number;
   } = {},
 ): Promise<RepoCell> {
-  const lock = await acquireRepoStorageLock(input.storage, () => acquireWorkspaceLock(input.rootDir), input.repoId);
+  const lock = await acquireRepoStorageLock(input.storage, () => acquireWorkspaceLock(input.rootDir));
   const eventWait = makeCanonicalEventWait();
   let relayRuntimeSignal: NonNullable<RepoCellOpenInput["onRuntimeSignal"]> = () => undefined;
   // Orchestration waiters (runtime batch, agent create, sessions.await) park on these sets; an exit

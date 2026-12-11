@@ -2,7 +2,6 @@ import { Worker } from "node:worker_threads";
 import { tracingChannel } from "node:diagnostics_channel";
 import path from "node:path";
 import type { ReplicationPosition } from "./store/replication-log.ts";
-import { prepareStorageWorkerContext } from "./storage-worker-context.ts";
 
 export type BaseBackupSchema = "fleet-basebackup/v3" | "fleet-basebackup/v4";
 export type BaseBackupFormat = "v3" | "v4";
@@ -46,9 +45,7 @@ export interface SqliteBaseBackupInput {
 }
 export interface PostgresBaseBackupInput {
   readonly readerProfile?: BaseBackupMetadata["readerProfile"];
-  readonly storage:
-    | import("./storage-backend.ts").PostgresStorageBackendConfig
-    | import("./storage-backend.ts").PGliteStorageBackendConfig;
+  readonly storage: import("./storage-backend.ts").PostgresStorageBackendConfig;
   readonly repoId: string;
   readonly directory: string;
   readonly mode?: BaseBackupMode;
@@ -84,13 +81,9 @@ export function startBaseBackup(
   // Handlers and captured state exist before the worker can report its first message.
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const context = "storage" in input ? prepareStorageWorkerContext(input.storage, input.repoId) : undefined;
     const worker = new Worker(
       new URL(`./fleet-basebackup-worker${path.extname(import.meta.filename)}`, import.meta.url),
-      {
-        workerData: { ...input, storageContext: context?.context },
-        transferList: context?.transferList,
-      },
+      { workerData: input },
     );
     fleetBaseBackupTrace.start.publish(trace);
     const abort = () => {
@@ -120,7 +113,6 @@ export function startBaseBackup(
     );
     worker.on("error", fail);
     worker.on("exit", (code) => {
-      context?.close();
       fleetBaseBackupTrace.end.publish(trace);
       signal?.removeEventListener("abort", abort);
       if (!completed) fail(new Error(`base backup worker exited before completion (${code})`));

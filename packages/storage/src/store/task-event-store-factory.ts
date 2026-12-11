@@ -6,7 +6,7 @@ import {
 import { activateEmptyCanonicalGeneration, resolveActiveGeneration } from "./sqlite-event-store.ts";
 import { resolveStorageBackend, unsupportedStorageBackendError } from "../storage-backend.ts";
 import type { LedgerEventStorePort as KernelLedgerEventStorePort } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
-import type { PostgresStorageBackendConfig, PGliteStorageBackendConfig } from "../storage-backend.ts";
+import type { PostgresStorageBackendConfig } from "../storage-backend.ts";
 import { makePgCanonicalEventStore } from "../postgres/pg-canonical-event-store.ts";
 import { attachSqliteGitFollower } from "./sqlite-git-outbox-publisher.ts";
 import { attachWorktreeMaterializer } from "../worktree-materialization.ts";
@@ -29,11 +29,8 @@ const selectGeneration = (options: SqliteTaskEventStoreOptions): SqliteTaskEvent
 export type PostgresTaskEventStoreOptions = Omit<SqliteTaskEventStoreOptions, "storage" | "attachGitFollower"> & {
   readonly storage: PostgresStorageBackendConfig;
 };
-export type PGliteTaskEventStoreOptions = Omit<SqliteTaskEventStoreOptions, "storage" | "attachGitFollower"> & {
-  readonly storage: PGliteStorageBackendConfig;
-};
 type TaskEventStoreFactoryOptions = Omit<SqliteTaskEventStoreOptions, "storage" | "attachGitFollower"> & {
-  readonly storage?: SqliteTaskEventStoreOptions["storage"] | PostgresStorageBackendConfig | PGliteStorageBackendConfig;
+  readonly storage?: SqliteTaskEventStoreOptions["storage"] | PostgresStorageBackendConfig;
   readonly attachGitFollower?: SqliteTaskEventStoreOptions["attachGitFollower"];
 };
 type RuntimeCanonicalEventStore = KernelLedgerEventStorePort & {
@@ -46,15 +43,14 @@ function selectBackend(options: TaskEventStoreFactoryOptions): asserts options i
 }
 
 export function makeTaskEventStore(options: PostgresTaskEventStoreOptions): KernelLedgerEventStorePort;
-export function makeTaskEventStore(options: PGliteTaskEventStoreOptions): KernelLedgerEventStorePort;
 export function makeTaskEventStore(options: SqliteTaskEventStoreOptions): SqliteCanonicalEventStore;
 export function makeTaskEventStore(options: TaskEventStoreFactoryOptions): RuntimeCanonicalEventStore;
 export function makeTaskEventStore(
   options: TaskEventStoreFactoryOptions,
 ): SqliteCanonicalEventStore | KernelLedgerEventStorePort {
-  if (options.storage?.backend === "postgres" || options.storage?.backend === "pglite")
+  if (options.storage?.backend === "postgres")
     return makePgCanonicalEventStore({
-      ...(options as PostgresTaskEventStoreOptions | PGliteTaskEventStoreOptions),
+      ...(options as PostgresTaskEventStoreOptions),
       createReader: createSqlTaskQueryReader,
       attachGitFollower:
         options.mode === undefined || options.mode === "local"
@@ -124,15 +120,14 @@ function attachSqliteWorktree(context: import("./sqlite-task-event-store.ts").Sq
   };
 }
 export function makeTaskEventReader(options: PostgresTaskEventStoreOptions): KernelLedgerEventStorePort;
-export function makeTaskEventReader(options: PGliteTaskEventStoreOptions): KernelLedgerEventStorePort;
 export function makeTaskEventReader(options: SqliteTaskEventStoreOptions): SqliteCanonicalEventStore;
 export function makeTaskEventReader(options: TaskEventStoreFactoryOptions): RuntimeCanonicalEventStore;
 export function makeTaskEventReader(
   options: TaskEventStoreFactoryOptions,
 ): SqliteCanonicalEventStore | KernelLedgerEventStorePort {
-  if (options.storage?.backend === "postgres" || options.storage?.backend === "pglite")
+  if (options.storage?.backend === "postgres")
     return makePgCanonicalEventStore({
-      ...(options as PostgresTaskEventStoreOptions | PGliteTaskEventStoreOptions),
+      ...(options as PostgresTaskEventStoreOptions),
       mutable: false,
       createReader: createSqlTaskQueryReader,
     } as Parameters<typeof makePgCanonicalEventStore>[0]);
@@ -142,7 +137,6 @@ export function makeTaskEventReader(
 export type { SqliteCanonicalEventStore, SqliteTaskEventStoreOptions } from "./sqlite-task-event-store.ts";
 export type { LedgerEventStorePort } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 export type {
-  PGliteStorageBackendConfig,
   PostgresStorageBackendConfig,
   ResolvedStorageBackend,
   SqliteStorageBackendConfig,

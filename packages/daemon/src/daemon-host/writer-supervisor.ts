@@ -11,7 +11,7 @@ import {
 import { createWriterRequestQueue } from "./writer-request-queue.ts";
 import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
 import { writerLifecyclePolicy } from "@harness-anything/kernel/internal/domain/writer-lifecycle-policy.ts";
-import { fleetBaseBackupTrace, prepareStorageWorkerContext } from "@harness-anything/storage";
+import { fleetBaseBackupTrace } from "@harness-anything/storage";
 import { AsyncResource } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -397,46 +397,34 @@ export async function openWriterSupervisor(
         readyWatchdogState = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT),
         readyProgress = new BigInt64Array(readyWatchdogState),
         watchdogNs = BigInt(watchdogMs) * 1_000_000n,
-        context = prepareStorageWorkerContext(input.storage, input.repoId),
         workerOptions = {
           name: "repo-writer",
           resourceLimits: { maxYoungGenerationSizeMb: writerLifecyclePolicy.defaultValue.maxYoungGenerationSizeMb },
           execArgv: process.execArgv.filter(
             (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",
           ),
-          workerData: {
-            ...bootstrapMessage(
-              opened
-                ? {
-                    ...input,
-                    bootstrap: undefined,
-                    authoredBranch:
-                      input.authoredBranch ??
-                      (publishedBootstrapReceipt as { readonly authoredBranch?: string } | undefined)?.authoredBranch,
-                  }
-                : input,
-              options.canonicalStore !== undefined,
-              writerGeneration,
-              readyWatchdogState,
-            ),
-            storageContext: context.context,
-          },
-          transferList: context.transferList,
+          workerData: bootstrapMessage(
+            opened
+              ? {
+                  ...input,
+                  bootstrap: undefined,
+                  authoredBranch:
+                    input.authoredBranch ??
+                    (publishedBootstrapReceipt as { readonly authoredBranch?: string } | undefined)?.authoredBranch,
+                }
+              : input,
+            options.canonicalStore !== undefined,
+            writerGeneration,
+            readyWatchdogState,
+          ),
         };
-      let candidate: Worker;
-      try {
-        candidate = labelWorkerMemory(
-          options.createWorker?.(writerWorkerUrl(import.meta.url, input.storage), workerOptions) ??
-            new Worker(writerWorkerUrl(import.meta.url, input.storage), workerOptions),
-          "repo-writer",
-        );
-      } catch (error) {
-        context.close();
-        throw error;
-      }
+      const candidate = labelWorkerMemory(
+        options.createWorker?.(writerWorkerUrl(import.meta.url, input.storage), workerOptions) ??
+          new Worker(writerWorkerUrl(import.meta.url, input.storage), workerOptions),
+        "repo-writer",
+      );
       if (candidate instanceof Worker)
         (options.connectHost ?? connectRepoWriterHost)(candidate, workerOptions.workerData);
-      candidate.once("exit", context.close);
       let settled = false,
         lastAttachProgress: RepoCellAttachProgress | null = null;
       let readyWatchdog: ReturnType<typeof setTimeout>,

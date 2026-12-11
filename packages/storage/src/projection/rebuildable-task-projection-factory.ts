@@ -104,7 +104,6 @@ import {
   resolveStorageBackend,
   unsupportedStorageBackendError,
   type PostgresStorageBackendConfig,
-  type PGliteStorageBackendConfig,
   type SqliteStorageBackendConfig,
   type StorageBackendOptions,
 } from "../storage-backend.ts";
@@ -133,7 +132,7 @@ export interface SqliteTaskProjectionFactoryOptions extends CommonTaskProjection
   readonly ephemeral?: boolean;
 }
 export interface CanonicalTaskProjectionFactoryOptions extends CommonTaskProjectionFactoryOptions {
-  readonly storage?: SqliteStorageBackendConfig | PostgresStorageBackendConfig | PGliteStorageBackendConfig;
+  readonly storage?: SqliteStorageBackendConfig | PostgresStorageBackendConfig;
   readonly eventStore: LedgerEventStorePort;
 }
 export type TaskProjectionFactoryOptions = SqliteTaskProjectionFactoryOptions | CanonicalTaskProjectionFactoryOptions;
@@ -141,9 +140,6 @@ export interface PostgresTaskProjectionFactoryOptions
   extends Omit<TaskProjectionFactoryOptions, "eventStore" | "storage"> {
   readonly storage: PostgresStorageBackendConfig;
   readonly eventStore: LedgerEventStorePort;
-}
-export interface PGliteTaskProjectionFactoryOptions extends Omit<PostgresTaskProjectionFactoryOptions, "storage"> {
-  readonly storage: PGliteStorageBackendConfig;
 }
 function requireSqliteBackend<Options extends StorageBackendOptions>(
   options: Options,
@@ -160,18 +156,15 @@ export function defaultLifecycleTaskProjectionPath(rootDir: string): string {
   return sqliteProjectionPath(rootDir, taskProjectionSchemaVersion);
 }
 export function makeTaskProjection(options: PostgresTaskProjectionFactoryOptions): TaskProjectionPort;
-export function makeTaskProjection(options: PGliteTaskProjectionFactoryOptions): TaskProjectionPort;
 export function makeTaskProjection(options: TaskProjectionFactoryOptions): TaskProjection;
 export function makeTaskProjection(
-  options: TaskProjectionFactoryOptions | PostgresTaskProjectionFactoryOptions | PGliteTaskProjectionFactoryOptions,
+  options: TaskProjectionFactoryOptions | PostgresTaskProjectionFactoryOptions,
 ): TaskProjection;
 export function makeTaskProjection(
-  options: TaskProjectionFactoryOptions | PostgresTaskProjectionFactoryOptions | PGliteTaskProjectionFactoryOptions,
+  options: TaskProjectionFactoryOptions | PostgresTaskProjectionFactoryOptions,
 ): TaskProjection | TaskProjectionPort {
-  if (options.storage?.backend === "postgres" || options.storage?.backend === "pglite")
-    return requireExternalTaskProjectionFactory(options.storage.backend)(
-      options as PostgresTaskProjectionFactoryOptions | PGliteTaskProjectionFactoryOptions,
-    );
+  if (options.storage?.backend === "postgres")
+    return requireExternalTaskProjectionFactory("postgres")(options as PostgresTaskProjectionFactoryOptions);
   requireSqliteBackend(options);
   const projectionPath = options.projectionPath ?? defaultLifecycleTaskProjectionPath(options.rootDir);
   const limit = projectionCatchUpLimit(options.catchUpLimit),
@@ -369,25 +362,15 @@ export interface PostgresTaskProjectionReaderFactoryOptions
   readonly rootDir?: string;
   readonly repoId: string;
 }
-export interface PGliteTaskProjectionReaderFactoryOptions
-  extends Omit<PostgresTaskProjectionReaderFactoryOptions, "storage"> {
-  readonly storage: PGliteStorageBackendConfig;
-}
-type SqlTaskProjectionReaderFactoryOptions = Omit<PostgresTaskProjectionReaderFactoryOptions, "storage"> & {
-  readonly storage: PostgresStorageBackendConfig | PGliteStorageBackendConfig;
-};
 export function makeTaskProjectionReader(options: PostgresTaskProjectionReaderFactoryOptions): TaskProjectionReaderPort;
-export function makeTaskProjectionReader(options: PGliteTaskProjectionReaderFactoryOptions): TaskProjectionReaderPort;
-
-export function makeTaskProjectionReader(options: SqlTaskProjectionReaderFactoryOptions): TaskProjectionReaderPort;
 export function makeTaskProjectionReader(options: TaskProjectionReaderFactoryOptions): TaskProjectionReader;
 export function makeTaskProjectionReader(
-  options: TaskProjectionReaderFactoryOptions | SqlTaskProjectionReaderFactoryOptions,
+  options: TaskProjectionReaderFactoryOptions | PostgresTaskProjectionReaderFactoryOptions,
 ): TaskProjectionReader | TaskProjectionReaderPort {
-  if (options.storage?.backend === "postgres" || options.storage?.backend === "pglite") {
+  if (options.storage?.backend === "postgres") {
     const repoId = "repoId" in options ? options.repoId : undefined;
     if (!repoId) throw new TypeError("PostgreSQL projection reader requires a repository id");
-    return requireSqlTaskQueryReader(options.storage.backend)({
+    return requireSqlTaskQueryReader("postgres")({
       storage: options.storage,
       repoId,
       requireRuntimeRole: true,

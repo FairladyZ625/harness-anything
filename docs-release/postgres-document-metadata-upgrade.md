@@ -8,8 +8,7 @@ read indexes **v6** (v5 dispatch keys plus stored event-list descriptors and ent
 index. JSON parent expressions cannot serve indexed predicates under runtime RLS; the
 shared snapshot trigger maintains `parent_task_id` for both writer versions. External PostgreSQL does not backfill these automatically: ordinary
 reader startup and `TaskProjection.catchUp` do not run the two management SQL functions.
-Complete every phase below before switching readers. PGlite commits the same bounded
-SQL batches during its schema-owner initialization.
+Complete every phase below before switching readers.
 
 The schema-owner connection, transaction-local claims and release workflow here are the
 existing migration path; no ad-hoc repair script or canonical attach conversion is needed.
@@ -103,8 +102,7 @@ existing migration path; no ad-hoc repair script or canonical attach conversion 
    not merge scopes.
 
    The same release also stores the default/workspace event summary in
-   `default_summary_json`. The PGlite opening path drains this column before it returns a serving
-   backend. For an external PostgreSQL deployment, the schema-owner management process must call
+   `default_summary_json`. For an external PostgreSQL deployment, the schema-owner management process must call
    the exported `backfillPgDefaultEventSummaries(pool, scope, repoId)` entry after the event page
    loop; it commits the existing 64-row `backfillPgDefaultEventSummariesPage` transactions until
    the final page is `{ processed: 0, done: true }`. Do not run this loop inside the DDL
@@ -128,7 +126,7 @@ existing migration path; no ad-hoc repair script or canonical attach conversion 
    ```sql
    SELECT 1 FROM ha_projection_values
    WHERE tenant_id='tenant-id' AND project_id='project-id' AND policy_epoch=1
-     AND ((model='runtime-session' AND read_index_version<2)
+     AND ((model='runtime-session' AND read_index_version<3)
        OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0))
    LIMIT 1;
    SELECT 1 FROM ha_events
@@ -175,7 +173,6 @@ existing migration path; no ad-hoc repair script or canonical attach conversion 
    when all are complete. Phase-4 page transactions never perform index DDL. The management
    connection must see all scopes: if FORCE RLS still filters it, contraction safely defers
    and leaves the index installed. Do not change serving RLS policies to retire an index.
-   PGlite uses the same completion check with isolated DDL on its exclusively owned schema.
 
    Previous readers and writers stay usable throughout. Rollback to the previous binary
    leaves the additive column and shared trigger in place through the compatibility window.
@@ -211,10 +208,8 @@ DROP FUNCTION ha_backfill_document_metadata(text,text,bigint,text,text);
 DROP FUNCTION ha_document_metadata_from_value(text);
 ```
 
-Remove their DDL from `pg-document-metadata-migration.ts` and the embedded PGlite startup
-backfill loop in that contract release, retaining the column expansion for fresh installs.
-PGlite owns its schema and commits the same bounded batches before exposing an opened scope;
-external PostgreSQL uses the management sequence above. Current writes and reads already work without
+Remove their DDL from `pg-document-metadata-migration.ts` in that contract release, retaining the column expansion for fresh installs.
+External PostgreSQL uses the management sequence above. Current writes and reads already work without
 these temporary objects; the upgrade test exercises this contract phase. Do not remove
 the original `value` document representation during the previous-binary window.
 
@@ -285,8 +280,7 @@ Current writers initialize empty scopes before writing. The additive summary tab
 triggers must be installed before deploying readers and retained across the current/previous
 writer window; no canonical bytes or previous columns are removed.
 
-PGlite performs both bounded backfills before opening its scope. Only disposable isolated
-replay schemas and PGlite pass `{ indexBuild: "isolated" }` to schema initialization;
+Only disposable isolated replay schemas pass `{ indexBuild: "isolated" }` to schema initialization;
 external production schemas use the default concurrent build.
 
 ## Relation freshness expansion
@@ -326,5 +320,4 @@ for (;;) {
 ```
 
 Each page fills at most 256 unfilled relations and drains at most 256 backlog marks, then
-commits. An interrupted loop resumes from whatever is still pending. PGlite runs the same loop
-before exposing an opened scope.
+commits. An interrupted loop resumes from whatever is still pending.

@@ -1,4 +1,4 @@
-// Driver-pure SQLite subpath entrypoint: zero pg, zero @electric-sql/pglite, zero Git/child_process subprocesses.
+// Driver-pure SQLite subpath entrypoint: zero pg, zero Git/child_process subprocesses.
 export { readAuthoredNode, authoredNodeFingerprint, type AuthoredNode } from "../authored-node-read.ts";
 export {
   makeSqliteTaskEventStore,
@@ -126,12 +126,6 @@ export {
 } from "../writer-epoch.ts";
 export type { PersistentWriterEpoch, WriterEpochFenceDescriptor, WriterEpochLease } from "../writer-epoch.ts";
 export { configureWriterEpochStorage } from "../writer-epoch-storage.ts";
-export {
-  prepareStorageWorkerContext,
-  installStorageWorkerContext,
-  requiresStorageWorkerContext,
-  type StorageWorkerContext,
-} from "../storage-worker-context.ts";
 export * from "../durable-file.ts";
 export type { DaemonStorageConfig } from "../storage-daemon-composition.ts";
 export { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";

@@ -1,19 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { resolvePostgresEventStoreScope } from "../pg/backend.ts";
 import { createPgTaskQueryReader, type PgTaskQueryReader } from "../pg/pg-task-query-reader.ts";
-import { requireSqlTaskQueryReader } from "../sql-backend-adapters.ts";
-import type { PostgresStorageBackendConfig, PGliteStorageBackendConfig } from "../storage-backend.ts";
+import type { PostgresStorageBackendConfig } from "../storage-backend.ts";
 import { WriterEpochError, type PersistentWriterEpoch, type WriterEpochLease } from "../writer-epoch-contract.ts";
 import type { PgEpochOperation } from "./pg-epoch-transaction.ts";
 import { configureWriterEpochStorage } from "../writer-epoch-storage.ts";
 
 export function openPgWriterEpoch(options: {
   readonly stateRoot: string;
-  readonly storage: PostgresStorageBackendConfig | PGliteStorageBackendConfig;
+  readonly storage: PostgresStorageBackendConfig;
   readonly holderId?: string;
   readonly now?: () => string;
 }): PersistentWriterEpoch {
-  if (options.storage.backend === "postgres" && !options.storage.authorityConnectionString)
+  if (!options.storage.authorityConnectionString)
     throw new WriterEpochError("writer_epoch_invalid", "PostgreSQL writer epoch requires an authority connection");
   const holderId = options.holderId ?? `center-${process.pid}-${randomUUID()}`,
     now = options.now ?? (() => new Date().toISOString()),
@@ -22,21 +21,13 @@ export function openPgWriterEpoch(options: {
       const key = `${repoId}\0${lane}`;
       let reader = readers.get(key);
       if (!reader) {
-        reader =
-          options.storage.backend === "postgres"
-            ? createPgTaskQueryReader({
-                scope: resolvePostgresEventStoreScope(options.storage.scope),
-                connectionString: options.storage.connectionString,
-                authorityConnectionString: options.storage.authorityConnectionString,
-                requireRuntimeRole: true,
-                repoId,
-              })
-            : requireSqlTaskQueryReader("pglite")({
-                storage: options.storage,
-                epochAuthority: true,
-                requireRuntimeRole: true,
-                repoId,
-              });
+        reader = createPgTaskQueryReader({
+          scope: resolvePostgresEventStoreScope(options.storage.scope),
+          connectionString: options.storage.connectionString,
+          authorityConnectionString: options.storage.authorityConnectionString,
+          requireRuntimeRole: true,
+          repoId,
+        });
         readers.set(key, reader);
       }
       return reader;
@@ -102,7 +93,7 @@ export function openPgWriterEpoch(options: {
     assert: (repoId, epoch, holder = holderId) => appendFence(repoId, epoch, holder, () => undefined),
     withAppendFence: appendFence,
     withFollowerFence: fenceFor("follower"),
-    withFollowerFenceAsync: fenceForAsync(options.storage.backend === "postgres" ? "follower-async" : "follower"),
+    withFollowerFenceAsync: fenceForAsync("follower-async"),
     close: () => {
       for (const reader of readers.values()) reader.close();
       readers.clear();

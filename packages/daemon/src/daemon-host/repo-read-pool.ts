@@ -1,11 +1,6 @@
 import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import {
-  prepareStorageWorkerContext,
-  requiresStorageWorkerContext,
-  supportsPooledReadRuntimeCache,
-  type StorageWorkerContext,
-} from "@harness-anything/storage";
+import { supportsPooledReadRuntimeCache } from "@harness-anything/storage";
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import path from "node:path";
@@ -44,7 +39,7 @@ export type RepoReadWorkerFactory = (
     readonly execArgv: string[];
     readonly name?: string;
     readonly transferList?: import("node:worker_threads").MessagePort[];
-    readonly workerData: { readonly storageContext?: StorageWorkerContext } & {
+    readonly workerData: {
       readonly schema: string;
       readonly protocolVersion: number;
       readonly role: "reader";
@@ -77,7 +72,6 @@ type Slot = {
   starting: Job | null;
   job: Job | null;
   owner: Owner | null;
-  contextOwner: Owner | null;
   stopping: Promise<void> | null;
   lastUsedSeq: number;
   readonly warmSqliteReaders: string[];
@@ -91,7 +85,6 @@ const slots: Slot[] = Array.from({ length: REPO_READ_WORKERS }, () => ({
   starting: null,
   job: null,
   owner: null,
-  contextOwner: null,
   stopping: null,
   lastUsedSeq: 0,
   warmSqliteReaders: [],
@@ -284,10 +277,10 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
               spliceItem(owner.slots, slot);
               return;
             }
-            if (slot.contextOwner === owner || (slot.worker !== null && !slot.ready && slot.owner === owner)) {
+            if (slot.worker !== null && !slot.ready && slot.owner === owner) {
               if (slot.job) await slot.job.completion;
               if (slot.stopping) await slot.stopping;
-              else if (slot.contextOwner === owner || (!slot.ready && slot.owner === owner)) await stop(slot);
+              else if (!slot.ready && slot.owner === owner) await stop(slot);
               spliceItem(owner.slots, slot);
               return;
             }
@@ -305,13 +298,7 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
 
 function slotMatchesJob(slot: Slot, job: Job): boolean {
   if (slot.owner === job.owner) return true;
-  // Network PG carries scope in the request config. Only embedded PGlite
-  // transfers a repository-specific capability into the worker.
-  return (
-    slot.createWorker === (job.createWorker ?? Worker) &&
-    slot.contextOwner === null &&
-    !requiresStorageWorkerContext((job.request.payload as RepoReadPayload).config.storage)
-  );
+  return slot.createWorker === (job.createWorker ?? Worker);
 }
 
 function selectIdleSlot(compatible: readonly Slot[], readerId: string | undefined, isPostgres: boolean): Slot {
@@ -371,10 +358,6 @@ function pump(): void {
   for (const slot of slots) {
     if (!slot.ready || slot.job || slot.stopping || slot.pendingCloses.length === 0) continue;
     const closeTask = slot.pendingCloses.shift()!;
-    if (slot.contextOwner === closeTask.owner) {
-      void stop(slot).then(closeTask.resolve, closeTask.reject);
-      continue;
-    }
     dispatchClose(slot, closeTask);
   }
   // A starting worker cannot own work: an already ready reader may become free before its
@@ -407,36 +390,22 @@ function pump(): void {
     void Promise.resolve()
       .then(() => {
         if (slot.starting !== job || slot.stopping || !queue.includes(job)) return;
-        const config = (job.request.payload as RepoReadPayload).config,
-          context = prepareStorageWorkerContext(config.storage, config.repoId);
-        let worker: Worker;
-        try {
-          worker = (job.createWorker ?? ((url, options) => new Worker(url, options)))(
-            new URL(`./repo-reader-worker${path.extname(import.meta.filename)}`, import.meta.url),
-            {
-              name: "repo-reader",
-              workerData: {
-                storageContext: context.context,
-                schema: "harness-repo-writer-bootstrap/v1",
-                protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
-                role: "reader",
-                config: { ...(job.request.payload as RepoReadPayload).config, ownerId: "repository-reader" },
-              },
-              transferList: context.transferList,
-              execArgv: process.execArgv.filter(
-                (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
-              ),
+        const worker = (job.createWorker ?? ((url, options) => new Worker(url, options)))(
+          new URL(`./repo-reader-worker${path.extname(import.meta.filename)}`, import.meta.url),
+          {
+            name: "repo-reader",
+            workerData: {
+              schema: "harness-repo-writer-bootstrap/v1",
+              protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
+              role: "reader",
+              config: { ...(job.request.payload as RepoReadPayload).config, ownerId: "repository-reader" },
             },
-          );
-        } catch (error) {
-          context.close();
-          throw error;
-        }
+            execArgv: process.execArgv.filter(
+              (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
+            ),
+          },
+        );
         labelWorkerMemory(worker, "repo-reader");
-        worker.once("exit", context.close);
-        // Only transferred physical capabilities bind a worker to its creating client.
-        // Other readers maintain a bounded per-worker LRU and close via targeted closeReader.
-        slot.contextOwner = context.context === undefined ? null : job.owner;
         slot.worker = worker;
         slot.createWorker = job.createWorker ?? Worker;
         worker.on("message", (receipt: RepoWriterReceiptV1 | RepoWriterStatusV1) => {
@@ -546,7 +515,6 @@ function stop(slot: Slot): Promise<void> {
   slot.ready = false;
   slot.starting = null;
   slot.owner = null;
-  slot.contextOwner = null;
   slot.warmSqliteReaders.length = 0;
   slot.warmPgReaders.length = 0;
   slot.touchedReaders.length = 0;

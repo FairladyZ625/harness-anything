@@ -651,7 +651,7 @@ export function buildKbFtsMatchQuery(rawQuery: string): string | null {
 
 /**
  * Pure deterministic BM25 scorer with column weights title(4) > aliases(3) > summary(2) > body(1).
- * Uses the exact SQLite FTS5 weighted-TF BM25 formulation (`k1 = 1.2`, `b = 0.75`) so PG/PGlite
+ * Uses the exact SQLite FTS5 weighted-TF BM25 formulation (`k1 = 1.2`, `b = 0.75`) so PostgreSQL
  * and SQLite FTS5 produce parity ranking order and scores.
  */
 export function computeTieredBm25Score(input: {
@@ -958,7 +958,7 @@ export const kbDocumentPolicies = [
       "1..100 ranked hits per search query (default 20), applied after SQL/index pre-filter ACL and active-status shielding.",
     defaultValue: KB_SEARCH_DEFAULT_LIMIT,
     version: 1,
-    scope: "Tiered BM25 KB search across SQLite, PostgreSQL/PGlite, and local-private backends",
+    scope: "Tiered BM25 KB search across SQLite, PostgreSQL, and local-private backends",
     reason:
       "Bounded ranked search results keep tool responses compact and deterministic without truncating raw passages.",
     fixtures: ["packages/kernel/test/kb-search.test.ts", "packages/storage/test/store/kb-search-projection.test.ts"],

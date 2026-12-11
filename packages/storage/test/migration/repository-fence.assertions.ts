@@ -13,7 +13,7 @@ import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-rep
 /** Exercise the ordinary accepting port, including tuple creation, on both sides of every cut. */
 export async function assertRepositoryMigrationFence(
   t: TestContext,
-  input: { source: Pool; target: Pool; runtime: Pool; backend: "postgres" | "pglite" },
+  input: { source: Pool; target: Pool; runtime: Pool; backend: "postgres" },
 ) {
   for (const boundary of ["target_prepared", "audit_passed", "source_sealed", "target_marker"]) {
     await t.test(`${boundary}: unseen tuples cannot escape the repository authority`, async () => {

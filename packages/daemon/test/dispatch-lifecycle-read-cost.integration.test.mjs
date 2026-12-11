@@ -30,31 +30,22 @@ const rootDir = fileURLToPath(new URL("../../../", import.meta.url)),
   };
 section.knownScaling = section.knownScaling.filter((entry) => probeIds.includes(entry.probe));
 
-for (const backend of ["pglite", "sqlite"])
-  test(
-    `G38 ${backend} lifecycle consumers exclude settled dispatch and session history`,
-    {
-      skip:
-        backend === "pglite" && Number(process.versions.node.split(".")[0]) < 26
-          ? "G38 PGlite measurement requires Node 26; the dual-backend CI lane fails closed on older Node"
-          : false,
-    },
-    async (t) => {
-      const options = { dimensions: ["runtime-sessions", "dispatches"], backends: [backend] },
-        { measured } = await measureReadCosts(rootDir, { ...options, probeIds, section }),
-        result = evaluateReadMeasurements({
-          section,
-          inventory: reads.map((id) => ({ id })),
-          probes,
-          measured,
-          ...options,
-        });
-      for (const dimension of options.dimensions)
-        for (const pair of Object.values(measured[backend][dimension]["task-dispatches-page"])) {
-          assert.equal(pair.resultSize, 1, "the selected history task must actually populate the page");
-          assert.equal(pair.firstResultSize, 1);
-        }
-      t.diagnostic(JSON.stringify({ backend, errors: result.errors }));
-      assert.equal(result.ok, true, result.errors.join("\n"));
-    },
-  );
+for (const backend of ["postgres", "sqlite"])
+  test(`G38 ${backend} lifecycle consumers exclude settled dispatch and session history`, async (t) => {
+    const options = { dimensions: ["runtime-sessions", "dispatches"], backends: [backend] },
+      { measured } = await measureReadCosts(rootDir, { ...options, probeIds, section }),
+      result = evaluateReadMeasurements({
+        section,
+        inventory: reads.map((id) => ({ id })),
+        probes,
+        measured,
+        ...options,
+      });
+    for (const dimension of options.dimensions)
+      for (const pair of Object.values(measured[backend][dimension]["task-dispatches-page"])) {
+        assert.equal(pair.resultSize, 1, "the selected history task must actually populate the page");
+        assert.equal(pair.firstResultSize, 1);
+      }
+    t.diagnostic(JSON.stringify({ backend, errors: result.errors }));
+    assert.equal(result.ok, true, result.errors.join("\n"));
+  });

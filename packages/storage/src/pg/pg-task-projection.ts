@@ -11,34 +11,21 @@ import { assertDecisionAdmissionAtCut } from "@harness-anything/kernel/internal/
 import { resolvePostgresEventStoreScope } from "./backend.ts";
 import { createPgTaskQueryReader } from "./pg-task-query-reader.ts";
 import { PG_TASK_QUERY_METHODS } from "./pg-task-query-contract.ts";
-import { requireSqlTaskQueryReader } from "../sql-backend-adapters.ts";
 import { projectionCatchUpLimit } from "../projection/catch-up-limit.ts";
 import { derivedRelationRecordsForReplay } from "../projection/relation-entity-projection.ts";
-import type {
-  PostgresTaskProjectionFactoryOptions,
-  PGliteTaskProjectionFactoryOptions,
-} from "../projection/rebuildable-task-projection-factory.ts";
+import type { PostgresTaskProjectionFactoryOptions } from "../projection/rebuildable-task-projection-factory.ts";
 
 /** Acceptance materializes PG in the canonical transaction; this facade never writes a second projection. */
-export function makePgTaskProjection(
-  options: PostgresTaskProjectionFactoryOptions | PGliteTaskProjectionFactoryOptions,
-): TaskProjection {
+export function makePgTaskProjection(options: PostgresTaskProjectionFactoryOptions): TaskProjection {
   const limit = projectionCatchUpLimit(options.catchUpLimit),
     now = options.now ?? (() => new Date().toISOString()),
-    reader =
-      options.storage.backend === "postgres"
-        ? createPgTaskQueryReader({
-            scope: resolvePostgresEventStoreScope(options.storage.scope),
-            connectionString: options.storage.connectionString,
-            blobStore: options.storage.blobStore,
-            repoId: options.eventStore.ledgerMetadata().repoId,
-            now,
-          })
-        : requireSqlTaskQueryReader("pglite")({
-            storage: options.storage,
-            repoId: options.eventStore.ledgerMetadata().repoId,
-            now,
-          }),
+    reader = createPgTaskQueryReader({
+      scope: resolvePostgresEventStoreScope(options.storage.scope),
+      connectionString: options.storage.connectionString,
+      blobStore: options.storage.blobStore,
+      repoId: options.eventStore.ledgerMetadata().repoId,
+      now,
+    }),
     queries = Object.fromEntries(
       PG_TASK_QUERY_METHODS.map((method) => [
         method,

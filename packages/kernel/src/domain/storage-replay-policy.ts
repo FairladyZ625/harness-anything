@@ -351,7 +351,7 @@ export const dossierSynthesisPolicy = {
   scope: "Markdown and HTML living dossier publications",
   reason: "A former occurrence or stale producer cannot overwrite a newer dossier synthesis.",
   fixtures: [
-    "packages/daemon/test/pglite-repo-cell.integration.test.ts",
+    "packages/daemon/test/sqlite-repo-cell.integration.test.ts",
     "packages/daemon/test/living-dossier-cost.test.mjs",
   ],
   sources: [

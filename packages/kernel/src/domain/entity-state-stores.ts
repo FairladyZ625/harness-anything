@@ -568,23 +568,6 @@ const physicalSourceStoreRows = Object.freeze([
     tables: [],
     projectionRead: { kind: "task", store: "task.task-events", cursor: "revision", reader: "hydrateReplicaSeed" },
   },
-  // The exclusive physical-writer claim is execution state, not host process liveness.
-  // The rowless SQLite sidecar retains its inode and OS lock for the owner's lifetime.
-  {
-    owner: "execution",
-    id: "execution.pglite-directory",
-    module: "packages/storage/src/pglite/data-dir-mutex.ts",
-    kind: "filesystem-store",
-    role: "authority",
-  },
-  {
-    owner: "execution",
-    id: "execution.pglite-owner",
-    module: "packages/storage/src/pglite/data-dir-mutex.ts",
-    kind: "sqlite-database",
-    role: "authority",
-    tables: [],
-  },
   {
     owner: "runtime-instance",
     module: "packages/kernel/src/daemon/registry.ts",

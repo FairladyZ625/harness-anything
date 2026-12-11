@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { resolvePostgresEventStoreScope } from "./pg/backend.ts";
 import { parseContentBlobStoreConfig } from "./postgres/content-blob-store.ts";
@@ -29,7 +28,7 @@ export function registerDaemonRepo(input: DaemonRegistryRegisterInput, ledgerMod
   if (!input.canonicalRoot || (ledgerMode && ledgerMode !== "local"))
     return writeDaemonRegistryRepo({ ...input, authoredBranch: null });
   const storage = input.repoId ? readDaemonStorageConfig(input.userRoot)[input.repoId] : undefined;
-  if (storage?.backend === "postgres" || storage?.backend === "pglite") {
+  if (storage?.backend === "postgres") {
     return writeDaemonRegistryRepo({ ...input, authoredBranch: storage.gitFollower?.branch ?? null });
   }
   const canonicalRoot = canonicalDaemonRegistryRoot(input.canonicalRoot);
@@ -44,8 +43,7 @@ export function registerDaemonRepo(input: DaemonRegistryRegisterInput, ledgerMod
 
 export type DaemonStorageConfig =
   | import("./storage-backend.ts").SqliteStorageBackendConfig
-  | import("./storage-backend.ts").PostgresStorageBackendConfig
-  | import("./storage-backend.ts").PGliteStorageBackendConfig;
+  | import("./storage-backend.ts").PostgresStorageBackendConfig;
 
 export function resolveRequiredStorageBackend(
   explicit?: import("./storage-backend.ts").StorageBackend,
@@ -54,8 +52,8 @@ export function resolveRequiredStorageBackend(
   if (explicit !== undefined) return explicit;
   const raw = env.HARNESS_STORAGE_BACKEND?.trim();
   if (!raw) return undefined;
-  if (raw === "postgres" || raw === "sqlite" || raw === "pglite") return raw;
-  throw new Error(`Invalid HARNESS_STORAGE_BACKEND: ${JSON.stringify(raw)} (expected postgres, sqlite, or pglite).`);
+  if (raw === "postgres" || raw === "sqlite") return raw;
+  throw new Error(`Invalid HARNESS_STORAGE_BACKEND: ${JSON.stringify(raw)} (expected postgres or sqlite).`);
 }
 
 export function enforceRepoStorageBackend(input: {
@@ -90,12 +88,6 @@ export function enforceRepoStorageBackend(input: {
     }
     return;
   }
-  if (input.requiredBackend === "pglite" && input.storage?.backend !== "pglite") {
-    throw input.hostCodedError(
-      "invalid_field",
-      `Repository ${input.repoId} requires a pglite entry in daemon-storage.json because this daemon enforces storage.backend=pglite.`,
-    );
-  }
 }
 
 export function readDaemonHarnessConfig(input: {
@@ -103,7 +95,7 @@ export function readDaemonHarnessConfig(input: {
   readonly rootDir: string;
   readonly storage?: DaemonStorageConfig;
 }): string {
-  if (input.storage?.backend !== "postgres" && input.storage?.backend !== "pglite")
+  if (input.storage?.backend !== "postgres")
     return readFileSync(path.join(resolveHarnessLayout(input.rootDir).authoredRoot, "harness.yaml"), "utf8");
   const reader = makeDaemonProjectionReader(input);
   try {
@@ -134,12 +126,7 @@ export function readDaemonStorageConfig(userRoot?: string): Readonly<Record<stri
         throw new TypeError("blobStore is only supported for PostgreSQL storage backend");
       continue;
     }
-    if (config.backend === "pglite") {
-      if (typeof config.dataDir !== "string" || !path.isAbsolute(config.dataDir))
-        throw new TypeError("PGlite daemon config requires an absolute filesystem dataDir");
-      if (config.blobStore !== undefined)
-        throw new TypeError("blobStore is only supported for PostgreSQL storage backend");
-    } else if (
+    if (
       config.backend !== "postgres" ||
       typeof config.connectionString !== "string" ||
       !config.connectionString ||
@@ -169,7 +156,7 @@ export function prepareDaemonRepoStorage(input: {
   readonly mode: string;
   readonly storage?: DaemonStorageConfig;
 }): void {
-  if (input.storage?.backend === "postgres" || input.storage?.backend === "pglite") return;
+  if (input.storage?.backend === "postgres") return;
   // A remote edge is read-only against the center's replica. Its prior local ledger is disposable;
   // canonical repositories still go through the kernel's strict offline-conversion requirement.
   if (
@@ -199,42 +186,12 @@ export function prepareDaemonRepoStorage(input: {
   }
 }
 
-const loadAdjacent = createRequire(import.meta.url);
-
-function retainPgliteOwner(repoId: string, storage: import("./storage-backend.ts").PGliteStorageBackendConfig) {
-  const owner = loadAdjacent(`./pglite/query-owner${path.extname(import.meta.filename)}`) as {
-    retainPGliteOwner: (
-      repoId: string,
-      storage: import("./storage-backend.ts").PGliteStorageBackendConfig,
-    ) => () => void;
-  };
-  return owner.retainPGliteOwner(repoId, storage);
-}
-
 export async function acquireRepoStorageLock(
   storage: DaemonStorageConfig | undefined,
   acquireLocal: () => Promise<{ readonly close: () => Promise<void> }>,
-  repoId?: string,
 ) {
   if (storage?.backend === "postgres") return { close: async () => undefined };
-  const lock = await acquireLocal();
-  if (storage?.backend !== "pglite") return lock;
-  try {
-    if (!repoId) throw new TypeError("PGlite storage owner requires repoId");
-    const release = retainPgliteOwner(repoId, storage);
-    return {
-      close: async () => {
-        try {
-          release();
-        } finally {
-          await lock.close();
-        }
-      },
-    };
-  } catch (error) {
-    await lock.close();
-    throw error;
-  }
+  return acquireLocal();
 }
 
 export function makeDaemonProjectionReader(input: {
@@ -243,23 +200,18 @@ export function makeDaemonProjectionReader(input: {
   readonly storage?: DaemonStorageConfig;
   readonly now?: () => string;
 }) {
-  if (input.storage?.backend === "postgres" || input.storage?.backend === "pglite")
-    return makeTaskProjectionReader({ ...input, storage: input.storage });
+  if (input.storage?.backend === "postgres") return makeTaskProjectionReader({ ...input, storage: input.storage });
   return makeTaskProjectionReader({ rootDir: input.rootDir, storage: input.storage, now: input.now });
 }
 
 /** SQL workers publish the shared commit phase; synchronous SQLite batches drain on close. */
 export function daemonWriterSupportsCommitPhase(storage?: DaemonStorageConfig): boolean {
-  return storage?.backend === "postgres" || storage?.backend === "pglite";
+  return storage?.backend === "postgres";
 }
 
 /** Storage owns backend dispatch; the host only resolves its physical Worker module. */
 export function daemonWriterEntryName(storage?: DaemonStorageConfig): string {
-  return storage?.backend === "postgres"
-    ? "repo-writer-worker-pg"
-    : storage?.backend === "pglite"
-      ? "repo-writer-worker-pglite"
-      : "repo-writer-worker";
+  return storage?.backend === "postgres" ? "repo-writer-worker-pg" : "repo-writer-worker";
 }
 
 /** Network PostgreSQL pins its own MVCC backup cut; local engines retain the writer barrier. */
@@ -275,7 +227,7 @@ export function openFleetStorage(input: {
   readonly deferReader?: boolean;
 }) {
   const storage = input.storage;
-  if (storage?.backend === "postgres" || storage?.backend === "pglite") {
+  if (storage?.backend === "postgres") {
     let opened: ReturnType<typeof createSqlTaskQueryReader> | undefined;
     const reader = () => {
       if (opened?.isClosed?.()) {

@@ -23,10 +23,6 @@ export async function openStorageMigrationEndpoint(
       throw new StorageMigrationError("storage_migration_invalid", "SQLite endpoint requires rootDir");
     return openSqliteMigrationEndpoint({ repoId, rootDir: location.rootDir, role, scope });
   }
-  if (storage.backend === "pglite") {
-    const { openPGliteOwnerMigrationEndpoint } = await import("../pglite/owner-service.ts");
-    return openPGliteOwnerMigrationEndpoint(repoId, storage);
-  }
   if (storage.backend !== "postgres")
     throw new StorageMigrationError("storage_migration_invalid", "unknown storage backend");
   const pool = new Pool({

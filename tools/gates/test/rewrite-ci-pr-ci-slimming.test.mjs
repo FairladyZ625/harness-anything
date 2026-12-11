@@ -106,7 +106,6 @@ test("push retains only post-merge Windows and clean-build jobs while schedule o
     "fast-contract",
     "integration-shard",
     "gui-build",
-    "pglite-node26",
     "package-policy",
     "cost-budget-reads",
     "cost-budget-reads-sqlite",
@@ -150,13 +149,13 @@ test("CH2 keeps package policy green when its expensive step is not selected", (
   );
 });
 
-test("Node 26 storage jobs skip only a proven unrelated PR and keep nightly and manual coverage", () => {
+test("G38 storage read-cost jobs skip only a proven unrelated PR and keep nightly and manual coverage", () => {
   const jobs = parse(workflowText).jobs;
   const { costBudgetReads: patterns } = parse(jobs.install.steps.find((step) => step.id === "policy").with.filters);
   const selected = (file) => patterns.some((pattern) => path.posix.matchesGlob(file, pattern));
   for (const file of [
-    "packages/storage/src/pglite/storage-backend.ts",
-    "packages/daemon/test/pglite-repo-cell.integration.test.ts",
+    "packages/storage/src/postgres/pg-event-store.ts",
+    "packages/daemon/test/sqlite-repo-cell.integration.test.ts",
     "packages/kernel/src/domain/task-lifecycle-publication.ts",
     "packages/application/src/commands/index.ts",
     "packages/preset/src/preset-resolver-common.ts",
@@ -182,7 +181,7 @@ test("Node 26 storage jobs skip only a proven unrelated PR and keep nightly and 
     assert.ok(existsSync(path.join(rootDir, file)), `Expected unrelated path fixture to exist: ${file}`);
     assert.equal(selected(file), false, `${file} alone must skip the storage jobs`);
   }
-  for (const jobId of ["pglite-node26", "cost-budget-reads", "cost-budget-reads-sqlite"]) {
+  for (const jobId of ["cost-budget-reads", "cost-budget-reads-sqlite"]) {
     const job = jobs[jobId];
     assert.equal(job.needs, "install", jobId);
     assert.equal(
@@ -392,7 +391,6 @@ test("CH3 leaves the required PR evidence lanes intact and retires duplicate gat
     "fast-contract",
     "crlf-checkout",
     "integration-shard",
-    "pglite-node26",
     "quick-gates",
     "gui-build",
     "cost-budget-reads",
@@ -438,7 +436,7 @@ test("CH3 leaves the required PR evidence lanes intact and retires duplicate gat
     manifest.gates
       .find((gate) => gate.id === "cost-budget")
       .executionSurfaces.rewriteCi.pullRequestJobs.includes("cost-budget-reads"),
-    "the PGlite G38 matrix remains a PR lane",
+    "the PostgreSQL G38 matrix remains a PR lane",
   );
   assert.equal(workflow.get("quick-gates")?.isPullRequestJob, true);
   assert.equal(manifest.surfaces.branchProtection.requiredContexts.includes("quick-gates"), true);
@@ -505,12 +503,12 @@ test("CH2 expands the integration matrix to sixteen shards and aligns required c
   );
 });
 
-test("CH1 merges the G38 read matrix into two PGlite sets and one SQLite set", () => {
+test("CH1 merges the G38 read matrix into two PostgreSQL sets and one SQLite set", () => {
   const reads = workflow.get("cost-budget-reads");
   const sqlite = workflow.get("cost-budget-reads-sqlite");
   assert.ok(reads && sqlite);
-  const pgliteSets = [...workflowText.matchAll(/dimensions: ([^\n]+)/gu)].map((match) => match[1]);
-  assert.deepEqual(pgliteSets, [
+  const pgSets = [...workflowText.matchAll(/dimensions: ([^\n]+)/gu)].map((match) => match[1]);
+  assert.deepEqual(pgSets, [
     "source-events,dispatches,runtime-sessions,task-history,relation-visibility",
     "task-outputs,relations,event-bytes",
   ]);
@@ -519,14 +517,14 @@ test("CH1 merges the G38 read matrix into two PGlite sets and one SQLite set", (
     workflowText,
     /G38_DIMENSION: task-history,runtime-sessions,dispatches,task-outputs,relations,relation-visibility,event-bytes,source-events/u,
   );
-  assert.match(workflowText, /name: cost-budget-reads \(pglite, set \$\{\{ matrix\.set \}\}\)/u);
-  assert.match(workflowText, /name: g38-read-pglite-set-\$\{\{ matrix\.set \}\}/u);
+  assert.match(workflowText, /name: cost-budget-reads \(postgres, set \$\{\{ matrix\.set \}\}\)/u);
+  assert.match(workflowText, /name: g38-read-postgres-set-\$\{\{ matrix\.set \}\}/u);
   assert.equal(sqlite.isPullRequestJob, true);
 });
 
 test("integration-shard records duration logs and uploads them on schedule or workflow_dispatch", () => {
   const shardStart = workflowText.indexOf("  integration-shard:");
-  const shardEnd = workflowText.indexOf("\n  pglite-node26:", shardStart);
+  const shardEnd = workflowText.indexOf("\n  linux-arm64-smoke:", shardStart);
   const shardBlock = workflowText.slice(shardStart, shardEnd);
   assert.match(
     shardBlock,

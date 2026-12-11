@@ -1,6 +1,6 @@
 # Cold storage migration
 
-`ha migrate storage` transfers a complete canonical ledger between SQLite, PostgreSQL and PGlite. It runs as a host-local administrator Action on the repository writer queue. PGlite requires Node.js 26 or newer; Node.js 24 returns `pglite_runtime_unsupported` before opening WASM.
+`ha migrate storage` transfers a complete canonical ledger between SQLite and PostgreSQL. It runs as a host-local administrator Action on the repository writer queue.
 
 Prepare source and target JSON location files. Protect connection credentials with local file permissions. A PostgreSQL target must already have the event-ledger and projection schemas for this release. Use its primary endpoint and a management login able to install migration policies, create temporary logins, create a transaction-scoped replay schema and grant read access. Runtime credentials are insufficient. Any standalone SQLite Git-follower history remains in Git; a fleet ledger has no Git history to migrate.
 
@@ -24,7 +24,7 @@ Prepare source and target JSON location files. Protect connection credentials wi
 }
 ```
 
-For PGlite use `backend: "pglite"`, an absolute `dataDir`, and the same scope. SQLite destinations must be new workspace generations; keep each former authority and its export directory. Do not use an active PGlite data directory from a second process.
+SQLite destinations must be new workspace generations; keep each former authority and its export directory.
 
 ```sh
 ha migrate storage --from sqlite --to postgres \
@@ -42,7 +42,7 @@ PostgreSQL export uses a temporary read-only login with no role memberships or B
 
 The durable order is `prepared` → `source_sealed` → target activation marker. Marker persistence transfers authority. Source and target refuse ordinary append while frozen or prepared, including append with a higher epoch. After the marker the old source stays read-only. The command never edits production configuration; after a successful receipt, the operator selects the activated backend and starts a writer with a fresh epoch. Production cutover still requires the operator's authorization.
 
-For PostgreSQL and PGlite, this fence covers the entire repository, including tenant/project tuples that do not yet exist. A management-owned `ha_repo_writer_epochs` row holds the repository epoch, migration state and activation markers. Every ordinary append or rejection locks that row before its scoped head; migration locks the same row before comparing cuts and committing a state transition. Scoped heads inherit its state and epoch floor. A tuple committed before takeover must appear in the frozen cut; a concurrent change makes takeover fail so the operator can rerun preflight. After activation, new tuples are accepted only by the current authority with a fresh writer epoch.
+For PostgreSQL, this fence covers the entire repository, including tenant/project tuples that do not yet exist. A management-owned `ha_repo_writer_epochs` row holds the repository epoch, migration state and activation markers. Every ordinary append or rejection locks that row before its scoped head; migration locks the same row before comparing cuts and committing a state transition. Scoped heads inherit its state and epoch floor. A tuple committed before takeover must appear in the frozen cut; a concurrent change makes takeover fail so the operator can rerun preflight. After activation, new tuples are accepted only by the current authority with a fresh writer epoch.
 
 Runtime and export logins receive no privileges on this management table or its trigger function. The schema owner installs the trigger with a fixed search path; it only copies the repository fence into the caller's scoped head. Existing event, blob and projection RLS policies still apply.
 
