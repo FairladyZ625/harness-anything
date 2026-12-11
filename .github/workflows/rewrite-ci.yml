@@ -199,7 +199,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - uses: ./.github/actions/electron-runtime-cache
-      - name: Cache managed PostgreSQL binaries
+      - name: Cache managed postgres binaries
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/harness-managed-postgres
@@ -481,7 +481,7 @@ jobs:
           path: ${{ runner.temp }}
       - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
         if: needs.install.result == 'success'
-      - name: Cache managed PostgreSQL binaries
+      - name: Cache managed postgres binaries
         if: needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false')
         uses: actions/cache@v4
         with:
@@ -508,10 +508,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # dec_09C1CE4481EEF4096867FA034E: PGlite requires the repaired V8 in Node 26.
+  # dec_09C1CE4481EEF4096867FA034E: postgres requires the repaired V8 in Node 26.
   # Node 24 integration shards exercise refusal; this lane runs all database assertions.
   # Install separately because native dependencies in the shared artifact target Node 24.
-  pglite-node26:
+  postgres-node26:
     needs: install
     if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
@@ -522,7 +522,7 @@ jobs:
           node-version: 26
           cache: npm
       - uses: ./.github/actions/electron-runtime-cache
-      - name: Cache managed PostgreSQL binaries
+      - name: Cache managed postgres binaries
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/harness-managed-postgres
@@ -531,7 +531,7 @@ jobs:
       - run: npm ci
       - env:
           HARNESS_MANAGED_POSTGRES_CACHE_DIR: ${{ runner.temp }}/harness-managed-postgres
-        run: node tools/run-manifest-gates.mjs --workflow-job pglite-node26
+        run: node tools/run-manifest-gates.mjs --workflow-job postgres-node26
 
   # dec_DBEC28020550D3F11A21C15FB4/CH2 (G6 / HA-06): native linux-arm64 clean build, native module load
   # (node-pty + node:sqlite), CLI/daemon tarball verification + isolated install executing public ha /
@@ -778,7 +778,7 @@ jobs:
   cost-budget-reads:
     needs: install
     if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    name: cost-budget-reads (pglite, set ${{ matrix.set }})
+    name: cost-budget-reads (postgres, set ${{ matrix.set }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -795,24 +795,24 @@ jobs:
           node-version: 26
           cache: npm
       - uses: ./.github/actions/electron-runtime-cache
-      # Follow pglite-node26: the shared dependency artifact contains Node 24 native modules.
+      # Follow postgres-node26: the shared dependency artifact contains Node 24 native modules.
       - run: echo "npm_package_config_node_gyp_nodedir=$(dirname "$(dirname "$(command -v node)")")" >> "$GITHUB_ENV"
       - run: npm ci
       # dec_127E3F9C47D2842DA7AB86E0F4/CH1: four dimensions per job, in the declared order, one
       # budget verdict per dimension. The timeout is four times the old single-dimension 5-minute
       # cap: the per-set budget does not shrink because the sets share a process.
-      - name: Reject PGlite history-dependent reads (G38 set ${{ matrix.set }}/2)
+      - name: Reject postgres history-dependent reads (G38 set ${{ matrix.set }}/2)
         timeout-minutes: 20
         env:
           G38_PHASE: read
-          G38_BACKEND: pglite
+          G38_BACKEND: postgres
           G38_DIMENSION: ${{ matrix.dimensions }}
-          G38_OUTPUT: ${{ runner.temp }}/g38/pglite-set-${{ matrix.set }}.json
+          G38_OUTPUT: ${{ runner.temp }}/g38/postgres-set-${{ matrix.set }}.json
         run: node tools/gates/cost-budget.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: g38-read-pglite-set-${{ matrix.set }}
+          name: g38-read-postgres-set-${{ matrix.set }}
           path: ${{ runner.temp }}/g38/*.json
           if-no-files-found: error
   cost-budget-reads-sqlite:
@@ -827,7 +827,7 @@ jobs:
           node-version: 26
           cache: npm
       - uses: ./.github/actions/electron-runtime-cache
-      # Follow pglite-node26: the shared dependency artifact contains Node 24 native modules.
+      # Follow postgres-node26: the shared dependency artifact contains Node 24 native modules.
       - run: echo "npm_package_config_node_gyp_nodedir=$(dirname "$(dirname "$(command -v node)")")" >> "$GITHUB_ENV"
       - run: npm ci
       # dec_127E3F9C47D2842DA7AB86E0F4/CH1: all eight SQLite dimensions in one job, declared order.
@@ -859,15 +859,15 @@ jobs:
       - name: Check the G38 read jobs
         uses: actions/github-script@v7
         env:
-          PGLITE_RESULT: ${{ needs.cost-budget-reads.result }}
+          postgres_RESULT: ${{ needs.cost-budget-reads.result }}
           SQLITE_RESULT: ${{ needs.cost-budget-reads-sqlite.result }}
         with:
           script: |
-            const { G38_SKIP_READS, PGLITE_RESULT, SQLITE_RESULT } = process.env;
+            const { G38_SKIP_READS, postgres_RESULT, SQLITE_RESULT } = process.env;
             if (G38_SKIP_READS === "true") {
               core.notice("G38 read-cost skipped because no changed path affects the Node 26 storage lanes.");
-            } else if (PGLITE_RESULT !== "success" || SQLITE_RESULT !== "success") {
-              core.setFailed(`G38 read jobs must pass (PGlite: ${PGLITE_RESULT}, SQLite: ${SQLITE_RESULT})`);
+            } else if (postgres_RESULT !== "success" || SQLITE_RESULT !== "success") {
+              core.setFailed(`G38 read jobs must pass (postgres: ${postgres_RESULT}, SQLite: ${SQLITE_RESULT})`);
             }
       - uses: actions/checkout@v4
         if: env.G38_SKIP_READS != 'true'

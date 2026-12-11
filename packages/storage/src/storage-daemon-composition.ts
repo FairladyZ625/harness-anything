@@ -243,11 +243,10 @@ export function daemonWriterSupportsCommitPhase(storage?: DaemonStorageConfig): 
 
 /** Storage owns backend dispatch; the host only resolves its physical Worker module. */
 export function daemonWriterEntryName(storage?: DaemonStorageConfig): string {
+  if (storage?.backend === "pglite") throw new Error("PGlite is test-only and has no production writer entry");
   return storage?.backend === "postgres"
     ? "repo-writer-worker-pg"
-    : storage?.backend === "pglite"
-      ? "repo-writer-worker-pglite"
-      : "repo-writer-worker";
+    : "repo-writer-worker";
 }
 
 /** Network PostgreSQL pins its own MVCC backup cut; local engines retain the writer barrier. */
