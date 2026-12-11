@@ -38,6 +38,7 @@ export function openPgCloudWriterRepository(options: {
         epoch: lease.epoch,
         holderId: lease.holderId,
       },
+      scope = resolvePostgresEventStoreScope(options.storage.scope),
       store = makePgCanonicalEventStore({
         repoId: options.repoId,
         rootDir: CLOUD_WRITER_ROOT,
@@ -56,13 +57,14 @@ export function openPgCloudWriterRepository(options: {
         ...(options.storage.blobStore === undefined ? {} : { blobStore: options.storage.blobStore }),
         requireRuntimeRole: true,
         authoredRoot: resolveHarnessLayout(CLOUD_WRITER_ROOT).authoredRoot,
-        scope: resolvePostgresEventStoreScope(options.storage.scope),
+        scope,
         repoId: options.repoId,
       }));
     return {
       store,
       projection,
       fence,
+      writeScope: { tenantId: scope.tenantId, projectId: scope.projectId, writerEpoch: fence.epoch },
       withAppendFence: (operation) => authority.withAppendFence(options.repoId, lease.epoch, lease.holderId, operation),
       native: {
         withFence: async (operation) => {

@@ -755,6 +755,8 @@ export interface RepoCellApiContext {
   readonly input: {
     readonly ledgerMode?: DaemonRepoMode;
     readonly repoId: string;
+    readonly storage?: DaemonStorageConfig;
+    readonly defaultWriterEpochFence?: NonNullable<RepoCellBinding["writerEpochFence"]>;
     readonly userRoot?: string;
     readonly runtimeDaemonRoute?: import("./runtime-spawn.ts").RuntimeDaemonRoute;
     readonly fleetCursorSecret?: () => string | Buffer | Uint8Array | undefined;
