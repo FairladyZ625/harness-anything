@@ -11,7 +11,12 @@ import {
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
 import { compileRepoPresetSnapshotUpgrade } from "@harness-anything/preset";
-import type { RestatedTaskContract } from "./migration-import-task-restatement.ts";
+import {
+  backfillRestatedContractDocuments,
+  compileRestatedTaskContract,
+  restateTaskContractBody,
+  type RestatedTaskContract,
+} from "./migration-import-task-restatement.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import { collectQueryEvents } from "@harness-anything/application/internal/queries/repo-cell-event-query.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
@@ -209,8 +214,6 @@ export async function migrateTaskContracts(
   binding: RepoCellBinding,
 ): Promise<WriteReceipt> {
   if (action.toPresetId !== undefined) return migrateTaskPreset(cell, action, binding);
-  const restatement = await import("./migration-import-task-restatement.ts");
-  const { compileRestatedTaskContract, restateTaskContractBody } = restatement;
   const projectedTaskIds = cell.projection.readTaskIdsForTaskContractMigration(),
     migratedTaskIds = new Set(
       collectQueryEvents(cell.store, [{ eventType: "entity_migrated" }])
@@ -319,7 +322,7 @@ export async function migrateTaskContracts(
         return { taskId, status: "current" };
       }
       return (task.contractVersion ?? 0) >= 1
-        ? backfillContractDocuments(migrationCell, taskId, { taskId, status: "current" }, repairs, restatement)
+        ? backfillContractDocuments(migrationCell, taskId, { taskId, status: "current" }, repairs)
         : !task.metadata || !task.presetSnapshotDigest || !current.packagePath
           ? {
               taskId,
@@ -453,7 +456,7 @@ export async function withBackfilledContractDocuments(
   row: ContractMigrationRow,
   repairs: Map<string, ContractRepair>,
 ): Promise<ContractMigrationRow> {
-  return backfillContractDocuments(cell, taskId, row, repairs, await import("./migration-import-task-restatement.ts"));
+  return backfillContractDocuments(cell, taskId, row, repairs);
 }
 
 function backfillContractDocuments(
@@ -461,10 +464,6 @@ function backfillContractDocuments(
   taskId: string,
   row: ContractMigrationRow,
   repairs: Map<string, ContractRepair>,
-  {
-    backfillRestatedContractDocuments,
-    compileRestatedTaskContract,
-  }: typeof import("./migration-import-task-restatement.ts"),
 ): ContractMigrationRow {
   if (row.status !== "current") return row;
   const current = cell.projection.read(taskId),
