@@ -7475,13 +7475,6 @@
           "order": 1309
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:a1bed5dfbc90e5aaaddea3f297c4fbf1",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
-          "order": 1308
-        },
-        {
           "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:dedcd2f8c0d5782c781fef3afee63531",
           "route": "daemon-local-state",
           "role": "technical-port",
