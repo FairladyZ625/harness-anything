@@ -33,4 +33,7 @@
 // Version 41 scalarizes `event_index` query/index fields in place, removes duplicate `event_json`
 // storage and `json_extract(event_json, ...)` expression indexes, and hydrates full events on demand
 // from `ledger.sqlite` by revision.
-export const taskProjectionSchemaVersion = 41;
+// Version 42 installs in-place expression indexes for hot task metadata filters (`workKind`,
+// `riskTier`, `urgency`) and `entity_projection` execution ordering (`iteration`, `claimedAt`)
+// without full event replay (dec_25C40712521008951E7EBDF56B/CH2).
+export const taskProjectionSchemaVersion = 42;

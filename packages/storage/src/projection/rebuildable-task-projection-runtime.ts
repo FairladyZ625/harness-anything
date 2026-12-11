@@ -22,7 +22,6 @@ import {
   type RuntimeInstallation,
   type RuntimeSession,
 } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
-import { validateTaskV2 } from "@harness-anything/kernel/internal/domain/task.ts";
 import { withoutRetiredTaskSnapshotFields } from "@harness-anything/kernel/internal/domain/event-shape-migration-event.ts";
 import {
   canonicalJson,
@@ -213,7 +212,7 @@ function readSnapshotsInternal(
   db: DatabaseSync,
   taskIds: readonly string[],
   now: string | undefined,
-  validateTask: boolean,
+  checkSchemaTag: boolean,
   decisionRelationsOnly = false,
 ): ReadonlyMap<string, TaskLifecycleSnapshot> {
   if (taskIds.length === 0) return new Map();
@@ -242,7 +241,10 @@ function readSnapshotsInternal(
     } catch {
       throw new Error(`projection snapshot mismatch for task ${row.task_id}`);
     }
-    if (validateTask && snapshot.task !== null && validateTaskV2(snapshot.task, true).length)
+    // dec_25C40712521008951E7EBDF56B/CH2: persisted schema-versioned SQLite task_snapshot rows
+    // are validated on write, cold rebuild, and import; skip redundant per-row validateTaskV2 on
+    // reads while keeping an O(1) schema tag check so corrupted snapshots still trip the latch.
+    if (checkSchemaTag && snapshot.task !== null && snapshot.task.schema !== "task/v2")
       throw new Error(`projection snapshot mismatch for task ${row.task_id}`);
     snapshots.set(row.task_id, snapshot);
   }

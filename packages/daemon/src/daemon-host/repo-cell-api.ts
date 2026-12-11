@@ -29,6 +29,7 @@ import {
 } from "./runtime-execution-credential.ts";
 import { assertWriterEpochFenceDescriptor } from "@harness-anything/storage";
 import { executeBuiltinScheduleOccurrence, type BuiltinExecutorCell } from "./schedule-builtin-executor.ts";
+import { recordReadWorkerDeferredDelivery } from "./task-delivery-containment-async.ts";
 import { readTaskCompletion } from "./task-completion-read.ts";
 import { readNodeAutoClaimTaskBasisFromProjection } from "./node-auto-claim-basis.ts";
 import { readReckoningSignals } from "@harness-anything/application/internal/queries/reckoning-signals.ts";
@@ -489,13 +490,17 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       }).read(context.requiredCellText(payload.squadRunId, "squadRunId")),
     "repo.decisions.list": (payload: Readonly<Record<string, unknown>>, binding?: RepoCellBinding) =>
       decisionListFromPayload(payload, binding),
-    "repo.tasks.completion.read": (payload, binding?: RepoCellBinding) =>
-      readTaskCompletion(
+    "repo.tasks.completion.read": (payload, binding?: RepoCellBinding) => {
+      const read = readTaskCompletion(
         context.projection,
         context.requiredCellText(payload.taskId, "taskId"),
         context.rootDir,
         binding?.actor,
-      ).completion,
+      );
+      if (read.deferredDelivery)
+        recordReadWorkerDeferredDelivery({ kind: "task-completion", ...read.deferredDelivery });
+      return read.completion;
+    },
     "repo.tasks.runtimeContext.read": (payload) =>
       readTaskRuntimeContext(
         context.rootDir,

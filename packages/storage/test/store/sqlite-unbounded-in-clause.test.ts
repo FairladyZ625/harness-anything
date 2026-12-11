@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { repositoryEventQueries } from "../../src/projection/repository-event-queries.ts";
 import { readSqliteEventWindow } from "../../src/store/sqlite-event-window.ts";
 import { TASK_INDEX_TABLES_SQL } from "../../src/projection/projection-tables.ts";
+import { taskProjectionSchemaVersion } from "../../src/projection/projection-schema.ts";
 import {
   closeQueryOnlyReader,
   withDatabase,
@@ -103,9 +104,9 @@ test("withDatabase inside an active query-only session skips redundant realpathS
     seed.exec(TASK_INDEX_TABLES_SQL);
     seed
       .prepare(
-        "INSERT INTO projection_meta(singleton, schema_version, watermark, scanned_revision, head_digest) VALUES (1, 41, 1, 1, 'd1')",
+        "INSERT INTO projection_meta(singleton, schema_version, watermark, scanned_revision, head_digest) VALUES (1, ?, 1, 1, 'd1')",
       )
-      .run();
+      .run(taskProjectionSchemaVersion);
     const ins = seed.prepare("INSERT INTO task_package(task_id, package_path) VALUES (?, ?)");
     seed.exec("BEGIN");
     for (let i = 0; i < 2_000; i += 1) {

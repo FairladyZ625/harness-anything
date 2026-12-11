@@ -1,298 +1,90 @@
-import type { TaskGitProbe } from "@harness-anything/application/internal/queries/task-query-ports.ts";
+import {
+  completeDeferredActionExplanationRead,
+  completeDeferredAgendaRead,
+  completeDeferredTaskCompletionRead,
+  completeDeferredTaskListRead,
+  completeDeferredTaskShowRead,
+  isDeferredDeliveryEnvelope,
+  type CompletionDeliveryBasis,
+  type DeferredDeliveryEnvelope,
+  type DeferredDeliverySpec,
+} from "@harness-anything/application/internal/queries/deferred-delivery-completion.ts";
+import type {
+  CompletionDeliveryStatus,
+  EntityActionExplanationSetV1,
+  WriteReceiptDraft,
+} from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import type { DaemonTaskCompletionResult } from "@harness-anything/application/internal/queries/task-completion-types.ts";
+import type {
+  DaemonAgendaResult,
+  DaemonTaskSnapshotListResult,
+} from "@harness-anything/application/internal/queries/task-query-types.ts";
+import { AUTHORIZATION_EVALUATION_MISSING_CODE } from "./authorization-provider.ts";
 import { runProcessExitAsync, type ProcessExitResult } from "./process-port.ts";
+import { taskActionCommandUsage } from "./protocol/daemon-protocol-commands.ts";
+import { isolateDaemonTaskSnapshotRows } from "./protocol/daemon-protocol.contract.ts";
 import { EMPTY_TREE_SHA, type DeliveryContainment } from "./task-delivery-containment.ts";
-import { withBoundedGitSlot } from "./task-delivery-diff-async.ts";
+import { MAX_GIT_PROCESSES, withBoundedGitSlot } from "./task-delivery-diff-async.ts";
+
+export { isDeferredDeliveryEnvelope, type DeferredDeliveryEnvelope, type DeferredDeliverySpec };
 
 // The legacy tooling shard also appears in review proofs frozen before the split.
 const toolingFacetPath = /^packages\/kernel\/src\/domain\/action-source-facets\/tools(?:--[a-z0-9_-]+)?\.json$/u;
 
-export interface SerializedGitQuestions {
-  readonly hasCommit: readonly { readonly rootDir: string; readonly sha: string }[];
-  readonly isAncestor: readonly { readonly rootDir: string; readonly ancestor: string; readonly descendant: string }[];
-  readonly rebaseEquivalentDelivery: readonly {
-    readonly rootDir: string;
-    readonly frozenBase: string;
-    readonly frozenCommit: string;
-    readonly rebasedBase: string;
-    readonly rebasedHead: string;
-  }[];
-  readonly deliveryContainment: readonly {
-    readonly rootDir: string;
-    readonly baseline: string | null;
-    readonly deliveryCommit: string;
-    readonly mergeCommit: string;
-  }[];
+let activeReadWorkerDeferred: { spec: DeferredDeliverySpec | null } | null = null;
+
+/** True while executing inside a DB read worker request where synchronous `git` is forbidden. */
+export function isInsideReadWorkerDeliveryGuard(): boolean {
+  return activeReadWorkerDeferred !== null;
 }
 
-export interface SerializedGitFacts {
-  readonly hasCommit?: Readonly<Record<string, boolean>>;
-  readonly isAncestor?: Readonly<Record<string, boolean>>;
-  readonly rebaseEquivalentDelivery?: Readonly<Record<string, boolean>>;
-  readonly deliveryContainment?: Readonly<Record<string, DeliveryContainment>>;
+export function recordReadWorkerDeferredDelivery(spec: DeferredDeliverySpec): void {
+  if (activeReadWorkerDeferred !== null) activeReadWorkerDeferred.spec = spec;
 }
 
-export interface MutableSerializedGitFacts {
-  hasCommit: Record<string, boolean>;
-  isAncestor: Record<string, boolean>;
-  rebaseEquivalentDelivery: Record<string, boolean>;
-  deliveryContainment: Record<string, DeliveryContainment>;
-}
-
-export interface GitFactsNeededSentinel {
-  readonly schema: "harness-git-facts-needed/v1";
-  readonly questions: SerializedGitQuestions;
-}
-
-export function isGitFactsNeeded(value: unknown): value is GitFactsNeededSentinel {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "schema" in value &&
-    (value as { schema?: unknown }).schema === "harness-git-facts-needed/v1"
-  );
-}
-
-export class MissingGitFactsError extends Error {
-  readonly questions: SerializedGitQuestions;
-  constructor(questions: SerializedGitQuestions) {
-    super("Git facts must be resolved asynchronously outside the DB read worker.");
-    this.name = "MissingGitFactsError";
-    this.questions = questions;
+export function rejectSyncGitInsideReadWorker(): void {
+  if (activeReadWorkerDeferred !== null) {
+    throw new Error(
+      "Synchronous git probe is forbidden inside DB read workers; use deferred CompletionDeliveryBasis resolution.",
+    );
   }
 }
 
-export interface ReadWorkerGitProbe extends TaskGitProbe {
-  readonly collectQuestions: (judgments: readonly ((probe: TaskGitProbe) => unknown)[]) => void;
-}
-
-let activeReadGitProbe: ReadWorkerGitProbe | null = null;
-
-export function currentReadGitProbe(): ReadWorkerGitProbe | null {
-  return activeReadGitProbe;
+/**
+ * Guards a DB read worker query so synchronous `git` subprocesses can never run inside the
+ * SQLite worker thread (dec_25C40712521008951E7EBDF56B/CH2). Any read needing Git delivery
+ * containment records a single-pass `DeferredDeliverySpec` during the SQLite read and wraps
+ * the completed cut result once for asynchronous host resolution.
+ */
+export function withReadWorkerDeliveryDeferral<T>(read: () => T): T | DeferredDeliveryEnvelope {
+  const previous = activeReadWorkerDeferred;
+  const collector: { spec: DeferredDeliverySpec | null } = { spec: null };
+  activeReadWorkerDeferred = collector;
+  try {
+    const value = read();
+    if (collector.spec === null) return value;
+    const spec = collector.spec;
+    if (value instanceof Promise) {
+      return value.then((resolved) => ({
+        schema: "harness-deferred-delivery/v1" as const,
+        result: resolved,
+        spec,
+      })) as unknown as T;
+    }
+    return { schema: "harness-deferred-delivery/v1", result: value, spec };
+  } finally {
+    activeReadWorkerDeferred = previous;
+  }
 }
 
 function factKey(...parts: readonly (string | null)[]): string {
   return JSON.stringify(parts);
 }
 
-export function createEmptyMutableGitFacts(): MutableSerializedGitFacts {
-  return {
-    hasCommit: {},
-    isAncestor: {},
-    rebaseEquivalentDelivery: {},
-    deliveryContainment: {},
-  };
-}
-
-/**
- * Non-throwing counterpart to `withGitReadFacts` for async host preparation paths: collects missing
- * Git facts without throwing so callers can resolve them asynchronously via `resolveGitQuestionsAsync`.
- */
-export function tryWithGitReadFacts<T>(
-  facts: SerializedGitFacts | undefined,
-  read: () => T,
-): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly questions: SerializedGitQuestions } {
-  const hasCommitFacts = facts?.hasCommit ?? {};
-  const isAncestorFacts = facts?.isAncestor ?? {};
-  const rebaseFacts = facts?.rebaseEquivalentDelivery ?? {};
-  const containmentFacts = facts?.deliveryContainment ?? {};
-  const missingHasCommit = new Map<string, { readonly rootDir: string; readonly sha: string }>();
-  const missingIsAncestor = new Map<
-    string,
-    { readonly rootDir: string; readonly ancestor: string; readonly descendant: string }
-  >();
-  const missingRebase = new Map<
-    string,
-    {
-      readonly rootDir: string;
-      readonly frozenBase: string;
-      readonly frozenCommit: string;
-      readonly rebasedBase: string;
-      readonly rebasedHead: string;
-    }
-  >();
-  const missingContainment = new Map<
-    string,
-    {
-      readonly rootDir: string;
-      readonly baseline: string | null;
-      readonly deliveryCommit: string;
-      readonly mergeCommit: string;
-    }
-  >();
-  const lookup = <V, Q>(table: Readonly<Record<string, V>>, missing: Map<string, Q>, key: string, q: Q, miss: V): V => {
-    if (Object.hasOwn(table, key)) return table[key]!;
-    missing.set(key, q);
-    return miss;
-  };
-  const probe: ReadWorkerGitProbe = {
-    hasCommit: (rootDir, sha) =>
-      lookup(hasCommitFacts, missingHasCommit, factKey(rootDir, sha), { rootDir, sha }, false),
-    isAncestor: (rootDir, ancestor, descendant) =>
-      lookup(
-        isAncestorFacts,
-        missingIsAncestor,
-        factKey(rootDir, ancestor, descendant),
-        { rootDir, ancestor, descendant },
-        false,
-      ),
-    rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) =>
-      lookup(
-        rebaseFacts,
-        missingRebase,
-        factKey(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead),
-        { rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead },
-        false,
-      ),
-    deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) =>
-      lookup(
-        containmentFacts,
-        missingContainment,
-        factKey(rootDir, baseline, deliveryCommit, mergeCommit),
-        { rootDir, baseline, deliveryCommit, mergeCommit },
-        "unavailable",
-      ),
-    collectQuestions: (judgments) => {
-      for (const judgment of judgments) judgment(probe);
-    },
-  };
-  const previous = activeReadGitProbe;
-  activeReadGitProbe = probe;
-  let value: T;
-  try {
-    value = read();
-  } finally {
-    activeReadGitProbe = previous;
-  }
-  if (
-    missingHasCommit.size > 0 ||
-    missingIsAncestor.size > 0 ||
-    missingRebase.size > 0 ||
-    missingContainment.size > 0
-  ) {
-    return {
-      ok: false,
-      questions: {
-        hasCommit: [...missingHasCommit.values()],
-        isAncestor: [...missingIsAncestor.values()],
-        rebaseEquivalentDelivery: [...missingRebase.values()],
-        deliveryContainment: [...missingContainment.values()],
-      },
-    };
-  }
-  return { ok: true, value };
-}
-
-/**
- * Runs a DB read worker query with a pure in-memory TaskGitProbe.
- * Never spawns synchronous `git` subprocesses inside the DB read worker thread;
- * any missing git fact throws MissingGitFactsError so the worker releases its DB
- * transaction and lets the async host resolve the questions via the bounded Git pool.
- */
-export function withGitReadFacts<T>(facts: SerializedGitFacts | undefined, read: () => T): T {
-  const hasCommitFacts = facts?.hasCommit ?? {};
-  const isAncestorFacts = facts?.isAncestor ?? {};
-  const rebaseFacts = facts?.rebaseEquivalentDelivery ?? {};
-  const containmentFacts = facts?.deliveryContainment ?? {};
-
-  const missingHasCommit = new Map<string, { readonly rootDir: string; readonly sha: string }>();
-  const missingIsAncestor = new Map<
-    string,
-    { readonly rootDir: string; readonly ancestor: string; readonly descendant: string }
-  >();
-  const missingRebase = new Map<
-    string,
-    {
-      readonly rootDir: string;
-      readonly frozenBase: string;
-      readonly frozenCommit: string;
-      readonly rebasedBase: string;
-      readonly rebasedHead: string;
-    }
-  >();
-  const missingContainment = new Map<
-    string,
-    {
-      readonly rootDir: string;
-      readonly baseline: string | null;
-      readonly deliveryCommit: string;
-      readonly mergeCommit: string;
-    }
-  >();
-
-  let collecting = false;
-
-  const snapshotMissing = (): SerializedGitQuestions => ({
-    hasCommit: [...missingHasCommit.values()],
-    isAncestor: [...missingIsAncestor.values()],
-    rebaseEquivalentDelivery: [...missingRebase.values()],
-    deliveryContainment: [...missingContainment.values()],
-  });
-
-  const hasMissing = () =>
-    missingHasCommit.size > 0 || missingIsAncestor.size > 0 || missingRebase.size > 0 || missingContainment.size > 0;
-
-  const lookupFact = <V, Q>(
-    table: Readonly<Record<string, V>>,
-    missing: Map<string, Q>,
-    key: string,
-    question: Q,
-    fallback: V,
-  ): V => {
-    if (Object.hasOwn(table, key)) return table[key]!;
-    missing.set(key, question);
-    if (collecting) return fallback;
-    throw new MissingGitFactsError(snapshotMissing());
-  };
-
-  const probe: ReadWorkerGitProbe = {
-    hasCommit: (rootDir, sha) =>
-      lookupFact(hasCommitFacts, missingHasCommit, factKey(rootDir, sha), { rootDir, sha }, false),
-    isAncestor: (rootDir, ancestor, descendant) =>
-      lookupFact(
-        isAncestorFacts,
-        missingIsAncestor,
-        factKey(rootDir, ancestor, descendant),
-        { rootDir, ancestor, descendant },
-        false,
-      ),
-    rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) =>
-      lookupFact(
-        rebaseFacts,
-        missingRebase,
-        factKey(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead),
-        { rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead },
-        false,
-      ),
-    deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) =>
-      lookupFact(
-        containmentFacts,
-        missingContainment,
-        factKey(rootDir, baseline, deliveryCommit, mergeCommit),
-        { rootDir, baseline, deliveryCommit, mergeCommit },
-        "unavailable",
-      ),
-    collectQuestions: (judgments) => {
-      collecting = true;
-      try {
-        for (const judgment of judgments) {
-          judgment(probe);
-        }
-      } finally {
-        collecting = false;
-      }
-      if (hasMissing()) throw new MissingGitFactsError(snapshotMissing());
-    },
-  };
-
-  const previous = activeReadGitProbe;
-  activeReadGitProbe = probe;
-  try {
-    return read();
-  } finally {
-    activeReadGitProbe = previous;
-  }
+interface AsyncGitDeliveryCache {
+  readonly hasCommit: Record<string, boolean>;
+  readonly isAncestor: Record<string, boolean>;
 }
 
 async function runGitOutcomeBounded(
@@ -505,48 +297,184 @@ async function deliveryContainmentAsync(
   return (await pathsMatchAsync(rootDir, deliveryCommit, mergeCommit, changedPaths, signal)) ? "contained" : "missing";
 }
 
-/**
- * Resolves all missing Git containment questions asynchronously on the host outside the DB read
- * worker, using the shared bounded async Git pool with timeout and AbortSignal cancellation.
- */
-export async function resolveGitQuestionsAsync(
-  questions: SerializedGitQuestions,
-  into: MutableSerializedGitFacts,
+async function isAncestorOrVerifiedMergeAsync(
+  rootDir: string,
+  ancestor: string,
+  descendant: string,
+  cache: AsyncGitDeliveryCache,
   signal?: AbortSignal,
-): Promise<void> {
-  for (const q of questions.hasCommit) {
-    await hasCommitAsync(q.rootDir, q.sha, into.hasCommit, signal);
+): Promise<boolean> {
+  const k = factKey(rootDir, ancestor, descendant);
+  if (Object.hasOwn(cache.isAncestor, k)) return cache.isAncestor[k]!;
+  const direct = await isRawAncestorAsync(rootDir, ancestor, descendant, signal);
+  const result =
+    direct || (await verifiedDeliveryMergeOnTargetAsync(rootDir, ancestor, descendant, cache.hasCommit, signal));
+  cache.isAncestor[k] = result;
+  return result;
+}
+
+/**
+ * Resolves a single `CompletionDeliveryBasis` asynchronously on the host using the bounded
+ * async Git pool and a request-scoped commit/ancestry cache, without touching SQLite again.
+ */
+export async function resolveCompletionDeliveryStatusAsync(
+  rootDir: string,
+  basis: CompletionDeliveryBasis,
+  cache: AsyncGitDeliveryCache = { hasCommit: {}, isAncestor: {} },
+  signal?: AbortSignal,
+): Promise<CompletionDeliveryStatus> {
+  let deliveryCommitSha = basis.submissionCommitSha,
+    merged: boolean | null = null,
+    deliveryIssue: "merge-not-on-target" | "delivery-not-contained" | "delivery-evidence-unavailable" | undefined;
+  const mergeSha = basis.mergeSha;
+  const targetRef = basis.resolvedTargetRef;
+  if (
+    basis.required &&
+    mergeSha !== undefined &&
+    (await hasCommitAsync(rootDir, mergeSha, cache.hasCommit, signal)) &&
+    (await hasCommitAsync(rootDir, targetRef, cache.hasCommit, signal))
+  ) {
+    if (!(await isAncestorOrVerifiedMergeAsync(rootDir, mergeSha, targetRef, cache, signal))) {
+      merged = false;
+      deliveryIssue = "merge-not-on-target";
+    } else {
+      let verified: string | null | undefined;
+      if (basis.submissionCommitSha !== undefined) {
+        if (!basis.rebaseProof) {
+          verified = basis.submissionCommitSha;
+        } else {
+          const { head, base } = basis.rebaseProof;
+          const mergedHead = `${mergeSha}^2`;
+          const ok =
+            (await isAncestorOrVerifiedMergeAsync(rootDir, base, `${mergeSha}^1`, cache, signal)) &&
+            (await isAncestorOrVerifiedMergeAsync(rootDir, head, mergedHead, cache, signal)) &&
+            (await isAncestorOrVerifiedMergeAsync(rootDir, mergedHead, head, cache, signal)) &&
+            (await rebaseEquivalentDeliveryAsync(
+              rootDir,
+              basis.frozenComparisonBase ?? "",
+              basis.submissionCommitSha,
+              base,
+              head,
+              cache.hasCommit,
+              signal,
+            ));
+          verified = ok ? head : null;
+        }
+      }
+      if (verified === null) {
+        merged = false;
+        deliveryIssue = "delivery-not-contained";
+      } else if (verified === undefined || !(await hasCommitAsync(rootDir, verified, cache.hasCommit, signal))) {
+        deliveryIssue = "delivery-evidence-unavailable";
+      } else {
+        deliveryCommitSha = verified;
+        const containment = await deliveryContainmentAsync(
+          rootDir,
+          basis.baselineRef,
+          verified,
+          mergeSha,
+          cache.hasCommit,
+          signal,
+        );
+        if (containment === "unavailable") deliveryIssue = "delivery-evidence-unavailable";
+        else {
+          merged = containment === "contained";
+          if (!merged) deliveryIssue = "delivery-not-contained";
+        }
+      }
+    }
   }
-  for (const q of questions.isAncestor) {
-    const k = factKey(q.rootDir, q.ancestor, q.descendant);
-    if (Object.hasOwn(into.isAncestor, k)) continue;
-    const direct = await isRawAncestorAsync(q.rootDir, q.ancestor, q.descendant, signal);
-    into.isAncestor[k] =
-      direct || (await verifiedDeliveryMergeOnTargetAsync(q.rootDir, q.ancestor, q.descendant, into.hasCommit, signal));
-  }
-  for (const q of questions.rebaseEquivalentDelivery) {
-    const k = factKey(q.rootDir, q.frozenBase, q.frozenCommit, q.rebasedBase, q.rebasedHead);
-    if (Object.hasOwn(into.rebaseEquivalentDelivery, k)) continue;
-    into.rebaseEquivalentDelivery[k] = await rebaseEquivalentDeliveryAsync(
-      q.rootDir,
-      q.frozenBase,
-      q.frozenCommit,
-      q.rebasedBase,
-      q.rebasedHead,
-      into.hasCommit,
-      signal,
-    );
-  }
-  for (const q of questions.deliveryContainment) {
-    const k = factKey(q.rootDir, q.baseline, q.deliveryCommit, q.mergeCommit);
-    if (Object.hasOwn(into.deliveryContainment, k)) continue;
-    into.deliveryContainment[k] = await deliveryContainmentAsync(
-      q.rootDir,
-      q.baseline,
-      q.deliveryCommit,
-      q.mergeCommit,
-      into.hasCommit,
-      signal,
-    );
+  return {
+    required: basis.required,
+    merged,
+    targetBranch: basis.targetBranch,
+    ...(basis.targetRef !== undefined ? { targetRef: basis.targetRef } : {}),
+    ...(mergeSha !== undefined ? { mergeSha } : {}),
+    ...(deliveryIssue === "delivery-not-contained" && deliveryCommitSha !== undefined ? { deliveryCommitSha } : {}),
+    ...(deliveryIssue !== undefined ? { deliveryIssue } : {}),
+  };
+}
+
+/** Runs bounded concurrent async delivery resolution without overflowing MAX_QUEUED_GIT_READS. */
+async function resolveDeliveryMapBounded<
+  Item extends { readonly rootDir: string; readonly basis: CompletionDeliveryBasis },
+>(
+  items: readonly Item[],
+  keyOf: (item: Item) => string,
+  cache: AsyncGitDeliveryCache,
+  signal?: AbortSignal,
+): Promise<Map<string, CompletionDeliveryStatus>> {
+  const resolved = new Map<string, CompletionDeliveryStatus>();
+  if (items.length === 0) return resolved;
+  let cursor = 0;
+  const workerCount = Math.min(MAX_GIT_PROCESSES, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < items.length) {
+        signal?.throwIfAborted();
+        const item = items[cursor++]!;
+        resolved.set(keyOf(item), await resolveCompletionDeliveryStatusAsync(item.rootDir, item.basis, cache, signal));
+      }
+    }),
+  );
+  return resolved;
+}
+
+/**
+ * Completes a single-pass `DeferredDeliveryEnvelope` on the host by resolving Git delivery
+ * containment asynchronously and re-computing closeout readiness purely in memory
+ * (dec_25C40712521008951E7EBDF56B/CH2 — zero SQLite re-execution).
+ */
+export async function completeDeferredDeliveryEnvelopeAsync(
+  envelope: DeferredDeliveryEnvelope,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const cache: AsyncGitDeliveryCache = { hasCommit: {}, isAncestor: {} };
+  const spec = envelope.spec;
+  switch (spec.kind) {
+    case "task-list": {
+      const resolved = await resolveDeliveryMapBounded(spec.pending, ({ taskId }) => taskId, cache, signal);
+      return completeDeferredTaskListRead(
+        envelope.result as DaemonTaskSnapshotListResult,
+        spec,
+        resolved,
+        isolateDaemonTaskSnapshotRows,
+      );
+    }
+    case "task-completion": {
+      const delivery = await resolveCompletionDeliveryStatusAsync(spec.rootDir, spec.basis, cache, signal);
+      return completeDeferredTaskCompletionRead(envelope.result as DaemonTaskCompletionResult, spec, delivery);
+    }
+    case "task-show": {
+      const delivery = await resolveCompletionDeliveryStatusAsync(spec.rootDir, spec.basis, cache, signal);
+      return completeDeferredTaskShowRead(envelope.result as WriteReceiptDraft, spec, delivery);
+    }
+    case "agenda": {
+      const resolvedSubmitted = await resolveDeliveryMapBounded(
+        spec.pendingSubmitted,
+        ({ executionId }) => executionId,
+        cache,
+        signal,
+      );
+      const resolvedRestarts = await resolveDeliveryMapBounded(
+        spec.pendingRestarts,
+        ({ taskId }) => taskId,
+        cache,
+        signal,
+      );
+      return completeDeferredAgendaRead(
+        envelope.result as DaemonAgendaResult,
+        spec,
+        resolvedSubmitted,
+        resolvedRestarts,
+      );
+    }
+    case "action-explanation": {
+      const resolved = await resolveDeliveryMapBounded(spec.pendingSubjects, ({ ref }) => ref, cache, signal);
+      return completeDeferredActionExplanationRead(envelope.result as EntityActionExplanationSetV1, spec, resolved, {
+        commandUsage: taskActionCommandUsage,
+        authorizationUnavailableReasonCodes: [AUTHORIZATION_EVALUATION_MISSING_CODE],
+      });
+    }
   }
 }

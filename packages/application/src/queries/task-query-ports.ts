@@ -1,5 +1,6 @@
 import type { TaskProjectionQueries } from "@harness-anything/kernel";
 import type { DecisionActionStatus } from "@harness-anything/kernel/internal/domain/operational-status.ts";
+import type { DeferredDeliverySpec } from "./deferred-delivery-completion.ts";
 import type { ProjectionCut } from "./projection-cut.ts";
 
 /** Host probes the application task reads never call themselves.
@@ -87,6 +88,11 @@ export interface TaskCoreQueryPorts {
   };
   /** Receipt settlement for task-show misses. The daemon passes its write-receipt `failed`. */
   readonly failRead?: (opId: string, error: unknown) => unknown;
+  /**
+   * When present inside DB read workers, task reads defer Git delivery-containment resolution
+   * instead of invoking synchronous Git probes, emitting one serializable spec for the host.
+   */
+  readonly deferDelivery?: (spec: DeferredDeliverySpec) => void;
 }
 
 export function queryCodedError(code: string, text: string): Error & { readonly code: string } {
