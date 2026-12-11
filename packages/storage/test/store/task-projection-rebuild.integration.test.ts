@@ -12,8 +12,8 @@ import {
   lifecycleDocumentPaths,
   reduceTaskEvent,
   slugifyTaskTitle,
-  validateTaskEvent,
 } from "@harness-anything/kernel";
+import { validateTaskEvent } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import {
   readSettingsFacet,
   repositorySettings,

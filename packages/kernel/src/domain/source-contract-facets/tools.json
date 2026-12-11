@@ -379,7 +379,7 @@
         "explain": "Requires frozen event fixtures relevant to registered schemas to exist and parse through the supplied canonical parser.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/gates/canonical-event-compat.mjs#validateFrozenCanonicalEvents:2582637f1b90aac672a331c73402f7e5",
+            "candidateId": "judgment:tools:tools/gates/canonical-event-compat.mjs#validateFrozenCanonicalEvents:f83e6f9851ce10eed376d52b259ea552",
             "route": "tools/gates/canonical-event-compat.mjs#validateFrozenCanonicalEvents"
           }
         ],

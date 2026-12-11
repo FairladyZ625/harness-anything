@@ -27,12 +27,6 @@
         "port": "packages/storage/src/store/audit-window-revisions.ts#auditWindowRevisionKey.start.append"
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/store/completion-generation-conversion.ts#runCompletionGenerationConversion:9edb46e97bf01922504c3703aa77db9b",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish.receipt:bb0ae6d00d531e8549225b70b0b08dd7",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -52,13 +46,6 @@
         "role": "technical-port",
         "port": "packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish",
         "order": 143
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/event-shape-migration.ts#replayRewrites:bb67cb365351f86c73a76b9341595b57",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
-        "order": 144
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/store/generation-three-activation.ts#publishGenerationThreeActivation:1489cb1579b373a18ee12b986258f892",
@@ -444,30 +431,6 @@
         "route": "repository-read",
         "role": "support",
         "order": 103
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:5fb10fb43c2eda6e2ca0b5475ebe9795",
-        "route": "repository-read",
-        "role": "support",
-        "order": 107
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:aa2fef3b054064e6288ca694cc1cd2fa",
-        "route": "repository-read",
-        "role": "support",
-        "order": 104
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:c89286791c605332401fa49e95ff8d77",
-        "route": "repository-read",
-        "role": "support",
-        "order": 105
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:e8083bedb3307799f5f03bc34ebf0643",
-        "route": "repository-read",
-        "role": "support",
-        "order": 106
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#hashVcsBytes:321a0039d61e19dae83463dc4d8c58f3",

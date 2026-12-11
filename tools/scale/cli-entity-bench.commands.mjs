@@ -364,7 +364,6 @@ export const commandTable = [
   ["script-inspect", (c) => ["script", "inspect", c.scriptId()]],
   // Ledger and daemon reads; receipts.
   ["receipt-show", (c, s) => ["receipt", "show", c.opId(s)]],
-  ["ledger-reconcile", () => ["ledger", "reconcile", "--generation", "1"]],
   ["daemon-status", () => ["daemon", "status"]],
   ["doc-materialize", () => ["doc", "materialize"]],
   [
@@ -415,8 +414,6 @@ export const commandTable = [
   ["doc-conflict-resolve", "needs a fleet edge/center content conflict"],
   ["doc-conflict-discard-local", "needs a fleet edge/center content conflict"],
   ["doc-conflict-overwrite-center", "needs a fleet edge/center content conflict"],
-  ["migrate-import", "needs a legacy (pre-canonical) ledger source"],
-  ["migrate-ledger", "needs a generation-1 backup; covered by generation-activation.integration.test.ts"],
 ];
 
 // A metric id is `<registry command id>` or `<registry command id>~<variant>`.

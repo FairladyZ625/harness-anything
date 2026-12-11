@@ -460,10 +460,6 @@
           "reason": "KB document upsert compiles one Document Bundle and appends one kb_document_upserted event; it does not enumerate repository history or a KB document collection."
         },
         {
-          "actions": ["migrate-import"],
-          "reason": "migration import is a declared-only ingress for one import request; imported member counts are outside this canonical event writer."
-        },
-        {
           "actions": ["people-delegate"],
           "reason": "person delegation runtime targets one principal and one delegation edge; it has no collection or batch field."
         },
@@ -863,9 +859,6 @@
         },
         "command:ledger-audit-export": {
           "measurements": ["cli-ledger-audit-export", "ledger-audit-export-date", "ledger-audit-export-date-multipage"]
-        },
-        "command:ledger-reconcile": {
-          "measurements": ["ledger-reconcile"]
         },
         "command:receipt-show": {
           "measurements": ["cli-receipt-show"]

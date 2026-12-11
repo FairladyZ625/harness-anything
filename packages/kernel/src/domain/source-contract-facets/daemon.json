@@ -1191,54 +1191,6 @@
   "migration": {
     "contracts": [
       {
-        "id": "daemon/src/migration-import-oracle-rebuild.ts#isLegacyMigrationTaskWithoutProvenance",
-        "symbol": "packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#isLegacyMigrationTaskWithoutProvenance",
-        "explain": "Historical cold-rebuild oracle adapter identifying pre-provenance migrated Task records during replay verification.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#isLegacyMigrationTaskWithoutProvenance:692951ac24ea85b73bdad878f76b3de1",
-            "route": "packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#isLegacyMigrationTaskWithoutProvenance"
-          }
-        ],
-        "order": 19
-      },
-      {
-        "id": "daemon/src/migration-import-reconciliation.ts#isIncluded",
-        "symbol": "packages/daemon/src/daemon-host/migration-import-reconciliation.ts#isIncluded",
-        "explain": "Migration reconciliation path-scope filter matching ledger files included in a historical import batch.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/migration-import-reconciliation.ts#isIncluded:ab30e999022717dcacb2127b45012cb0",
-            "route": "packages/daemon/src/daemon-host/migration-import-reconciliation.ts#isIncluded"
-          }
-        ],
-        "order": 20
-      },
-      {
-        "id": "daemon/src/migration-import-source.ts#validateSourceGit",
-        "symbol": "packages/daemon/src/daemon-host/migration-import-source.ts#validateSourceGit",
-        "explain": "Git repository preflight check verifying clean readable source refs before running historical ledger import.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/migration-import-source.ts#validateSourceGit:f7bdcb5695be5e49a2011d9c6a8a3066",
-            "route": "packages/daemon/src/daemon-host/migration-import-source.ts#validateSourceGit"
-          }
-        ],
-        "order": 21
-      },
-      {
-        "id": "daemon/src/migration-import-task-restatement.ts#validateRestatedEvent",
-        "symbol": "packages/daemon/src/daemon-host/migration-import-task-restatement.ts#validateRestatedEvent",
-        "explain": "Historical Task/v1-to-Task/v2 event restatement envelope check delegating schema validation to kernel `validateTaskEvent`.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/migration-import-task-restatement.ts#validateRestatedEvent:6a72f8996c5f711e33ce1f921e4ac21c",
-            "route": "packages/daemon/src/daemon-host/migration-import-task-restatement.ts#validateRestatedEvent"
-          }
-        ],
-        "order": 22
-      },
-      {
         "id": "daemon/src/submit-old-data-copy.ts#assertOldDataCopyReceipt",
         "symbol": "packages/daemon/src/daemon-host/submit-old-data-copy.ts#assertOldDataCopyReceipt",
         "explain": "Submit-time artifact receipt check verifying `old-data-copy-evidence/v1` JSON binds the submitted commit SHA, satisfies the required tier (`golden` or `full`), and records zero failures when `data-migration` path reviewers match.",

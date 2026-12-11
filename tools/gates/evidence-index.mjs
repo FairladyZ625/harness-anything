@@ -47,6 +47,7 @@ export const EVIDENCE_INDEX = Object.freeze({
     "task_427b738002d4d6c9c42a4cf010",
     "task_432d80554372b23108826e04d1",
     "task_4ed6d8c8faebdbcfc484745ceb",
+    "task_5736bc7f854923aed2336ff1ee",
     "task_5a97b71c77eefb6302128cd22b",
     "task_60653ee4139523060fac49b667",
     "task_6d28fb8546ca9bb75ddc0df38b",
@@ -90,6 +91,7 @@ export const EVIDENCE_INDEX = Object.freeze({
     "dec_5B243AC66763BD6D25B0DE2E86",
     "dec_5EC2631352B17EE2BF4979E37E",
     "dec_78A329289D1AA69527529DA92C",
+    // Verified in_effect at Slice D1 slimming dispatch (task_5736bc7f854923aed2336ff1ee), 2026-12-11.
     "dec_7AA16C3758FA4E0C4C177CEBBA",
     "dec_89D06D7360CBEC09795F7B12EC",
     "dec_9284BD6119D453EEECEED62450",

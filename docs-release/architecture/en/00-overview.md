@@ -57,12 +57,10 @@ Back up the canonical database with a consistent SQLite copy and its matching
 objects produced by `ha backup` (`packages/storage/src/store/ledger-backup.ts`)
 before changing the daemon build.
 
-New repositories run natively on generation 2 and carry a
-`generation-activation/v2` certificate. Existing generation-1 repositories
-convert offline through a verified backup path: `legacy-generation-conversion.ts`
-imports an immutable prefix after writes stop, `generation-two-conversion.ts`
-runs activation preflight and conversion, and `resolveActiveGeneration` only
-selects generation 2 once the activation certificate is on disk. Conversion is
-not an in-place rewrite; historical in-place rewrite commands are retired.
+New repositories run natively on generation 3 and carry a
+`generation-activation/v3` certificate. `resolveActiveGeneration` only selects
+generation 3 once the activation certificate is on disk and refuses retired
+generation 1/2 ledgers (which must be upgraded offline using an archive tag
+before attaching).
 
-See [the projection](03-projection.md) and [legacy conversion](../../migration-legacy-ledger-recovery.md).
+See [the projection](03-projection.md) and [data format migrations](../../data-format-migrations.md).

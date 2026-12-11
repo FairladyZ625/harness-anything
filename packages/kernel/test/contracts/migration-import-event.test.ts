@@ -2,14 +2,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MIGRATION_DOCUMENT_POLICY_ID,
   deriveRelationId,
   migrationImportWritePlan,
   sha256Text,
-  validateMigrationImportEvent,
   type MigrationImportEventV1,
 } from "../../src/index.ts";
-import { validateCurrentMigrationImportEvent } from "../../src/domain/migration-import-event.ts";
+import {
+  MIGRATION_DOCUMENT_POLICY_ID,
+  validateCurrentMigrationImportEvent,
+  validateMigrationImportEvent,
+} from "../../src/domain/migration-import-event.ts";
 
 const body = "# Repository document\n",
   referencedBody = "Referenced body\n",

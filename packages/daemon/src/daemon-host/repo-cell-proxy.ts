@@ -48,7 +48,7 @@ import { openWriterSupervisor, type WriterRequestTimeoutOptions } from "./writer
 
 const writerAttached = (cell: { readonly state: string }): boolean => cell.state === "attached";
 const DEFAULT_WRITER_REQUEST_TIMEOUT_MS = 60_000;
-const UNBOUNDED_LONG_WRITE_KINDS = new Set(["projection-rebuild", "migrate-import", "entity-import", "repo-restore"]);
+const UNBOUNDED_LONG_WRITE_KINDS = new Set(["projection-rebuild", "entity-import", "repo-restore"]);
 const STAGED_LONG_PREP_WRITE_KINDS = new Set([
   "task-start",
   "task-submit",

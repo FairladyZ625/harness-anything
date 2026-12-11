@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { readSettingsFacet, type TaskV2 } from "@harness-anything/kernel";
 import { compileRepoTaskPackage } from "@harness-anything/preset";
-import { backfillRestatedContractDocuments } from "../src/daemon-host/migration-import-task-restatement.ts";
+import { backfillRestatedContractDocuments } from "../src/daemon-host/task-contract-restatement.ts";
 import { withBackfilledContractDocuments } from "../src/daemon-host/repo-cell-task-maintenance.ts";
 import { taskMutation } from "@harness-anything/application/internal/commands/task-mutation.ts";
 import type { RepoCellActionContext, RepoCellOperationalContext } from "../src/daemon-host/repo-cell-types.ts";

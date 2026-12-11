@@ -10,24 +10,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import {
-  createLedgerBackup,
+  activateEmptyCanonicalGeneration,
+  migrateEventsToSqlite,
   openSqliteEventStore,
   registerDaemonRepo,
-  runCompletionGenerationConversion,
 } from "../../packages/storage/src/index.ts";
-import {
-  REPLAY_TASK_GRAPH,
-  eventObjectTarget,
-  serializeCanonicalEvent,
-  serializeEventHead,
-  sha256Text,
-} from "../../packages/kernel/src/index.ts";
-import {
-  convertLegacyGeneration,
-  createImmutableLegacyGenerationSnapshotFromStoppedRepository,
-  legacyGenerationSnapshotPath,
-  preflightConvertedGenerationActivation,
-} from "../../packages/storage/src/store/legacy-generation-conversion.ts";
+import { REPLAY_TASK_GRAPH } from "../../packages/kernel/src/index.ts";
 import {
   JsonRpcLineClient,
   connectSocket,
@@ -462,51 +450,26 @@ async function runSoak(config = readConfig()) {
   }
 }
 
-export function initializeFixture({ rootDir, legacyRoot, backupDir, userRoot, repoId, events }) {
-  mkdirSync(path.join(legacyRoot, "harness"), { recursive: true });
-  writeFileSync(path.join(legacyRoot, "README.md"), "# Nightly daemon soak fixture\n", "utf8");
+export function initializeFixture({ rootDir, userRoot, repoId, events }) {
+  mkdirSync(path.join(rootDir, "harness"), { recursive: true });
+  writeFileSync(path.join(rootDir, "README.md"), "# Nightly daemon soak fixture\n", "utf8");
   writeFileSync(
-    path.join(legacyRoot, "harness/harness.yaml"),
+    path.join(rootDir, "harness/harness.yaml"),
     `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,
     "utf8",
   );
-
-  for (const event of events) {
-    const target = path.join(legacyRoot, eventObjectTarget(event.opId));
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, serializeCanonicalEvent(event), "utf8");
+  git(rootDir, "init", "--quiet");
+  git(rootDir, "config", "user.name", "Nightly Soak");
+  git(rootDir, "config", "user.email", "soak@example.test");
+  git(rootDir, "add", "README.md", "harness");
+  git(rootDir, "commit", "--quiet", "-m", "nightly soak fixture");
+  activateEmptyCanonicalGeneration({ repoId, rootInput: rootDir });
+  const seededStore = openSqliteEventStore({ repoId, rootInput: rootDir, generation: 3 });
+  try {
+    migrateEventsToSqlite({ store: seededStore, repoId, events });
+  } finally {
+    seededStore.close();
   }
-  const last = events.at(-1),
-    eventBody = serializeCanonicalEvent(last);
-  writeFileSync(
-    path.join(legacyRoot, "harness/events/head.json"),
-    serializeEventHead({
-      revision: last.workspaceRevision,
-      opId: last.opId,
-      eventDigest: `sha256:${sha256Text(eventBody)}`,
-    }),
-    "utf8",
-  );
-  git(legacyRoot, "init", "--quiet");
-  git(legacyRoot, "config", "user.name", "Nightly Soak");
-  git(legacyRoot, "config", "user.email", "soak@example.test");
-  git(legacyRoot, "add", "README.md", "harness");
-  git(legacyRoot, "commit", "--quiet", "-m", "nightly soak fixture");
-  // The deterministic snapshot is generation-0 legacy history. The daemon refuses to attach
-  // unconverted legacy history by design, so the fixture goes through the same operator
-  // conversion any stopped legacy repository must take: immutable snapshot -> generation-1
-  // SQLite conversion -> verified backup -> completion conversion to generation 3 -> activation
-  // certificate. Generation 3 is the only generation an ordinary reader opens; there is no
-  // soak-specific activation shortcut and no prebuilt scale repository.
-  git(legacyRoot, "update-ref", "refs/ha/canonical", "HEAD");
-  const snapshotPath = legacyGenerationSnapshotPath(legacyRoot);
-  createImmutableLegacyGenerationSnapshotFromStoppedRepository({ repoId, rootInput: legacyRoot });
-  convertLegacyGeneration({ rootDir: legacyRoot, snapshotPath });
-  preflightConvertedGenerationActivation({ repoId, rootDir: legacyRoot, snapshotPath });
-  createLedgerBackup({ rootInput: legacyRoot, backupDir, generation: 1 });
-  const conversion = { backupDir, invalidateDerivedState: () => undefined };
-  runCompletionGenerationConversion({ ...conversion, mode: "convert", destinationRoot: rootDir });
-  runCompletionGenerationConversion({ ...conversion, mode: "activate", destinationRoot: rootDir });
   // A stream can only attach to a live runtime session, and liveness is read from the dispatch
   // stream the runtime worker host writes. Record the same process_started witness against this
   // fixture process so the fault-control stream exercises the real attach path instead of a

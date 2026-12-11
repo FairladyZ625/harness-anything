@@ -238,8 +238,6 @@ async function main() {
           return runRead(["script", "list"]);
         case "script-inspect":
           return runRead(["script", "inspect"]);
-        case "ledger-reconcile":
-          return runRead(["ledger", "reconcile"]);
         case "daemon-status":
           return runRead(["daemon", "status"]);
         case "events-tail":

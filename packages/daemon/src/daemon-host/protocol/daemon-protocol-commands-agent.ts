@@ -271,38 +271,6 @@ export const agentProtocolCommands = Object.freeze([
     ],
   }),
   agentRunProtocolCommand,
-  defineLedgerWriteCommand({
-    id: "migrate-import",
-    phase: "Migration-A",
-    path: ["migrate", "import"],
-    summary: [
-      "Merge one or more complete Git Harness repositories in --source order; ",
-      "source writers must be stopped and the source must be a committed snapshot; ",
-      "id collisions are deterministically remapped and recorded.",
-    ].join(""),
-    method: "repo.task.run",
-    inputs: [
-      cliInput(
-        "--source",
-        "repeated",
-        true,
-        {
-          code: "missing_field",
-        },
-        { field: "sourceRoots", pathKind: "host-path" },
-      ),
-      cliInput(
-        "--resolve",
-        "repeated",
-        false,
-        {
-          code: "invalid_field",
-        },
-        { pathKind: "non-path", regex: "^.+=(?:destination|source)$" },
-      ),
-      cliInput("--dry-run", "boolean", false, { code: "invalid_field" }, { field: "dryRun" }),
-    ],
-  }),
   defineCenterForwardWriteCommand({
     id: "assignment-migrate",
     phase: "Migration-A",
@@ -328,14 +296,6 @@ export const agentProtocolCommands = Object.freeze([
     positional: "squadRunId",
     positionalInputs: [{ name: "<squad-run-id>", pathKind: "non-path", pathReader: "none" }],
     inputs: [],
-  }),
-  defineRepoReadCommand({
-    id: "ledger-reconcile",
-    phase: "Migration-A",
-    path: ["ledger", "reconcile"],
-    summary: "Verify the SQLite ledger against its immutable import source, outcomes and required content.",
-    method: "repo.task.read",
-    inputs: [cliInput("--generation", "single", true, { code: "missing_field" }, { pathKind: "non-path" })],
   }),
   defineRepoReadCommand({
     id: "explain",

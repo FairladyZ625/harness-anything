@@ -43,9 +43,8 @@ application 与 domain handler 在接受前校验权限、实体转换和冻结�
 切换 daemon 前，用 `ha backup` 产出的 SQLite 一致性副本和匹配的 objects 备份 canonical 数据
 （`packages/storage/src/store/ledger-backup.ts`）。
 
-新仓库原生使用 generation 2，并写入 `generation-activation/v2` 激活证书。存量 generation-1
-仓库经离线、已验证的备份转换进入 generation 2：`legacy-generation-conversion.ts` 在停止写入后
-导入不可变前缀，`generation-two-conversion.ts` 执行激活 preflight 与转换，激活证书落盘后
-`resolveActiveGeneration` 才会选择 generation 2。转换不是原地重写；历史原地重写命令已退役。
+新仓库原生使用 generation 3，并写入 `generation-activation/v3` 激活证书。
+`resolveActiveGeneration` 仅选择已激活的 generation 3，并拒绝已退役的 generation 1/2
+旧代台账（历史旧代仓库需先切归档 git tag 离线升级后再接入）。
 
-参见[投影](03-projection.md)与[历史转换](../../migration-legacy-ledger-recovery.zh-CN.md)。
+参见[投影](03-projection.md)与[数据格式迁移](../../data-format-migrations.md)。

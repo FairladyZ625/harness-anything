@@ -5,19 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import {
-  createImmutableLegacyGenerationSnapshot,
-  convertLegacyGeneration,
-  createLedgerBackup,
-  runCompletionGenerationConversion,
-  legacyGenerationSnapshotPath,
-  makeTaskEventReader,
-  makeTaskEventStore,
-  makeTaskProjection,
-  sqliteLedgerPath,
-} from "@harness-anything/storage";
+import { makeTaskEventReader, makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
 import { decideDocWrite, docSyncWritePlan, parseDocWriteIntent, sha256Bytes } from "@harness-anything/kernel";
-import { preflightConvertedGenerationActivation } from "../../storage/test/store/canonical-generation.fixtures.ts";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
@@ -358,12 +347,10 @@ test("authored architecture C4 files travel from dry-run through opaque submit",
 
 test("a historical opaque Markdown claim is restamped through the prose channel", async () => {
   const parent = mkdtempSync(path.join(tmpdir(), "ha-opaque-prose-restamp-"));
-  let rootDir = path.join(parent, "source");
-  mkdirSync(rootDir);
-  initRepo(rootDir);
-  const sourceRoot = path.join(rootDir, "inactive-source");
+  const sourceRoot = path.join(parent, "source");
   mkdirSync(sourceRoot);
   initRepo(sourceRoot);
+  const rootDir = sourceRoot;
   const repoId = workspaceId("opaque-prose-restamp"),
     binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
     logical = "context/architecture/Architecture-SSoT.md",
@@ -417,24 +404,7 @@ test("a historical opaque Markdown claim is restamped through the prose channel"
     return;
   }
   store.append({ event: historic.event, plan: docSyncWritePlan(historic.event), blobs: historic.blobs });
-  const snapshotPath = legacyGenerationSnapshotPath(rootDir);
-  createImmutableLegacyGenerationSnapshot({ repoId, source: store, snapshotPath });
   await store.drain();
-  const converted = convertLegacyGeneration({ rootDir, snapshotPath });
-  assert.equal(converted.migratedEvents, 1);
-  preflightConvertedGenerationActivation({
-    repoId,
-    rootDir,
-    snapshotPath,
-    databasePath: sqliteLedgerPath(rootDir, 1),
-  });
-  const backupDir = path.join(parent, "backup"),
-    destinationRoot = path.join(parent, "current");
-  createLedgerBackup({ rootInput: rootDir, generation: 1, backupDir });
-  const conversion = { backupDir, destinationRoot, invalidateDerivedState: () => {} };
-  runCompletionGenerationConversion({ ...conversion, mode: "convert" });
-  runCompletionGenerationConversion({ ...conversion, mode: "activate" });
-  rootDir = destinationRoot;
   const cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "opaque-prose-restamp" });
   try {
     const firstBody = `${legacy}Current state.\n`;

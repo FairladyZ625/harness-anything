@@ -199,7 +199,6 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "preset-run-start": "host_admin_forbidden",
   // Host, identity, storage and fleet administration.
   "migrate-storage": "host_admin_forbidden",
-  "migrate-import": "host_admin_forbidden",
   "assignment-migrate": "host_admin_forbidden",
   "vertical-declaration-migrate": "host_admin_forbidden",
   "edge-join": "host_admin_forbidden",
@@ -318,7 +317,6 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "event-list": "read_only",
   "event-show": "read_only",
   "human-attention": "read_only",
-  "ledger-reconcile": "read_only",
   "ledger-audit-export": "read_only",
   "preset-list": "read_only",
   "preset-inspect": "read_only",

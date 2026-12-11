@@ -1450,35 +1450,16 @@ test("runtime instance auth commands parse into repo-scoped interactive sign-in 
   if (shown.ok) assert.equal(shown.command.action.probe, true);
 });
 
-test("migration import parser accepts ordered sources and repeated explicit conflict resolutions", () => {
-  const parsed = parseThinCommand([
-    "migrate",
-    "import",
-    "--source",
-    "../alice",
-    "--source",
-    "../bob",
-    "--resolve",
-    "harness/people.yaml=source",
-    "--resolve",
-    "harness/AGENTS.md=destination",
-    "--dry-run",
-    "--json",
-  ]);
-  assert.equal(parsed.ok, true);
-  if (parsed.ok)
-    assert.deepEqual(parsed.command.action, {
-      kind: "migrate-import",
-      sourceRoots: ["../alice", "../bob"],
-      resolutions: ["harness/people.yaml=source", "harness/AGENTS.md=destination"],
-      dryRun: true,
-    });
-  assert.equal(parseThinCommand(["migrate", "import"]).ok, false);
-  assert.equal(
-    parseThinCommand(["migrate", "import", "--source", "a", "--resolve", "harness/people.yaml=automatic"]).ok,
-    false,
-  );
-  assert.equal(parseThinCommand(["migrate", "import", "--source", "a", "--force"]).ok, false);
+test("retired migrate import and ledger reconcile commands are rejected", () => {
+  for (const argv of [
+    ["migrate", "import", "--source", "../alice"],
+    ["migrate", "ledger"],
+    ["migrate", "ledger", "--generation", "1"],
+    ["migrate", "ledger", "--dry-run"],
+    ["ledger", "reconcile"],
+    ["ledger", "reconcile", "--generation", "1"],
+  ])
+    assert.equal(parseThinCommand(argv).ok, false, argv.join(" "));
 });
 
 test("assignment migration parser exposes dry-run without a second write surface", () => {
@@ -1490,27 +1471,6 @@ test("assignment migration parser exposes dry-run without a second write surface
   if (dryRun.ok) assert.deepEqual(dryRun.command.action, { kind: "assignment-migrate", dryRun: true });
   if (apply.ok) assert.deepEqual(apply.command.action, { kind: "assignment-migrate" });
   assert.equal(invalid.ok, false);
-});
-
-test("retired in-place ledger migration is rejected while generation reconciliation remains readable", () => {
-  for (const argv of [
-    ["migrate", "ledger"],
-    ["migrate", "ledger", "--generation", "1"],
-    ["migrate", "ledger", "--dry-run"],
-  ])
-    assert.equal(parseThinCommand(argv).ok, false, argv.join(" "));
-});
-
-test("ledger reconcile requires the declared SQLite generation", () => {
-  const parsed = parseThinCommand(["ledger", "reconcile", "--generation", "1", "--json"]);
-  assert.equal(parsed.ok, true);
-  if (parsed.ok) {
-    assert.deepEqual(parsed.command.action, { kind: "ledger-reconcile", generation: 1 });
-    assert.equal(parsed.command.method, "repo.task.read");
-    assert.equal(parsed.command.json, true);
-  }
-  assert.equal(parseThinCommand(["ledger", "reconcile"]).ok, false);
-  assert.equal(parseThinCommand(["ledger", "reconcile", "--generation", "2"]).ok, false);
 });
 
 test("Todo CLI supports one-line add, optional relation, filters, recovery and promotion", () => {

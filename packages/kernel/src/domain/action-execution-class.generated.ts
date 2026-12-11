@@ -88,7 +88,6 @@ export const actionExecutionClasses: Readonly<Record<string, ActionExecutionClas
     ["kb-put", "repo-write"],
     ["ledger-backup", "admin"],
     ["ledger-restore-drill", "admin"],
-    ["migrate-import", "repo-write"],
     ["migrate-storage", "admin"],
     ["package-assets-build", "admin"],
     ["peer-accept-handoff", "repo-write"],

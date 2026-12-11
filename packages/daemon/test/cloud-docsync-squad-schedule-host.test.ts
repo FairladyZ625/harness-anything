@@ -11,6 +11,7 @@ import {
   type ScheduleV1,
   type TaskV2,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { compileScheduleRunEvent } from "@harness-anything/kernel/internal/domain/schedule-event";
 import { createCloudQueryHost } from "../src/fleet-sync/cloud-query-host.ts";
 import { validateScheduleRuns } from "../src/daemon-host/protocol/schedule-runs-contract.ts";

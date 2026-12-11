@@ -10,7 +10,6 @@ import {
   compileDecisionWrite,
   compileFactWrite,
   deriveRelationId,
-  MIGRATION_DOCUMENT_POLICY_ID,
   REPLAY_TASK_GRAPH,
   serializeCanonicalEvent,
   serializePersistedCanonicalEvent,
@@ -18,6 +17,7 @@ import {
   type MigrationImportEventV1,
   type TaskEventV1,
 } from "@harness-anything/kernel";
+import { MIGRATION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/document-policy-ids.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import type { EntityRelationRecord } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import { createDecisionProjectionTables } from "../../src/projection/decision-event-projection.ts";

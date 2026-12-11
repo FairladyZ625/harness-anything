@@ -940,7 +940,6 @@ const documentKindSchema: EntityDocumentJsonSchema = {
   };
 
 const documentIdentity = requireEntityTypeContract("document").id,
-  migrationIdentity = requireEntityTypeContract("migration").id,
   scriptExecutionIdentity = requireEntityTypeContract("script-execution").id,
   verticalDeclarationIdentity = requireEntityTypeContract("vertical-declaration").id,
   // The daemon executes these roads directly; the catalog entry names the stream and the ingress only.
@@ -1004,15 +1003,7 @@ const documentActionCatalog = Object.freeze({
   }),
   migrationActionCatalog = Object.freeze({
     ref: "kernel/migration-import-event/v1",
-    actions: Object.freeze([
-      declaredStreamAction(
-        "migration",
-        migrationIdentity,
-        "import",
-        "migrate-import",
-        "Import v0 ledger entities as migration-import-event/v1 records.",
-      ),
-    ]),
+    actions: Object.freeze([]),
   }),
   scriptExecutionActionCatalog = Object.freeze({
     ref: "kernel/vertical-script-action/v1",

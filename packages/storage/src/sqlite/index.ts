@@ -17,9 +17,6 @@ export {
   migrateEventsToSqlite,
   openSqliteEventStore,
   openUnactivatedGenerationThreeEventStore,
-  preflightCanonicalGeneration,
-  preflightGenerationTwoActivation,
-  readGenerationTwoActivation,
   resolveActiveGeneration,
   sqliteContentObjectPath,
 } from "../store/sqlite-event-store.ts";

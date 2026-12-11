@@ -324,7 +324,7 @@ export function selectGenerationThree(input: SelectionInput): 3 {
   if (generationThreeUpgradeStatus(input) === "incomplete")
     throw new TaskEventStoreError(
       "invalid_store",
-      "generation 3 upgrade is incomplete; run offline conversion before attaching this repository. Run ha migrate ledger --help for backup, conversion, verification and activation.",
+      "Unsupported legacy generation or incomplete generation 3 ledger; use an archive tag to upgrade offline before attaching.",
     );
   return 3;
 }

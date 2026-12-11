@@ -15,6 +15,7 @@ import {
   type TaskProjectionQueries,
   type TaskV2,
 } from "@harness-anything/kernel";
+import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { compileScheduleRunEvent } from "@harness-anything/kernel/internal/domain/schedule-event";
 import {
   adjudicateDocIntent,

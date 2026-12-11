@@ -217,9 +217,6 @@ point where a choice destroys something: file conflicts between your ledger and
 the freshly initialized one, records the strict format rejects, and presets that
 must be rebuilt rather than copied.
 
-Prefer to drive it yourself? The [migration guide](./docs-release/migration-genesis-replay.md)
-is the same procedure in reference form.
-
 ## How It Works
 
 Harness Anything gives agent work three durable primitives:
@@ -249,8 +246,7 @@ The result is a repository that remembers more than its code:
 - [Architecture](./docs-release/architecture/en/00-overview.md) — explore the kernel, storage model, write path, and projections. ([中文](./docs-release/architecture/zh/00-overview.md))
 - [Release posture](./docs-release/release-posture.md) — see what is shipped, foundational, or planned.
 - [Harness CEO](./skills/harness-ceo/SKILL.md) — model-neutral delegation, evidence-based acceptance, and onboarding and improvement methods for user-owned model matrices.
-- [Migration](./docs-release/migration-genesis-replay.md) — replay an older-generation ledger into the current format. ([agent skill](./skills/harness-migration/SKILL.md))
-- [Ledger recovery](./docs-release/migration-legacy-ledger-recovery.md) — repair a repository whose legacy ledger the current daemon refuses to attach. ([中文](./docs-release/migration-legacy-ledger-recovery.zh-CN.md))
+- [Storage & format migrations](./docs-release/data-format-migrations.md) — online schema migrations, SQLite↔PostgreSQL cold storage migration, and persisted format contracts.
 - [Minimal example](./examples/minimal-project/) — inspect the smallest working project.
 
 ## Contributing

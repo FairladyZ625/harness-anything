@@ -175,7 +175,6 @@ test("canonical-stream kind bindings resolve to declared Actions on their stream
     ["doc-retire", "document", "retire"],
     ["doc-conflict-resolve", "document", "conflict-resolve"],
     ["doc-conflict-overwrite-center", "document", "conflict-overwrite-center"],
-    ["migrate-import", "migration", "import"],
     ["script-run", "script-execution", "run"],
     ["vertical-declaration-migrate", "vertical-declaration", "migrate"],
     ["vertical-kind-upsert", "vertical-declaration", "upsert-kind"],

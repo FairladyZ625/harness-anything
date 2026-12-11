@@ -302,7 +302,6 @@ export {
   assignmentRationale,
   parseAssignmentExpiry,
   parseAwaitsRequest,
-  normalizeLegacyRelationState,
   relationDirections,
   relationIsCurrent,
   relationStates,
@@ -343,7 +342,7 @@ export type {
   ScheduleTriggerV1,
   ScheduleV1,
 } from "./schedule.ts";
-export { compileScheduleDefinitionEvent, isScheduleEvent } from "./schedule-event.ts";
+export { isScheduleEvent } from "./schedule-event.ts";
 export type { ScheduleActionDraft } from "./schedule-action-contract.ts";
 
 export {

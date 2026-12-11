@@ -828,10 +828,6 @@ test("receipt registry preserves migrated family goldens", () => {
     stream: "stdout",
     text: "document body",
   });
-  assert.deepEqual(renderCliReceipt({ ok: true, command: "migrate-import", summary: "migration preview" }), {
-    stream: "stdout",
-    text: "migration preview",
-  });
   assert.deepEqual(
     renderCliReceipt({
       ok: true,

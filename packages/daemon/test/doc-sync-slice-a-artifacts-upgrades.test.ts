@@ -15,13 +15,13 @@ import {
 } from "@harness-anything/storage";
 import {
   DOC_POLICY_ID,
-  MIGRATION_DOCUMENT_POLICY_ID,
   classifyTextualArtifactPath,
   compileTaskLifecycleWrite,
   reduceTaskEvent,
   serializeCanonicalEvent,
   sha256Text,
 } from "@harness-anything/kernel";
+import { MIGRATION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/document-policy-ids.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 

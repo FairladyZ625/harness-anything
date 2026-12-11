@@ -320,85 +320,12 @@
           }
         ],
         "order": 13
-      },
-      {
-        "id": "storage/src/store/event-shape-migration.ts#assertNoPendingHistoricalRewrites",
-        "symbol": "packages/storage/src/store/event-shape-migration.ts#assertNoPendingHistoricalRewrites",
-        "explain": "Generation activation preflight requires all explicit historical conversion rewrites to be complete before selecting the new physical ledger.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/event-shape-migration.ts#assertNoPendingHistoricalRewrites:370f803381a4580cf9770b92c3c00910",
-            "route": "packages/storage/src/store/event-shape-migration.ts#assertNoPendingHistoricalRewrites"
-          }
-        ],
-        "order": 14
-      },
-      {
-        "id": "storage/src/store/generation-two-conversion.ts#assertOutcomeCoverage",
-        "symbol": "packages/storage/src/store/generation-two-conversion.ts#assertOutcomeCoverage",
-        "explain": "Generation conversion integrity witness validates accepted command ranges partition the source events without overlap or omission.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/generation-two-conversion.ts#assertOutcomeCoverage:be54d026d0de0f1f12d8a454c451a962",
-            "route": "packages/storage/src/store/generation-two-conversion.ts#assertOutcomeCoverage"
-          }
-        ],
-        "order": 15
-      },
-      {
-        "id": "storage/src/store/legacy-generation-conversion.ts#validatedConversionPlan",
-        "symbol": "packages/storage/src/store/legacy-generation-conversion.ts#validatedConversionPlan",
-        "explain": "Explicit legacy conversion output codec uses current event shape validation after conversion and a dedicated retired-CI decoder; neither applies live business eligibility.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#validatedConversionPlan:9bfa99b19bf0067e57437fb335fb6c12",
-            "route": "packages/storage/src/store/legacy-generation-conversion.ts#validatedConversionPlan"
-          }
-        ],
-        "order": 16
-      },
-      {
-        "id": "storage/src/store/legacy-generation-source.ts#assertLegacySequence",
-        "symbol": "packages/storage/src/store/legacy-generation-source.ts#assertLegacySequence",
-        "explain": "Stopped legacy input integrity witness enforces contiguous revisions, unique op IDs and complete merged source heads.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/legacy-generation-source.ts#assertLegacySequence:6b4d3812caffd2af0153d15c62629c0e",
-            "route": "packages/storage/src/store/legacy-generation-source.ts#assertLegacySequence"
-          }
-        ],
-        "order": 18
-      },
-      {
-        "id": "storage/src/store/legacy-generation-source.ts#assertWalPrefixAnchor",
-        "symbol": "packages/storage/src/store/legacy-generation-source.ts#assertWalPrefixAnchor",
-        "explain": "Stopped legacy Git/WAL byte-prefix witness anchors the WAL suffix to the historical accepted prefix.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/legacy-generation-source.ts#assertWalPrefixAnchor:316ce71cf854bf87d6f6cd1cc9460200",
-            "route": "packages/storage/src/store/legacy-generation-source.ts#assertWalPrefixAnchor"
-          }
-        ],
-        "order": 17
       }
     ],
     "judgments": []
   },
   "relation": {
-    "contracts": [
-      {
-        "id": "storage/src/store/event-shape-migration.ts#assertRelationsExistAtCut",
-        "symbol": "packages/storage/src/store/event-shape-migration.ts#assertRelationsExistAtCut",
-        "explain": "Historical snapshot decode witness resolves embedded relation identities at that event cut; never uses present-day relation admission or current registry qualification.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/event-shape-migration.ts#assertRelationsExistAtCut:a6d583fdcc03c6e8344aa9e784959623",
-            "route": "packages/storage/src/store/event-shape-migration.ts#assertRelationsExistAtCut"
-          }
-        ],
-        "order": 5
-      }
-    ],
+    "contracts": [],
     "judgments": []
   },
   "runtime-session": {

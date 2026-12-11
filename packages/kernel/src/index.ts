@@ -54,7 +54,6 @@ export {
   requiredGateWitnessCount,
   reviewDigest,
   TASK_EVENT_SHAPE_COMPAT_VERSION,
-  validateTaskEvent,
   validateTaskLifecycleCommandEnvelope,
 } from "./domain/task-lifecycle.contract.ts";
 export { isIndependentFrom, isSameExecution, isSamePerson } from "./domain/actor-domain-services.ts";
@@ -210,23 +209,10 @@ export type {
   PersistedCanonicalEventV1,
   RuntimeArchiveWriteScope,
 } from "./domain/doc-sync.contract.ts";
-export {
-  MIGRATION_DOCUMENT_POLICY_ID,
-  MIGRATION_IMPORT_SOURCE,
-  canonicalMigrationProvenance,
-  migrationImportWritePlan,
-  validateCurrentMigrationImportEvent,
-  validateMigrationImportEvent,
-} from "./domain/migration-import-event.ts";
-export type {
-  MigrationArchivedEntityKind,
-  MigrationDestinationPreimage,
-  MigrationDocumentClaim,
-  MigrationImportEventV1,
-} from "./domain/migration-import-event.ts";
+export { MIGRATION_IMPORT_SOURCE, migrationImportWritePlan } from "./domain/migration-import-event.ts";
+export type { MigrationDocumentClaim, MigrationImportEventV1 } from "./domain/migration-import-event.ts";
 export type {
   ArtifactDelivery,
-  ArchivedExecutionV0,
   ExecutionAnnotationKind,
   ExecutionDeliveryBaseline,
   ExecutionV1,
@@ -371,8 +357,6 @@ export { compileRelationCreatedEvent } from "./domain/relation-event.ts";
 
 export { normalizeHistoricalVerticalDocument } from "./domain/historical-event-normalization.ts";
 
-export { createFactEvent } from "./domain/fact-event.ts";
-export { createMigrationImportEvent } from "./domain/migration-import-event.ts";
 export { createExecutionDelegationEvent } from "./domain/execution-delegation-event.ts";
 export { createEventShapeMigrationEvent } from "./domain/event-shape-migration-event.ts";
 export { createTaskBootstrapEvent } from "./domain/task-bootstrap-event.ts";
