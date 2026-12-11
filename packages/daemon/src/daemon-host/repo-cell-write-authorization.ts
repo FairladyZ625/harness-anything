@@ -77,12 +77,18 @@ export async function evaluateRepoCellWriteAction(request: WriteRequest): Promis
   return decision;
 }
 
-const activeWrite = new AsyncLocalStorage<{
+export interface ActiveRepoCellWrite {
   readonly store: CanonicalEventStore;
   readonly capability: AuthorizedCapability;
   readonly target: AuthorizedTargetCheck;
   readonly explicitTaskCommand: boolean;
-}>();
+}
+
+const activeWrite = new AsyncLocalStorage<ActiveRepoCellWrite>();
+
+export function currentAuthorizedRepoCellWrite(): ActiveRepoCellWrite | undefined {
+  return activeWrite.getStore();
+}
 
 export function withAuthorizedRepoCellWrite<Result>(
   store: CanonicalEventStore,
@@ -106,16 +112,18 @@ export function enterAuthorizedRepoCellWrite(
   binding: RepoCellBinding,
   repoId: string,
   coordinates?: WriteCoordinates,
-): void {
+): ActiveRepoCellWrite | undefined {
+  const previous = activeWrite.getStore();
   const capability = issuedForDecision.get(decision);
   if (!capability) throw new AuthorizationScopeMismatchError("capability");
   const target = resourceScopeForAuthorizedWrite(scopeInput(action, binding, repoId, coordinates));
   const explicitTaskCommand = action.kind.startsWith("task-") && typeof action.taskId === "string";
   activeWrite.enterWith({ store, capability, target, explicitTaskCommand });
+  return previous;
 }
 
-export function exitAuthorizedRepoCellWrite(): void {
-  activeWrite.enterWith(undefined as never);
+export function exitAuthorizedRepoCellWrite(previous?: ActiveRepoCellWrite): void {
+  activeWrite.enterWith(previous as never);
 }
 
 export function guardRepoCellWriteStore<Store extends CanonicalEventStore>(

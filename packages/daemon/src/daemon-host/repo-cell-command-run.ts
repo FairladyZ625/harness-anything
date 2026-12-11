@@ -21,6 +21,7 @@ import {
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import { bindVerifiedExecutorClaim, withAuthorizationDecision } from "./repo-cell-authorization.ts";
 import {
+  currentAuthorizedRepoCellWrite,
   enterAuthorizedRepoCellWrite,
   evaluateRepoCellWriteAction as evaluateRepoCellAction,
   exitAuthorizedRepoCellWrite,
@@ -416,16 +417,23 @@ export function makeRepoCellCommandRunner(
           // opens: a failed execution must never adopt one of them as its accepted outcome.
           ingest?.(queuedDecision);
           try {
-            if (durable && queuedDecision)
-              enterAuthorizedRepoCellWrite(
-                context.store,
-                queuedDecision,
-                action,
-                binding,
-                context.input.repoId,
-                repoCellWriteCoordinates(context.input),
-              );
-            const executed = context.withHumanSummary(await execute(queuedDecision)),
+            let executedDraft: WriteReceiptDraft;
+            const previousAuthorizedWrite = currentAuthorizedRepoCellWrite();
+            try {
+              if (durable && queuedDecision)
+                enterAuthorizedRepoCellWrite(
+                  context.store,
+                  queuedDecision,
+                  action,
+                  binding,
+                  context.input.repoId,
+                  repoCellWriteCoordinates(context.input),
+                );
+              executedDraft = await execute(queuedDecision);
+            } finally {
+              if (durable) exitAuthorizedRepoCellWrite(previousAuthorizedWrite);
+            }
+            const executed = context.withHumanSummary(executedDraft),
               receipt = recordRejection(
                 queuedDecision ? withAuthorizationDecision(executed, queuedDecision) : (executed as WriteReceipt),
               );
@@ -457,7 +465,6 @@ export function makeRepoCellCommandRunner(
               throw error;
             return recordRejection(failAction(context, action, binding, error, queuedDecision));
           } finally {
-            if (durable) exitAuthorizedRepoCellWrite();
             context.activeWriterEpochFence = null;
             context.activeWriterEpochFenceDescriptor = null;
           }
