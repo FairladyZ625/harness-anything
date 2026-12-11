@@ -101,7 +101,7 @@ export function createGuiContentSecurityPolicy(options: GuiContentSecurityPolicy
     "font-src 'self'",
     connectSrc,
   ];
-  if (options.allowStudioFrames === true) directives.push("frame-src 'self' data:");
+  if (options.allowStudioFrames) directives.push("frame-src 'self' data:");
   directives.push("object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'");
   return directives.join("; ");
 }

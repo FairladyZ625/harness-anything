@@ -4,7 +4,7 @@ import type {
   FdeCompiledPackage,
   FdePersistResult,
   FdeSimulationResult,
-} from "../../fde-studio/studio-api.ts";
+} from "../fde-studio/studio-api.ts";
 
 let cachedToken: string | null = null;
 

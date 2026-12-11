@@ -18,7 +18,7 @@ import {
   type FdeLocale,
 } from "@harness-anything/preset/fde-studio-draft";
 import type { FdeCompiledPackage, FdePersistResult, FdeSimulateReportDto } from "../../fde-studio/studio-api.ts";
-import { fdeApi } from "./api.ts";
+import { fdeApi } from "../../browser/fde-studio-transport.ts";
 import { AgentsSection } from "./sections/AgentsSection.tsx";
 import { DossierSection } from "./sections/DossierSection.tsx";
 import { EntitiesSection } from "./sections/EntitiesSection.tsx";

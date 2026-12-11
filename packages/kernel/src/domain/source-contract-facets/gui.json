@@ -202,7 +202,7 @@
         "explain": "Electron single-document shell navigation guard preventing BrowserWindow navigation away from the entry document URL.",
         "sources": [
           {
-            "candidateId": "judgment:packages/gui:packages/gui/src/main/window-config.ts#isNavigableAppDocumentUrl:da2fb47bc9462a7e6ced13feb9df9123",
+            "candidateId": "judgment:packages/gui:packages/gui/src/main/window-config.ts#isNavigableAppDocumentUrl:4ec94e4aa2d520a0157eb170052ca513",
             "route": "packages/gui/src/main/window-config.ts#isNavigableAppDocumentUrl"
           }
         ],
