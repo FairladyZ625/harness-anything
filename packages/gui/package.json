@@ -56,6 +56,7 @@
     "@harness-anything/authorization": "0.1.0",
     "@harness-anything/daemon": "0.1.0",
     "@harness-anything/kernel": "0.1.0",
+    "@harness-anything/preset": "0.1.0",
     "@phosphor-icons/react": "^2.1.10",
     "@silurus/ooxml": "0.88.0",
     "@tanstack/react-query": "^5.101.2",

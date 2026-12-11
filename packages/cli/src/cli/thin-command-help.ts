@@ -206,7 +206,7 @@ export const clientLocalCommands = [
     usage: "ha fde [--browser [--port <n>]] [--root <path>]",
     summary: "Launch the GUI-FDE visual domain workbench or serve it on loopback.",
     help: [
-      "    Workbench code comes from @harness-anything/gui-fde without coupling CLI or GUI.",
+      "    Opens the FDE Studio in the Harness Anything desktop GUI or browser.",
       "    --browser serves the split domain builder and live gate simulator on 127.0.0.1.",
       "    --port selects an explicit loopback TCP port (requires --browser; default 0 for ephemeral).",
       "    --root selects the target repository workspace (default: current directory).",

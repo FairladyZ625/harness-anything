@@ -29,11 +29,19 @@
     "src/renderer/components",
     "src/renderer/graph",
     "src/renderer/model",
+    "src/renderer/fde-studio",
+    "src/fde-studio/studio-api.ts",
     "src/api/renderer-dto.ts"
   ],
   "references": [
     {
       "path": "../authorization"
+    },
+    {
+      "path": "../preset"
+    },
+    {
+      "path": "../kernel"
     },
     {
       "path": "../daemon"

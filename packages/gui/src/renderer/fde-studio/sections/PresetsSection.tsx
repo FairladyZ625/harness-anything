@@ -43,7 +43,7 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
           className="space-y-3 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
         >
           <div className="grid grid-cols-3 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Preset ID
               <input
                 value={preset.presetId}
@@ -51,7 +51,7 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
                 className="font-mono"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Kind
               <select
                 value={preset.presetKind}
@@ -65,7 +65,7 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
                 <option value="process-action">process-action</option>
               </select>
             </label>
-            <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+            <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
               Default Profile
               <select
                 value={preset.defaultProfile}
@@ -83,7 +83,7 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
 
           <div className="space-y-1.5 border-t border-[var(--color-border)] pt-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[var(--color-text-muted)]">
+              <span className="text-[13px] font-medium text-[var(--color-text-muted)]">
                 Profiles ({preset.profiles.length})
               </span>
               <button
@@ -96,7 +96,7 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
                     ],
                   })
                 }
-                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-[11px] hover:border-[var(--color-accent)]"
+                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--color-border)] px-2 text-[13px] hover:border-[var(--color-accent)]"
               >
                 <Plus size={11} /> Profile
               </button>
@@ -132,7 +132,7 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
                               : [...profile.completionGates, gateId],
                           })
                         }
-                        className={`h-6 rounded border px-2 font-mono text-[11px] ${
+                        className={`h-6 rounded border px-2 font-mono text-[13px] ${
                           enabled
                             ? "border-[var(--color-pass)] bg-[color-mix(in_oklch,var(--color-pass)_16%,transparent)] text-[var(--color-pass)]"
                             : "border-[var(--color-border)] text-[var(--color-text-muted)]"
@@ -162,27 +162,27 @@ export function PresetsSection({ draft, onChange }: PresetsSectionProps) {
 
           {preset.templates.map((template, templateIndex) => (
             <div key={template.slot} className="space-y-2 border-t border-[var(--color-border)] pt-2">
-              <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)]">
+              <div className="flex items-center justify-between text-[13px] text-[var(--color-text-muted)]">
                 <span className="font-mono">{template.slot}</span>
                 <span className="font-mono">{template.materializeAs}</span>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+                <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
                   zh-CN Template
                   <textarea
                     rows={6}
                     value={template.zhCN}
                     onChange={(event) => updateTemplate(presetIndex, templateIndex, { zhCN: event.target.value })}
-                    className="font-mono text-[11px]"
+                    className="font-mono text-[13px]"
                   />
                 </label>
-                <label className="flex flex-col gap-1 text-[11px] text-[var(--color-text-muted)]">
+                <label className="flex flex-col gap-1 text-[13px] text-[var(--color-text-muted)]">
                   en-US Template
                   <textarea
                     rows={6}
                     value={template.enUS}
                     onChange={(event) => updateTemplate(presetIndex, templateIndex, { enUS: event.target.value })}
-                    className="font-mono text-[11px]"
+                    className="font-mono text-[13px]"
                   />
                 </label>
               </div>

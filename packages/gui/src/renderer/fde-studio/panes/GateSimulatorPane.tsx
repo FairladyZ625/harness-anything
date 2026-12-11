@@ -1,5 +1,5 @@
 import { CheckCircle, Play, WarningCircle, XCircle } from "@phosphor-icons/react";
-import type { FdeSimulateReportDto, FdeSimulatedGateProbe } from "../../studio/studio-api.ts";
+import type { FdeSimulateReportDto, FdeSimulatedGateProbe } from "../../../fde-studio/studio-api.ts";
 
 interface GateSimulatorPaneProps {
   readonly report: FdeSimulateReportDto | null;
@@ -22,12 +22,12 @@ function ProbeCard({ label, probe }: { readonly label: string; readonly probe: F
           {probe.result.toUpperCase()} (expect {probe.expected.toUpperCase()})
         </span>
       </div>
-      <div className="font-mono text-[11px] text-[var(--color-text)]">{probe.diagnostic || "—"}</div>
+      <div className="font-mono text-[13px] text-[var(--color-text)]">{probe.diagnostic || "—"}</div>
       {probe.blockerCode ? (
-        <div className="font-mono text-[11px] text-[var(--color-warn)]">blocker: {probe.blockerCode}</div>
+        <div className="font-mono text-[13px] text-[var(--color-warn)]">blocker: {probe.blockerCode}</div>
       ) : null}
       {probe.predicateIssues.length > 0 ? (
-        <ul className="m-0 list-disc pl-4 font-mono text-[11px] text-[var(--color-fail)]">
+        <ul className="m-0 list-disc pl-4 font-mono text-[13px] text-[var(--color-fail)]">
           {probe.predicateIssues.map((issue, idx) => (
             <li key={idx}>{issue}</li>
           ))}
@@ -41,7 +41,7 @@ export function GateSimulatorPane({ report, simulating, onSimulate }: GateSimula
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-[var(--color-bg)] p-3 space-y-3">
       <div className="flex items-center justify-between border-b border-[var(--color-border)] pb-2">
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[13px]">
           <span
             className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
               report?.ok
@@ -103,7 +103,7 @@ export function GateSimulatorPane({ report, simulating, onSimulate }: GateSimula
             <WarningCircle size={14} /> Diagnostics ({report.diagnostics.length})
           </div>
           {report.diagnostics.map((diag, idx) => (
-            <div key={idx} className="font-mono text-[11px] text-[var(--color-text-muted)]">
+            <div key={idx} className="font-mono text-[13px] text-[var(--color-text-muted)]">
               [{diag.severity}:{diag.scope}:{diag.code}] {diag.message}
             </div>
           ))}

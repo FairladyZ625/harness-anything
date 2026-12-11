@@ -3,6 +3,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   isDaemonActionRoute,
   isDaemonReadRoute,
@@ -23,11 +24,39 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
   "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors ";
+const FDE_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+  "img-src 'self' data:; connect-src 'self'; frame-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 type JsonObject = { readonly [key: string]: unknown };
 
 export interface BrowserGuiBroker {
   readonly url: string;
   readonly close: () => Promise<void>;
+  readonly token?: string;
+  readonly origin?: string;
+  readonly port?: number;
+}
+
+export interface BrowserGuiStudioOptions {
+  readonly port?: number;
+  readonly studio?: "fde";
+  readonly distDir?: string;
+  readonly queryDaemonVerticals?: (rootDir: string) => Promise<{
+    readonly connected: boolean;
+    readonly verticals: readonly { readonly id: string; readonly title: string }[];
+  }>;
+}
+
+interface FdeStudioRuntimeModule {
+  dispatchFdeStudioApi(
+    request: IncomingMessage,
+    pathname: string,
+    context: {
+      readonly rootDir: string;
+      readonly queryDaemonVerticals: NonNullable<BrowserGuiStudioOptions["queryDaemonVerticals"]>;
+    },
+  ): Promise<{ readonly status: number; readonly payload?: unknown }>;
+  defaultQueryDaemonVerticals: NonNullable<BrowserGuiStudioOptions["queryDaemonVerticals"]>;
 }
 
 /** Only one serialized HTTP(S) origin or DSH's privileged application origin is a CSP source. */
@@ -40,19 +69,33 @@ export async function startBrowserGuiBroker(
   guiPackageRoot: string,
   rootDir: string,
   parentOrigin?: string,
+  studioOptions?: BrowserGuiStudioOptions,
 ): Promise<BrowserGuiBroker> {
   if (parentOrigin !== undefined && !isBrowserGuiParentOrigin(parentOrigin))
     throw new TypeError("Browser GUI parent origin must be one exact HTTP(S) origin or dsh-app://app.");
-  const csp = CSP + (parentOrigin ?? "'none'"),
+  const fdeStudio = studioOptions?.studio === "fde";
+  const fdeRuntime = fdeStudio ? await loadFdeStudioRuntime(guiPackageRoot) : null;
+  const csp = fdeStudio ? FDE_CSP : CSP + (parentOrigin ?? "'none'"),
     token = randomBytes(32).toString("base64url"),
-    buildRoot = path.join(guiPackageRoot, "dist"),
+    buildRoot = studioOptions?.distDir ? path.resolve(studioOptions.distDir) : path.join(guiPackageRoot, "dist"),
     lifetime = new AbortController(),
     server = createServer(
-      (request, response) => void handleRequest(request, response, buildRoot, rootDir, token, csp, lifetime.signal),
+      (request, response) =>
+        void handleRequest(
+          request,
+          response,
+          buildRoot,
+          rootDir,
+          token,
+          csp,
+          lifetime.signal,
+          fdeRuntime,
+          studioOptions?.queryDaemonVerticals,
+        ),
     );
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
+    server.listen(studioOptions?.port ?? 0, "127.0.0.1", resolve);
   });
   const address = server.address();
   if (!address || typeof address === "string" || !("port" in address) || address.address !== "127.0.0.1") {
@@ -60,8 +103,10 @@ export async function startBrowserGuiBroker(
     throw new Error("Browser broker did not bind the exact IPv4 loopback address.");
   }
   const port = address.port;
+  const origin = `http://127.0.0.1:${port}`;
   return {
-    url: `http://127.0.0.1:${port}/#access_token=${token}`,
+    url: `${origin}${fdeStudio ? "/?mode=fde" : "/"}#access_token=${token}`,
+    ...(fdeStudio ? { token, origin, port } : {}),
     close: () => {
       lifetime.abort();
       return new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
@@ -77,6 +122,8 @@ async function handleRequest(
   token: string,
   csp: string,
   lifetime: AbortSignal,
+  fdeRuntime: FdeStudioRuntimeModule | null,
+  queryDaemonVerticals: BrowserGuiStudioOptions["queryDaemonVerticals"],
 ) {
   const address = request.socket.address();
   if (!address || typeof address === "string" || !("port" in address)) return reject(response, 403);
@@ -85,8 +132,12 @@ async function handleRequest(
   response.setHeader("Content-Security-Policy", csp);
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("X-Content-Type-Options", "nosniff");
+  const pathname = (request.url ?? "/").split("?")[0] || "/";
+  if (fdeRuntime && pathname.startsWith("/api/"))
+    return handleFdeApi(request, response, pathname, expectedHost, rootDir, token, fdeRuntime, queryDaemonVerticals);
   if (request.url === "/rpc" || request.url === "/stream")
     return handleRpc(request, response, rootDir, token, expectedHost, lifetime);
+  if (fdeRuntime) return serveStatic(request, response, buildRoot, pathname);
   if (request.method !== "GET" && request.method !== "HEAD") return reject(response, 405);
   const requested = request.url === "/" ? "index.html" : decodeURIComponent((request.url ?? "").slice(1));
   const file = path.resolve(buildRoot, requested);
@@ -94,7 +145,10 @@ async function handleRequest(
     return reject(response, 404);
   response.statusCode = 200;
   response.setHeader("Content-Type", contentType(file));
-  if (request.method === "HEAD") return response.end();
+  if (request.method === "HEAD") {
+    response.end();
+    return;
+  }
   createReadStream(file).pipe(response);
 }
 
@@ -224,5 +278,53 @@ function contentType(file: string): string {
   if (file.endsWith(".js")) return "text/javascript; charset=utf-8";
   if (file.endsWith(".css")) return "text/css; charset=utf-8";
   if (file.endsWith(".svg")) return "image/svg+xml";
+  if (file.endsWith(".json")) return "application/json; charset=utf-8";
+  if (file.endsWith(".woff2")) return "font/woff2";
   return "application/octet-stream";
+}
+
+function serveStatic(request: IncomingMessage, response: ServerResponse, buildRoot: string, pathname: string): void {
+  if (request.method !== "GET" && request.method !== "HEAD") return reject(response, 405);
+  const requested = pathname === "/" ? "index.html" : decodeURIComponent(pathname.slice(1));
+  const file = path.resolve(buildRoot, requested);
+  if (!file.startsWith(`${path.resolve(buildRoot)}${path.sep}`) || !existsSync(file) || !statSync(file).isFile())
+    return reject(response, 404);
+  response.statusCode = 200;
+  response.setHeader("Content-Type", contentType(file));
+  if (request.method === "HEAD") {
+    response.end();
+    return;
+  }
+  createReadStream(file).pipe(response);
+}
+
+async function handleFdeApi(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  expectedHost: string,
+  rootDir: string,
+  token: string,
+  fdeRuntime: FdeStudioRuntimeModule,
+  queryDaemonVerticals: BrowserGuiStudioOptions["queryDaemonVerticals"],
+): Promise<void> {
+  if (!authorized(request.headers.authorization, token)) return reject(response, 403);
+  if (request.headers.origin !== undefined && request.headers.origin !== `http://${expectedHost}`)
+    return reject(response, 403);
+  const result = await fdeRuntime.dispatchFdeStudioApi(request, pathname, {
+    rootDir,
+    queryDaemonVerticals: queryDaemonVerticals ?? fdeRuntime.defaultQueryDaemonVerticals,
+  });
+  if (result.payload === undefined) return reject(response, result.status);
+  response.statusCode = result.status;
+  response.setHeader("Content-Type", "application/json; charset=utf-8");
+  response.end(JSON.stringify(result.payload));
+}
+
+async function loadFdeStudioRuntime(guiPackageRoot: string): Promise<FdeStudioRuntimeModule> {
+  const built = path.join(guiPackageRoot, "dist-electron", "fde-studio-runtime.js");
+  const source = path.join(guiPackageRoot, "src", "fde-studio", "runtime.ts");
+  const target = existsSync(built) ? built : source;
+  if (!existsSync(target)) throw new Error(`FDE studio runtime is missing at ${target}.`);
+  return import(pathToFileURL(target).href) as Promise<FdeStudioRuntimeModule>;
 }

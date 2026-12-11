@@ -8,9 +8,12 @@ import { defineConfig } from "vite";
 export default defineConfig({
   build: {
     lib: {
-      entry: "src/main/electron-main.ts",
+      entry: {
+        "electron-main": "src/main/electron-main.ts",
+        "fde-studio-runtime": "src/fde-studio/runtime.ts",
+      },
       formats: ["es"],
-      fileName: () => "electron-main.js",
+      fileName: (_format, entryName) => `${entryName}.js`,
     },
     outDir: "dist-electron",
     // The preload build owns cleaning this directory; run it before this one.

@@ -88,7 +88,6 @@ test("G25 builds the workspace dependency graph dynamically from tsconfig and pa
     "daemon",
     "dsh-plugin",
     "gui",
-    "gui-fde",
     "kernel",
     "preset",
     "storage",
@@ -100,10 +99,8 @@ test("G25 builds the workspace dependency graph dynamically from tsconfig and pa
   assert.ok(graph.dependencies.cli.includes("preset"));
   assert.ok(graph.reverseDependencies.daemon.includes("cli"));
   assert.ok(graph.reverseDependencies.daemon.includes("gui"));
-  assert.ok(graph.reverseDependencies.daemon.includes("gui-fde"));
   assert.deepEqual(graph.reverseDependencies.cli, []);
   assert.deepEqual(graph.reverseDependencies.gui, []);
-  assert.deepEqual(graph.reverseDependencies["gui-fde"], []);
   assert.deepEqual(graph.reverseDependencies["dsh-plugin"], []);
 });
 
@@ -113,7 +110,6 @@ test("G25 computes exact leaf, middle, and root closures without losing dependen
   for (const [changedPath, expectedPackage] of [
     ["packages/cli/src/index.ts", "cli"],
     ["packages/gui/src/renderer/App.tsx", "gui"],
-    ["packages/gui-fde/src/index.ts", "gui-fde"],
     ["packages/dsh-plugin/src/index.ts", "dsh-plugin"],
   ]) {
     const result = selectTests([changedPath]);
@@ -139,7 +135,7 @@ test("G25 computes exact leaf, middle, and root closures without losing dependen
   assert.equal(storageResult.scope, "packages");
   assert.equal(storageResult.fullScope, false);
   assert.deepEqual(storageResult.directPackages, ["storage"]);
-  assert.deepEqual(storageResult.affectedPackages, ["cli", "daemon", "gui", "gui-fde", "storage"]);
+  assert.deepEqual(storageResult.affectedPackages, ["cli", "daemon", "gui", "storage"]);
   assert.ok(storageResult.extraTestFiles.includes("packages/kernel/test/contracts/schedule-event.test.ts"));
   assert.ok(
     storageResult.extraTestFiles.includes(
@@ -154,10 +150,10 @@ test("G25 computes exact leaf, middle, and root closures without losing dependen
   const appResult = selectTests(["packages/application/src/commands/index.ts"]);
   assert.equal(appResult.scope, "packages");
   assert.deepEqual(appResult.directPackages, ["application"]);
-  assert.deepEqual(appResult.affectedPackages, ["application", "cli", "daemon", "gui", "gui-fde"]);
+  assert.deepEqual(appResult.affectedPackages, ["application", "cli", "daemon", "gui"]);
 
   const authResult = selectTests(["packages/authorization/src/builtin/index.ts"]);
-  assert.deepEqual(authResult.affectedPackages, ["authorization", "cli", "daemon", "gui", "gui-fde", "storage"]);
+  assert.deepEqual(authResult.affectedPackages, ["authorization", "cli", "daemon", "gui", "storage"]);
 
   const kernelResult = selectTests(["packages/kernel/src/domain/task.ts"]);
   assert.equal(kernelResult.scope, "packages");
