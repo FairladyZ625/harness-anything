@@ -9,12 +9,20 @@ import { deriveBasePolicyGroups, effectivePolicyGroupScopes } from "@harness-any
 import type { PeerRequestV1 } from "@harness-anything/kernel/internal/domain/peer-collaboration.ts";
 import type { ResidentCeoDelegationProposal } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { decideNodeAutoClaim } from "../src/daemon-host/node-auto-claim.ts";
 import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
 import { startDaemon } from "../src/daemon-host/runtime.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
+import {
+  createResidentCeoWorkRoot,
+  openResidentCeoDaemonHarness,
+  validResidentCeoTaskPlan,
+  type DaemonCallerAuth,
+  type DaemonHostHandle,
+} from "./fixtures/daemon-pilot-harness.ts";
 import { eventuallyValue, initIngressRepo, rpc } from "./fixtures/runtime-ingress.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
@@ -22,419 +30,315 @@ import { policyTestDeviceToken, policyTestRealm, signInPolicyTestUser } from "./
 import { registerBootstrappedDaemonRepo, registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { evidence } from "./task-surface.fixtures.ts";
 
-function writeProposalCodexStub(parent: string, responses: readonly string[]): string {
-  const statePath = path.join(parent, "codex-proposal-turns.json");
-  writeFileSync(statePath, JSON.stringify({ turn: 0, responses }));
-  return writeProviderExecutable(
-    path.join(parent, "codex.mjs"),
-    `import { readFileSync, writeFileSync } from "node:fs";
-if (process.argv[2] === "auth" || process.argv[2] === "login") process.exit(0);
-if (!(process.argv[2] === "exec" && process.argv.includes("--json"))) process.exit(9);
-const prompt = readFileSync(0, "utf8");
-const isPeerPrompt = prompt.includes("The following is a delegation message from a peer.") || prompt.includes("The following is a message from a peer.");
-const statePath = ${JSON.stringify(statePath)};
-let text = "worker runtime completed";
-if (isPeerPrompt) {
-  const state = JSON.parse(readFileSync(statePath, "utf8"));
-  text = state.responses[Math.min(state.turn, state.responses.length - 1)] ?? "fallback advisory response";
-  state.turn += 1;
-  writeFileSync(statePath, JSON.stringify(state));
-}
-const lines = [
-  { type: "thread.started", thread_id: isPeerPrompt ? "ceo-phase2-session" : "worker-phase2-session" },
-  { type: "item.completed", item: { id: "msg", type: "agent_message", text } },
-  { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
-];
-lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)), index * 20));
-`,
+async function installCodexWorker(
+  host: DaemonHostHandle,
+  repoId: string,
+  bobAuth: DaemonCallerAuth,
+  id: string,
+  idempotencyKey: string,
+  model?: string,
+): Promise<void> {
+  const installed = await host.run(
+    repoId,
+    {
+      kind: "agent-install",
+      declaration: {
+        schema: "agent-declaration/v1",
+        id,
+        name: "Delegated Worker",
+        instructions: "Execute approved delegated tasks and verify every requirement.",
+        runtimes: [model ? { type: "codex", model } : { type: "codex" }],
+      },
+      expectedVersion: 0,
+      idempotencyKey,
+    },
+    bobAuth,
   );
+  assert.equal(installed.outcome, "applied", JSON.stringify(installed));
 }
 
-async function createWorkRoot(
-  host: Awaited<ReturnType<typeof openDaemonHost>>,
-  userRoot: string,
-  repoId: string,
-  workId: string,
-  title: string,
-  callerAuth: typeof auth,
-) {
-  const migrated = await host.run(repoId, { kind: "vertical-declaration-migrate" }, callerAuth);
-  assert.ok(migrated.outcome === "applied" || migrated.outcome === "no_changes", JSON.stringify(migrated));
-  const proposed = await host.run(
-    repoId,
-    {
-      kind: "decision-propose",
-      jsonInput: JSON.stringify({
-        title: `Work decision for ${workId}`,
-        question: `Authorize ${workId}?`,
-        riskTier: "low",
-        urgency: "low",
-        vertical: "software/coding",
-        preset: "standard-task",
-        decisionClass: "ordinary",
-        appliesTo: { modules: ["daemon"], productLines: [] },
-        chosen: [{ id: "CH1", text: "Proceed" }],
-        rejected: [{ id: "RJ1", text: "Defer", whyNot: "Needed for test" }],
-        claims: [],
-        fulfillments: [],
-      }),
-      body: `# Work decision for ${workId}\n\n## 背景\n\nAuthorize test work root.\n\n## 权衡\n\nNeeded for Resident CEO Phase 2 test.\n\n## 结论\n\nProceed.\n`,
-    },
-    callerAuth,
+async function sendDelegationForPendingProposal(
+  h: Awaited<ReturnType<typeof openResidentCeoDaemonHarness>>,
+  ceo: (operation: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  summary: string,
+): Promise<ResidentCeoDelegationProposal> {
+  assert.equal((await ceo("stop")).ok, true);
+  const aliceAuth = await h.signInAuth("person_alice");
+  const delegated = await h.host.run(
+    h.repoId,
+    { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary },
+    aliceAuth,
   );
-  assert.equal(proposed.outcome, "applied", JSON.stringify(proposed));
-  const decisionId =
-    (evidence(proposed) as { decisionId?: string; decision?: { decisionId: string } }).decisionId ??
-    (evidence(proposed) as { decision?: { decisionId: string } }).decision?.decisionId;
-  assert.ok(decisionId, JSON.stringify(proposed));
-  signInPolicyTestUser(userRoot, "person_arbiter", [repoId], "admin");
-  const arbiterAuth = {
-    ...auth,
-    oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-  };
-  const accepted = await host.run(
-    repoId,
-    { kind: "decision-accept", decisionId, rationale: "Approved", judgmentOnlyRationale: "Test work root" },
-    arbiterAuth,
-  );
-  assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
-  signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-  const work = await host.run(
-    repoId,
-    {
-      kind: "task-create",
-      taskId: workId,
-      title,
-      taskClass: "work",
-      decisionRef: decisionId,
-    },
-    callerAuth,
-  );
-  assert.equal(work.outcome, "applied", JSON.stringify(work));
+  assert.equal(delegated.outcome, "applied", JSON.stringify(delegated));
+  const { request } = evidence(delegated) as { request: PeerRequestV1 };
+
+  signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
+  assert.equal((await ceo("start")).ok, true);
+  return eventuallyValue(async () => {
+    const listed = await ceo("proposals", { status: "pending_approval" });
+    const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
+    return items.find((entry) => entry.peerRequestId === request.requestId) ?? null;
+  }, `pending proposal for ${summary}`);
 }
 
 test(
   "negative control: default advisory-only resident CEO answers read-only without proposals and rejects approve/reject writes",
   { timeout: 90_000 },
-  async () => {
-    const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-p2-advisory-"));
-    const rootDir = path.join(parent, "repo");
-    const userRoot = path.join(parent, "user");
-    const repoId = "ceo-p2-advisory";
-    const installation = {
+  async (t) => {
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-p2-advisory-",
+      repoId: "ceo-p2-advisory",
       installationId: "ceo-p2-codex-advisory",
-      kindId: "codex" as const,
-      executablePath: writeProposalCodexStub(parent, [
-        JSON.stringify({
-          action: "propose_task",
-          title: "Unauthorized task creation",
-          workId: "task_work_1",
-          rationale: "Must be ignored in advisory-only mode.",
-        }),
-      ]),
-      version: "codex-cli 0.159.1",
-      observedAt: new Date().toISOString(),
-    };
-    initIngressRepo(rootDir, process.getuid?.() ?? 0);
-    registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-    const host = await openDaemonHost({
-      daemonId: repoId,
-      userRoot,
-      runtimeDiscover: () => [installation],
+      initialPersonId: "person_alice",
+      turnStub: {
+        responses: [
+          JSON.stringify({
+            action: "propose_task",
+            title: "Unauthorized task creation",
+            workId: "task_work_1",
+            rationale: "Must be ignored in advisory-only mode.",
+          }),
+        ],
+        options: { mode: "peer", threadPrefix: "ceo-phase2", delayMs: 20 },
+      },
     });
-    try {
-      await host.attachmentsSettled();
-      await registerFixtureRuntimeInstance(host, repoId, auth, {
-        instanceId: "codex-provider",
-        name: "Resident CEO Advisory fixture",
-        kindId: "codex",
-        installationId: installation.installationId,
-        providerId: "openai",
-        models: ["test-model"],
-        authMode: "subscription",
-        codex: {},
-      });
 
-      const delegated = await host.run(
-        repoId,
-        { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Run release check" },
-        auth,
-      );
-      assert.equal(delegated.outcome, "applied", JSON.stringify(delegated));
-      const { request } = evidence(delegated) as { request: PeerRequestV1 };
+    const delegated = await h.host.run(
+      h.repoId,
+      { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Run release check" },
+      auth,
+    );
+    assert.equal(delegated.outcome, "applied", JSON.stringify(delegated));
+    const { request } = evidence(delegated) as { request: PeerRequestV1 };
 
-      signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-      const bobAuth = {
-        ...auth,
-        oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-      };
-      const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
-        rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
+    const bobAuth = await h.signInAuth("person_bob");
+    const ceo = h.ceoFor(bobAuth);
 
-      // Omit executionPolicy -> defaults strictly to advisory-only.
-      assert.equal(
-        (await ceo("config", { runtimeInstanceId: "codex-provider", model: "test-model", heartbeatIntervalSec: 300 }))
-          .ok,
-        true,
-      );
-      assert.equal((await ceo("start")).ok, true);
+    assert.equal(
+      (await ceo("config", { runtimeInstanceId: "codex-provider", model: "test-model", heartbeatIntervalSec: 300 })).ok,
+      true,
+    );
+    assert.equal((await ceo("start")).ok, true);
 
-      await eventuallyValue(async () => {
-        const status = await ceo("status");
-        const profile = status.profile as { readonly lastWake: { readonly status: string } | null };
-        assert.notEqual(profile.lastWake?.status, "failed", JSON.stringify(profile.lastWake));
-        return profile.lastWake?.status === "succeeded" ? profile : null;
-      }, "advisory-only resident CEO settles peer delegation");
+    await eventuallyValue(async () => {
+      const status = await ceo("status");
+      const profile = status.profile as { readonly lastWake: { readonly status: string } | null };
+      assert.notEqual(profile.lastWake?.status, "failed", JSON.stringify(profile.lastWake));
+      return profile.lastWake?.status === "succeeded" ? profile : null;
+    }, "advisory-only resident CEO settles peer delegation");
 
-      // Zero proposals created; PeerRequest transitioned directly to ANSWERED (Phase 1 behavior).
-      const listed = await ceo("proposals");
-      assert.equal(listed.ok, true, JSON.stringify(listed));
-      assert.deepEqual(listed.proposals, []);
+    const listed = await ceo("proposals");
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.deepEqual(listed.proposals, []);
 
-      const deniedApprove = await ceo("approve", { proposalId: "prop_fake", workId: "task_work_1" });
-      assert.equal(deniedApprove.ok, false);
-      assert.equal((deniedApprove.error as { code?: string })?.code, "resident_ceo_advisory_only");
+    const deniedApprove = await ceo("approve", { proposalId: "prop_fake", workId: "task_work_1" });
+    assert.equal(deniedApprove.ok, false);
+    assert.equal((deniedApprove.error as { code?: string })?.code, "resident_ceo_advisory_only");
 
-      const deniedReject = await ceo("reject", { proposalId: "prop_fake", reason: "Not allowed" });
-      assert.equal(deniedReject.ok, false);
-      assert.equal((deniedReject.error as { code?: string })?.code, "resident_ceo_advisory_only");
+    const deniedReject = await ceo("reject", { proposalId: "prop_fake", reason: "Not allowed" });
+    assert.equal(deniedReject.ok, false);
+    assert.equal((deniedReject.error as { code?: string })?.code, "resident_ceo_advisory_only");
 
-      signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-      const aliceWatch = evidence(
-        await host.run(repoId, { kind: "peer-watch", once: true, replyTo: request.requestId }, auth),
-      ) as { matched: boolean; request: PeerRequestV1 };
-      assert.equal(aliceWatch.matched, true);
-      assert.equal(aliceWatch.request.state, "ANSWERED");
-      assert.equal(aliceWatch.request.promotedTaskId, null);
-    } finally {
-      await host.close();
-      removeTempRepository(parent);
-    }
+    signInPolicyTestUser(h.userRoot, "person_alice", [h.repoId], "admin");
+    const aliceWatch = evidence(
+      await h.host.run(h.repoId, { kind: "peer-watch", once: true, replyTo: request.requestId }, auth),
+    ) as { matched: boolean; request: PeerRequestV1 };
+    assert.equal(aliceWatch.matched, true);
+    assert.equal(aliceWatch.request.state, "ANSWERED");
+    assert.equal(aliceWatch.request.promotedTaskId, null);
   },
 );
 
 test(
   "approval-gated end-to-end: peer delegate -> structured proposal -> owner approve -> atomic PROMOTED + task -> terminal outcome writeback",
   { timeout: 120_000 },
-  async () => {
-    const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-p2-e2e-"));
-    const rootDir = path.join(parent, "repo");
-    const userRoot = path.join(parent, "user");
-    const repoId = "ceo-p2-e2e";
-    const installation = {
+  async (t) => {
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-p2-e2e-",
+      repoId: "ceo-p2-e2e",
       installationId: "ceo-p2-codex-e2e",
-      kindId: "codex" as const,
-      executablePath: writeProposalCodexStub(parent, [
-        JSON.stringify({
-          action: "propose_task",
-          title: "Verify Phase 2 migration",
-          workId: "task_ceo_p2_work",
-          prompt: "Audit the migration plan and verify invariants.",
-          rationale: "Structured engineering delegation requires tracked HA task ownership.",
-        }),
-        JSON.stringify({
-          action: "propose_task",
-          title: "Duplicate cleanup",
-          workId: "task_ceo_p2_work",
-          rationale: "Needs owner confirmation.",
-        }),
-        JSON.stringify({
-          action: "propose_task",
-          title: "Allowlisted auto-promoted task",
-          workId: "task_ceo_p2_work",
-          rationale: "Trusted sender allowlist delegation.",
-        }),
-      ]),
-      version: "codex-cli 0.159.1",
-      observedAt: new Date().toISOString(),
-    };
-    initIngressRepo(rootDir, process.getuid?.() ?? 0);
-    registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-    const host = await openDaemonHost({
-      daemonId: repoId,
-      userRoot,
-      runtimeDiscover: () => [installation],
+      initialPersonId: "person_bob",
+      turnStub: {
+        responses: [
+          JSON.stringify({
+            action: "propose_task",
+            title: "Verify Phase 2 migration",
+            workId: "task_ceo_p2_work",
+            prompt: "Audit the migration plan and verify invariants.",
+            rationale: "Structured engineering delegation requires tracked HA task ownership.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Duplicate cleanup",
+            workId: "task_ceo_p2_work",
+            rationale: "Needs owner confirmation.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Allowlisted auto-promoted task",
+            workId: "task_ceo_p2_work",
+            rationale: "Trusted sender allowlist delegation.",
+          }),
+        ],
+        options: { mode: "peer", threadPrefix: "ceo-phase2", delayMs: 20 },
+      },
     });
-    try {
-      await host.attachmentsSettled();
-      await registerFixtureRuntimeInstance(host, repoId, auth, {
-        instanceId: "codex-provider",
-        name: "Resident CEO Phase 2 fixture",
-        kindId: "codex",
-        installationId: installation.installationId,
-        providerId: "openai",
-        models: ["test-model"],
-        authMode: "subscription",
-        codex: {},
-      });
 
-      const bobAuth = {
-        ...auth,
-        oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
+    const bobAuth = await h.signInAuth("person_bob");
+    await createResidentCeoWorkRoot(
+      h.host,
+      h.userRoot,
+      h.repoId,
+      "task_ceo_p2_work",
+      "Resident CEO Phase 2 Work",
+      "person_bob",
+      bobAuth,
+    );
+    const ceo = h.ceoFor(bobAuth);
+
+    const configured = await ceo("config", {
+      runtimeInstanceId: "codex-provider",
+      model: "test-model",
+      heartbeatIntervalSec: 300,
+      executionPolicy: "approval-gated",
+      defaultWorkId: "task_ceo_p2_work",
+    });
+    assert.equal(configured.ok, true, JSON.stringify(configured));
+    assert.equal((await ceo("start")).ok, true);
+
+    const aliceAuth = await h.signInAuth("person_alice");
+    const delegated1 = await h.host.run(
+      h.repoId,
+      { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Verify migration invariants" },
+      aliceAuth,
+    );
+    assert.equal(delegated1.outcome, "applied", JSON.stringify(delegated1));
+    const { request: peerReq1 } = evidence(delegated1) as { request: PeerRequestV1 };
+
+    signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
+    const pendingProposal = await eventuallyValue(async () => {
+      const listed = await ceo("proposals", { status: "pending_approval" });
+      assert.equal(listed.ok, true, JSON.stringify(listed));
+      const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
+      return items.find((entry) => entry.peerRequestId === peerReq1.requestId) ?? null;
+    }, "approval-gated resident CEO creates pending proposal");
+
+    assert.equal(pendingProposal.status, "pending_approval");
+    assert.equal(pendingProposal.proposedTitle, "Verify Phase 2 migration");
+    assert.equal(pendingProposal.proposedWorkId, "task_ceo_p2_work");
+
+    const inboxBeforeApproval = evidence(
+      await h.host.run(h.repoId, { kind: "peer-inbox", state: "OPEN", limit: 10 }, bobAuth),
+    ) as { requests: PeerRequestV1[] };
+    assert.ok(inboxBeforeApproval.requests.some((entry) => entry.requestId === peerReq1.requestId));
+
+    const approved = await ceo("approve", { proposalId: pendingProposal.proposalId });
+    assert.equal(approved.ok, true, JSON.stringify(approved));
+    const promotedTaskId = approved.promotedTaskId as string;
+    assert.ok(promotedTaskId && promotedTaskId.startsWith("task_"), JSON.stringify(approved));
+    const approvedProposal = approved.proposal as ResidentCeoDelegationProposal;
+    assert.equal(approvedProposal.status, "promoted");
+    assert.equal(approvedProposal.approvalMode, "manual");
+    assert.equal(approvedProposal.promotedTaskId, promotedTaskId);
+
+    const shownTask = evidence(await h.host.run(h.repoId, { kind: "task-show", taskId: promotedTaskId }, bobAuth)) as {
+      task: {
+        readonly taskId: string;
+        readonly title: string;
+        readonly status: string;
+        readonly metadata?: { readonly parentTaskId?: string | null };
       };
-      await createWorkRoot(host, userRoot, repoId, "task_ceo_p2_work", "Resident CEO Phase 2 Work", bobAuth);
+    };
+    assert.equal(shownTask.task.title, "Verify Phase 2 migration");
+    assert.equal(shownTask.task.metadata?.parentTaskId, "task_ceo_p2_work");
 
-      const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
-        rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
+    const cancelled = await h.host.run(
+      h.repoId,
+      {
+        kind: "task-transition",
+        taskId: promotedTaskId,
+        status: "cancelled",
+        reason: "Superseded after verification",
+      },
+      bobAuth,
+    );
+    assert.equal(cancelled.outcome, "applied", JSON.stringify(cancelled));
 
-      const configured = await ceo("config", {
-        runtimeInstanceId: "codex-provider",
-        model: "test-model",
-        heartbeatIntervalSec: 300,
-        executionPolicy: "approval-gated",
-        defaultWorkId: "task_ceo_p2_work",
-      });
-      assert.equal(configured.ok, true, JSON.stringify(configured));
-      assert.equal((await ceo("start")).ok, true);
+    const propagated = await eventuallyValue(async () => {
+      const listed = await ceo("proposals", { status: "promoted" });
+      const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
+      const match = items.find((entry) => entry.proposalId === pendingProposal.proposalId);
+      return match?.terminalOutcome ? match : null;
+    }, "resident CEO propagates promoted task terminal outcome back to PeerRequest");
+    assert.equal(propagated.terminalOutcome?.taskStatus, "cancelled");
 
-      // 1. Alice sends a peer delegate to Bob's approval-gated resident CEO.
-      signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-      const aliceAuth = {
-        ...auth,
-        oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-      };
-      const delegated1 = await host.run(
-        repoId,
-        { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Verify migration invariants" },
-        aliceAuth,
-      );
-      assert.equal(delegated1.outcome, "applied", JSON.stringify(delegated1));
-      const { request: peerReq1 } = evidence(delegated1) as { request: PeerRequestV1 };
+    signInPolicyTestUser(h.userRoot, "person_alice", [h.repoId], "admin");
+    const aliceFinalView = evidence(
+      await h.host.run(h.repoId, { kind: "peer-watch", once: true, replyTo: peerReq1.requestId }, aliceAuth),
+    ) as { matched: boolean; request: PeerRequestV1 };
+    assert.equal(aliceFinalView.matched, true);
+    assert.equal(aliceFinalView.request.state, "PROMOTED");
+    assert.equal(aliceFinalView.request.promotedTaskId, promotedTaskId);
+    assert.match(aliceFinalView.request.reply?.structuredBody.claim ?? "", new RegExp(promotedTaskId, "u"));
+    assert.match(aliceFinalView.request.reply?.structuredBody.claim ?? "", /cancelled/u);
 
-      // Switch back to Bob's session so Bob's resident CEO processes the delegation.
-      signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-      const pendingProposal = await eventuallyValue(async () => {
-        const listed = await ceo("proposals", { status: "pending_approval" });
-        assert.equal(listed.ok, true, JSON.stringify(listed));
-        const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
-        return items.find((entry) => entry.peerRequestId === peerReq1.requestId) ?? null;
-      }, "approval-gated resident CEO creates pending proposal");
+    const delegated2 = await h.host.run(
+      h.repoId,
+      { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Duplicate cleanup request" },
+      aliceAuth,
+    );
+    assert.equal(delegated2.outcome, "applied", JSON.stringify(delegated2));
+    const { request: peerReq2 } = evidence(delegated2) as { request: PeerRequestV1 };
 
-      assert.equal(pendingProposal.status, "pending_approval");
-      assert.equal(pendingProposal.proposedTitle, "Verify Phase 2 migration");
-      assert.equal(pendingProposal.proposedWorkId, "task_ceo_p2_work");
+    signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
+    const proposal2 = await eventuallyValue(async () => {
+      const listed = await ceo("proposals", { status: "pending_approval" });
+      const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
+      return items.find((entry) => entry.peerRequestId === peerReq2.requestId) ?? null;
+    }, "resident CEO records second pending proposal for rejection");
 
-      // Before owner approval, PeerRequest remains OPEN (not prematurely ANSWERED or PROMOTED).
-      const inboxBeforeApproval = evidence(
-        await host.run(repoId, { kind: "peer-inbox", state: "OPEN", limit: 10 }, bobAuth),
-      ) as { requests: PeerRequestV1[] };
-      assert.ok(inboxBeforeApproval.requests.some((entry) => entry.requestId === peerReq1.requestId));
+    const rejected = await ceo("reject", { proposalId: proposal2.proposalId, reason: "Duplicate of existing work" });
+    assert.equal(rejected.ok, true, JSON.stringify(rejected));
+    assert.equal((rejected.proposal as ResidentCeoDelegationProposal).status, "rejected");
 
-      // 2. Owner approves proposal -> atomic PeerRequest PROMOTED + linked HA Task created under work.
-      const approved = await ceo("approve", { proposalId: pendingProposal.proposalId });
-      assert.equal(approved.ok, true, JSON.stringify(approved));
-      const promotedTaskId = approved.promotedTaskId as string;
-      assert.ok(promotedTaskId && promotedTaskId.startsWith("task_"), JSON.stringify(approved));
-      const approvedProposal = approved.proposal as ResidentCeoDelegationProposal;
-      assert.equal(approvedProposal.status, "promoted");
-      assert.equal(approvedProposal.approvalMode, "manual");
-      assert.equal(approvedProposal.promotedTaskId, promotedTaskId);
+    signInPolicyTestUser(h.userRoot, "person_alice", [h.repoId], "admin");
+    const rejectedView = evidence(
+      await h.host.run(h.repoId, { kind: "peer-watch", once: true, replyTo: peerReq2.requestId }, aliceAuth),
+    ) as { matched: boolean; request: PeerRequestV1 };
+    assert.equal(rejectedView.matched, true);
+    assert.equal(rejectedView.request.state, "REJECTED");
+    assert.equal(rejectedView.request.rejectionReason, "Duplicate of existing work");
 
-      const shownTask = evidence(await host.run(repoId, { kind: "task-show", taskId: promotedTaskId }, bobAuth)) as {
-        task: {
-          readonly taskId: string;
-          readonly title: string;
-          readonly status: string;
-          readonly metadata?: { readonly parentTaskId?: string | null };
-        };
-      };
-      assert.equal(shownTask.task.title, "Verify Phase 2 migration");
-      assert.equal(shownTask.task.metadata?.parentTaskId, "task_ceo_p2_work");
+    signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
+    const withAllowlist = await ceo("config", {
+      runtimeInstanceId: "codex-provider",
+      model: "test-model",
+      heartbeatIntervalSec: 300,
+      executionPolicy: "approval-gated",
+      defaultWorkId: "task_ceo_p2_work",
+      autoApproveSenders: ["person_alice"],
+    });
+    assert.equal(withAllowlist.ok, true, JSON.stringify(withAllowlist));
 
-      // 3. Promoted Task reaches terminal state (cancelled) -> watcher propagates terminal outcome back to PeerRequest + sender inbox.
-      const cancelled = await host.run(
-        repoId,
-        {
-          kind: "task-transition",
-          taskId: promotedTaskId,
-          status: "cancelled",
-          reason: "Superseded after verification",
-        },
-        bobAuth,
-      );
-      assert.equal(cancelled.outcome, "applied", JSON.stringify(cancelled));
+    signInPolicyTestUser(h.userRoot, "person_alice", [h.repoId], "admin");
+    const delegated3 = await h.host.run(
+      h.repoId,
+      { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Allowlisted auto-promotion" },
+      aliceAuth,
+    );
+    assert.equal(delegated3.outcome, "applied", JSON.stringify(delegated3));
+    const { request: peerReq3 } = evidence(delegated3) as { request: PeerRequestV1 };
 
-      const propagated = await eventuallyValue(async () => {
-        const listed = await ceo("proposals", { status: "promoted" });
-        const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
-        const match = items.find((entry) => entry.proposalId === pendingProposal.proposalId);
-        return match?.terminalOutcome ? match : null;
-      }, "resident CEO propagates promoted task terminal outcome back to PeerRequest");
-      assert.equal(propagated.terminalOutcome?.taskStatus, "cancelled");
-
-      signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-      const aliceFinalView = evidence(
-        await host.run(repoId, { kind: "peer-watch", once: true, replyTo: peerReq1.requestId }, aliceAuth),
-      ) as { matched: boolean; request: PeerRequestV1 };
-      assert.equal(aliceFinalView.matched, true);
-      assert.equal(aliceFinalView.request.state, "PROMOTED");
-      assert.equal(aliceFinalView.request.promotedTaskId, promotedTaskId);
-      assert.match(aliceFinalView.request.reply?.structuredBody.claim ?? "", new RegExp(promotedTaskId, "u"));
-      assert.match(aliceFinalView.request.reply?.structuredBody.claim ?? "", /cancelled/u);
-
-      // 4. Second delegation -> owner rejects proposal -> PeerRequest transitions to REJECTED.
-      const delegated2 = await host.run(
-        repoId,
-        { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Duplicate cleanup request" },
-        aliceAuth,
-      );
-      assert.equal(delegated2.outcome, "applied", JSON.stringify(delegated2));
-      const { request: peerReq2 } = evidence(delegated2) as { request: PeerRequestV1 };
-
-      signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-      const proposal2 = await eventuallyValue(async () => {
-        const listed = await ceo("proposals", { status: "pending_approval" });
-        const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
-        return items.find((entry) => entry.peerRequestId === peerReq2.requestId) ?? null;
-      }, "resident CEO records second pending proposal for rejection");
-
-      const rejected = await ceo("reject", { proposalId: proposal2.proposalId, reason: "Duplicate of existing work" });
-      assert.equal(rejected.ok, true, JSON.stringify(rejected));
-      assert.equal((rejected.proposal as ResidentCeoDelegationProposal).status, "rejected");
-
-      signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-      const rejectedView = evidence(
-        await host.run(repoId, { kind: "peer-watch", once: true, replyTo: peerReq2.requestId }, aliceAuth),
-      ) as { matched: boolean; request: PeerRequestV1 };
-      assert.equal(rejectedView.matched, true);
-      assert.equal(rejectedView.request.state, "REJECTED");
-      assert.equal(rejectedView.request.rejectionReason, "Duplicate of existing work");
-
-      // 5. Allowlist auto-approval: configure person_alice in autoApproveSenders -> third delegation promotes automatically.
-      signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-      const withAllowlist = await ceo("config", {
-        runtimeInstanceId: "codex-provider",
-        model: "test-model",
-        heartbeatIntervalSec: 300,
-        executionPolicy: "approval-gated",
-        defaultWorkId: "task_ceo_p2_work",
-        autoApproveSenders: ["person_alice"],
-      });
-      assert.equal(withAllowlist.ok, true, JSON.stringify(withAllowlist));
-
-      signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-      const delegated3 = await host.run(
-        repoId,
-        { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary: "Allowlisted auto-promotion" },
-        aliceAuth,
-      );
-      assert.equal(delegated3.outcome, "applied", JSON.stringify(delegated3));
-      const { request: peerReq3 } = evidence(delegated3) as { request: PeerRequestV1 };
-
-      signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-      const autoPromoted = await eventuallyValue(async () => {
-        const listed = await ceo("proposals", { status: "promoted" });
-        const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
-        return items.find((entry) => entry.peerRequestId === peerReq3.requestId) ?? null;
-      }, "allowlisted sender delegation auto-promotes to HA task");
-      assert.equal(autoPromoted.approvalMode, "allowlist-auto");
-      assert.ok(autoPromoted.promotedTaskId?.startsWith("task_"));
-    } finally {
-      await host.close();
-      removeTempRepository(parent);
-    }
+    signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
+    const autoPromoted = await eventuallyValue(async () => {
+      const listed = await ceo("proposals", { status: "promoted" });
+      const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
+      return items.find((entry) => entry.peerRequestId === peerReq3.requestId) ?? null;
+    }, "allowlisted sender delegation auto-promotes to HA task");
+    assert.equal(autoPromoted.approvalMode, "allowlist-auto");
+    assert.ok(autoPromoted.promotedTaskId?.startsWith("task_"));
   },
 );
 
@@ -442,84 +346,48 @@ test(
   "regression: approval-gated promote -> task-start -> spawnRuntime passes real plan_placeholder validation and dispatches agent",
   { timeout: 120_000 },
   async (t) => {
-    const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-p2-dispatch-plan-"));
-    const rootDir = path.join(parent, "repo");
-    const userRoot = path.join(parent, "user");
-    const repoId = "ceo-p2-dispatch-plan";
-    const installation = {
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-p2-dispatch-plan-",
+      repoId: "ceo-p2-dispatch-plan",
       installationId: "ceo-p2-codex-dispatch",
-      kindId: "codex" as const,
-      executablePath: writeProposalCodexStub(parent, [
-        JSON.stringify({
-          action: "propose_task",
-          title: "Run live dispatch regression",
-          workId: "task_ceo_p2_dispatch_work",
-          agentId: "delegated-worker",
-          prompt: "Verify that promoted tasks include a complete canonical plan before task-start.",
-          rationale: "Live approval must pass plan_placeholder readiness and launch the worker runtime.",
-        }),
-        JSON.stringify({
-          action: "propose_task",
-          title: "Run allowlist dispatch regression",
-          workId: "task_ceo_p2_dispatch_work",
-          agentId: "delegated-worker",
-          prompt: "Verify allowlist-auto promoted tasks also start and spawn without plan_placeholder failure.",
-          rationale: "Allowlist auto-approval uses the same promotion path.",
-        }),
-      ]),
-      version: "codex-cli 0.159.1",
-      observedAt: new Date().toISOString(),
-    };
-    initIngressRepo(rootDir, process.getuid?.() ?? 0);
-    registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-    const host = await openDaemonHost({
-      daemonId: repoId,
-      userRoot,
-      runtimeDiscover: () => [installation],
-    });
-    t.after(async () => {
-      await host.close();
-      removeTempRepository(parent);
-    });
-    await host.attachmentsSettled();
-    await registerFixtureRuntimeInstance(host, repoId, auth, {
-      instanceId: "codex-provider",
-      name: "Resident CEO Phase 2 Dispatch fixture",
-      kindId: "codex",
-      installationId: installation.installationId,
-      providerId: "openai",
-      models: ["test-model"],
-      authMode: "subscription",
-      codex: {},
-    });
-
-    const bobAuth = {
-      ...auth,
-      oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-    };
-    await createWorkRoot(host, userRoot, repoId, "task_ceo_p2_dispatch_work", "Resident CEO Dispatch Work", bobAuth);
-
-    const installed = await host.run(
-      repoId,
-      {
-        kind: "agent-install",
-        declaration: {
-          schema: "agent-declaration/v1",
-          id: "delegated-worker",
-          name: "Delegated Worker",
-          instructions: "Execute approved delegated tasks and verify every requirement.",
-          runtimes: [{ type: "codex" }],
-        },
-        expectedVersion: 0,
-        idempotencyKey: "install-delegated-worker-p2",
+      initialPersonId: "person_bob",
+      turnStub: {
+        responses: [
+          JSON.stringify({
+            action: "propose_task",
+            title: "Run live dispatch regression",
+            workId: "task_ceo_p2_dispatch_work",
+            agentId: "delegated-worker",
+            prompt: "Verify that promoted tasks include a complete canonical plan before task-start.",
+            rationale: "Live approval must pass plan_placeholder readiness and launch the worker runtime.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Run allowlist dispatch regression",
+            workId: "task_ceo_p2_dispatch_work",
+            agentId: "delegated-worker",
+            prompt: "Verify allowlist-auto promoted tasks also start and spawn without plan_placeholder failure.",
+            rationale: "Allowlist auto-approval uses the same promotion path.",
+          }),
+        ],
+        options: { mode: "peer", threadPrefix: "ceo-phase2", delayMs: 20 },
       },
+    });
+
+    const bobAuth = await h.signInAuth("person_bob");
+    await createResidentCeoWorkRoot(
+      h.host,
+      h.userRoot,
+      h.repoId,
+      "task_ceo_p2_dispatch_work",
+      "Resident CEO Dispatch Work",
+      "person_bob",
       bobAuth,
     );
-    assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+    await installCodexWorker(h.host, h.repoId, bobAuth, "delegated-worker", "install-delegated-worker-p2");
 
-    const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
-      rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
+    const ceo = h.ceoFor(bobAuth);
     const waitBounded = async <T>(read: () => Promise<T | null>, label: string, timeoutMs = 45_000): Promise<T> => {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
@@ -536,7 +404,7 @@ test(
           `${label}: resident CEO wake failed: ${JSON.stringify(profile?.lastWake)}`,
         );
         if (Date.now() >= deadline) {
-          const inbox = await host.run(repoId, { kind: "peer-inbox", state: "OPEN", limit: 10 }, bobAuth);
+          const inbox = await h.host.run(h.repoId, { kind: "peer-inbox", state: "OPEN", limit: 10 }, bobAuth);
           assert.fail(
             `${label}: timed out after ${timeoutMs}ms; lastWake=${JSON.stringify(profile?.lastWake)} proposals=${JSON.stringify(profile?.proposals)} inbox=${inbox.evidence}`,
           );
@@ -555,16 +423,9 @@ test(
     });
     assert.equal(configured.ok, true, JSON.stringify(configured));
 
-    // 1. Manual approval path: peer-promote -> task-start (with real plan_placeholder gate) -> spawnRuntime.
-    // Send Alice's peer request before starting Bob's watcher so the shared test userRoot session
-    // stays signed in as Bob for the entire time Bob's background watcher is running.
-    signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-    const aliceAuth = {
-      ...auth,
-      oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-    };
-    const delegated1 = await host.run(
-      repoId,
+    const aliceAuth = await h.signInAuth("person_alice");
+    const delegated1 = await h.host.run(
+      h.repoId,
       {
         kind: "peer-ask",
         requestKind: "delegate",
@@ -576,7 +437,7 @@ test(
     assert.equal(delegated1.outcome, "applied", JSON.stringify(delegated1));
     const { request: peerReq1 } = evidence(delegated1) as { request: PeerRequestV1 };
 
-    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
+    signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
     assert.equal((await ceo("start")).ok, true);
     const pendingProposal = await waitBounded(async () => {
       const status = await ceo("status");
@@ -600,13 +461,10 @@ test(
     assert.ok((approvedProposal.dispatchRuntimeSessionId ?? "").length > 0, JSON.stringify(approvedProposal));
 
     const startedTask = evidence(
-      await host.run(repoId, { kind: "task-show", taskId: approvedProposal.promotedTaskId }, bobAuth),
+      await h.host.run(h.repoId, { kind: "task-show", taskId: approvedProposal.promotedTaskId }, bobAuth),
     ) as { task: { readonly status: string } };
     assert.equal(startedTask.task.status, "active", JSON.stringify(startedTask));
 
-    // 2. Allowlist-auto path: peer-promote -> task-start -> spawnRuntime without manual approve.
-    // Pause Bob's watcher while switching the shared test userRoot session to Alice so the
-    // background watcher does not race with Alice's temporary sign-in.
     assert.equal((await ceo("stop")).ok, true);
     const withAllowlist = await ceo("config", {
       runtimeInstanceId: "codex-provider",
@@ -619,9 +477,9 @@ test(
     });
     assert.equal(withAllowlist.ok, true, JSON.stringify(withAllowlist));
 
-    signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-    const delegated2 = await host.run(
-      repoId,
+    signInPolicyTestUser(h.userRoot, "person_alice", [h.repoId], "admin");
+    const delegated2 = await h.host.run(
+      h.repoId,
       {
         kind: "peer-ask",
         requestKind: "delegate",
@@ -633,7 +491,7 @@ test(
     assert.equal(delegated2.outcome, "applied", JSON.stringify(delegated2));
     const { request: peerReq2 } = evidence(delegated2) as { request: PeerRequestV1 };
 
-    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
+    signInPolicyTestUser(h.userRoot, "person_bob", [h.repoId], "admin");
     assert.equal((await ceo("start")).ok, true);
     const autoPromoted = await waitBounded(async () => {
       const listed = await ceo("proposals", { status: "promoted" });
@@ -772,16 +630,11 @@ console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, o
     });
     assert.equal(createdSecret.ok, true, JSON.stringify(createdSecret));
 
-    // Configure Resident CEO for Bob, then send a peer-ask from Alice and start Bob's Resident CEO.
     assert.equal(
       (
         await daemonRpc("repo.residentCeo.config", {
           repo: { repoId },
-          payload: {
-            runtimeInstanceId: "codex-provider",
-            model: "test-model",
-            heartbeatIntervalSec: 300,
-          },
+          payload: { runtimeInstanceId: "codex-provider", model: "test-model", heartbeatIntervalSec: 300 },
         })
       ).ok,
       true,
@@ -861,94 +714,59 @@ test(
   "Option A targetNodeId: local/empty dispatches locally; remote targetNodeId and --target-node override assign to node for node-auto-claim and skip local spawn",
   { timeout: 120_000 },
   async (t) => {
-    const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-p2-target-node-"));
-    const rootDir = path.join(parent, "repo");
-    const userRoot = path.join(parent, "user");
-    const repoId = "ceo-p2-target-node";
-    const installation = {
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-p2-target-node-",
+      repoId: "ceo-p2-target-node",
       installationId: "ceo-p2-codex-target-node",
-      kindId: "codex" as const,
-      executablePath: writeProposalCodexStub(parent, [
-        JSON.stringify({
-          action: "propose_task",
-          title: "Local target node execution",
-          workId: "task_ceo_p2_node_work",
-          agentId: "delegated-worker",
-          targetNodeId: "center",
-          prompt: "Run on local center node.",
-          rationale: "Matches local center nodeId.",
-        }),
-        JSON.stringify({
-          action: "propose_task",
-          title: "Remote edge offload",
-          workId: "task_ceo_p2_node_work",
-          agentId: "delegated-worker",
-          targetNodeId: "cea7e947",
-          prompt: "Offload task to remote node cea7e947.",
-          rationale: "Remote compute node requested by proposal.",
-        }),
-        JSON.stringify({
-          action: "propose_task",
-          title: "Approve override to dotted remote node",
-          workId: "task_ceo_p2_node_work",
-          agentId: "delegated-worker",
-          targetNodeId: "center",
-          prompt: "Owner overrides target node at approval time.",
-          rationale: "Proposal defaults to center before owner override.",
-        }),
-      ]),
-      version: "codex-cli 0.159.1",
-      observedAt: new Date().toISOString(),
-    };
-    initIngressRepo(rootDir, process.getuid?.() ?? 0);
-    registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-    const host = await openDaemonHost({
-      daemonId: repoId,
-      userRoot,
-      runtimeDiscover: () => [installation],
-    });
-    t.after(async () => {
-      await host.close();
-      removeTempRepository(parent);
-    });
-    await host.attachmentsSettled();
-    await registerFixtureRuntimeInstance(host, repoId, auth, {
-      instanceId: "codex-provider",
-      name: "Resident CEO Target Node fixture",
-      kindId: "codex",
-      installationId: installation.installationId,
-      providerId: "openai",
-      models: ["test-model"],
-      authMode: "subscription",
-      codex: {},
+      initialPersonId: "person_bob",
+      turnStub: {
+        responses: [
+          JSON.stringify({
+            action: "propose_task",
+            title: "Local target node execution",
+            workId: "task_ceo_p2_node_work",
+            agentId: "delegated-worker",
+            targetNodeId: "center",
+            prompt: "Run on local center node.",
+            rationale: "Matches local center nodeId.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Remote edge offload",
+            workId: "task_ceo_p2_node_work",
+            agentId: "delegated-worker",
+            targetNodeId: "cea7e947",
+            prompt: "Offload task to remote node cea7e947.",
+            rationale: "Remote compute node requested by proposal.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Approve override to dotted remote node",
+            workId: "task_ceo_p2_node_work",
+            agentId: "delegated-worker",
+            targetNodeId: "center",
+            prompt: "Owner overrides target node at approval time.",
+            rationale: "Proposal defaults to center before owner override.",
+          }),
+        ],
+        options: { mode: "peer", threadPrefix: "ceo-phase2", delayMs: 20 },
+      },
     });
 
-    const bobAuth = {
-      ...auth,
-      oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-    };
-    await createWorkRoot(host, userRoot, repoId, "task_ceo_p2_node_work", "Resident CEO Target Node Work", bobAuth);
-    const installed = await host.run(
-      repoId,
-      {
-        kind: "agent-install",
-        declaration: {
-          schema: "agent-declaration/v1",
-          id: "delegated-worker",
-          name: "Delegated Worker",
-          instructions: "Execute approved delegated tasks.",
-          runtimes: [{ type: "codex" }],
-        },
-        expectedVersion: 0,
-        idempotencyKey: "install-delegated-worker-opt-a",
-      },
+    const bobAuth = await h.signInAuth("person_bob");
+    await createResidentCeoWorkRoot(
+      h.host,
+      h.userRoot,
+      h.repoId,
+      "task_ceo_p2_node_work",
+      "Resident CEO Target Node Work",
+      "person_bob",
       bobAuth,
     );
-    assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+    await installCodexWorker(h.host, h.repoId, bobAuth, "delegated-worker", "install-delegated-worker-opt-a");
 
-    const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
-      rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
+    const ceo = h.ceoFor(bobAuth);
     assert.equal(
       (
         await ceo("config", {
@@ -963,44 +781,16 @@ test(
       true,
     );
 
-    // Register the remote fleet nodes in Keycloak before approval so task-assign verifies active node targets.
     policyTestRealm.keycloak.node("cea7e947", "person_bob");
     policyTestRealm.keycloak.node("edge-mac.prod-1", "person_bob");
     policyTestRealm.keycloak.node("other-edge-node", "person_bob");
-    const fleetAuthForNode = (nodeId: string) => {
-      const token = policyTestDeviceToken("person_bob", nodeId);
-      return {
-        transportKind: "fleet-tls" as const,
-        humanAccessToken: token,
-        nodePrincipal: { nodeId, personId: "person_bob" },
-      };
-    };
-    const sendDelegation = async (summary: string): Promise<ResidentCeoDelegationProposal> => {
-      assert.equal((await ceo("stop")).ok, true);
-      signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
-      const aliceAuth = {
-        ...auth,
-        oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
-      };
-      const delegated = await host.run(
-        repoId,
-        { kind: "peer-ask", requestKind: "delegate", toPersonId: "person_bob", summary },
-        aliceAuth,
-      );
-      assert.equal(delegated.outcome, "applied", JSON.stringify(delegated));
-      const { request } = evidence(delegated) as { request: PeerRequestV1 };
+    const fleetAuthForNode = (nodeId: string) => ({
+      transportKind: "fleet-tls" as const,
+      humanAccessToken: policyTestDeviceToken("person_bob", nodeId),
+      nodePrincipal: { nodeId, personId: "person_bob" },
+    });
 
-      signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
-      assert.equal((await ceo("start")).ok, true);
-      return eventuallyValue(async () => {
-        const listed = await ceo("proposals", { status: "pending_approval" });
-        const items = (listed.proposals ?? []) as ResidentCeoDelegationProposal[];
-        return items.find((entry) => entry.peerRequestId === request.requestId) ?? null;
-      }, `pending proposal for ${summary}`);
-    };
-
-    // (a) targetNodeId === local nodeId ("center") -> local task-start + spawnRuntime
-    const localProposal = await sendDelegation("Run on local center node");
+    const localProposal = await sendDelegationForPendingProposal(h, ceo, "Run on local center node");
     assert.equal(localProposal.proposedTargetNodeId, "center");
     const localApproved = await ceo("approve", { proposalId: localProposal.proposalId });
     assert.equal(localApproved.ok, true, JSON.stringify(localApproved));
@@ -1011,12 +801,11 @@ test(
     assert.equal(typeof localResult.dispatchRuntimeSessionId, "string");
     assert.ok((localResult.dispatchRuntimeSessionId ?? "").length > 0);
     const localTask = evidence(
-      await host.run(repoId, { kind: "task-show", taskId: localResult.promotedTaskId }, bobAuth),
+      await h.host.run(h.repoId, { kind: "task-show", taskId: localResult.promotedTaskId }, bobAuth),
     ) as { task: { readonly status: string } };
     assert.equal(localTask.task.status, "active");
 
-    // (b) targetNodeId === "cea7e947" (remote) -> peer-promote + task-assign --node cea7e947, skip local spawn, visible in readNodeAutoClaimCandidates
-    const remoteProposal = await sendDelegation("Offload to cea7e947");
+    const remoteProposal = await sendDelegationForPendingProposal(h, ceo, "Offload to cea7e947");
     assert.equal(remoteProposal.proposedTargetNodeId, "cea7e947");
     const remoteApproved = await ceo("approve", { proposalId: remoteProposal.proposalId });
     assert.equal(remoteApproved.ok, true, JSON.stringify(remoteApproved));
@@ -1028,7 +817,7 @@ test(
     assert.ok(remoteResult.promotedTaskId?.startsWith("task_"));
 
     const remoteTask = evidence(
-      await host.run(repoId, { kind: "task-show", taskId: remoteResult.promotedTaskId }, bobAuth),
+      await h.host.run(h.repoId, { kind: "task-show", taskId: remoteResult.promotedTaskId }, bobAuth),
     ) as {
       task: {
         readonly status: string;
@@ -1039,7 +828,7 @@ test(
     assert.equal(remoteTask.task.assignment?.assignee.kind, "node");
     assert.equal(remoteTask.task.assignment?.assignee.nodeId, "cea7e947");
 
-    const ceaCandidates = await host.readNodeAutoClaimCandidates(repoId, fleetAuthForNode("cea7e947"));
+    const ceaCandidates = await h.host.readNodeAutoClaimCandidates(h.repoId, fleetAuthForNode("cea7e947"));
     const matchedCandidate = ceaCandidates.candidates.find((entry) => entry.taskId === remoteResult.promotedTaskId);
     assert.ok(matchedCandidate, JSON.stringify(ceaCandidates));
     assert.ok(matchedCandidate.autoAssignment !== null, JSON.stringify(matchedCandidate));
@@ -1059,16 +848,18 @@ test(
     });
     assert.deepEqual(claimDecision, { accepted: true, reason: "accepted" });
 
-    // Unrelated node must not see cea7e947's assigned task in its auto-claim candidates.
-    const otherNodeCandidates = await host.readNodeAutoClaimCandidates(repoId, fleetAuthForNode("other-edge-node"));
+    const otherNodeCandidates = await h.host.readNodeAutoClaimCandidates(h.repoId, fleetAuthForNode("other-edge-node"));
     assert.equal(
       otherNodeCandidates.candidates.some((entry) => entry.taskId === remoteResult.promotedTaskId),
       false,
       JSON.stringify(otherNodeCandidates),
     );
 
-    // (c) ceo approve --target-node <remoteNodeId> overrides proposal.proposedTargetNodeId ("center") and assigns remotely
-    const overrideProposal = await sendDelegation("Override center proposal to dotted remote node");
+    const overrideProposal = await sendDelegationForPendingProposal(
+      h,
+      ceo,
+      "Override center proposal to dotted remote node",
+    );
     assert.equal(overrideProposal.proposedTargetNodeId, "center");
     const overrideApproved = await ceo("approve", {
       proposalId: overrideProposal.proposalId,
@@ -1082,15 +873,14 @@ test(
     assert.equal(overrideResult.dispatchRuntimeSessionId, null);
     assert.equal(overrideResult.dispatchError, null);
 
-    const overrideCandidates = await host.readNodeAutoClaimCandidates(repoId, fleetAuthForNode("edge-mac.prod-1"));
+    const overrideCandidates = await h.host.readNodeAutoClaimCandidates(h.repoId, fleetAuthForNode("edge-mac.prod-1"));
     assert.ok(
       overrideCandidates.candidates.some((entry) => entry.taskId === overrideResult.promotedTaskId),
       JSON.stringify(overrideCandidates),
     );
 
-    // Verify terminal outcome writeback still fires for remotely assigned task once cancelled/completed.
-    const cancelled = await host.run(
-      repoId,
+    const cancelled = await h.host.run(
+      h.repoId,
       {
         kind: "task-transition",
         taskId: remoteResult.promotedTaskId,
@@ -1254,30 +1044,27 @@ lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)
       ...auth,
       oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
     };
-    await createWorkRoot(host, userRoot, repoId, "task_ceo_xkind_work", "Cross-Kind Delegation Work", bobAuth);
-
-    const installed = await host.run(
+    await createResidentCeoWorkRoot(
+      host,
+      userRoot,
       repoId,
-      {
-        kind: "agent-install",
-        declaration: {
-          schema: "agent-declaration/v1",
-          id: "codex-worker",
-          name: "Codex Worker",
-          instructions: "Execute tasks strictly on codex with worker-strong-model.",
-          runtimes: [{ type: "codex", model: "worker-strong-model" }],
-        },
-        expectedVersion: 0,
-        idempotencyKey: "install-codex-worker-xkind",
-      },
+      "task_ceo_xkind_work",
+      "Cross-Kind Delegation Work",
+      "person_bob",
       bobAuth,
     );
-    assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+    await installCodexWorker(
+      host,
+      repoId,
+      bobAuth,
+      "codex-worker",
+      "install-codex-worker-xkind",
+      "worker-strong-model",
+    );
 
     const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
       rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
 
-    // Configure Resident CEO on Claude (ceo-light-model) — different kind & model from codex-worker.
     const configured = await ceo("config", {
       runtimeInstanceId: "claude-provider",
       model: "ceo-light-model",
@@ -1298,8 +1085,6 @@ lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)
         .filter((line) => line.trim().length > 0)
         .map((line) => JSON.parse(line) as string[]);
 
-    // 1. promote_and_dispatch without explicit overrides -> must NOT fail with agent_runtime_unavailable
-    //    and must launch codex-provider with worker-strong-model.
     signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
     const aliceAuth = {
       ...auth,
@@ -1346,8 +1131,6 @@ lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)
     }, "codex worker launch 1 recorded");
     assert.equal(readModelFlag(launchesAfter1[0]!), "worker-strong-model");
 
-    // 2. start_and_dispatch_existing (owner-direct via human-chat) without explicit overrides ->
-    //    must launch codex-provider with worker-strong-model.
     const plannedTaskId = "task_ceo_xkind_planned";
     const plannedTaskRes = await host.run(
       repoId,
@@ -1356,42 +1139,11 @@ lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)
         taskId: plannedTaskId,
         title: "Planned cross-kind task",
         parentTaskId: "task_ceo_xkind_work",
-        plan: [
-          "# Planned cross-kind task",
-          "",
-          "Task Contract: harness-task v1",
-          "",
-          "## Brief",
-          "Run planned task on codex worker.",
-          "",
-          "## Goal",
+        plan: validResidentCeoTaskPlan(
+          "Planned cross-kind task",
           "Verify start_and_dispatch_existing respects worker declared runtime.",
-          "",
-          "## Cheaper Alternatives",
-          "- Manual dispatch.",
-          "",
-          "## Context",
-          "- Resident CEO uses claude-provider.",
-          "",
-          "## Required Reading",
-          "- Worker declaration.",
-          "",
-          "## Execution Surface",
-          "- Worktree.",
-          "",
-          "## Constraints",
-          "- Do not override worker model.",
-          "",
-          "## Deliverable Contract",
-          "- Task started and dispatched.",
-          "",
-          "## Evidence Protocol",
-          "- Verify codex stub launch.",
-          "",
-          "## Verification",
-          "- Assert worker-strong-model.",
-          "",
-        ].join("\n"),
+          "Resident CEO uses claude-provider.",
+        ),
       },
       bobAuth,
     );
@@ -1422,7 +1174,6 @@ lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)
     }, "codex worker launch 2 recorded");
     assert.equal(readModelFlag(launchesAfter2[1]!), "worker-strong-model");
 
-    // 3. Negative control: explicit delegation-level override on approve still overrides the worker model.
     assert.equal((await ceo("stop")).ok, true);
     signInPolicyTestUser(userRoot, "person_alice", [repoId], "admin");
     const delegated2 = await host.run(
@@ -1462,5 +1213,163 @@ lines.forEach((line, index) => setTimeout(() => console.log(JSON.stringify(line)
       return parsed.length >= 3 ? parsed : null;
     }, "codex worker launch 3 (override) recorded");
     assert.equal(readModelFlag(launchesAfter3[2]!), "worker-override-model");
+  },
+);
+
+test(
+  "Part A: resident CEO supersedesTaskId cancels unleased superseded task (freeing WIP before dispatch), supports --supersedes override, and refuses active held leases",
+  { timeout: 120_000 },
+  async (t) => {
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-supersede-",
+      repoId: "ceo-supersede",
+      installationId: "ceo-supersede-codex",
+      initialPersonId: "person_bob",
+      turnStub: {
+        responses: [
+          JSON.stringify({
+            action: "propose_task",
+            title: "Replacement PR 1B",
+            workId: "task_ceo_sup_work",
+            agentId: "delegated-worker",
+            supersedesTaskId: "task_sup_old_unleased",
+            prompt: "Execute replacement PR 1B.",
+            rationale: "Supersedes stale unleased task_sup_old_unleased.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Replacement via CLI --supersedes override",
+            workId: "task_ceo_sup_work",
+            agentId: "delegated-worker",
+            prompt: "Owner supplies --supersedes at approval.",
+            rationale: "Override supersedes target on approve.",
+          }),
+          JSON.stringify({
+            action: "propose_task",
+            title: "Attempt to supersede active held task",
+            workId: "task_ceo_sup_work",
+            agentId: "delegated-worker",
+            supersedesTaskId: "task_sup_old_live_lease",
+            prompt: "Must not kill live lease.",
+            rationale: "Negative control for active held lease.",
+          }),
+        ],
+        options: { mode: "peer", threadPrefix: "ceo-supersede", delayMs: 20 },
+      },
+    });
+
+    const bobAuth = await h.signInAuth("person_bob");
+    await createResidentCeoWorkRoot(
+      h.host,
+      h.userRoot,
+      h.repoId,
+      "task_ceo_sup_work",
+      "Resident CEO Supersede Work",
+      "person_bob",
+      bobAuth,
+    );
+    await installCodexWorker(h.host, h.repoId, bobAuth, "delegated-worker", "install-delegated-worker-supersede");
+
+    const createActiveTask = async (taskId: string, title: string, releaseAfterStart: boolean) => {
+      const created = await h.host.run(
+        h.repoId,
+        { kind: "task-create", taskId, title, parentTaskId: "task_ceo_sup_work" },
+        bobAuth,
+      );
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      await h.host.settleMaterialization(h.repoId, `materialize ${taskId}`);
+      await realizeTaskPlanFixture(
+        h.rootDir,
+        String(created.packagePath),
+        (planPath) => h.host.run(h.repoId, { kind: "doc-submit", paths: [planPath] }, bobAuth),
+        title,
+      );
+      const started = await h.host.run(h.repoId, { kind: "task-start", taskId }, bobAuth);
+      assert.equal(started.outcome, "applied", JSON.stringify(started));
+      if (releaseAfterStart) {
+        const released = await h.host.run(
+          h.repoId,
+          { kind: "task-release", taskId, reason: "Paused old run" },
+          bobAuth,
+        );
+        assert.equal(released.outcome, "applied", JSON.stringify(released));
+      }
+    };
+
+    await createActiveTask("task_sup_old_unleased", "Stale unleased PR 1A", true);
+    await createActiveTask("task_sup_old_override", "Stale override target", true);
+    await createActiveTask("task_sup_old_live_lease", "Active held lease task", false);
+
+    const setWip = await h.host.run(
+      h.repoId,
+      { kind: "settings-update", wipLimit: 3, idempotencyKey: "ceo-supersede-wip-3" },
+      bobAuth,
+    );
+    assert.equal(setWip.outcome, "applied", JSON.stringify(setWip));
+
+    const ceo = h.ceoFor(bobAuth);
+    assert.equal(
+      (
+        await ceo("config", {
+          runtimeInstanceId: "codex-provider",
+          model: "test-model",
+          heartbeatIntervalSec: 300,
+          executionPolicy: "approval-gated",
+          defaultWorkId: "task_ceo_sup_work",
+          defaultAgentId: "delegated-worker",
+        })
+      ).ok,
+      true,
+    );
+
+    const p1 = await sendDelegationForPendingProposal(h, ceo, "Replace stale PR 1A");
+    assert.equal(p1.proposedSupersedesTaskId, "task_sup_old_unleased");
+    const approved1 = await ceo("approve", { proposalId: p1.proposalId });
+    assert.equal(approved1.ok, true, JSON.stringify(approved1));
+    assert.equal(approved1.supersededTaskId, "task_sup_old_unleased");
+    assert.equal(approved1.supersedeError, null);
+    const r1 = approved1.proposal as ResidentCeoDelegationProposal;
+    assert.equal(r1.status, "promoted");
+    assert.equal(r1.supersededTaskId, "task_sup_old_unleased");
+    assert.equal(r1.supersedeError, null);
+    assert.equal(r1.dispatchError, null, JSON.stringify(r1));
+    assert.ok(r1.dispatchRuntimeSessionId, "new task should start and dispatch after WIP was freed");
+
+    const old1 = evidence(
+      await h.host.run(h.repoId, { kind: "task-show", taskId: "task_sup_old_unleased" }, bobAuth),
+    ) as {
+      task: { readonly status: string };
+    };
+    assert.equal(old1.task.status, "cancelled", "old unleased task must be atomically cancelled");
+
+    const p2 = await sendDelegationForPendingProposal(h, ceo, "Replace via approve --supersedes");
+    assert.equal(p2.proposedSupersedesTaskId, null);
+    const approved2 = await ceo("approve", { proposalId: p2.proposalId, supersedesTaskId: "task_sup_old_override" });
+    assert.equal(approved2.ok, true, JSON.stringify(approved2));
+    assert.equal(approved2.supersededTaskId, "task_sup_old_override");
+    assert.equal(approved2.supersedeError, null);
+    const old2 = evidence(
+      await h.host.run(h.repoId, { kind: "task-show", taskId: "task_sup_old_override" }, bobAuth),
+    ) as {
+      task: { readonly status: string };
+    };
+    assert.equal(old2.task.status, "cancelled");
+
+    const p3 = await sendDelegationForPendingProposal(h, ceo, "Attempt supersede on active held lease");
+    assert.equal(p3.proposedSupersedesTaskId, "task_sup_old_live_lease");
+    const approved3 = await ceo("approve", { proposalId: p3.proposalId });
+    assert.equal(approved3.ok, true, JSON.stringify(approved3));
+    assert.equal(approved3.supersededTaskId, null);
+    assert.match(String(approved3.supersedeError ?? ""), /active held lease/u);
+    const r3 = approved3.proposal as ResidentCeoDelegationProposal;
+    assert.equal(r3.supersededTaskId, null);
+    assert.match(r3.supersedeError ?? "", /active held lease/u);
+
+    const liveStillActive = evidence(
+      await h.host.run(h.repoId, { kind: "task-show", taskId: "task_sup_old_live_lease" }, bobAuth),
+    ) as { task: { readonly status: string }; lease: { readonly phase: string } | null };
+    assert.equal(liveStillActive.task.status, "active", "active leased task must remain active");
+    assert.equal(liveStillActive.lease?.phase, "held", "active held lease must remain untouched");
   },
 );

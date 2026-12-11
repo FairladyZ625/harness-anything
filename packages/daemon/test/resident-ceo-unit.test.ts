@@ -1,25 +1,73 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
+  createResidentCeoProfile,
   evaluateResidentCeoHaCommandAuthorization,
   isResidentCeoHaCommandRiskTier,
+  RESIDENT_CEO_MAX_HEARTBEAT_HISTORY,
+  type ResidentCeoHistoryEntry,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { daemonProtocolCommands } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
 import {
   residentCeoHaCommandCatalog,
   residentCeoHaCommandCatalogEntry,
   staleResidentCeoRiskDeclarations,
 } from "../src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts";
+import { validateCatalogActionPayload } from "../src/daemon-host/protocol/daemon-protocol-validate-task.ts";
+import { buildResidentCeoApprovalGateState } from "../src/daemon-host/resident-ceo-delegation.ts";
 import {
   makeResidentCeoHaBroker,
   parseResidentCeoTrustedSendersPayload,
   residentCeoHaCommandProtocolLines,
   type ResidentCeoHaBrokerBridge,
 } from "../src/daemon-host/resident-ceo-ha-broker.ts";
+import { openResidentCeoHistoryStore } from "../src/daemon-host/resident-ceo-history-store.ts";
+import { openResidentCeoProfileStore } from "../src/daemon-host/resident-ceo-profile-store.ts";
 import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
-import { validateCatalogActionPayload } from "../src/daemon-host/protocol/daemon-protocol-validate-task.ts";
-import { buildResidentCeoApprovalGateState } from "../src/daemon-host/resident-ceo-delegation.ts";
+
+const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+const unixAuth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+
+function makeStubBrokerHost(
+  overrides: Partial<ResidentCeoHaBrokerBridge["host"]> = {},
+): ResidentCeoHaBrokerBridge["host"] {
+  return {
+    run: async () => ({ outcome: "applied", evidence: "{}" }) as never,
+    read: async () => ({ ok: true }) as never,
+    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
+    cancelRuntime: async () => ({ ok: true }),
+    residentCeo: async () => ({ ok: true }),
+    runtimeInstance: async () => ({ ok: true }),
+    ...overrides,
+  };
+}
+
+function historyEntry(input: {
+  readonly wakeId: string;
+  readonly cause: ResidentCeoHistoryEntry["cause"];
+  readonly requestedAt: string;
+  readonly status?: ResidentCeoHistoryEntry["status"];
+  readonly requestText?: string | null;
+  readonly responseText?: string | null;
+  readonly detail?: string | null;
+}): ResidentCeoHistoryEntry {
+  return {
+    wakeId: input.wakeId,
+    cause: input.cause,
+    requestedAt: input.requestedAt,
+    completedAt: input.status === "running" ? null : input.requestedAt,
+    status: input.status ?? "succeeded",
+    runtimeSessionId: input.cause === "heartbeat" ? null : `session-${input.wakeId}`,
+    requestText: input.requestText ?? null,
+    responseText: input.responseText ?? null,
+    detail: input.detail ?? null,
+  };
+}
 
 test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk tier coverage and zero stale entries", () => {
   const catalog = residentCeoHaCommandCatalog();
@@ -47,7 +95,6 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     "Declared Resident CEO risk tiers must not contain stale command IDs absent from daemonProtocolCommands.",
   );
 
-  // Critical safety invariants: self-escalation and host-admin commands remain forbidden.
   for (const forbiddenId of [
     "daemon-stop",
     "daemon-start",
@@ -69,7 +116,6 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     assert.equal(entry.riskTier, "host_admin_forbidden", `${forbiddenId} must be host_admin_forbidden`);
   }
 
-  // Operational commands for routine coordination and recovery.
   for (const operationalId of [
     "runtime-cancel",
     "task-release",
@@ -84,7 +130,6 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     assert.equal(entry.riskTier, "operational", `${operationalId} must be operational`);
   }
 
-  // High-impact governance commands require ha-full-trusted or owner approval.
   for (const governanceId of [
     "task-review-consent",
     "task-complete",
@@ -98,7 +143,6 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     assert.equal(entry.riskTier, "high_impact_governance", `${governanceId} must be high_impact_governance`);
   }
 
-  // Read-only commands must be explicitly declared rather than derived from commandClass.
   for (const readOnlyId of ["task-dispatches", "task-list", "peer-inbox", "daemon-status", "preset-list"]) {
     const entry = residentCeoHaCommandCatalogEntry(readOnlyId);
     assert.ok(entry, `expected ${readOnlyId} in catalog`);
@@ -124,17 +168,7 @@ test("negative control: an unclassified synthetic repo-read command resolves to 
   assert.ok(entry);
   assert.equal(entry.riskTier, null);
 
-  const host: ResidentCeoHaBrokerBridge["host"] = {
-    run: async () => ({ outcome: "applied", evidence: "{}" }) as never,
-    read: async () => ({ ok: true }) as never,
-    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
-    cancelRuntime: async () => ({ ok: true }),
-    residentCeo: async () => ({ ok: true }),
-    runtimeInstance: async () => ({ ok: true }),
-  };
-  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
-  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
-  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth, lookup);
+  const broker = makeResidentCeoHaBroker({ host: makeStubBrokerHost(), codedError }, "repo_1", unixAuth, lookup);
 
   const prep = await broker.prepare({
     command: "synthetic-unclassified-read",
@@ -150,7 +184,6 @@ test("negative control: an unclassified synthetic repo-read command resolves to 
     { code: "resident_ceo_ha_command_unroutable" },
   );
 
-  // Even a legacy delegation-only sender under gateMode=off or an owner on human-chat must be denied fail-closed.
   for (const scenario of [
     { channel: "peer-request" as const, actorIsPrincipal: false, trust: "delegation-only" as const },
     { channel: "human-chat" as const, actorIsPrincipal: true, trust: "ha-full-trusted" as const },
@@ -172,13 +205,11 @@ test("negative control: an unclassified synthetic repo-read command resolves to 
 });
 
 test("broker task-release treats already-released executed task as truthful no_changes while keeping lease_not_found for never-started tasks", async () => {
-  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
-  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
   const snapshots: Record<string, { readonly executions: readonly unknown[]; readonly lease: unknown }> = {
     task_settled: { executions: [{ executionId: "exe_1" }], lease: null },
     task_planned: { executions: [], lease: null },
   };
-  const host: ResidentCeoHaBrokerBridge["host"] = {
+  const host = makeStubBrokerHost({
     run: async (_repoId, action) => {
       if (action.kind === "task-release") {
         return {
@@ -196,13 +227,8 @@ test("broker task-release treats already-released executed task as truthful no_c
       }
       return { outcome: "applied", evidence: "{}" } as never;
     },
-    read: async () => ({ ok: true }) as never,
-    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
-    cancelRuntime: async () => ({ ok: true }),
-    residentCeo: async () => ({ ok: true }),
-    runtimeInstance: async () => ({ ok: true }),
-  };
-  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+  });
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", unixAuth);
 
   const settled = await broker.execute({
     command: "task-release",
@@ -263,7 +289,6 @@ test("residentCeoHaCommandProtocolLines derives advertised commands directly fro
   assert.ok(joined.includes("task-release"));
   assert.ok(joined.includes("runtime-instance-update"));
   assert.ok(joined.includes("task-complete"));
-  // Forbidden host-admin commands must never be listed as operational or governance.
   const operationalLine = lines.find((line) => line.startsWith("Operational commands")) ?? "";
   const governanceLine = lines.find((line) => line.startsWith("Governance commands")) ?? "";
   assert.equal(operationalLine.includes("daemon-stop"), false);
@@ -272,7 +297,6 @@ test("residentCeoHaCommandProtocolLines derives advertised commands directly fro
 });
 
 test("parseResidentCeoTrustedSendersPayload parses CLI strings and object rows and rejects malformed inputs", () => {
-  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
   assert.equal(parseResidentCeoTrustedSendersPayload(undefined, codedError), undefined);
   assert.deepEqual(
     parseResidentCeoTrustedSendersPayload(
@@ -363,9 +387,7 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
       return { ok: true };
     },
   };
-  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
-  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
-  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", unixAuth);
 
   const catalog = residentCeoHaCommandCatalog();
   const unroutableBrokerable: string[] = [];
@@ -396,7 +418,6 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
     `Internal and host_admin_forbidden commands must never be routable: ${leakedDenied.join(", ")}`,
   );
 
-  // Spot-check real routed execution for the previously unroutable command families.
   calls.length = 0;
   await broker.execute({
     command: "task-witness-run",
@@ -484,7 +505,6 @@ test("controlled PR hosting commands enforce trust tiers, merge-commit guardrail
     assert.equal(entry.riskTier, expectedTier, `${command} must have riskTier=${expectedTier}`);
   }
 
-  // Trust matrix across delegation-only, ha-operational, and ha-full-trusted peer senders.
   const cases = [
     { trust: "delegation-only" as const, tier: "read_only" as const, decision: "execute" },
     { trust: "delegation-only" as const, tier: "operational" as const, decision: "propose" },
@@ -505,7 +525,6 @@ test("controlled PR hosting commands enforce trust tiers, merge-commit guardrail
     assert.equal(authz.decision, row.decision, JSON.stringify(row));
   }
 
-  // Wire schema & broker guards forbid squash/rebase/mergeMethod/force overrides.
   const invalidPayloadErrors = validateCatalogActionPayload({
     payload: {
       action: { kind: "task-land", taskId: "task_abc", mergeMethod: "squash" },
@@ -513,9 +532,7 @@ test("controlled PR hosting commands enforce trust tiers, merge-commit guardrail
   });
   assert.ok(invalidPayloadErrors.length > 0, "validateCatalogActionPayload must reject mergeMethod");
 
-  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
-  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
-  const host: ResidentCeoHaBrokerBridge["host"] = {
+  const host = makeStubBrokerHost({
     run: async (_repoId, action) => {
       if (action.kind === "task-pr-status") {
         return {
@@ -533,13 +550,8 @@ test("controlled PR hosting commands enforce trust tiers, merge-commit guardrail
         summary: `Landed PR #42 (${"a".repeat(40)}) via merge-commit and completed task ${String(action.taskId)}.`,
       } as never;
     },
-    read: async () => ({ ok: true }) as never,
-    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
-    cancelRuntime: async () => ({ ok: true }),
-    residentCeo: async () => ({ ok: true }),
-    runtimeInstance: async () => ({ ok: true }),
-  };
-  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+  });
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", unixAuth);
 
   for (const [index, forbidden] of [
     { squash: true },
@@ -592,4 +604,249 @@ test("controlled PR hosting commands enforce trust tiers, merge-commit guardrail
     verifiedTaskContext: null,
   });
   assert.match(gateState, /LEDGER VERIFICATION UNAVAILABLE/u);
+});
+
+test("openResidentCeoHistoryStore splits segmented conversations from bounded heartbeats across restarts", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-history-store-"));
+  const rootDir = path.join(parent, "repo");
+  try {
+    const store = openResidentCeoHistoryStore({ rootDir });
+    const baseMs = Date.parse("2026-12-01T00:00:00.000Z");
+
+    for (let i = 1; i <= 230; i += 1) {
+      const wakeId = `conv-${i}`;
+      const ts = new Date(baseMs + i * 1_000).toISOString();
+      await store.appendOrUpdate(
+        "person_owner",
+        historyEntry({
+          wakeId,
+          cause: i % 5 === 0 ? "peer-request" : "human-chat",
+          requestedAt: ts,
+          status: "running",
+          requestText: `Question ${i}`,
+        }),
+      );
+      await store.appendOrUpdate(
+        "person_owner",
+        historyEntry({
+          wakeId,
+          cause: i % 5 === 0 ? "peer-request" : "human-chat",
+          requestedAt: ts,
+          status: "succeeded",
+          requestText: `Question ${i}`,
+          responseText: `Answer ${i}`,
+        }),
+      );
+    }
+
+    for (let h = 1; h <= 550; h += 1) {
+      const ts = new Date(baseMs + (500 + h) * 1_000).toISOString();
+      await store.appendOrUpdate(
+        "person_owner",
+        historyEntry({
+          wakeId: `hb-${h}`,
+          cause: "heartbeat",
+          requestedAt: ts,
+          detail: `Inbox checked #${h}`,
+        }),
+      );
+    }
+
+    const convDir = path.join(rootDir, ".harness", "runtime", "resident-ceo", "person_owner", "conversations");
+    assert.equal(existsSync(convDir), true);
+    assert.equal(readdirSync(convDir).filter((f) => f.endsWith(".jsonl")).length, 3);
+
+    const reopened = openResidentCeoHistoryStore({ rootDir });
+    const page1 = await reopened.queryPage("person_owner", { limit: 50 });
+    assert.equal(page1.entries.length, 50);
+    assert.equal(page1.hasMore, true);
+    assert.ok(page1.nextCursor);
+    assert.equal(page1.entries[0]?.wakeId, "conv-181");
+    assert.equal(page1.entries[49]?.wakeId, "conv-230");
+
+    await reopened.appendOrUpdate(
+      "person_owner",
+      historyEntry({
+        wakeId: "conv-231",
+        cause: "human-chat",
+        requestedAt: new Date(baseMs + 2_000_000).toISOString(),
+        requestText: "Question 231",
+        responseText: "Answer 231",
+      }),
+    );
+
+    const collectedOlder: string[][] = [];
+    let cursor: string | null = page1.nextCursor;
+    while (cursor !== null) {
+      const next = await reopened.queryPage("person_owner", { limit: 45, cursor });
+      collectedOlder.push(next.entries.map((item) => item.wakeId));
+      cursor = next.hasMore ? next.nextCursor : null;
+    }
+    const allIds = [...collectedOlder.reverse().flat(), ...page1.entries.map((item) => item.wakeId)];
+    assert.equal(allIds.length, 230);
+    assert.equal(new Set(allIds).size, 230);
+    assert.equal(allIds[0], "conv-1");
+    assert.equal(allIds[229], "conv-230");
+
+    const hbPage = await reopened.queryPage("person_owner", { cause: "heartbeat", limit: 100 });
+    assert.equal(hbPage.entries.length, RESIDENT_CEO_MAX_HEARTBEAT_HISTORY);
+    assert.equal(hbPage.hasMore, false);
+    assert.equal(hbPage.entries[0]?.wakeId, "hb-451");
+    assert.equal(hbPage.entries[99]?.wakeId, "hb-550");
+
+    const allPage = await reopened.queryPage("person_owner", { cause: "all", limit: 10 });
+    assert.equal(allPage.entries.at(-1)?.wakeId, "conv-231");
+    assert.equal(
+      allPage.entries.some((item) => item.cause === "heartbeat"),
+      true,
+    );
+  } finally {
+    removeTempRepository(parent);
+  }
+});
+
+test("openResidentCeoHistoryStore handles idempotent legacy import and mid-pagination migration cursor", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-legacy-migrate-"));
+  const rootDir = path.join(parent, "repo");
+  try {
+    const store = openResidentCeoHistoryStore({ rootDir });
+    const legacy: ResidentCeoHistoryEntry[] = [
+      historyEntry({
+        wakeId: "leg-1",
+        cause: "human-chat",
+        requestedAt: "2026-11-28T00:00:00.000Z",
+        requestText: "Q1",
+        responseText: "A1",
+      }),
+      historyEntry({
+        wakeId: "leg-2",
+        cause: "peer-request",
+        requestedAt: "2026-11-28T00:01:00.000Z",
+        requestText: "Q2",
+        responseText: "A2",
+      }),
+      historyEntry({
+        wakeId: "leg-3",
+        cause: "human-chat",
+        requestedAt: "2026-11-28T00:02:00.000Z",
+        requestText: "Q3",
+        responseText: "A3",
+      }),
+    ];
+
+    const p1 = await store.queryPage("person_owner", { limit: 2, legacyEntries: legacy });
+    assert.deepEqual(
+      p1.entries.map((item) => item.wakeId),
+      ["leg-2", "leg-3"],
+    );
+    assert.equal(p1.hasMore, true);
+    assert.ok(p1.nextCursor);
+
+    await store.importLegacyEntries?.("person_owner", legacy);
+    await store.importLegacyEntries?.("person_owner", legacy);
+
+    const p2 = await store.queryPage("person_owner", { limit: 2, cursor: p1.nextCursor });
+    assert.deepEqual(
+      p2.entries.map((item) => item.wakeId),
+      ["leg-1"],
+    );
+    assert.equal(p2.hasMore, false);
+    assert.equal(p2.nextCursor, null);
+  } finally {
+    removeTempRepository(parent);
+  }
+});
+
+test("resident CEO profiles persist through the supplied repository-writer settings boundary", async () => {
+  let serialized: string | undefined;
+  const writes: string[] = [];
+  const store = openResidentCeoProfileStore({
+    key: "repo-a",
+    readSerialized: async () => serialized,
+    writeSerialized: async (value) => {
+      writes.push(value);
+      serialized = value;
+    },
+  });
+  const profile = createResidentCeoProfile(
+    {
+      principalPersonId: "person_owner",
+      runtimeInstanceId: "instance-one",
+      model: "model-a",
+      heartbeatIntervalSec: 60,
+    },
+    "2026-11-24T00:00:00.000Z",
+  );
+  await store.write(profile, null);
+  assert.deepEqual(await store.read("person_owner"), profile);
+  assert.equal(writes.length, 1);
+  await assert.rejects(store.write({ ...profile, model: "model-b" }, null), /changed before write/u);
+});
+
+test("resident CEO profile store loads legacy JSON without rotation fields", async () => {
+  const legacy = createResidentCeoProfile(
+    {
+      principalPersonId: "person_legacy",
+      runtimeInstanceId: "instance-one",
+      model: "model-a",
+      heartbeatIntervalSec: 60,
+    },
+    "2026-11-24T00:00:00.000Z",
+  );
+  const legacyFields = new Set([
+    "sessionIdleRotateSec",
+    "sessionMaxInputTokens",
+    "sessionMaxTurns",
+    "sessionStartedAt",
+    "sessionTurnCount",
+    "lastInputTokens",
+    "lastCachedInputTokens",
+    "lastRotationReason",
+  ]);
+  const legacyShape = Object.fromEntries(Object.entries(legacy).filter(([field]) => !legacyFields.has(field)));
+  let serialized = JSON.stringify({ person_legacy: legacyShape });
+  const store = openResidentCeoProfileStore({
+    key: "legacy-profile",
+    readSerialized: async () => serialized,
+    writeSerialized: async (value) => {
+      serialized = value;
+    },
+  });
+  const loaded = await store.read("person_legacy");
+  assert.equal(loaded?.persistentSessionId, null);
+  assert.equal(loaded?.sessionIdleRotateSec, undefined);
+});
+
+test("resident CEO profile writes preserve concurrent principals in one repository settings record", async () => {
+  let serialized: string | undefined;
+  const callbacks = {
+    key: "repo-concurrent",
+    readSerialized: async () => serialized,
+    writeSerialized: async (value: string) => {
+      serialized = value;
+    },
+  };
+  const firstStore = openResidentCeoProfileStore(callbacks),
+    secondStore = openResidentCeoProfileStore(callbacks),
+    owner = createResidentCeoProfile(
+      {
+        principalPersonId: "person_owner",
+        runtimeInstanceId: "instance-one",
+        model: "model-a",
+        heartbeatIntervalSec: 60,
+      },
+      "2026-11-24T00:00:00.000Z",
+    ),
+    peer = createResidentCeoProfile(
+      {
+        principalPersonId: "person_peer",
+        runtimeInstanceId: "instance-two",
+        model: "model-b",
+        heartbeatIntervalSec: 90,
+      },
+      "2026-11-24T00:00:01.000Z",
+    );
+  await Promise.all([firstStore.write(owner, null), secondStore.write(peer, null)]);
+  assert.deepEqual(await firstStore.read("person_owner"), owner);
+  assert.deepEqual(await firstStore.read("person_peer"), peer);
 });
