@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { resolvePostgresEventStoreScope } from "./pg/backend.ts";
 import { parseContentBlobStoreConfig } from "./postgres/content-blob-store.ts";
@@ -10,7 +11,6 @@ import { removeFileDurably } from "./durable-file.ts";
 import { makeTaskProjectionReader } from "./projection/rebuildable-task-projection-factory.ts";
 import { openSqliteEventStore } from "./store/sqlite-event-store.ts";
 import { createSqlTaskQueryReader } from "./pg/sql-task-query-reader.ts";
-import { retainPGliteOwner } from "./pglite/query-owner.ts";
 import { startBaseBackup, type BaseBackupFormat, type BaseBackupMode } from "./fleet-basebackup.ts";
 import type { ReplicationPosition, ReplicationCommit } from "./store/replication-log.ts";
 import {
@@ -199,6 +199,18 @@ export function prepareDaemonRepoStorage(input: {
   }
 }
 
+const loadAdjacent = createRequire(import.meta.url);
+
+function retainPgliteOwner(repoId: string, storage: import("./storage-backend.ts").PGliteStorageBackendConfig) {
+  const owner = loadAdjacent(`./pglite/query-owner${path.extname(import.meta.filename)}`) as {
+    retainPGliteOwner: (
+      repoId: string,
+      storage: import("./storage-backend.ts").PGliteStorageBackendConfig,
+    ) => () => void;
+  };
+  return owner.retainPGliteOwner(repoId, storage);
+}
+
 export async function acquireRepoStorageLock(
   storage: DaemonStorageConfig | undefined,
   acquireLocal: () => Promise<{ readonly close: () => Promise<void> }>,
@@ -209,7 +221,7 @@ export async function acquireRepoStorageLock(
   if (storage?.backend !== "pglite") return lock;
   try {
     if (!repoId) throw new TypeError("PGlite storage owner requires repoId");
-    const release = retainPGliteOwner(repoId, storage);
+    const release = retainPgliteOwner(repoId, storage);
     return {
       close: async () => {
         try {
@@ -243,10 +255,11 @@ export function daemonWriterSupportsCommitPhase(storage?: DaemonStorageConfig): 
 
 /** Storage owns backend dispatch; the host only resolves its physical Worker module. */
 export function daemonWriterEntryName(storage?: DaemonStorageConfig): string {
-  if (storage?.backend === "pglite") throw new Error("PGlite is test-only and has no production writer entry");
   return storage?.backend === "postgres"
     ? "repo-writer-worker-pg"
-    : "repo-writer-worker";
+    : storage?.backend === "pglite"
+      ? "repo-writer-worker-pglite"
+      : "repo-writer-worker";
 }
 
 /** Network PostgreSQL pins its own MVCC backup cut; local engines retain the writer barrier. */

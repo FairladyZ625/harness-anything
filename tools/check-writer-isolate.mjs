@@ -6,6 +6,7 @@ import { analyzeModuleClosure } from "./analyze-module-closure.mjs";
 export const writerEntries = [
   { mode: "sqlite", entry: "packages/daemon/src/writer-cell/repo-writer-worker.ts" },
   { mode: "pg", entry: "packages/daemon/src/writer-cell/repo-writer-worker-pg.ts" },
+  { mode: "pglite", entry: "packages/daemon/src/writer-cell/repo-writer-worker-pglite.ts" },
   { mode: "cloud", entry: "packages/daemon/src/writer-cell/cloud-writer-shard.ts" },
   { mode: "pg", entry: "packages/daemon/src/writer-cell/cloud-writer-pg-repository.ts" },
 ];

@@ -104,6 +104,7 @@ export {
   type PgSqlQueryReaderFactory,
 } from "./pg-canonical-event-store.ts";
 export { openPgWriterEpoch } from "./pg-writer-epoch.ts";
+export { openPgNativeAsyncSession, type PgNativeAsyncSession } from "../pg/pg-native-async-session.ts";
 export { openPgReplicationSlots } from "./pg-slot-client.ts";
 export {
   createPgStorageBackend,

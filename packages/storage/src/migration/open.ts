@@ -1,6 +1,5 @@
 import { Pool } from "pg";
 import type { StorageBackendConfig } from "../storage-backend.ts";
-import { openPGliteOwnerMigrationEndpoint } from "../pglite/owner-service.ts";
 import { resolvePostgresEventStoreScope } from "../pg/backend.ts";
 import { createContentBlobStore } from "../postgres/s3-content-blob-store.ts";
 import { openSqliteMigrationEndpoint } from "./sqlite-endpoint.ts";
@@ -25,6 +24,7 @@ export async function openStorageMigrationEndpoint(
     return openSqliteMigrationEndpoint({ repoId, rootDir: location.rootDir, role, scope });
   }
   if (storage.backend === "pglite") {
+    const { openPGliteOwnerMigrationEndpoint } = await import("../pglite/owner-service.ts");
     return openPGliteOwnerMigrationEndpoint(repoId, storage);
   }
   if (storage.backend !== "postgres")

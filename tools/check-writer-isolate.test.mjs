@@ -102,10 +102,11 @@ test("fails closed above sixty daemon modules", (t) => {
   assert.ok(checkWriterIsolate(root).violations.some((v) => v.includes("daemon closure 61 exceeds 60")));
 });
 
-test("registers cloud writer shard, PG cloud repository, and rejects queries or root barrel imports", (t) => {
+test("registers cloud writer shard, PG cloud repository, and PGlite worker and rejects queries or root barrel imports", (t) => {
   const entries = new Set(writerEntries.map((item) => item.entry));
   assert.ok(entries.has("packages/daemon/src/writer-cell/cloud-writer-shard.ts"));
   assert.ok(entries.has("packages/daemon/src/writer-cell/cloud-writer-pg-repository.ts"));
+  assert.ok(entries.has("packages/daemon/src/writer-cell/repo-writer-worker-pglite.ts"));
 
   const { root, write } = fixture(t),
     cloudEntry = "packages/daemon/src/writer-cell/cloud-writer-shard.ts";

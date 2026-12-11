@@ -1,7 +1,12 @@
+import { resolveHarnessLayout } from "@harness-anything/kernel/internal/layout/index.ts";
+import type { CanonicalWriteBundle } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import {
   makePgCanonicalEventStore,
   makePgTaskProjection,
+  openPgNativeAsyncSession,
   openPgWriterEpoch,
+  resolvePostgresEventStoreScope,
+  type PgNativeAsyncSession,
   type PostgresStorageBackendConfig,
   type WriterEpochFenceDescriptor,
 } from "@harness-anything/storage/pg";
@@ -9,9 +14,9 @@ import { CLOUD_WRITER_ROOT, type CloudWriterRepository } from "./cloud-writer-sh
 
 /**
  * Opens one repository for a cloud single-writer shard on PostgreSQL: it acquires the repository's
- * writer epoch, then binds the driver-pure PG canonical store and projection to that epoch. No Git
- * follower is attached, so the writer closure stays subprocess-free; publication belongs to the
- * shard's asynchronous outbox.
+ * writer epoch, then binds the driver-pure PG canonical store and projection to that epoch. Shard
+ * writes commit through an in-process async pg.Pool. Direct store reads keep the synchronous port
+ * so existing callers can inspect the committed ledger. No Git follower is attached.
  */
 export function openPgCloudWriterRepository(options: {
   readonly repoId: string;
@@ -40,15 +45,78 @@ export function openPgCloudWriterRepository(options: {
         writerFence: () => fence,
       }),
       projection = makePgTaskProjection({ rootDir: CLOUD_WRITER_ROOT, storage: options.storage, eventStore: store });
+    let session: PgNativeAsyncSession | undefined;
+    let chain: Promise<void> = Promise.resolve();
+    const nativeSession = () =>
+      (session ??= openPgNativeAsyncSession({
+        connectionString: options.storage.connectionString,
+        ...(options.storage.authorityConnectionString === undefined
+          ? {}
+          : { authorityConnectionString: options.storage.authorityConnectionString }),
+        ...(options.storage.blobStore === undefined ? {} : { blobStore: options.storage.blobStore }),
+        requireRuntimeRole: true,
+        authoredRoot: resolveHarnessLayout(CLOUD_WRITER_ROOT).authoredRoot,
+        scope: resolvePostgresEventStoreScope(options.storage.scope),
+        repoId: options.repoId,
+      }));
     return {
       store,
       projection,
       fence,
       withAppendFence: (operation) => authority.withAppendFence(options.repoId, lease.epoch, lease.holderId, operation),
+      native: {
+        withFence: async (operation) => {
+          const previous = chain;
+          let release!: () => void;
+          chain = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          await previous;
+          const current = nativeSession();
+          try {
+            await current.epoch({
+              operation: "begin",
+              repoId: options.repoId,
+              holderId: lease.holderId,
+              epoch: lease.epoch,
+              now: new Date().toISOString(),
+            });
+            try {
+              return await operation();
+            } finally {
+              await current.epoch({
+                operation: "end",
+                repoId: options.repoId,
+                holderId: lease.holderId,
+                now: new Date().toISOString(),
+              });
+            }
+          } finally {
+            release();
+          }
+        },
+        commit: async (bundle: CanonicalWriteBundle) => {
+          await nativeSession().canonical({
+            operation: "append",
+            bundle,
+            expectedRevision: bundle.preceding?.[0]?.event.workspaceRevision
+              ? bundle.preceding[0].event.workspaceRevision - 1
+              : bundle.event.workspaceRevision - 1,
+            writerFence: fence,
+          });
+        },
+      },
       close: async () => {
         projection.close();
-        await store.drain();
-        authority.close();
+        try {
+          await store.drain();
+        } finally {
+          try {
+            await session?.close();
+          } finally {
+            authority.close();
+          }
+        }
       },
     };
   } catch (error) {
