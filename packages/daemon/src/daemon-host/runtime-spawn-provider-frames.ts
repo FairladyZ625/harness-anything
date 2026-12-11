@@ -30,6 +30,7 @@ export const providerFrameParsers: Record<
   string,
   (value: Record<string, unknown>, sessionId: string | null) => ProviderFrame
 > = {
+  pi: parsePiFrame,
   claude: parseClaudeFrame,
   codex: parseCodexFrame,
   agy: parseAgyFrame,
@@ -343,6 +344,41 @@ export function parseAcpFrame(value: Record<string, unknown>, _providerSessionId
       outcome: "failed",
       failureText: typeof value.message === "string" ? value.message : "ACP session failed",
     };
+  return {};
+}
+
+export function parsePiFrame(value: Record<string, unknown>, providerSessionId: string | null): ProviderFrame {
+  if (value.type === "session") {
+    if (typeof value.id !== "string" || value.id.length === 0)
+      throw new Error("Pi session frame is incomplete");
+    if (!providerSessionId) throw new Error("Pi session identity is missing");
+    return {};
+  }
+  if (value.type === "message_end") {
+    const message = isPlainRecord(value.message) ? value.message : null;
+    if (message?.role !== "assistant") return {};
+    const content = Array.isArray(message.content) ? message.content : [],
+      texts = content.flatMap((block) =>
+        isPlainRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : [],
+      );
+    const text = texts.join("");
+    return texts.length ? { finalText: text, signals: [{ type: "activity", activity: "message", content: text }] } : {};
+  }
+  if (value.type === "tool_execution_start") {
+    return {
+      toolCallObserved: true,
+      ...(typeof value.toolName === "string" && /^(?:write|edit)$/iu.test(value.toolName)
+        ? { writeItemObserved: true }
+        : {}),
+      ...(typeof value.toolName === "string"
+        ? { signals: [{ type: "activity" as const, activity: "tool" as const, content: value.toolName }] }
+        : {}),
+    };
+  }
+  if (value.type === "tool_execution_end")
+    return { toolCallSucceeded: value.isError === false, localCommandSucceeded: value.isError === false };
+  if (value.type === "agent_settled")
+    return value.aborted === true ? { outcome: "failed", failureText: "Pi agent run aborted" } : { outcome: "succeeded" };
   return {};
 }
 

@@ -1077,6 +1077,31 @@ process.exit(2);
       assert.equal(unauthenticated.status, "not-ready");
       assert.equal(unauthenticated.code, "runtime_subscription_required");
 
+      writeProviderExecutable(
+        path.join(bin, "pi"),
+        `const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("1.9.1"); process.exit(0); }
+if (args[0] === "auth" && args[1] === "check" && args[2] === "--provider" && args[4] === "--json") {
+  console.log(JSON.stringify({ status: process.env.PROBE_READY === "1" ? "ready" : "missing", provider: args[3], authType: "oauth" }));
+  process.exit(0);
+}
+process.exit(2);
+`,
+      );
+      const piWitness = (await discoverRuntimeInstallations({ env: { ...mixedCaseEnv, Path: `${bin}${path.delimiter}${mixedCaseEnv.Path}` }, platform: "win32" })).find((entry) => entry.kindId === "pi");
+      assert.ok(piWitness, "Pi .cmd discovery should follow PATHEXT on Windows");
+      assert.equal(piWitness.version, "1.9.1");
+      const piReady = await providerSubscriptionReadiness(
+        { installation: piWitness, env: { ...mixedCaseEnv, PROBE_READY: "1" }, isolationState: "operator-environment", providerId: "google-ai-ultra" },
+        "win32",
+      );
+      assert.equal(piReady.status, "ready", JSON.stringify(piReady));
+      const piMissing = await providerSubscriptionReadiness(
+        { installation: piWitness, env: { ...mixedCaseEnv, PROBE_READY: "0" }, isolationState: "operator-environment", providerId: "google-ai-ultra" },
+        "win32",
+      );
+      assert.equal(piMissing.code, "runtime_subscription_required");
+
       const okFixture = probeSuccessExecutable(root);
       const fixtureReady = await providerSubscriptionReadiness(
         {

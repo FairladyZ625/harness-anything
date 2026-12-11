@@ -176,6 +176,11 @@ const modelProbeParsers: Record<ModelProbeFormat, (output: string) => readonly s
       .filter((model) => /^[A-Za-z0-9][A-Za-z0-9._-]+$/u.test(model)),
   "aliases-from-help": (output) =>
     ["fable", "sonnet", "opus"].filter((alias) => output.includes(`'${alias}'`) || output.includes(`"${alias}"`)),
+  "pi-models": (output) =>
+    output.split(/\r?\n/u).flatMap((line) => {
+      const match = /^\s*google-ai-ultra\s+([A-Za-z0-9][A-Za-z0-9._-]*)\s+/u.exec(line);
+      return match ? [match[1]!] : [];
+    }),
 };
 
 export function parseRuntimeModelCatalogOutput(kindId: RuntimeInstanceKind, output: string): readonly string[] {

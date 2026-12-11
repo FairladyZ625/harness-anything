@@ -899,6 +899,11 @@ export function assertPreparedRuntimeLaunch(
   },
 ): void {
   const { definition, installation } = prepared;
+  if (definition.kindId === "pi" && expected.permissionMode !== "bypass")
+    throw runtimeSpawnError(
+      "pi_permission_mode_unsupported",
+      "Pi has no verified workspace sandbox or read-only tool policy. Select bypass to run Pi unattended.",
+    );
   if (definition.kindId === "zcode" && expected.permissionMode !== "bypass")
     throw runtimeSpawnError(
       "zcode_unattended_permission_mode_unsupported",

@@ -32,7 +32,7 @@ export interface RuntimeProviderDeclaration {
     readonly authFile: string | null;
     /** null means the provider exposes no model catalog; discovery leaves catalog fields unavailable. */
     readonly modelProbe: readonly string[] | null;
-    readonly modelProbeFormat: "aliases-from-help" | "json-models" | "json-families" | "tabular-models";
+    readonly modelProbeFormat: "aliases-from-help" | "json-models" | "json-families" | "tabular-models" | "pi-models";
     /** The oldest CLI build this kind's launch contract is valid against. Absent means the
      *  provider declares no floor. A witnessed build below it cannot be probed ready or
      *  launched: the model tokens and flags this catalog sends are only re-validated by the
@@ -78,6 +78,13 @@ export interface RuntimeProviderDeclaration {
       | readonly string[]
       | { readonly kind: "file-key" }
       | { readonly kind: "command-output"; readonly args: readonly string[]; readonly readyPattern: string }
+      | {
+          readonly kind: "json-command";
+          readonly args: readonly string[];
+          readonly providerIdField?: string;
+          readonly authTypeField?: string;
+          readonly readyStatus: string;
+        }
       | {
           readonly kind: "json-auth-state";
           /** Path relative to the provider's config directory. */

@@ -363,6 +363,8 @@ export function launchArgs(
       "Claude workspace-write requires its native Bash sandbox, available on macOS and Linux/WSL2. " +
         "Choose a supported execution host or a different runtime/permission mode; unsandboxed execution is not allowed.",
     );
+  if (config.kindId === "pi" && permissionMode !== undefined && permissionMode !== "bypass")
+    throw runtimeInstanceError("pi_permission_mode_unsupported", "Pi unattended execution requires bypass permission.");
   const declaration = runtimeKindForId(config.kindId),
     launch: RuntimeProviderDeclaration["launch"] = declaration.launch,
     callbackProfileParent =
@@ -431,7 +433,11 @@ export function launchArgs(
             : {}),
         }),
       ];
-    if (token === "$model") return [model];
+    if (token === "$model") return config.kindId === "pi" ? [`${config.providerId}/${model}`] : [model];
+    if (token === "$pi-tools")
+      return config.kindId === "pi"
+        ? ["--tools", platform === "win32" ? "read,powershell,edit,write" : "read,bash,edit,write"]
+        : [];
     if (token === "$prompt") return [prompt];
     // A CLI --sandbox override selects Codex's legacy policy and discards named profiles.
     // The callback profile replaces that block for both fresh and resumed launches.
@@ -521,6 +527,7 @@ export async function providerSubscriptionReadiness(
     readonly installation: RuntimeInstallationWitness;
     readonly env: NodeJS.ProcessEnv;
     readonly isolationState: RuntimeIsolationState;
+    readonly providerId?: string;
   },
   platform: NodeJS.Platform,
 ): Promise<RuntimeAuthReadiness> {
@@ -543,6 +550,32 @@ export async function providerSubscriptionReadiness(
           captureOutput: true,
         });
         return new RegExp(probe.readyPattern, "mu").test(output)
+          ? available("metadata")
+          : unavailable("runtime_subscription_required", hint);
+      }
+      if (probe.kind === "json-command") {
+        const providerId = input.providerId;
+          if (!providerId)
+            return unavailable("runtime_auth_probe_failed", "Provider authentication probe could not determine readiness.");
+        const output = await runExecutable(
+            platform,
+            input.installation.executablePath,
+            probe.args.map((argument) => (argument === "$providerId" ? providerId : argument)),
+            {
+              env: input.env,
+              timeoutMs: declaration.auth.subscriptionProbeTimeoutMs,
+              captureOutput: true,
+            },
+        );
+        const state: unknown = JSON.parse(output);
+        if (typeof state !== "object" || state === null || Array.isArray(state))
+          return unavailable("runtime_auth_probe_failed", "Provider authentication state is not an object.");
+        const record = state as Record<string, unknown>;
+        const providerField = "providerIdField" in probe ? probe.providerIdField : undefined;
+        const authTypeField = "authTypeField" in probe ? probe.authTypeField : undefined;
+        return record.status === probe.readyStatus &&
+          (providerField === undefined || record[providerField] === providerId) &&
+          (authTypeField === undefined || (typeof record[authTypeField] === "string" && record[authTypeField] !== ""))
           ? available("metadata")
           : unavailable("runtime_subscription_required", hint);
       }

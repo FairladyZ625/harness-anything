@@ -123,6 +123,7 @@ export const runtimeSteering: Readonly<Record<RuntimeKindId, RuntimeSteer | unde
   "agy-acp": acpSteer,
   opencode: acpSteer,
   "deepseek-harness": acpSteer,
+  pi: undefined,
 };
 
 /** Unknown providers cannot acquire control capabilities by default. */
