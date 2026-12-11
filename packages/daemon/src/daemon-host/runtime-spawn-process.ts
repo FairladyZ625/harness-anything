@@ -41,7 +41,7 @@ import { runProcessTextAsync } from "./process-port.ts";
 import { requestProcessGroupStop } from "./runtime/process-group-reconciler.ts";
 import { minimalWindowsPowerShellEnv } from "./runtime/windows-process-group-port.ts";
 import { createDurableEvidencePipe, createOperationalLogRing } from "./graded-log-channel.ts";
-import { acquireRuntimeProcessPermit, RuntimeAdmissionRefused } from "./process-admission.ts";
+import { acquireRuntimeProcessPermitSync, RuntimeAdmissionRefused } from "./process-admission.ts";
 
 const { providerErrorLimit, resumeAdmissionTimeoutMs, exitNotificationTimeoutMs } =
   daemonRuntimePolicy.defaultValue.process;
@@ -83,7 +83,7 @@ export async function launchRuntimeProcess(
   try {
     try {
       try {
-        permit = await acquireRuntimeProcessPermit(persistence.rootDir);
+        permit = acquireRuntimeProcessPermitSync(persistence.rootDir);
       } catch (error) {
         if (error instanceof RuntimeAdmissionRefused) throw new RuntimeProcessStartRejected(error);
         throw error;

@@ -1,4 +1,5 @@
-import { statfs as readStatfs } from "node:fs";
+import { statfs as readStatfs, statfsSync as readStatfsSync } from "node:fs";
+import { consumeKnownError } from "@harness-anything/kernel";
 
 export class RuntimeAdmissionRefused extends Error {
   readonly kind: "disk" | "concurrency";
@@ -56,9 +57,18 @@ function availableBytes(rootDir: string): Promise<number | null> {
   });
 }
 
-/** Admit one child process. A full disk or a full concurrency budget refuses before spawn. */
-export async function acquireRuntimeProcessPermit(rootDir: string): Promise<{ readonly release: () => void }> {
-  const free = await availableBytes(rootDir);
+function availableBytesSync(rootDir: string): number | null {
+  try {
+    const stats = readStatfsSync(rootDir);
+    const available = Number(stats.bavail) * Number(stats.bsize);
+    return Number.isFinite(available) ? available : null;
+  } catch (error) {
+    consumeKnownError(error);
+    return null;
+  }
+}
+
+function reservePermit(free: number | null): { readonly release: () => void } {
   if (free !== null && free < config.minFreeBytes) throw new RuntimeAdmissionRefused("disk");
   if (inflight >= config.maxConcurrent) throw new RuntimeAdmissionRefused("concurrency");
   inflight += 1;
@@ -70,4 +80,14 @@ export async function acquireRuntimeProcessPermit(rootDir: string): Promise<{ re
       inflight = Math.max(0, inflight - 1);
     },
   };
+}
+
+/** Admit one child process synchronously so launch cannot interleave with cell teardown. */
+export function acquireRuntimeProcessPermitSync(rootDir: string): { readonly release: () => void } {
+  return reservePermit(availableBytesSync(rootDir));
+}
+
+/** Admit one child process. A full disk or a full concurrency budget refuses before spawn. */
+export async function acquireRuntimeProcessPermit(rootDir: string): Promise<{ readonly release: () => void }> {
+  return reservePermit(await availableBytes(rootDir));
 }

@@ -51,6 +51,12 @@
       "errors": "transient ENOENT/EPERM when re-arming the SQLite -wal file watch after directory activity",
       "reason": "SQLite creates and unlinks ledger.sqlite-wal across checkpoints; if the -wal file disappears between existsSync and watch during a directory event, the directory watcher remains armed and re-attempts arming on the next directory event."
     },
+    "packages/daemon/src/daemon-host/process-admission.ts#availableBytesSync": {
+      "task": "task_43d222a85aa1ba1afeaaa71890",
+      "decision": null,
+      "errors": "statfsSync unavailable or failing on virtual/synthetic test paths",
+      "reason": "Matches the async statfs callback behavior in availableBytes(): when the filesystem does not report free bytes via statfsSync, returning null skips only the optional free-space precheck while concurrency admission remains enforced."
+    },
     "packages/daemon/src/daemon-host/daemon-host-open.ts#refreshKnownCentersFromCenter": {
       "task": "task_653b641f52330d5e9d0198a781",
       "decision": "dec_AAEC26DBB6F23BDF80876ABB2C",
@@ -296,6 +302,7 @@
       "packages/daemon/src/daemon-host/fleet/replica-token.ts#createFleetReplicaAccessTokenReader",
       "packages/daemon/src/daemon-host/fleet/replication-wakeup.ts#tryReadThrough",
       "packages/daemon/src/daemon-host/fleet/replication-wakeup.ts#watchLedgerFiles",
+      "packages/daemon/src/daemon-host/process-admission.ts#availableBytesSync",
       "packages/daemon/src/daemon-host/fleet/walreceiver.ts#tryReuseExistingObject",
       "packages/daemon/src/daemon-host/lifecycle-log.ts#closeDaemonOutputFd",
       "packages/daemon/src/daemon-host/lifecycle-log.ts#readDaemonLifecycleRecords",
