@@ -235,9 +235,7 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
     if (type === "message_update") {
       const event = isRecord(value.assistantMessageEvent) ? value.assistantMessageEvent : null,
         content = nonEmptyString(event?.delta) ?? nonEmptyString(event?.content);
-      return content
-        ? { ...empty, wholeMessages: [content] }
-        : { ...empty, isNonProgressMeta: true };
+      return content ? { ...empty, wholeMessages: [content] } : { ...empty, isNonProgressMeta: true };
     }
     if (type === "tool_execution_start") {
       const name = nonEmptyString(value.toolName) ?? "tool",
@@ -248,7 +246,12 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
         ? { ...empty, commands: [{ invocationKey, command: command ?? name, completed: false }] }
         : WRITE_TOOL_NAME.test(name)
           ? { ...empty, hasWrite: true }
-          : { ...empty, nonCommandToolSignatures: [{ invocationKey, signature: toolSignature(`pi:${name}`, input), completed: false }] };
+          : {
+              ...empty,
+              nonCommandToolSignatures: [
+                { invocationKey, signature: toolSignature(`pi:${name}`, input), completed: false },
+              ],
+            };
     }
     if (type === "tool_execution_end") {
       const invocationKey = nonEmptyString(value.toolCallId) ? `pi:${value.toolCallId}` : null;

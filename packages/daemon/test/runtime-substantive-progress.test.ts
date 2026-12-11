@@ -134,13 +134,22 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
 
 test("Pi JSON events report message and tool progress while session metadata stays quiet", () => {
   const tracker = createDispatchProgressTracker("pi");
-  assert.equal(tracker.observeProviderEvent({ type: "session", id: "session-1" }, "2026-12-09T00:00:00.000Z").substantive, false);
   assert.equal(
-    tracker.observeProviderEvent({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Working" } }, "2026-12-09T00:00:01.000Z").substantive,
+    tracker.observeProviderEvent({ type: "session", id: "session-1" }, "2026-12-09T00:00:00.000Z").substantive,
+    false,
+  );
+  assert.equal(
+    tracker.observeProviderEvent(
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Working" } },
+      "2026-12-09T00:00:01.000Z",
+    ).substantive,
     true,
   );
   assert.equal(
-    tracker.observeProviderEvent({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "npm test" } }, "2026-12-09T00:00:02.000Z").substantive,
+    tracker.observeProviderEvent(
+      { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "npm test" } },
+      "2026-12-09T00:00:02.000Z",
+    ).substantive,
     true,
   );
 });

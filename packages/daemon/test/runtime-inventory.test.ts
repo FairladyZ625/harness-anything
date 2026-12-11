@@ -32,7 +32,16 @@ test("Pi declares its headless JSON launch, provider auth probe, and PATH execut
     authTypeField: "authType",
     readyStatus: "ready",
   });
-  assert.deepEqual(pi.launch.argumentTemplate, ["-p", "--no-session", "--mode", "json", "$pi-tools", "--model", "$model", "--"]);
+  assert.deepEqual(pi.launch.argumentTemplate, [
+    "-p",
+    "--no-session",
+    "--mode",
+    "json",
+    "$pi-tools",
+    "--model",
+    "$model",
+    "--",
+  ]);
   assert.equal(pi.launch.input, "stdin");
   assert.equal(pi.capabilities.resume, "unsupported");
   assert.equal(pi.steerSupported, false);
@@ -52,10 +61,23 @@ test("Pi launch selects provider-qualified models and platform shell tools", () 
     isolationState: "operator-environment",
     auth: { mode: "subscription" },
   } as never;
-  for (const [platform, shellTool] of [["win32", "powershell"], ["linux", "bash"]] as const) {
+  for (const [platform, shellTool] of [
+    ["win32", "powershell"],
+    ["linux", "bash"],
+  ] as const) {
     assert.deepEqual(
       launchArgs(config, "gemini-4-hydrogen", "mission", undefined, null, "bypass", false, undefined, platform),
-      ["-p", "--no-session", "--mode", "json", "--tools", `read,${shellTool},edit,write`, "--model", "google-ai-ultra/gemini-4-hydrogen", "--"],
+      [
+        "-p",
+        "--no-session",
+        "--mode",
+        "json",
+        "--tools",
+        `read,${shellTool},edit,write`,
+        "--model",
+        "google-ai-ultra/gemini-4-hydrogen",
+        "--",
+      ],
     );
   }
 });

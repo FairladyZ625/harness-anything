@@ -349,8 +349,7 @@ export function parseAcpFrame(value: Record<string, unknown>, _providerSessionId
 
 export function parsePiFrame(value: Record<string, unknown>, providerSessionId: string | null): ProviderFrame {
   if (value.type === "session") {
-    if (typeof value.id !== "string" || value.id.length === 0)
-      throw new Error("Pi session frame is incomplete");
+    if (typeof value.id !== "string" || value.id.length === 0) throw new Error("Pi session frame is incomplete");
     if (!providerSessionId) throw new Error("Pi session identity is missing");
     return {};
   }
@@ -378,8 +377,8 @@ export function parsePiFrame(value: Record<string, unknown>, providerSessionId: 
   if (value.type === "tool_execution_end")
     return { toolCallSucceeded: value.isError === false, localCommandSucceeded: value.isError === false };
   if (value.type === "agent_end" && value.willRetry !== true && Array.isArray(value.messages)) {
-    const response = value.messages.findLast((message: unknown): message is Record<string, unknown> =>
-      isPlainRecord(message) && message.role === "assistant",
+    const response = value.messages.findLast(
+      (message: unknown): message is Record<string, unknown> => isPlainRecord(message) && message.role === "assistant",
     );
     if (response?.stopReason === "stop") return { outcome: "succeeded" };
     if (response?.stopReason === "error" || response?.stopReason === "aborted" || response?.stopReason === "length")

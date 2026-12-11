@@ -555,17 +555,20 @@ export async function providerSubscriptionReadiness(
       }
       if (probe.kind === "json-command") {
         const providerId = input.providerId;
-          if (!providerId)
-            return unavailable("runtime_auth_probe_failed", "Provider authentication probe could not determine readiness.");
+        if (!providerId)
+          return unavailable(
+            "runtime_auth_probe_failed",
+            "Provider authentication probe could not determine readiness.",
+          );
         const output = await runExecutable(
-            platform,
-            input.installation.executablePath,
-            probe.args.map((argument) => (argument === "$providerId" ? providerId : argument)),
-            {
-              env: input.env,
-              timeoutMs: declaration.auth.subscriptionProbeTimeoutMs,
-              captureOutput: true,
-            },
+          platform,
+          input.installation.executablePath,
+          probe.args.map((argument) => (argument === "$providerId" ? providerId : argument)),
+          {
+            env: input.env,
+            timeoutMs: declaration.auth.subscriptionProbeTimeoutMs,
+            captureOutput: true,
+          },
         );
         const state: unknown = JSON.parse(output);
         if (typeof state !== "object" || state === null || Array.isArray(state))
