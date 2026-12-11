@@ -1457,6 +1457,31 @@
         "value": "packages/daemon/test/fleet-edge-sync-admission.integration.test.ts",
         "ref": "task_ac22e12694a9c5b10949c86d0d",
         "reason": "Consolidated into packages/daemon/test/fleet-edge-sync-config.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1; all 4 test cases and assertions preserved."
+      },
+      {
+        "value": "packages/cli/test/task-assignment.integration.test.ts",
+        "ref": "task_8920a2cf10ee74315bd236d47e",
+        "reason": "Consolidated into packages/cli/test/task-cli-lifecycle.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/cli/test/task-create-plan-guidance.integration.test.ts",
+        "ref": "task_8920a2cf10ee74315bd236d47e",
+        "reason": "Consolidated into packages/cli/test/task-cli-lifecycle.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/cli/test/task-mission-write-path.integration.test.ts",
+        "ref": "task_8920a2cf10ee74315bd236d47e",
+        "reason": "Consolidated into packages/cli/test/task-cli-lifecycle.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/cli/test/daemon-fleet-status.integration.test.ts",
+        "ref": "task_8920a2cf10ee74315bd236d47e",
+        "reason": "Consolidated into packages/cli/test/session-identity-cli.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/cli/test/runtime-cli-lifecycle.integration.test.ts",
+        "ref": "task_8920a2cf10ee74315bd236d47e",
+        "reason": "Consolidated into packages/cli/test/runtime-cli-dispatch.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
       }
     ],
     "overBudgetFiles": []

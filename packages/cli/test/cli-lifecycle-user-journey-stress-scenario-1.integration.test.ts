@@ -429,147 +429,155 @@ test("CLI writes stay accepted while a stale authored ref lock keeps Git publica
   }
 });
 
-test("a locally edited task plan blocks a CLI retitle until doc sync submits the drift", async (context) => {
-  const fixture = setup(12),
-    taskId = "task-cli-doc-conflict",
-    title = "CLI doc conflict recovery",
-    renamed = "CLI doc conflict recovery renamed",
-    environment = actorEnvironment(fixture, 0, "agent:doc-conflict-worker");
+test("CLI task-plan conflict and recovery journeys share a daemon", async (context) => {
+  const fixture = setup(12);
   try {
     await startClient(fixture);
-    const created = await expectApplied(fixture, createArgs(taskId, title), environment),
-      packagePath = String(created.workspacePackagePath),
-      packageRoot = path.join(fixture.root, packagePath),
-      planPath = path.join(packageRoot, "task_plan.md"),
-      planLogical = packagePathFor(packagePath, "task_plan.md");
-    await published(fixture, created, environment);
-    writeFileSync(planPath, realizedTaskPlan(title));
-    await published(
-      fixture,
-      await expectApplied(fixture, ["doc", "sync", "--submit", "--path", planLogical], environment),
-      environment,
+    await context.test(
+      "a locally edited task plan blocks a CLI retitle until doc sync submits the drift",
+      async (context) => {
+        const taskId = "task-cli-doc-conflict",
+          title = "CLI doc conflict recovery",
+          renamed = "CLI doc conflict recovery renamed",
+          environment = actorEnvironment(fixture, 0, "agent:doc-conflict-worker");
+        const created = await expectApplied(fixture, createArgs(taskId, title), environment),
+          packagePath = String(created.workspacePackagePath),
+          packageRoot = path.join(fixture.root, packagePath),
+          planPath = path.join(packageRoot, "task_plan.md"),
+          planLogical = packagePathFor(packagePath, "task_plan.md");
+        await published(fixture, created, environment);
+        writeFileSync(planPath, realizedTaskPlan(title));
+        await published(
+          fixture,
+          await expectApplied(fixture, ["doc", "sync", "--submit", "--path", planLogical], environment),
+          environment,
+        );
+        // Unsubmitted local worker prose: the authored copy now diverges from the published cut.
+        const drift = "## Drift\n\nUnsubmitted worker prose written before the center retitles the plan.\n",
+          driftedBody = `${readFileSync(planPath, "utf8")}\n${drift}`;
+        writeFileSync(planPath, driftedBody);
+        const eligible = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
+        assert.equal(docScanRows(eligible.evidence)[0]?.state, "eligible", String(eligible.evidence));
+        // The center must not retitle over unsubmitted prose: the amend is refused with the sync route,
+        // the dirty plan keeps its exact bytes, and nothing moves into a hidden conflict scratch.
+        const refused = await runResult(fixture, ["task", "amend", taskId, "--set", `title:${renamed}`], environment),
+          refusedReceipt = parseCliReceipt(refused, "task amend");
+        assert.notEqual(refused.status, 0, refused.stdout);
+        assert.equal(refusedReceipt.outcome, "op_rejected", refused.stdout);
+        assert.equal(refusedReceipt.code, "plan_local_modified", refused.stdout);
+        assert.match(String(refusedReceipt.rejectionExplanation ?? ""), /ha doc sync --submit/u, refused.stdout);
+        assert.equal(readFileSync(planPath, "utf8"), driftedBody);
+        assert.equal(existsSync(path.join(fixture.root, ".harness", "conflicts", "doc-sync")), false);
+        // The shorter recovery: submit the drift first, then the same retitle applies over the published body.
+        await published(
+          fixture,
+          await expectApplied(fixture, ["doc", "sync", "--submit", "--path", planLogical], environment),
+          environment,
+        );
+        const amended = await expectApplied(
+          fixture,
+          ["task", "amend", taskId, "--set", `title:${renamed}`],
+          environment,
+        );
+        await published(fixture, amended, environment);
+        // The end state matches the journey this guard replaced: canonical holds the new title and the drift.
+        const onDisk = readFileSync(planPath, "utf8");
+        assert.match(onDisk, new RegExp(`^# ${renamed}$`, "mu"));
+        assert.match(onDisk, /Unsubmitted worker prose/u);
+        const canonical = await expectApplied(fixture, ["doc", "show", "--path", planLogical], environment),
+          canonicalBody = String(canonical.evidence ?? "");
+        assert.match(canonicalBody, new RegExp(`# ${renamed}`, "u"), canonicalBody.slice(0, 400));
+        assert.match(canonicalBody, /Unsubmitted worker prose/u, canonicalBody.slice(0, 400));
+        const healed = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
+        assert.equal(docScanRows(healed.evidence)[0]?.state, "clean", String(healed.evidence));
+        context.diagnostic(
+          JSON.stringify({
+            schema: "cli-lifecycle-plan-local-modified/v1",
+            taskId,
+            refusedExit: refused.status,
+            refusedCode: String(refusedReceipt.code ?? ""),
+            recoveredVia: "doc sync submit then amend",
+            amendOpId: String(amended.opId ?? ""),
+          }),
+        );
+      },
     );
-    // Unsubmitted local worker prose: the authored copy now diverges from the published cut.
-    const drift = "## Drift\n\nUnsubmitted worker prose written before the center retitles the plan.\n",
-      driftedBody = `${readFileSync(planPath, "utf8")}\n${drift}`;
-    writeFileSync(planPath, driftedBody);
-    const eligible = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
-    assert.equal(docScanRows(eligible.evidence)[0]?.state, "eligible", String(eligible.evidence));
-    // The center must not retitle over unsubmitted prose: the amend is refused with the sync route,
-    // the dirty plan keeps its exact bytes, and nothing moves into a hidden conflict scratch.
-    const refused = await runResult(fixture, ["task", "amend", taskId, "--set", `title:${renamed}`], environment),
-      refusedReceipt = parseCliReceipt(refused, "task amend");
-    assert.notEqual(refused.status, 0, refused.stdout);
-    assert.equal(refusedReceipt.outcome, "op_rejected", refused.stdout);
-    assert.equal(refusedReceipt.code, "plan_local_modified", refused.stdout);
-    assert.match(String(refusedReceipt.rejectionExplanation ?? ""), /ha doc sync --submit/u, refused.stdout);
-    assert.equal(readFileSync(planPath, "utf8"), driftedBody);
-    assert.equal(existsSync(path.join(fixture.root, ".harness", "conflicts", "doc-sync")), false);
-    // The shorter recovery: submit the drift first, then the same retitle applies over the published body.
-    await published(
-      fixture,
-      await expectApplied(fixture, ["doc", "sync", "--submit", "--path", planLogical], environment),
-      environment,
-    );
-    const amended = await expectApplied(fixture, ["task", "amend", taskId, "--set", `title:${renamed}`], environment);
-    await published(fixture, amended, environment);
-    // The end state matches the journey this guard replaced: canonical holds the new title and the drift.
-    const onDisk = readFileSync(planPath, "utf8");
-    assert.match(onDisk, new RegExp(`^# ${renamed}$`, "mu"));
-    assert.match(onDisk, /Unsubmitted worker prose/u);
-    const canonical = await expectApplied(fixture, ["doc", "show", "--path", planLogical], environment),
-      canonicalBody = String(canonical.evidence ?? "");
-    assert.match(canonicalBody, new RegExp(`# ${renamed}`, "u"), canonicalBody.slice(0, 400));
-    assert.match(canonicalBody, /Unsubmitted worker prose/u, canonicalBody.slice(0, 400));
-    const healed = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
-    assert.equal(docScanRows(healed.evidence)[0]?.state, "clean", String(healed.evidence));
-    context.diagnostic(
-      JSON.stringify({
-        schema: "cli-lifecycle-plan-local-modified/v1",
-        taskId,
-        refusedExit: refused.status,
-        refusedCode: String(refusedReceipt.code ?? ""),
-        recoveredVia: "doc sync submit then amend",
-        amendOpId: String(amended.opId ?? ""),
-      }),
-    );
-  } finally {
-    await stopClient(fixture);
-    removeTempRepository(fixture.parent);
-  }
-});
 
-test("a restored task plan preserves local prose that CLI discard-local and resolve both clear", async (context) => {
-  const fixture = setup(13),
-    taskId = "task-cli-plan-restore-conflict",
-    title = "CLI plan restore conflict",
-    environment = actorEnvironment(fixture, 0, "agent:plan-restore-worker");
-  try {
-    await startClient(fixture);
-    const created = await expectApplied(fixture, createArgs(taskId, title), environment),
-      packagePath = String(created.workspacePackagePath),
-      planPath = path.join(fixture.root, packagePath, "task_plan.md"),
-      planLogical = packagePathFor(packagePath, "task_plan.md"),
-      conflictRoot = path.join(fixture.root, ".harness/conflicts/doc-sync");
-    await published(fixture, created, environment);
-    writeFileSync(planPath, realizedTaskPlan(title));
-    await published(
-      fixture,
-      await expectApplied(fixture, ["doc", "sync", "--submit", "--path", planLogical], environment),
-      environment,
-    );
-    const centerBody = readFileSync(planPath, "utf8"),
-      drift = "## Drift\n\nUnsubmitted worker prose restored over by doc materialize.\n";
-    // Restoring a dirty plan keeps the local prose in a scratch and leaves the worktree equal to the center:
-    // base, current, and candidate agree, yet the scratch holds the path in conflict until an exit clears it.
-    const stage = async (): Promise<string> => {
-      writeFileSync(planPath, `${centerBody}\n${drift}`);
-      await expectApplied(fixture, ["doc", "materialize", "--path", planLogical], environment);
-      assert.equal(readFileSync(planPath, "utf8"), centerBody);
-      const scratches = readdirSync(conflictRoot).filter((name) => /^doc-[0-9a-f]{64}$/u.test(name));
-      assert.equal(scratches.length, 1, `expected one conflict record, found ${JSON.stringify(scratches)}`);
-      assert.equal(readFileSync(path.join(conflictRoot, scratches[0]!, "local"), "utf8"), `${centerBody}\n${drift}`);
-      const conflicted = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
-      assert.equal(docScanRows(conflicted.evidence)[0]?.state, "conflict", String(conflicted.evidence));
-      return scratches[0]!;
-    };
-    // discard-local in its default (non-JSON) form must report the discard it performed.
-    const discardedId = await stage(),
-      discarded = await runPlain(fixture, ["doc", "conflict", "discard-local", discardedId], environment);
-    assert.equal(discarded.status, 0, `${discarded.stderr}\n${discarded.stdout}`);
-    assert.doesNotMatch(discarded.stdout, /acceptance_unknown|indeterminate/u, discarded.stdout);
-    assert.equal(existsSync(path.join(conflictRoot, discardedId)), false);
-    const repeated = await runResult(fixture, ["doc", "conflict", "discard-local", discardedId], environment),
-      repeatedReceipt = parseCliReceipt(repeated, "doc conflict discard-local");
-    assert.notEqual(repeated.status, 0, repeated.stdout);
-    assert.equal(repeatedReceipt.code, "conflict_not_found", repeated.stdout);
-    const cleared = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
-    assert.equal(docScanRows(cleared.evidence)[0]?.state, "clean", String(cleared.evidence));
-    // resolve without merging accepts the center bytes already on disk: nothing to submit, the scratch still closes.
-    const acceptedId = await stage();
-    await expectNoop(fixture, ["doc", "conflict", "resolve", acceptedId], environment);
-    assert.equal(existsSync(path.join(conflictRoot, acceptedId)), false);
-    // resolve: merge the preserved prose back by hand, then submit it and close the scratch in one exit.
-    const resolvedId = await stage();
-    writeFileSync(planPath, `${centerBody}\n${drift}`);
-    const resolved = await expectApplied(fixture, ["doc", "conflict", "resolve", resolvedId], environment);
-    await published(fixture, resolved, environment);
-    assert.equal(existsSync(path.join(conflictRoot, resolvedId)), false);
-    const canonical = await expectApplied(fixture, ["doc", "show", "--path", planLogical], environment);
-    assert.match(String(canonical.evidence ?? ""), /restored over by doc materialize/u);
-    const healed = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
-    assert.equal(docScanRows(healed.evidence)[0]?.state, "clean", String(healed.evidence));
-    context.diagnostic(
-      JSON.stringify({
-        schema: "cli-lifecycle-plan-restore-conflict/v1",
-        taskId,
-        discardedId,
-        discardExit: discarded.status,
-        discardStdout: discarded.stdout,
-        repeatCode: String(repeatedReceipt.code ?? ""),
-        resolvedId,
-        resolveOpId: String(resolved.opId ?? ""),
-      }),
+    await context.test(
+      "a restored task plan preserves local prose that CLI discard-local and resolve both clear",
+      async (context) => {
+        const taskId = "task-cli-plan-restore-conflict",
+          title = "CLI plan restore conflict",
+          environment = actorEnvironment(fixture, 0, "agent:plan-restore-worker");
+        const created = await expectApplied(fixture, createArgs(taskId, title), environment),
+          packagePath = String(created.workspacePackagePath),
+          planPath = path.join(fixture.root, packagePath, "task_plan.md"),
+          planLogical = packagePathFor(packagePath, "task_plan.md"),
+          conflictRoot = path.join(fixture.root, ".harness/conflicts/doc-sync");
+        await published(fixture, created, environment);
+        writeFileSync(planPath, realizedTaskPlan(title));
+        await published(
+          fixture,
+          await expectApplied(fixture, ["doc", "sync", "--submit", "--path", planLogical], environment),
+          environment,
+        );
+        const centerBody = readFileSync(planPath, "utf8"),
+          drift = "## Drift\n\nUnsubmitted worker prose restored over by doc materialize.\n";
+        // Restoring a dirty plan keeps the local prose in a scratch and leaves the worktree equal to the center:
+        // base, current, and candidate agree, yet the scratch holds the path in conflict until an exit clears it.
+        const stage = async (): Promise<string> => {
+          writeFileSync(planPath, `${centerBody}\n${drift}`);
+          await expectApplied(fixture, ["doc", "materialize", "--path", planLogical], environment);
+          assert.equal(readFileSync(planPath, "utf8"), centerBody);
+          const scratches = readdirSync(conflictRoot).filter((name) => /^doc-[0-9a-f]{64}$/u.test(name));
+          assert.equal(scratches.length, 1, `expected one conflict record, found ${JSON.stringify(scratches)}`);
+          assert.equal(
+            readFileSync(path.join(conflictRoot, scratches[0]!, "local"), "utf8"),
+            `${centerBody}\n${drift}`,
+          );
+          const conflicted = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
+          assert.equal(docScanRows(conflicted.evidence)[0]?.state, "conflict", String(conflicted.evidence));
+          return scratches[0]!;
+        };
+        // discard-local in its default (non-JSON) form must report the discard it performed.
+        const discardedId = await stage(),
+          discarded = await runPlain(fixture, ["doc", "conflict", "discard-local", discardedId], environment);
+        assert.equal(discarded.status, 0, `${discarded.stderr}\n${discarded.stdout}`);
+        assert.doesNotMatch(discarded.stdout, /acceptance_unknown|indeterminate/u, discarded.stdout);
+        assert.equal(existsSync(path.join(conflictRoot, discardedId)), false);
+        const repeated = await runResult(fixture, ["doc", "conflict", "discard-local", discardedId], environment),
+          repeatedReceipt = parseCliReceipt(repeated, "doc conflict discard-local");
+        assert.notEqual(repeated.status, 0, repeated.stdout);
+        assert.equal(repeatedReceipt.code, "conflict_not_found", repeated.stdout);
+        const cleared = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
+        assert.equal(docScanRows(cleared.evidence)[0]?.state, "clean", String(cleared.evidence));
+        // resolve without merging accepts the center bytes already on disk: nothing to submit, the scratch still closes.
+        const acceptedId = await stage();
+        await expectNoop(fixture, ["doc", "conflict", "resolve", acceptedId], environment);
+        assert.equal(existsSync(path.join(conflictRoot, acceptedId)), false);
+        // resolve: merge the preserved prose back by hand, then submit it and close the scratch in one exit.
+        const resolvedId = await stage();
+        writeFileSync(planPath, `${centerBody}\n${drift}`);
+        const resolved = await expectApplied(fixture, ["doc", "conflict", "resolve", resolvedId], environment);
+        await published(fixture, resolved, environment);
+        assert.equal(existsSync(path.join(conflictRoot, resolvedId)), false);
+        const canonical = await expectApplied(fixture, ["doc", "show", "--path", planLogical], environment);
+        assert.match(String(canonical.evidence ?? ""), /restored over by doc materialize/u);
+        const healed = await expectApplied(fixture, ["doc", "status", "--path", planLogical], environment);
+        assert.equal(docScanRows(healed.evidence)[0]?.state, "clean", String(healed.evidence));
+        context.diagnostic(
+          JSON.stringify({
+            schema: "cli-lifecycle-plan-restore-conflict/v1",
+            taskId,
+            discardedId,
+            discardExit: discarded.status,
+            discardStdout: discarded.stdout,
+            repeatCode: String(repeatedReceipt.code ?? ""),
+            resolvedId,
+            resolveOpId: String(resolved.opId ?? ""),
+          }),
+        );
+      },
     );
   } finally {
     await stopClient(fixture);

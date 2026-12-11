@@ -149,6 +149,23 @@ test("B13 audits integration over-budget exceptions as live test paths", () => {
     }));
   assert.equal(pilotDeletions.length, 19);
   assert.deepEqual(auditAllowlistRefReachability(EVIDENCE_INDEX, pilotDeletions).findings, []);
+
+  const cliDeletions = allowlist.entries.intentionalTestDeletions.filter(
+    (entry) => entry.ref === "task_8920a2cf10ee74315bd236d47e",
+  );
+  assert.deepEqual(
+    cliDeletions.map((entry) => entry.value),
+    [
+      "packages/cli/test/task-assignment.integration.test.ts",
+      "packages/cli/test/task-create-plan-guidance.integration.test.ts",
+      "packages/cli/test/task-mission-write-path.integration.test.ts",
+      "packages/cli/test/daemon-fleet-status.integration.test.ts",
+      "packages/cli/test/runtime-cli-lifecycle.integration.test.ts",
+    ],
+  );
+  assert.ok(cliDeletions.every((entry) => entry.reason.includes("dec_D4E17008698EDF708A9FB1CFF7/CH1")));
+  const cliRefs = cliDeletions.map((entry) => ({ source: entry.value, ref: entry.ref }));
+  assert.deepEqual(auditAllowlistRefReachability(EVIDENCE_INDEX, cliRefs).findings, []);
 });
 
 test("B13 audits check-windows-portability frozen baseline paths and task citation", () => {

@@ -7,9 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
-import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
+import { ownDaemonFixture } from "./daemon-cleanup.fixture.ts";
 import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -17,7 +16,7 @@ await realm.control({ op: "account", personId: "owner" });
 await realm.control({
   op: "permit",
   personId: "owner",
-  resource: "interactive-session",
+  resource: "fleet-status",
   actions: effectivePolicyGroupScopes(deriveBasePolicyGroups(), "admin"),
 });
 
@@ -28,29 +27,57 @@ const claudeIdentity = {
   transcriptReachability: "by_session_id",
 };
 
-test("interactive CLI Task, Fact, and Decision writes carry resolver-owned session identity", () => {
-  const fixture = setup(),
-    claude = {
+// Read the idle center before the identity journey creates any tasks.
+test("CLI fleet status and interactive identity share a daemon", { timeout: 120_000 }, async (context) => {
+  const fixture = setup();
+  ownDaemonFixture({ ...fixture, daemonId: "default", env: cliEnv(fixture.root, fixture.userRoot, {}) }, context);
+  seedSettingsEvent({ rootDir: fixture.root, repoId: "fleet-status" });
+  assert.equal(run(fixture, ["daemon", "start", "--service"]).ok, true);
+  assert.equal(
+    run(fixture, ["daemon", "repo", "register", "--repo-id", "fleet-status", "--root", fixture.root, "--no-link"]).ok,
+    true,
+  );
+
+  await context.test("daemon fleet status renders the shared overview read through a live daemon", () => {
+    const run = (args: readonly string[]) =>
+      spawnSync(process.execPath, [cli, "--root", fixture.root, ...args], {
+        encoding: "utf8",
+        env: cliEnv(fixture.root, fixture.userRoot, { HARNESS_ACTOR: "agent:harness-test" }),
+      });
+    const human = run(["daemon", "fleet", "status"]);
+    assert.equal(human.status, 0, `${human.stderr}\n${human.stdout}`);
+    assert.match(human.stdout, /fleet overview repo=fleet-status mode=local/u);
+    assert.match(human.stdout, /node center role=center/u);
+    assert.match(human.stdout, /online running \(center daemon process\)/u);
+    assert.match(human.stdout, /doing no task leases/u);
+    assert.match(human.stdout, /links 0/u);
+
+    const jsonRun = run(["daemon", "fleet", "status", "--json"]);
+    assert.equal(jsonRun.status, 0, `${jsonRun.stderr}\n${jsonRun.stdout}`);
+    const overview = JSON.parse(jsonRun.stdout) as {
+      schema: string;
+      ok: boolean;
+      nodes: readonly { nodeId: string; role: string }[];
+      links: unknown[];
+    };
+    assert.equal(overview.schema, "daemon.fleet-overview/v1");
+    assert.equal(overview.ok, true);
+    assert.deepEqual(
+      overview.nodes.map((node) => `${node.nodeId}:${node.role}`),
+      ["center:center"],
+    );
+    assert.deepEqual(overview.links, []);
+
+    const bogus = run(["daemon", "fleet", "bogus", "--json"]);
+    assert.equal(bogus.status, 2);
+    assert.match(String(JSON.parse(bogus.stdout).nextAction), /daemon fleet status/u);
+  });
+
+  await context.test("interactive CLI Task, Fact, and Decision writes carry resolver-owned session identity", () => {
+    const claude = {
       CLAUDE_CODE_SESSION_ID: claudeIdentity.sessionId,
       CLAUDE_CODE_HOST_SESSION_ID: "local-must-not-be-forwarded",
     };
-  seedSettingsEvent({ rootDir: fixture.root, repoId: "interactive-session" });
-  try {
-    assert.equal(run(fixture, ["daemon", "start", "--service"]).ok, true);
-    assert.equal(
-      run(fixture, [
-        "daemon",
-        "repo",
-        "register",
-        "--repo-id",
-        "interactive-session",
-        "--root",
-        fixture.root,
-        "--no-link",
-      ]).ok,
-      true,
-    );
-
     assert.equal(
       run(
         fixture,
@@ -184,10 +211,7 @@ test("interactive CLI Task, Fact, and Decision writes carry resolver-owned sessi
       createdBy: unknown;
     };
     assert.deepEqual(mixed.createdBy, { principal: { personId: "owner" }, executor: null });
-  } finally {
-    stop(fixture);
-    removeTempRepository(fixture.parent);
-  }
+  });
 });
 
 function setup(): { parent: string; root: string; userRoot: string } {
@@ -253,13 +277,6 @@ function identity(provenance: unknown[]): Record<string, unknown> {
   assert.equal(provenance.length, 1);
   const { boundAt: _boundAt, ...value } = provenance[0] as Record<string, unknown>;
   return value;
-}
-function stop(fixture: { root: string; userRoot: string }): void {
-  if (readDaemonPid(fixture.userRoot, "default") !== null)
-    spawnSync(process.execPath, [cli, "--root", fixture.root, "--json", "daemon", "stop"], {
-      encoding: "utf8",
-      env: cliEnv(fixture.root, fixture.userRoot, {}),
-    });
 }
 function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], {
