@@ -3,9 +3,11 @@ import { commandDescriptorForAction } from "./protocol/daemon-protocol.contract.
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import { bindVerifiedExecutorClaim } from "./repo-cell-authorization.ts";
 import {
-  authorizeRepoCellWrite,
+  currentAuthorizedRepoCellWrite,
+  enterAuthorizedRepoCellWrite,
+  evaluateRepoCellWriteAction,
+  exitAuthorizedRepoCellWrite,
   repoCellWriteCoordinates,
-  withAuthorizedRepoCellWrite,
 } from "./repo-cell-write-authorization.ts";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoCellQueueObservation, RepoTaskAction } from "./repo-cell-types.ts";
@@ -67,7 +69,7 @@ export function enqueueRuntimePublication(
         }),
         revision = context.store.readHead()?.revision ?? 0,
         coordinates = repoCellWriteCoordinates(context.input),
-        { decision: authorizationDecision, capability } = await authorizeRepoCellWrite({
+        authorizationDecision = await evaluateRepoCellWriteAction({
           ...claimed,
           actionId: context.operationId(claimed.action, claimed.binding, context.input.repoId, revision),
           repoId: context.input.repoId,
@@ -75,7 +77,7 @@ export function enqueueRuntimePublication(
           now: context.now(),
           coordinates,
         });
-      if (!capability)
+      if (authorizationDecision.outcome === "denied")
         throw Object.assign(new Error(authorizationDecision.nextActions.join(" ")), {
           code: "authorization_denied",
           authorizationDecision,
@@ -83,15 +85,21 @@ export function enqueueRuntimePublication(
       context.activeWriterEpochFence = binding.withWriterEpochFence ?? null;
       context.activeWriterEpochFenceDescriptor = binding.writerEpochFence ?? null;
       try {
-        const result = await withAuthorizedRepoCellWrite(
-          context.store,
-          capability,
-          claimed.action,
-          claimed.binding,
-          context.input.repoId,
-          () => execute({ ...claimed.binding, authorizationDecision }, revision),
-          coordinates,
-        );
+        let result: JsonObject;
+        const previousAuthorizedWrite = currentAuthorizedRepoCellWrite();
+        try {
+          enterAuthorizedRepoCellWrite(
+            context.store,
+            authorizationDecision,
+            claimed.action,
+            claimed.binding,
+            context.input.repoId,
+            coordinates,
+          );
+          result = await execute({ ...claimed.binding, authorizationDecision }, revision);
+        } finally {
+          exitAuthorizedRepoCellWrite(previousAuthorizedWrite);
+        }
         // A remote owner already returns the center's acceptance interval. Reattaching
         // acceptance against the edge store would replace that interval with a local
         // revision range (which can even run backwards), corrupting the center receipt.

@@ -246,18 +246,18 @@
         "order": 4
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.pending.result:c5c1aa693494d88bf54edfbbbe274d24",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.execute",
-        "order": 758
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.pending:a8845217146238950bed7daa12dda416",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
         "order": 757
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.pending:c5c1aa693494d88bf54edfbbbe274d24",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-publication-queue.ts#enqueueRuntimePublication.execute",
+        "order": 758
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-recovery-watch.ts#runtimeRecoveryError:065d1f530ff276025104399896471009",
