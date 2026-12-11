@@ -77,8 +77,8 @@ test("Schedule definition and run view share one canonical stream and rebuild ex
       });
     }
 
-    // Version 41 scalarizes event_index and strips duplicate event_json in place.
-    assert.equal(taskProjectionSchemaVersion, 41);
+    // Version 42 installs task metadata & execution order expression indexes in place.
+    assert.equal(taskProjectionSchemaVersion, 42);
     assert.equal(projection.readCut().status, "ready");
     const definition = projection.readDocument("schedules/schedule-heartbeat.json").document,
       row = projection.getEntity("schedule", "schedule-heartbeat"),

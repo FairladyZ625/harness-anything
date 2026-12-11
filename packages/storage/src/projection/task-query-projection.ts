@@ -14,7 +14,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { RuntimeSession } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import type { TaskProgressEventV1 } from "@harness-anything/kernel/internal/domain/task-progress-event.ts";
 import { readRelationCycleAudit } from "./relation-cycle-audit-projection.ts";
-import { validateTaskV2, type TaskV2 } from "@harness-anything/kernel/internal/domain/task.ts";
+import type { TaskV2 } from "@harness-anything/kernel/internal/domain/task.ts";
 import type { TaskIndexProjectionRow } from "@harness-anything/kernel";
 import type {
   ProjectionPage,
@@ -301,7 +301,10 @@ export function readTaskIndexRows(
       const task = snapshot.task,
         origin = origins?.get(row.task_id);
       if (!task) return [];
-      if (validateTaskV2(task, true).length) throw new Error(`projection snapshot mismatch for task ${row.task_id}`);
+      // dec_25C40712521008951E7EBDF56B/CH2: persisted schema-versioned SQLite task_snapshot rows
+      // are validated on write, cold rebuild, and import; skip redundant per-row validateTaskV2 on
+      // reads while keeping an O(1) schema tag check so corrupted snapshots still trip the latch.
+      if (task.schema !== "task/v2") throw new Error(`projection snapshot mismatch for task ${row.task_id}`);
       return [
         {
           ...(origin

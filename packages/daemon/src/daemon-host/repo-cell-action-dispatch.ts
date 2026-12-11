@@ -47,7 +47,6 @@ import { runLedgerReconcileAction } from "./repo-cell-migration-actions.ts";
 import { type RepoCellBinding, type RepoTaskAction, type Snapshot } from "./repo-cell-types.ts";
 import { selectExecutorDeclaration, taskLineageExecutorCandidates } from "./dispatch-read.ts";
 import { readCompletionContext } from "./task-completion-read.ts";
-import { MissingGitFactsError } from "./task-delivery-containment-async.ts";
 import { taskShowFromProjection } from "./repo-cell-completion.ts";
 import { dispatchDecisionReview } from "./task-review-dispatch.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
@@ -843,7 +842,6 @@ export function executeRepoReadAction(
   try {
     return executeRepoAction(cell, action, binding);
   } catch (error) {
-    if (error instanceof MissingGitFactsError) throw error;
     const contract = getExecutableEntityAction(action.kind),
       receipt = cell.failed(
         cell.errorOperationId(error) ?? cell.operationId(action, binding, cell.input.repoId, 0),

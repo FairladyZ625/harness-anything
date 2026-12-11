@@ -144,6 +144,16 @@ export function readTaskActionExplanation(
       return dependencies.projection.readEventWitness(revision) ?? undefined;
     },
     cache = new Map<string, EntityActionExplanationSubjectV1>(),
+    pendingDeferredSubjects: {
+      readonly ref: string;
+      readonly entityWitness: BaseEntity<"task">;
+      readonly snapshot: import("@harness-anything/kernel").TaskLifecycleSnapshot;
+      readonly evaluatedAtCut: string;
+      readonly closeoutGates: ReturnType<typeof readEffectiveCloseoutGates>;
+      readonly completionContext: import("@harness-anything/kernel").CompletionReadinessContext;
+      readonly rootDir: string;
+      readonly basis: import("./deferred-delivery-completion.ts").CompletionDeliveryBasis;
+    }[] = [],
     subjects = parsed.map(({ ref, parsed: entity }) => {
       const cached = cache.get(ref);
       if (cached) return cached;
@@ -233,12 +243,8 @@ export function readTaskActionExplanation(
               pinned: task.pinned,
               disposition: task.packageDisposition ?? "active",
             });
-          subject = taskService.object({
-            entity: entityWitness,
-            snapshot,
-            evaluatedAtCut: cut,
-            closeoutGates: readEffectiveCloseoutGates(dependencies.projection, snapshot),
-            completionContext: readCompletionContext(
+          const closeoutGates = readEffectiveCloseoutGates(dependencies.projection, snapshot),
+            completionContext = readCompletionContext(
               dependencies.projection,
               entity.id,
               snapshot,
@@ -246,7 +252,26 @@ export function readTaskActionExplanation(
               dependencies.rootDir,
               undefined,
               dependencies.ports,
-            ),
+            );
+          if (completionContext.deferredDelivery) {
+            const { deferredDelivery, reviewDispatchFailures: _failures, ...plainContext } = completionContext;
+            pendingDeferredSubjects.push({
+              ref: entityWitness.ref,
+              entityWitness,
+              snapshot,
+              evaluatedAtCut: cut,
+              closeoutGates,
+              completionContext: plainContext,
+              rootDir: deferredDelivery.rootDir,
+              basis: deferredDelivery.basis,
+            });
+          }
+          subject = taskService.object({
+            entity: entityWitness,
+            snapshot,
+            evaluatedAtCut: cut,
+            closeoutGates,
+            completionContext,
           }).subjects[0]!;
         }
       } else {
@@ -295,11 +320,20 @@ export function readTaskActionExplanation(
     },
     resultIssues = validateEntityActionExplanationSet(result);
   if (resultIssues.length > 0) throw new Error(`Invalid daemon Entity Action explanation: ${resultIssues.join("; ")}`);
+  if (pendingDeferredSubjects.length > 0) {
+    dependencies.ports?.deferDelivery?.({
+      kind: "action-explanation",
+      actor: binding.actor,
+      source: binding.source,
+      explanationDecisions: [...(binding.explanationDecisions ?? [])],
+      pendingSubjects: pendingDeferredSubjects,
+    });
+  }
   return Object.freeze(result);
 }
 
-function missingExplanationDecision(
-  binding: TaskActionExplanationBinding,
+export function missingExplanationDecision(
+  binding: Pick<TaskActionExplanationBinding, "actor">,
   target: EntityRef,
   evaluatedAtCut: string,
   reasonCodes: readonly string[],

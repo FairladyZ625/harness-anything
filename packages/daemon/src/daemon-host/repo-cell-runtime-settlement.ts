@@ -21,10 +21,8 @@ import {
 import { publicationKillpoints } from "@harness-anything/application/internal/commands/entity-action-relation.ts";
 import { readCompletionContext } from "./task-completion-read.ts";
 import {
-  createEmptyMutableGitFacts,
-  resolveGitQuestionsAsync,
-  tryWithGitReadFacts,
-  type MutableSerializedGitFacts,
+  resolveCompletionDeliveryStatusAsync,
+  withReadWorkerDeliveryDeferral,
 } from "./task-delivery-containment-async.ts";
 import type { RepoCellActionContext } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
@@ -50,16 +48,11 @@ export interface PreparedRuntimeSettlement {
   readonly blockedCompletionContext: CompletionReadinessContext | null;
 }
 
-function serializedGitFactCount(facts: MutableSerializedGitFacts): number {
-  return (
-    Object.keys(facts.hasCommit).length +
-    Object.keys(facts.isAncestor).length +
-    Object.keys(facts.rebaseEquivalentDelivery).length +
-    Object.keys(facts.deliveryContainment).length
-  );
-}
-
-/** Resolve readCompletionContext without spawning synchronous git subprocesses on the worker thread. */
+/**
+ * Resolve readCompletionContext in a single projection pass without spawning synchronous git
+ * subprocesses on the worker thread (unifies S3 single-pass delivery deferral with S6 settlement
+ * preparation).
+ */
 async function readCompletionContextAsync(
   projection: RepoCellActionContext["projection"],
   taskId: string,
@@ -67,17 +60,13 @@ async function readCompletionContextAsync(
   status: "ready" | "pending",
   rootDir: string,
 ): Promise<CompletionReadinessContext> {
-  const facts = createEmptyMutableGitFacts();
-  for (;;) {
-    const attempt = tryWithGitReadFacts(facts, () =>
-      readCompletionContext(projection, taskId, snapshot, status, rootDir),
-    );
-    if (attempt.ok) return attempt.value;
-    const before = serializedGitFactCount(facts);
-    await resolveGitQuestionsAsync(attempt.questions, facts);
-    if (serializedGitFactCount(facts) === before) break;
-  }
-  return readCompletionContext(projection, taskId, snapshot, status, rootDir);
+  const context = withReadWorkerDeliveryDeferral(() =>
+    readCompletionContext(projection, taskId, snapshot, status, rootDir),
+  ) as ReturnType<typeof readCompletionContext>;
+  const { deferredDelivery, reviewDispatchFailures: _failures, ...plainContext } = context;
+  if (!deferredDelivery) return plainContext;
+  const delivery = await resolveCompletionDeliveryStatusAsync(deferredDelivery.rootDir, deferredDelivery.basis);
+  return { ...plainContext, delivery };
 }
 
 function findCompetingActiveLeaseGroup(

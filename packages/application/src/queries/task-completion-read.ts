@@ -32,10 +32,18 @@ import { requireCurrentTaskProjection } from "./projection-task-read.ts";
 import type { DaemonTaskCompletionResult } from "./task-completion-types.ts";
 import { cutReviewTargetKey, readCutReviewDispatchStates } from "./review-dispatch-failure-read.ts";
 import { queryCodedError, type TaskCoreQueryPorts, type TaskGitProbe } from "./task-query-ports.ts";
+import type {
+  CompletionDeliveryBasis,
+  DeferredDeliveryEntry,
+  DeferredTaskCompletionSpec,
+} from "./deferred-delivery-completion.ts";
+
+export type { CompletionDeliveryBasis };
 
 type ReviewDispatchDiagnostic = ReturnType<typeof reviewDispatchFailureGuidance> & { readonly executionId: string };
 type CompletionContext = CompletionReadinessContext & {
   readonly reviewDispatchFailures?: readonly ReviewDispatchDiagnostic[];
+  readonly deferredDelivery?: DeferredDeliveryEntry;
 };
 
 const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -148,6 +156,8 @@ export function readCompletionContext(
           ]
         : [];
     }),
+    deliveryBasis = readCompletionDeliveryBasis(projection, snapshot, rootDir),
+    deliveryDeferred = ports?.deferDelivery !== undefined && deliveryBasisNeedsGit(deliveryBasis, rootDir),
     common = {
       ...(actor === undefined ? {} : { actor }),
       activeReviewDispatchIds: onlyCutState?.activeDispatches.map(({ event }) => event.payload.dispatchId) ?? [],
@@ -161,7 +171,10 @@ export function readCompletionContext(
               : projectionExecutorCandidates(projection, taskId, executorlessReview.executionId),
           }
         : {}),
-      delivery: readCompletionDeliveryStatus(projection, snapshot, rootDir, ports?.git),
+      delivery: deliveryDeferred
+        ? unresolvedCompletionDeliveryStatus(deliveryBasis)
+        : evaluateCompletionDeliveryStatus(deliveryBasis, rootDir, ports?.git),
+      ...(deliveryDeferred ? { deferredDelivery: { rootDir: rootDir!, basis: deliveryBasis } } : {}),
       eligibleDirtyPaths: [],
       projectionStatus,
       childTaskCount: projection.readTaskChildCounts([taskId])[taskId] ?? 0,
@@ -203,12 +216,12 @@ export function resolveMergedDeliveryCommit(
     : null;
 }
 
-export function readCompletionDeliveryStatus(
+/** Extracts the pure serializable projection inputs required for delivery-containment verification. */
+export function readCompletionDeliveryBasis(
   projection: TaskProjectionQueries,
   snapshot: CloseoutSnapshot,
   rootDir?: string,
-  git?: TaskGitProbe,
-): CompletionDeliveryStatus {
+): CompletionDeliveryBasis {
   const projected = projection.getEntity("settings", "repository")?.value as RepositorySettingsV1 | undefined,
     delivery = projected?.delivery ?? INITIAL_SETTINGS_V1.delivery,
     cuts = currentExecutionCuts(snapshot),
@@ -241,12 +254,54 @@ export function readCompletionDeliveryStatus(
     submissionCommitSha = execution?.submission?.commitSha ?? undefined,
     baseline = execution?.deliveryBaseline,
     baselineRef = baseline === undefined ? null : baseline.kind === "empty-tree" ? EMPTY_TREE_SHA : baseline.commitSha,
-    targetRef = deliveryTargetRef(delivery);
-  let deliveryCommitSha = submissionCommitSha,
+    resolvedTargetRef = deliveryTargetRef(delivery),
+    frozenComparisonBase = execution ? frozenDeliveryComparisonBase(execution) : undefined,
+    proof =
+      execution && submissionCommitSha
+        ? execution.annotations
+            ?.filter((entry) => entry.kind === "correction")
+            .map((entry) => /^rebase-equivalent:([0-9a-f]{40})->([0-9a-f]{40}):base=([0-9a-f]{40})$/u.exec(entry.note))
+            .findLast((match) => match?.[1] === submissionCommitSha)
+        : undefined;
+  return {
+    required,
+    targetBranch: delivery.targetBranch,
+    ...(delivery.targetRef !== undefined ? { targetRef: delivery.targetRef } : {}),
+    resolvedTargetRef,
+    ...(mergeSha !== undefined ? { mergeSha } : {}),
+    ...(submissionCommitSha !== undefined ? { submissionCommitSha } : {}),
+    baselineRef,
+    ...(frozenComparisonBase !== undefined ? { frozenComparisonBase } : {}),
+    ...(proof ? { rebaseProof: { head: proof[2]!, base: proof[3]! } } : {}),
+  };
+}
+
+export function deliveryBasisNeedsGit(basis: CompletionDeliveryBasis, rootDir?: string): boolean {
+  return basis.required && rootDir !== undefined && basis.mergeSha !== undefined;
+}
+
+export function unresolvedCompletionDeliveryStatus(basis: CompletionDeliveryBasis): CompletionDeliveryStatus {
+  return {
+    required: basis.required,
+    merged: null,
+    targetBranch: basis.targetBranch,
+    ...(basis.targetRef !== undefined ? { targetRef: basis.targetRef } : {}),
+    ...(basis.mergeSha !== undefined ? { mergeSha: basis.mergeSha } : {}),
+  };
+}
+
+export function evaluateCompletionDeliveryStatus(
+  basis: CompletionDeliveryBasis,
+  rootDir?: string,
+  git?: TaskGitProbe,
+): CompletionDeliveryStatus {
+  let deliveryCommitSha = basis.submissionCommitSha,
     merged: boolean | null = null,
     deliveryIssue: "merge-not-on-target" | "delivery-not-contained" | "delivery-evidence-unavailable" | undefined;
+  const mergeSha = basis.mergeSha,
+    targetRef = basis.resolvedTargetRef;
   if (
-    required &&
+    basis.required &&
     rootDir !== undefined &&
     git !== undefined &&
     mergeSha !== undefined &&
@@ -257,10 +312,28 @@ export function readCompletionDeliveryStatus(
       merged = false;
       deliveryIssue = "merge-not-on-target";
     } else {
-      const verified =
-        execution && submissionCommitSha
-          ? resolveMergedDeliveryCommit(execution, rootDir, submissionCommitSha, mergeSha, git)
-          : undefined;
+      let verified: string | null | undefined;
+      if (basis.submissionCommitSha !== undefined) {
+        if (!basis.rebaseProof) {
+          verified = basis.submissionCommitSha;
+        } else {
+          const { head, base } = basis.rebaseProof,
+            mergedHead = `${mergeSha}^2`;
+          verified =
+            git.isAncestor(rootDir, base, `${mergeSha}^1`) &&
+            git.isAncestor(rootDir, head, mergedHead) &&
+            git.isAncestor(rootDir, mergedHead, head) &&
+            git.rebaseEquivalentDelivery(
+              rootDir,
+              basis.frozenComparisonBase ?? "",
+              basis.submissionCommitSha,
+              base,
+              head,
+            )
+              ? head
+              : null;
+        }
+      }
       if (verified === null) {
         merged = false;
         deliveryIssue = "delivery-not-contained";
@@ -268,7 +341,7 @@ export function readCompletionDeliveryStatus(
         deliveryIssue = "delivery-evidence-unavailable";
       } else {
         deliveryCommitSha = verified;
-        const containment = git.deliveryContainment(rootDir, baselineRef, verified, mergeSha);
+        const containment = git.deliveryContainment(rootDir, basis.baselineRef, verified, mergeSha);
         if (containment === "unavailable") deliveryIssue = "delivery-evidence-unavailable";
         else {
           merged = containment === "contained";
@@ -278,14 +351,23 @@ export function readCompletionDeliveryStatus(
     }
   }
   return {
-    required,
+    required: basis.required,
     merged,
-    targetBranch: delivery.targetBranch,
-    ...(delivery.targetRef !== undefined ? { targetRef: delivery.targetRef } : {}),
+    targetBranch: basis.targetBranch,
+    ...(basis.targetRef !== undefined ? { targetRef: basis.targetRef } : {}),
     ...(mergeSha !== undefined ? { mergeSha } : {}),
     ...(deliveryIssue === "delivery-not-contained" && deliveryCommitSha !== undefined ? { deliveryCommitSha } : {}),
     ...(deliveryIssue !== undefined ? { deliveryIssue } : {}),
   };
+}
+
+export function readCompletionDeliveryStatus(
+  projection: TaskProjectionQueries,
+  snapshot: CloseoutSnapshot,
+  rootDir?: string,
+  git?: TaskGitProbe,
+): CompletionDeliveryStatus {
+  return evaluateCompletionDeliveryStatus(readCompletionDeliveryBasis(projection, snapshot, rootDir), rootDir, git);
 }
 
 export function requireFactRetirementAssessment(
@@ -401,6 +483,7 @@ export function readTaskCompletion(
 ): {
   readonly completion: DaemonTaskCompletionResult;
   readonly reviewDispatchFailures: readonly ReviewDispatchDiagnostic[];
+  readonly deferredDelivery?: Omit<DeferredTaskCompletionSpec, "kind">;
 } {
   // The same judgment task show, task dispatches, task read-set, task review and the task document
   // reads consult: a lagging cut is not an answer about this task, and a current cut without it is a
@@ -426,6 +509,8 @@ export function readTaskCompletion(
       if (completionErrorCode(error) !== "content_not_ready") throw error;
       consumeKnownError(error);
     }
+  const reviewReverify = read.snapshot.task ? reviewReverifyView(read.snapshot, read.snapshot.task.iteration) : null,
+    { deferredDelivery, reviewDispatchFailures: _failures, ...plainContext } = context;
   return {
     completion: {
       ok: true,
@@ -433,9 +518,22 @@ export function readTaskCompletion(
       completionNext: next,
       completionBlocker: blocker === null ? null : { code: blocker.code, gate: blocker.gate },
       factRetirement,
-      reviewReverify: read.snapshot.task ? reviewReverifyView(read.snapshot, read.snapshot.task.iteration) : null,
+      reviewReverify,
     },
     reviewDispatchFailures: context.reviewDispatchFailures ?? [],
+    ...(deferredDelivery
+      ? {
+          deferredDelivery: {
+            taskId,
+            snapshot: read.snapshot,
+            context: plainContext,
+            factRetirement,
+            reviewReverify,
+            rootDir: deferredDelivery.rootDir,
+            basis: deferredDelivery.basis,
+          },
+        }
+      : {}),
   };
 }
 

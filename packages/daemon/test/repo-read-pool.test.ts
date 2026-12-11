@@ -10,7 +10,7 @@ import {
   SQLITE_READ_RUNTIME_CACHE_CAPACITY,
 } from "../src/daemon-host/repo-read-worker.ts";
 import { daemonTaskCoreQueryPorts } from "../src/daemon-host/task-core-query-ports.ts";
-import { isGitFactsNeeded } from "../src/daemon-host/task-delivery-containment-async.ts";
+import { isDeferredDeliveryEnvelope } from "../src/daemon-host/task-delivery-containment-async.ts";
 import {
   REPO_WRITER_PROTOCOL_VERSION,
   serializeWriterError,
@@ -430,8 +430,8 @@ test("executeRepoReadRequest caches PostgreSQL runtimes across >4 repos with zer
   }
 });
 
-test("executeRepoReadRequest never invokes synchronous git inside DB read workers and returns git-facts-needed sentinel", async () => {
-  const createRuntime = () =>
+test("executeRepoReadRequest forbids synchronous git probes inside DB read workers and wraps deferred delivery specs once", async () => {
+  const syncProbeRuntime = () =>
     ({
       read: () => {
         const present = daemonTaskCoreQueryPorts.git!.hasCommit("/nonexistent-git-root", "0".repeat(40));
@@ -439,20 +439,32 @@ test("executeRepoReadRequest never invokes synchronous git inside DB read worker
       },
       close: async () => {},
     }) as never;
+  const deferredRuntime = () =>
+    ({
+      read: () => {
+        daemonTaskCoreQueryPorts.deferDelivery?.({
+          kind: "task-list",
+          attestationOnly: false,
+          pending: [],
+        });
+        return { ok: true, rows: [] };
+      },
+      close: async () => {},
+    }) as never;
   const baseRequest: RepoWriterRequestV1 = {
     schema: "harness-repo-writer-request/v1",
     protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
-    requestId: "req-git-facts",
+    requestId: "req-git-guard",
     method: "read",
     payload: {
-      readerId: "reader-git-facts",
+      readerId: "reader-git-guard",
       config: {
-        repoId: "repo-git-facts" as never,
+        repoId: "repo-git-guard" as never,
         rootDir: "/nonexistent-git-root" as never,
         storage: {
           backend: "postgres",
           connectionString: "postgres://fixture",
-          scope: { tenantId: "tenant", projectId: "repo-git-facts" },
+          scope: { tenantId: "tenant", projectId: "repo-git-guard" },
         },
       },
       method: "read",
@@ -461,26 +473,18 @@ test("executeRepoReadRequest never invokes synchronous git inside DB read worker
     writerEpoch: null,
   };
   try {
-    const first = await executeRepoReadRequest(baseRequest, createRuntime);
-    assert.equal(isGitFactsNeeded(first), true, "missing git fact must yield sentinel instead of calling execFileSync");
-    if (isGitFactsNeeded(first)) {
-      assert.deepEqual(first.questions.hasCommit, [{ rootDir: "/nonexistent-git-root", sha: "0".repeat(40) }]);
-    }
-    const second = await executeRepoReadRequest(
-      {
-        ...baseRequest,
-        payload: {
-          ...(baseRequest.payload as Record<string, unknown>),
-          gitFacts: {
-            hasCommit: {
-              [JSON.stringify(["/nonexistent-git-root", "0".repeat(40)])]: true,
-            },
-          },
-        } as never,
-      },
-      createRuntime,
+    await assert.rejects(
+      () => executeRepoReadRequest(baseRequest, syncProbeRuntime),
+      /Synchronous git probe is forbidden inside DB read workers/u,
+      "direct synchronous git probes must fail closed inside DB read workers",
     );
-    assert.deepEqual(second, { present: true });
+    await closeAllRepoReadRuntimes();
+    const deferred = await executeRepoReadRequest(baseRequest, deferredRuntime);
+    assert.equal(isDeferredDeliveryEnvelope(deferred), true, "deferred delivery spec must wrap the single-pass result");
+    if (isDeferredDeliveryEnvelope(deferred)) {
+      assert.equal(deferred.spec.kind, "task-list");
+      assert.deepEqual(deferred.result, { ok: true, rows: [] });
+    }
   } finally {
     await closeAllRepoReadRuntimes();
   }
