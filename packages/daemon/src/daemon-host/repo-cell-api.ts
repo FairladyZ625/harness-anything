@@ -129,6 +129,7 @@ import { readCollaboratorDecisions } from "@harness-anything/application/interna
 
 import { explainAuthenticationRequired, readTaskActionExplanation } from "./task-action-explanation-read.ts";
 import { commitRuntimeSessionAction, settleUnlaunchedRuntimeSession } from "./runtime-session-action-runtime.ts";
+import { prepareRuntimeSettlement } from "./repo-cell-runtime-settlement.ts";
 import { readTaskWipSnapshot, type TaskQueryCell } from "./repo-cell-task-query.ts";
 import {
   agendaQueryFromPayload,
@@ -1015,7 +1016,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       queueObservation,
       onExecutionStart,
     );
-  const runtimeIngress: RepoCell["runtimeIngress"] = (action, binding, queueObservation, onExecutionStart) => {
+  const runtimeIngress: RepoCell["runtimeIngress"] = async (action, binding, queueObservation, onExecutionStart) => {
     const settlementRuntimeSessionId =
       action.kind === "archive"
         ? action.archive.runtimeSessionId
@@ -1030,6 +1031,10 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
           executor: { kind: "agent", id: `runtime-session:${settlementRuntimeSessionId}` },
         },
       };
+    if (context.state === "attached" && action.kind === "event" && action.type === "runtime_session_outcome_observed") {
+      const preparedRuntimeSettlement = await prepareRuntimeSettlement(context.extracted, action, binding);
+      if (preparedRuntimeSettlement) binding = { ...binding, preparedRuntimeSettlement };
+    }
     const policyAction =
       action.kind === "archive"
         ? {

@@ -177,6 +177,8 @@ export interface RepoCellBinding {
   readonly observedDocGitPaths?: readonly string[] | null;
   /** Worker-local session lifetime; stripped at every transport/persistence boundary. */
   readonly retainAuthorization?: () => () => void;
+  /** Settlement auth proof and completion context prepared outside the exclusive write lock; stripped at transport boundaries. */
+  readonly preparedRuntimeSettlement?: import("./repo-cell-runtime-settlement.ts").PreparedRuntimeSettlement;
   /** Daemon-established node identity for references to host-local files; never accepted from the Action. */
   readonly sourceNodeId?: string;
   readonly executionPrincipal?: import("./runtime-execution-credential.ts").RuntimeExecutionPrincipal;

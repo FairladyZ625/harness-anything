@@ -607,6 +607,8 @@ export interface RuntimeSpawnerInput {
   ) => SquadDispatchSelection;
   readonly launch?: RuntimeLauncher;
   readonly schedule: (work: () => void | Promise<void>, binding?: RuntimeBinding) => void | Promise<void>;
+  /** Run settlement preparation outside the exclusive write queue while tracking lifecycle drain and auth retention. */
+  readonly runSettlement?: (work: () => void | Promise<void>, binding?: RuntimeBinding) => void;
   readonly onRuntimeOutcome?: (
     event: Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }>,
     schedule: TrustedScheduleRuntime | null,

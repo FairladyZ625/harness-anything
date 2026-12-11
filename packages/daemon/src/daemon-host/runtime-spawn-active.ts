@@ -271,7 +271,7 @@ function armStallDeadline(
   const deadline = deadlineOverride ?? active.lastProgressAtMs + active.stallTimeoutMs,
     remaining = Math.max(0, deadline - Date.now());
   handles.timer = setTimeout(() => {
-    context.input.schedule(async () => {
+    const checkStall = async () => {
       if (active.exitSettlement || context.exiting.has(active.runtimeSessionId)) return;
       if (Date.now() < deadline) {
         armStallDeadline(context, active, handles);
@@ -284,7 +284,9 @@ function armStallDeadline(
         return;
       }
       await settleStalledRuntime(context, active);
-    }, active.binding);
+    };
+    if (context.input.runSettlement) context.input.runSettlement(checkStall, active.binding);
+    else context.input.schedule(checkStall, active.binding);
   }, remaining);
   handles.timer.unref();
 }
@@ -381,7 +383,7 @@ function retireObservationFault(
     .then(async () => {
       if (active.process.terminateTree) await active.process.terminateTree();
       else if (!active.process.cloud) active.process.terminate();
-      context.input.schedule(async () => {
+      const settleLost = async () => {
         if (active.exitSettlement || context.exiting.has(active.runtimeSessionId)) return;
         appendRuntimeWorkerRecord(context.input.rootDir, active.dispatchId, {
           kind: "process_lost",
@@ -390,7 +392,9 @@ function retireObservationFault(
         });
         await consumeDurableOutput(context, active);
         await context.publishExit(active, null);
-      }, active.binding);
+      };
+      if (context.input.runSettlement) context.input.runSettlement(settleLost, active.binding);
+      else context.input.schedule(settleLost, active.binding);
     })
     .catch((terminationError: unknown) => console.error("[runtime-observation] termination failed", terminationError));
 }
@@ -601,7 +605,9 @@ export function attachActiveRuntime(
                 if (finalProgressAt !== null) await exitState.recordProgress?.(finalProgressAt);
                 if (lossReason && !active.observationError) active.lossReason = lossReason;
                 await context.consumeChunk(active, "", true);
-                await context.publishExit(active, code);
+                if (context.input.runSettlement)
+                  context.input.runSettlement(() => context.publishExit(active, code), active.binding);
+                else await context.publishExit(active, code);
               }, active.binding);
             },
             (error: unknown) => {
@@ -609,7 +615,9 @@ export function attachActiveRuntime(
                 if (active.exitSettlement || context.closed?.()) return;
                 retireObservationFault(context, active, error, true);
                 await context.consumeChunk(active, "", true);
-                await context.publishExit(active, code);
+                if (context.input.runSettlement)
+                  context.input.runSettlement(() => context.publishExit(active, code), active.binding);
+                else await context.publishExit(active, code);
               }, active.binding);
             },
           );
@@ -653,7 +661,11 @@ export function attachActiveRuntime(
       (error: unknown) => console.error("[runtime-steer-receipts] background flush deferred:", error),
     );
   });
-  if (active.stalledAt !== null) context.input.schedule(() => settleStalledRuntime(context, active), active.binding);
+  if (active.stalledAt !== null) {
+    if (context.input.runSettlement)
+      context.input.runSettlement(() => settleStalledRuntime(context, active), active.binding);
+    else context.input.schedule(() => settleStalledRuntime(context, active), active.binding);
+  }
 }
 
 const permanentSteerReceiptRejectionCodes = new Set([
