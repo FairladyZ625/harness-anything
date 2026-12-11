@@ -23,10 +23,22 @@ if [ "$should_check" -eq 0 ]; then
   exit 0
 fi
 
-if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+worktree_status=$(git status --porcelain --untracked-files=all)
+if [ -n "$worktree_status" ]; then
   printf 'Cannot verify the pushed commit while the worktree has uncommitted or untracked changes. Commit or remove those changes and retry.\n' >&2
   exit 1
 fi
 
-printf 'Running the local quick static checks before pushing a non-main branch.\n'
-npm run check:quick-static
+# Managed pushes capture each output stream in a 1 KiB buffer. Keep the full
+# diagnostic local and return a short excerpt with the actual check status.
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+if node tools/check-quick-static.mjs > "$log" 2>&1; then
+  exit 0
+else
+  status=$?
+  printf 'Quick static checks failed (exit %s). Run npm run check:quick-static for details.\n' "$status" >&2
+  tail -c 600 "$log" >&2
+  printf '\n' >&2
+  exit "$status"
+fi

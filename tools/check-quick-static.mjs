@@ -51,18 +51,22 @@ export function collectChangedPaths(rootDir = repoRoot) {
   const base = git(rootDir, ["merge-base", "HEAD", "origin/main"]).trim();
   if (!base) throw new Error("Could not resolve the merge base with origin/main.");
 
-  const branchPaths = parseGitPathList(git(rootDir, ["diff", "--name-only", "-z", `${base}...HEAD`]));
-  const worktreePaths = parseGitPathList(git(rootDir, ["diff", "--name-only", "-z", "HEAD"]));
+  const branchPaths = parseGitPathList(git(rootDir, ["diff", "--no-renames", "--name-only", "-z", `${base}...HEAD`]));
+  const worktreePaths = parseGitPathList(git(rootDir, ["diff", "--no-renames", "--name-only", "-z", "HEAD"]));
   const untrackedPaths = parseGitPathList(git(rootDir, ["ls-files", "--others", "--exclude-standard", "-z"]));
   return { base, paths: [...new Set([...branchPaths, ...worktreePaths, ...untrackedPaths])] };
 }
 
-export function buildQuickStaticGatePlan(base) {
+export function buildQuickStaticGatePlan(base, changedPaths) {
   const gatesById = new Map(gateManifest.gates.map((gate) => [gate.id, gate]));
   return quickStaticGates.map(({ name }) => {
     const entry = gatesById.get(name);
     if (!entry) throw new Error(`Required quick-static gate ${name} is missing from tools/gate-manifest.json`);
-    return name === "ontology-closure" ? { ...entry, command: `${entry.command} --base ${base}` } : entry;
+    if (name === "ontology-closure") return { ...entry, command: `${entry.command} --base ${base}` };
+    if (name === "check-poll-spin-boundary") {
+      return { ...entry, command: `${entry.command} -- --changed`, input: `${changedPaths.join("\0")}\0` };
+    }
+    return entry;
   });
 }
 
@@ -75,9 +79,10 @@ export async function runQuickStatic({
 }) {
   const changed = selectChangedFiles(changedPaths, { exists: (file) => exists(path.join(rootDir, file)) });
   const failures = [];
-  const gateResults = await runGates(buildQuickStaticGatePlan(base), {
+  const gateResults = await runGates(buildQuickStaticGatePlan(base, changedPaths), {
     concurrency: quickStaticGates.length,
-    execute: (entry) => runCommandAsync(entry.id, entry.command, entry.failureHint, { cwd: rootDir }),
+    execute: (entry) =>
+      runCommandAsync(entry.id, entry.command, entry.failureHint, { cwd: rootDir, input: entry.input }),
   });
   failures.push(
     ...gateResults.results
