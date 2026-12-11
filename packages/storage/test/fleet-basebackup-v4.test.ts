@@ -508,6 +508,93 @@ test("createHotSetTracker preserves explicitly configured legacy options", () =>
   assert.equal(byHash.get(largeRetiredRaw), "cold");
 });
 
+test("terminal task history under 64 KiB is cold; live heads and shared hot refs stay hot", () => {
+  const tracker = createHotSetTracker();
+  const liveDonePlan = sha256("live-done-plan");
+  const supersededDonePlan = sha256("superseded-done-plan");
+  const supersededCloseout = sha256("superseded-closeout");
+  const liveDoneLog = sha256("live-done-log");
+  const sharedWithFact = sha256("shared-with-fact");
+  const activePlan = sha256("active-plan");
+  const smallRuntime = sha256("small-runtime");
+  const decisionBody = sha256("decision-body");
+  const small = 2_048;
+
+  tracker.observeEvent(makeTaskCreatedEvent(1, "task_hist"));
+  tracker.observeEvent(makeTaskCreatedEvent(2, "task_open"));
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-tier",
+      revision: 3,
+      changes: [
+        { path: "tasks/task_hist-slug/task_plan.md", sha256: supersededDonePlan, size: small },
+        { path: "tasks/task_hist-slug/closeout.md", sha256: supersededCloseout, size: COLD_BLOB_SIZE_THRESHOLD_BYTES - 1 },
+        { path: "tasks/task_open-slug/task_plan.md", sha256: activePlan, size: small },
+        { path: "decisions/dec_keep.md", sha256: decisionBody, size: small },
+      ],
+    }),
+  );
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-tier",
+      revision: 4,
+      changes: [
+        {
+          path: "tasks/task_hist-slug/task_plan.md",
+          baseBlobSha256: supersededDonePlan,
+          sha256: liveDonePlan,
+          size: small,
+        },
+        {
+          path: "tasks/task_hist-slug/closeout.md",
+          baseBlobSha256: supersededCloseout,
+          sha256: sha256("live-closeout"),
+          size: 128,
+        },
+        {
+          path: "tasks/task_hist-slug/artifacts/run.log",
+          sha256: liveDoneLog,
+          size: 900,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        },
+        { path: "facts/fact_shared.md", sha256: sharedWithFact, size: small },
+        { path: "tasks/task_hist-slug/artifacts/shared.bin", sha256: sharedWithFact, size: small },
+      ],
+    }),
+  );
+  tracker.observeEvent({
+    schema: "agent-runtime-event/v1",
+    eventId: "ev_rt_small",
+    workspaceRevision: 5,
+    opId: "op_rt_small",
+    type: "runtime_session_outcome_observed",
+    actor,
+    source: "local",
+    occurredAt: "2026-11-28T00:00:01.800Z",
+    payload: {
+      taskId: "task_hist",
+      runtimeSessionId: "runtime_hist",
+      outcome: "succeeded",
+      result: { sha256: smallRuntime, size: 4_096, mediaType: "text/plain" },
+    },
+  } as unknown as PersistedCanonicalEventV1);
+  tracker.observeEvent(makeTaskCompletedEvent(6, "task_hist"));
+
+  const result = tracker.finalize();
+  const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
+  assert.equal(byHash.get(supersededDonePlan), "cold", "superseded terminal task_plan under 64 KiB is cold");
+  assert.equal(byHash.get(supersededCloseout), "cold", "superseded terminal closeout under 64 KiB is cold");
+  assert.equal(byHash.get(smallRuntime), "cold", "terminal runtime payload under 64 KiB is cold");
+  assert.equal(byHash.get(liveDonePlan), "hot", "live document_head of a terminal task stays hot");
+  assert.equal(byHash.get(sha256("live-closeout")), "hot");
+  assert.equal(byHash.get(liveDoneLog), "hot", "current terminal-task log head stays hot");
+  assert.equal(byHash.get(activePlan), "hot", "active task history stays hot");
+  assert.equal(byHash.get(sharedWithFact), "hot", "hot wins: fact reference is not downgraded");
+  assert.equal(byHash.get(decisionBody), "hot", "shared ledger documents stay hot");
+  assert.equal(result.coldCount, 3);
+  assert.equal(result.hotCount, 6);
+});
+
 test("startBaseBackup produces zstd fleet-basebackup/v4 archives with hot/cold split metadata and preserves v3", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-bb-v4-storage-"));
   t.after(() => removeTempRepository(root));
