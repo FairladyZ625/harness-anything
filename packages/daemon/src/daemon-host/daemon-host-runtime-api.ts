@@ -34,6 +34,7 @@ import {
   type FleetDeviceLoginNotice,
   type RuntimeInstanceAccountCut,
 } from "@harness-anything/kernel";
+import { ensureRuntimeAuthInstallations } from "./runtime-instance-account-probe.ts";
 import {
   effectiveResidentCeoProposalActionKind,
   explainResidentCeoProposalBlock,
@@ -1411,7 +1412,11 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           actionId: `${actionKind}:${instanceId}`,
           evaluatedAtCut: `repository:${repoId}:current`,
         });
-      await context.instances.ensureAuthInstallations(instanceId);
+      await ensureRuntimeAuthInstallations({
+        config: context.instances.read(instanceId),
+        discover: context.instances.discover,
+        refreshInstallations: context.instances.refreshInstallations,
+      });
       const command = context.instances.prepareAuthCommand(instanceId, operation as "login" | "logout"),
         env = Object.fromEntries(
           Object.entries(command.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),

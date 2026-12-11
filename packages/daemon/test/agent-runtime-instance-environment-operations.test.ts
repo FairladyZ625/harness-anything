@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { ensureRuntimeAuthInstallations } from "../src/daemon-host/runtime-instance-account-probe.ts";
 import {
   discoverRuntimeInstallations,
   openRuntimeInstanceStore,
@@ -520,13 +521,29 @@ test("ensureAuthInstallations reuses cached witnesses and refreshes only on cold
       model: "gpt-5.6-sol",
       auth: { mode: "api-key", credentialRef: "keychain:harness/codex-api" },
     });
-    await store.ensureAuthInstallations("codex-cached");
-    await store.ensureAuthInstallations("codex-api-cached");
-    await store.ensureAuthInstallations("missing-instance");
+    await ensureRuntimeAuthInstallations({
+      config: store.read("codex-cached"),
+      discover: store.discover,
+      refreshInstallations: store.refreshInstallations,
+    });
+    await ensureRuntimeAuthInstallations({
+      config: store.read("codex-api-cached"),
+      discover: store.discover,
+      refreshInstallations: store.refreshInstallations,
+    });
+    await ensureRuntimeAuthInstallations({
+      config: store.read("missing-instance"),
+      discover: store.discover,
+      refreshInstallations: store.refreshInstallations,
+    });
     assert.equal(refreshCalls, 0, "warm cache and non-subscription/missing instances must not rescan all CLIs");
 
     current = [];
-    await store.ensureAuthInstallations("codex-cached");
+    await ensureRuntimeAuthInstallations({
+      config: store.read("codex-cached"),
+      discover: store.discover,
+      refreshInstallations: store.refreshInstallations,
+    });
     assert.equal(refreshCalls, 1, "cold cache must refresh discovery once before prepareAuthCommand");
     assert.equal(store.prepareAuthCommand("codex-cached", "login").executablePath, observed.executablePath);
   } finally {
