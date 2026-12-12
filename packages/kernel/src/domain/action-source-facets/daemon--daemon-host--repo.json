@@ -426,12 +426,6 @@
         "order": 427
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-create.ts#prepareTaskCreateAt.opId:e38a030d75845133725d797cc736efe2",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 429
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-create.ts#upgradePresetSnapshot.appended:45d7f1624d843b4db4ce2ba40a15919d",
         "route": "daemon-local-state",
         "role": "technical-port",
