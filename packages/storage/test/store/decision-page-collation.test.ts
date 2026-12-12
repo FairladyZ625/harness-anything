@@ -4,7 +4,11 @@ import test from "node:test";
 import type { DecisionEventDraftV1 } from "../../src/domain/decision-event-types.ts";
 import { readDecisionDocumentState } from "../../src/projection/decision-event-projection.ts";
 import { compileDecisionWrite } from "@harness-anything/kernel";
-import { compareDecisionIds, decisionLegacyId } from "../../src/projection/decision-projection-reads.ts";
+import {
+  compareDecisionIds,
+  decisionLegacyId,
+  readDecisionRows,
+} from "../../src/projection/decision-projection-reads.ts";
 import { listDecisionRowsPage, reduceDecisionEvent } from "../../src/projection/decision-event-projection.ts";
 import { encodePageCursor } from "../../src/projection/task-query-projection.ts";
 import { accepted, decisionProjectionDatabase, proposal } from "./relation-graph-projection.fixtures.ts";
@@ -57,7 +61,7 @@ test("action-only standing policies survive acceptance and are filtered before p
   }
 });
 
-test("decision pages preserve localeCompare order for mixed ids across cursor boundaries", () => {
+test("decision pages preserve localeCompare order for mixed ids across cursor boundaries", (t) => {
   const db = decisionProjectionDatabase(),
     decisionIds = [
       "dec_E2_shape-a",
@@ -98,6 +102,28 @@ test("decision pages preserve localeCompare order for mixed ids across cursor bo
     } while (cursor !== undefined);
 
     assert.deepEqual(visited, expected);
+    db.exec("PRAGMA reverse_unordered_selects = ON");
+    const requested = ["dec_Ab", "dec_missing", "dec_E1_shape", "dec_Ab"];
+    assert.deepEqual(
+      readDecisionRows(db, requested, false).map((row) => row.decisionId),
+      ["dec_Ab", "dec_E1_shape", "dec_Ab"],
+    );
+    const prepare = t.mock.method(db, "prepare");
+    const review = listDecisionRowsPage(db, {}, "review");
+    assert.deepEqual(
+      review.rows.map((row) => row.decisionId),
+      expected,
+    );
+    const sql = prepare.mock.calls.find(({ arguments: [query] }) => query.includes("requested_decisions"))
+      ?.arguments[0];
+    prepare.mock.restore();
+    assert.ok(sql);
+    const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
+    assert.equal(
+      plan.some(({ parent, detail }) => parent === 0 && String(detail).includes("TEMP B-TREE FOR ORDER BY")),
+      false,
+      "sort narrow keys only, never the hydrated decision payload",
+    );
     for (const cursorId of ["dec_E2_shape-a", "dec_a_"]) {
       const offset = expected.indexOf(cursorId),
         page = listDecisionRowsPage(db, { limit: 3, cursor: encodePageCursor([cursorId]) });

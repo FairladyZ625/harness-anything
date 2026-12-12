@@ -1,8 +1,9 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -229,6 +230,25 @@ test("openRepoReadClient enriches worker repo.decisions.list replies asynchronou
     assert.equal(result.decisions[0]!.readiness?.basisCommitSha, head);
     assert.equal(result.decisions[0]!.readiness?.appliesToDrift.state, "clear");
     assert.equal(result.decisions[0]!.readiness?.conflictMarker.state, "clear");
+    const read = () =>
+      client.request<DaemonDecisionListResult>("read", ["repo.decisions.list", { projection: "full" }]);
+    const spy = t.mock.method(childProcess, "execFile");
+    syncBuiltinESMExports();
+    try {
+      assert.deepEqual(await read(), result);
+      assert.equal(spy.mock.callCount(), 0, "a loose branch ref needs no warm Git process");
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    git(rootDir, "commit", "--allow-empty", "-qm", "advance");
+    const nextHead = git(rootDir, "rev-parse", "HEAD");
+    assert.notEqual(nextHead, head);
+    assert.equal((await read()).decisions[0]!.readiness?.basisCommitSha, nextHead);
+    git(rootDir, "pack-refs", "--all");
+    assert.equal((await read()).decisions[0]!.readiness?.basisCommitSha, nextHead);
+    git(rootDir, "checkout", "-q", "--detach", head);
+    assert.equal((await read()).decisions[0]!.readiness?.basisCommitSha, head);
   } finally {
     await client.close();
     worker.emit("exit", 0);

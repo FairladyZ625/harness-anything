@@ -33,8 +33,8 @@ import {
   type TokenUsageDetailProjection,
 } from "@harness-anything/application/internal/queries/token-usage-detail-read.ts";
 import { coded } from "./agent-runtime-contract.ts";
-import { dispatchStreamRelativePath, readDispatchStreamSummary } from "./dispatch-stream.ts";
-import type { DispatchStreamHeader, DispatchStreamSummary } from "./dispatch-stream.ts";
+import { isValidDispatchStreamId, readDispatchStreamSummary } from "./dispatch-stream.ts";
+import type { DispatchStreamSummary } from "./dispatch-stream.ts";
 import {
   sessionOutcomeFields,
   tokenUsageInsightLimits,
@@ -245,10 +245,10 @@ function resolveDispatchLifecycles(
 function resolveLiveDispatchEntry(
   rootDir: string,
   row: DispatchProjectionRow,
-  header: DispatchStreamHeader,
+  header: UsageHeader,
   lifecycle: DispatchLifecycleSummary,
 ): {
-  readonly header: DispatchStreamHeader;
+  readonly header: UsageHeader;
   readonly metrics: EffectiveRuntimeMetrics | null;
   readonly endedAt: string | null;
   readonly lifecycle: DispatchLifecycleSummary;
@@ -274,7 +274,6 @@ function resolveLiveDispatchEntry(
 /** Stream window dispatches from the indexed canonical runtime dispatch page; only in-window
  * matching dispatches are visited with O(1) cursor progression and batched lifecycle lookups. */
 function windowDispatches(
-  rootDir: string,
   projection: TokenUsageProjection,
   query: {
     readonly startedAtGte: string;
@@ -285,8 +284,8 @@ function windowDispatches(
     readonly order?: "asc" | "desc";
     readonly maxRevision?: number;
   },
-  pick: (header: DispatchStreamHeader) => boolean,
-  visit: (row: DispatchProjectionRow, header: DispatchStreamHeader, lifecycle: DispatchLifecycleSummary) => void,
+  pick: (header: UsageHeader) => boolean,
+  visit: (row: DispatchProjectionRow, header: UsageHeader, lifecycle: DispatchLifecycleSummary) => void,
 ): void {
   const minMs = Date.parse(query.startedAtGte),
     maxMs = query.startedAtLte === undefined ? null : Date.parse(query.startedAtLte),
@@ -306,9 +305,9 @@ function windowDispatches(
       ...(cursor ? { cursor } : {}),
       limit: 200,
     });
-    const matched: Array<{ readonly row: DispatchProjectionRow; readonly header: DispatchStreamHeader }> = [];
+    const matched: Array<{ readonly row: DispatchProjectionRow; readonly header: UsageHeader }> = [];
     for (const row of page.rows) {
-      const header = projectedHeader(rootDir, row),
+      const header = projectedHeader(row),
         startedMs = Date.parse(header.startedAt);
       if (
         !Number.isFinite(startedMs) ||
@@ -334,21 +333,19 @@ function windowDispatches(
   }
 }
 
-function projectedHeader(
-  rootDir: string,
-  row: ReturnType<TaskProjection["readRuntimeDispatchPage"]>["rows"][number],
-): DispatchStreamHeader {
+type UsageHeader = ReturnType<typeof projectedHeader>;
+
+// Only a live stream read needs a filesystem layout. Keep the same dispatch id
+// check for settled rows without constructing an unused eventStreamRef.
+function projectedHeader(row: DispatchProjectionRow) {
   const payload = row.event.payload;
+  if (!isValidDispatchStreamId(payload.dispatchId)) throw new Error("dispatch id is invalid");
   return {
-    schema: "runtime-dispatch-stream/v1",
-    kind: "dispatch",
     dispatchId: payload.dispatchId,
     runtimeSessionId: payload.runtimeSessionId,
     instanceId: payload.instanceId,
     startedAt: payload.startedAt ?? row.event.occurredAt,
-    eventStreamRef: `file:${dispatchStreamRelativePath(rootDir, payload.dispatchId)}`,
     taskId: payload.taskId ?? null,
-    executionId: payload.executionId ?? null,
     ...(payload.agentId ? { agentId: payload.agentId } : {}),
     ...(payload.agentName ? { agentName: payload.agentName } : {}),
     ...(payload.squadId ? { squadId: payload.squadId } : {}),
@@ -380,10 +377,9 @@ export function readAgentRuntimeTokenUsage(input: {
     previous = new Map<string, UsageAccumulator>(),
     buckets = buildTokenUsageBucketLadder(sinceMs, now.getTime(), bucketMs),
     facts: TokenUsageDispatchFact[] = [],
-    startedMs = (header: DispatchStreamHeader): number => Date.parse(header.startedAt);
+    startedMs = (header: UsageHeader): number => Date.parse(header.startedAt);
   let pending = input.cut.status === "pending";
   windowDispatches(
-    input.rootDir,
     input.projection,
     { startedAtGte: new Date(previousSinceMs).toISOString() },
     (candidate) => startedMs(candidate) < previousUntilMs || startedMs(candidate) >= sinceMs,
@@ -518,8 +514,8 @@ export function readAgentRuntimeTokenUsageDetail(input: {
     personQuery = input.personId === undefined ? {} : { personId: input.personId },
     pickMember =
       member.kind === "agent"
-        ? (header: DispatchStreamHeader) => header.agentId === member.agentId
-        : (header: DispatchStreamHeader) => header.squadId === member.squadId,
+        ? (header: UsageHeader) => header.agentId === member.agentId
+        : (header: UsageHeader) => header.squadId === member.squadId,
     buckets = buildTokenUsageBucketLadder(sinceMs, nowMs, bucketMs),
     totals = new Map<string, UsageAccumulator>(),
     sessions: AgentRuntimeTokenUsageSessionRow[] = [],
@@ -527,7 +523,6 @@ export function readAgentRuntimeTokenUsageDetail(input: {
   let pending = input.cut.status === "pending";
   let memberName: string | null = null;
   windowDispatches(
-    input.rootDir,
     input.projection,
     {
       ...memberQuery,
@@ -886,7 +881,7 @@ function accumulate(
   map: Map<string, UsageAccumulator>,
   key: string,
   name: string,
-  header: DispatchStreamHeader,
+  header: UsageHeader,
   metrics: EffectiveRuntimeMetrics | null,
   lifecycle: DispatchLifecycleSummary,
 ): void {
@@ -921,7 +916,7 @@ function usageOf(
 }
 
 function sessionRowOf(
-  header: DispatchStreamHeader,
+  header: UsageHeader,
   metrics: EffectiveRuntimeMetrics | null,
   endedAt: string | null,
   lifecycle: DispatchLifecycleSummary,
