@@ -239,7 +239,11 @@
       "./internal/ports/task-event-store.ts": "./dist/ports/task-event-store.js",
       "./internal/ports/task-projection-source.ts": "./dist/ports/task-projection-source.js",
       "./internal/ports/task-projection.ts": "./dist/ports/task-projection.js",
-      "./internal/ports/version-control-system.ts": "./dist/ports/version-control-system.js"
+      "./internal/ports/version-control-system.ts": "./dist/ports/version-control-system.js",
+      "./internal/domain/entity-action-descriptor.ts": {
+        "types": "./dist/domain/entity-action-descriptor.d.ts",
+        "default": "./dist/domain/entity-action-descriptor.js"
+      }
     }
   },
   "engines": {
@@ -485,7 +489,11 @@
     "./internal/ports/task-event-store.ts": "./src/ports/task-event-store.ts",
     "./internal/ports/task-projection-source.ts": "./src/ports/task-projection-source.ts",
     "./internal/ports/task-projection.ts": "./src/ports/task-projection.ts",
-    "./internal/ports/version-control-system.ts": "./src/ports/version-control-system.ts"
+    "./internal/ports/version-control-system.ts": "./src/ports/version-control-system.ts",
+    "./internal/domain/entity-action-descriptor.ts": {
+      "types": "./src/domain/entity-action-descriptor.ts",
+      "default": "./src/domain/entity-action-descriptor.ts"
+    }
   },
   "dependencies": {
     "ajv": "6.15.0",

@@ -120,7 +120,11 @@
       "./internal/queries/workspace-summary-read.ts": "./dist/queries/workspace-summary-read.js",
       "./internal/dossier-state.ts": "./dist/dossier-state.js",
       "./internal/task-ancestry-read.ts": "./dist/task-ancestry-read.js",
-      "./internal/task-read-set-service.ts": "./dist/task-read-set-service.js"
+      "./internal/task-read-set-service.ts": "./dist/task-read-set-service.js",
+      "./internal/queries/living-dossier-bootstrap.ts": {
+        "types": "./dist/queries/living-dossier-bootstrap.d.ts",
+        "default": "./dist/queries/living-dossier-bootstrap.js"
+      }
     }
   },
   "engines": {
@@ -242,7 +246,11 @@
     "./internal/queries/workspace-summary-read.ts": "./src/queries/workspace-summary-read.ts",
     "./internal/dossier-state.ts": "./src/dossier-state.ts",
     "./internal/task-ancestry-read.ts": "./src/task-ancestry-read.ts",
-    "./internal/task-read-set-service.ts": "./src/task-read-set-service.ts"
+    "./internal/task-read-set-service.ts": "./src/task-read-set-service.ts",
+    "./internal/queries/living-dossier-bootstrap.ts": {
+      "types": "./src/queries/living-dossier-bootstrap.ts",
+      "default": "./src/queries/living-dossier-bootstrap.ts"
+    }
   },
   "dependencies": {
     "@harness-anything/kernel": "0.1.0"

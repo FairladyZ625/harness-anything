@@ -1,4 +1,6 @@
 import { compiledPattern } from "./compiled-pattern.ts";
+import { stableStringify } from "../integrity/stable-hash.ts";
+import { isRecord } from "./write-chain.contract.ts";
 export type EntityJsonSchemaNode = (
   | {
       readonly type: "string";
@@ -180,7 +182,7 @@ function validateNodeValue(schema: EntityJsonSchemaNode, value: unknown, path: s
     if (schema.minItems !== undefined && value.length < schema.minItems)
       errors.push(`${path} must contain at least ${schema.minItems} item(s).`);
     value.forEach((item, index) => validateNode(schema.items, item, `${path}[${index}]`, errors));
-    if (schema.uniqueItems && new Set(value.map(stableJson)).size !== value.length)
+    if (schema.uniqueItems && new Set(value.map(stableStringify)).size !== value.length)
       errors.push(`${path} entries must be unique.`);
     const uniqueBy = schema["x-unique-by"];
     if (uniqueBy !== undefined) {
@@ -214,12 +216,4 @@ function validateNodeValue(schema: EntityJsonSchemaNode, value: unknown, path: s
   }
 }
 
-function stableJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item) =>
-    isRecord(item)
-      ? Object.fromEntries(Object.entries(item).sort(([left], [right]) => left.localeCompare(right)))
-      : item,
-  );
-}
-import { isRecord } from "./write-chain.contract.ts";
 export { ENTITY_ID_PATTERN } from "./entity-id-pattern.ts";

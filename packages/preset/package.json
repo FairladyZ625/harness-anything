@@ -53,6 +53,7 @@
   },
   "dependencies": {
     "@harness-anything/kernel": "0.1.0",
-    "effect": "3.22.5"
+    "effect": "3.22.5",
+    "yaml": "2.9.0"
   }
 }
