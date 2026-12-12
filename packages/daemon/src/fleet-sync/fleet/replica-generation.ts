@@ -198,6 +198,7 @@ const RETIRED_REPOSITORY_ENTRIES = [
 export function revokeReplicaView(root: string): void {
   const pointer = path.join(root, "current.json");
   if (!existsSync(pointer)) return;
+  closeReplicaGenerationCaches(root);
   /* @gate-identity state-store/task.replica-generation */ rmSync(pointer);
   syncDirectory(root);
 }
@@ -244,6 +245,7 @@ export async function installReplicaGeneration(
         }
         settled = true;
         signal?.removeEventListener("abort", abort);
+        closeReplicaGenerationCaches(input.root);
         resolve(message.generation);
       },
     );
@@ -268,6 +270,13 @@ export async function installReplicaGeneration(
  * install; the last release of a superseded generation collects it.
  */
 const generationReaders = new Map<string, ReturnType<typeof createGenerationReaders>>();
+const replicaGenerationCacheClosers = new Set<(root: string) => void>();
+export function registerReplicaGenerationCacheCloser(closer: (root: string) => void): void {
+  replicaGenerationCacheClosers.add(closer);
+}
+function closeReplicaGenerationCaches(root: string): void {
+  for (const close of replicaGenerationCacheClosers) close(root);
+}
 export interface BorrowedReplicaGeneration {
   readonly root: string;
   readonly generation: ReplicaGeneration | null;
@@ -433,6 +442,7 @@ export function publishStagingGeneration(input: {
   readonly generationId: string;
   readonly metadata: BaseBackupMetadata;
 }): void {
+  closeReplicaGenerationCaches(input.root);
   if (existsSync(input.checkpointPath)) {
     /* @gate-identity state-store/task.replica-generation */ rmSync(input.checkpointPath, { force: true });
   }
@@ -640,6 +650,7 @@ function createGenerationReaders(root: string) {
         entry.isDirectory() && entry.name !== current?.id && !entry.name.endsWith(".staging") && !pins.get(entry.name),
     );
     if (superseded.length === 0) return pendingDeletion;
+    closeReplicaGenerationCaches(root);
     // Move superseded generations out of the live namespace synchronously (O(1) rename), then
     // recursively unlink them asynchronously so cutover and pin release never block the event loop.
     const trashRoot = path.join(root, ".deleting");

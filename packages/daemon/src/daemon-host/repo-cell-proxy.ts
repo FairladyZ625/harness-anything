@@ -40,6 +40,7 @@ import {
   writeTerminalSessionList,
 } from "./gui-s3-control.ts";
 import { openWriterSupervisor, type WriterRequestTimeoutOptions } from "./writer-supervisor.ts";
+import { closeFleetMirrorCaches } from "./fleet-edge-mirror.ts";
 
 const writerAttached = (cell: { readonly state: string }): boolean => cell.state === "attached";
 const DEFAULT_WRITER_REQUEST_TIMEOUT_MS = 60_000;
@@ -674,6 +675,7 @@ export async function openRepoCellProxy(
     close: async () => {
       if (closed) return;
       closed = true;
+      closeFleetMirrorCaches();
       eventWait.close();
       unsubscribeReplicaHealth?.();
       unsubscribeReplicaHealth = undefined;

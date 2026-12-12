@@ -28,6 +28,8 @@ import {
 } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
 import {
+  readReplicaGeneration,
+  registerReplicaGenerationCacheCloser,
   replicaObjectRoots,
   withReplicaGeneration,
   type ReplicaGeneration,
@@ -170,6 +172,89 @@ export function withFleetReplicaPullLock<T>(_viewDir: string, operation: () => P
   return operation();
 }
 
+const MAX_MIRROR_READERS = 16;
+const MAX_MIRROR_HEAD_DIGESTS = 256;
+const MIRROR_READER_IDLE_MS = 15_000;
+const mapDelete = Map.prototype.delete;
+type MirrorReader = ReturnType<typeof makeTaskProjectionReader>;
+interface CachedMirrorReader {
+  readonly viewDir: string;
+  readonly rootDir: string;
+  readonly reader: MirrorReader;
+  timer?: NodeJS.Timeout;
+}
+const mirrorReaders = new Map<string, CachedMirrorReader>();
+const mirrorHeadDigests = new Map<string, string>();
+
+function evictMirrorReader(key: string): void {
+  const cached = mirrorReaders.get(key);
+  if (!cached) return;
+  if (cached.timer) clearTimeout(cached.timer);
+  cached.reader.close();
+  mapDelete.call(mirrorReaders, key);
+}
+
+export function closeFleetMirrorCaches(viewDir?: string): void {
+  for (const [key, cached] of mirrorReaders)
+    if (viewDir === undefined || cached.viewDir === viewDir) evictMirrorReader(key);
+  for (const key of mirrorHeadDigests.keys())
+    if (viewDir === undefined || key.startsWith(`${viewDir}\u0000`)) mapDelete.call(mirrorHeadDigests, key);
+}
+
+registerReplicaGenerationCacheCloser(closeFleetMirrorCaches);
+
+export function readMirrorProjection<T>(
+  viewDir: string,
+  generation: ReplicaGeneration,
+  read: (reader: MirrorReader) => T,
+): T {
+  const key = JSON.stringify([viewDir, generation.rootDir, generation.projectionPath]);
+  for (const [otherKey, cached] of mirrorReaders)
+    if (cached.viewDir === viewDir && cached.rootDir !== generation.rootDir) evictMirrorReader(otherKey);
+  let cached = mirrorReaders.get(key);
+  if (cached) {
+    if (cached.timer) clearTimeout(cached.timer);
+    mapDelete.call(mirrorReaders, key);
+  } else {
+    cached = {
+      viewDir,
+      rootDir: generation.rootDir,
+      reader: makeTaskProjectionReader({
+        rootDir: generation.rootDir,
+        projectionPath: generation.projectionPath,
+        contentObjectRoots: replicaObjectRoots(generation),
+      }),
+    };
+  }
+  cached.timer = setTimeout(() => evictMirrorReader(key), MIRROR_READER_IDLE_MS);
+  cached.timer.unref();
+  mirrorReaders.set(key, cached);
+  while (mirrorReaders.size > MAX_MIRROR_READERS) evictMirrorReader(mirrorReaders.keys().next().value!);
+  try {
+    return read(cached.reader);
+  } catch (error) {
+    evictMirrorReader(key);
+    throw error;
+  }
+}
+
+function boundedSet<K, V>(cache: Map<K, V>, key: K, value: V, maximum: number): void {
+  mapDelete.call(cache, key);
+  cache.set(key, value);
+  while (cache.size > maximum) mapDelete.call(cache, cache.keys().next().value!);
+}
+
+export function hasFleetMirrorView(viewRoot: string, repoId: string, viewId?: string): boolean {
+  const viewsRoot = path.join(viewRoot, "repos", repoId, "views"),
+    entries = existsSync(viewsRoot) ? readdirSync(viewsRoot, { withFileTypes: true }) : [];
+  return entries.some(
+    (entry) =>
+      entry.isDirectory() &&
+      (viewId === undefined || entry.name === viewId) &&
+      readReplicaGeneration(path.join(viewsRoot, entry.name)) !== null,
+  );
+}
+
 export function locateFleetMirrorView(
   viewRoot: string,
   repoId: string,
@@ -190,18 +275,11 @@ export function locateFleetMirrorView(
     const viewDir = path.join(viewsRoot, entry.name);
     const view = withReplicaGeneration(viewDir, (generation): FleetMirrorView | null => {
       if (!generation) return null;
-      const reader = makeTaskProjectionReader({
-        rootDir: generation.rootDir,
-        projectionPath: generation.projectionPath,
-        contentObjectRoots: replicaObjectRoots(generation),
-      });
-      try {
-        return reader.withSession((projection) =>
+      return readMirrorProjection(viewDir, generation, (reader) =>
+        reader.withSession((projection) =>
           fleetMirrorViewAtProjection(viewDir, repoId, generation, projection, options),
-        );
-      } finally {
-        reader.close();
-      }
+        ),
+      );
     });
     if (view && (!best || view.revision > best.revision)) best = view;
   }
@@ -251,19 +329,27 @@ export function fleetMirrorViewAtProjection(
         );
   // The replica holds the center's ledger, so its cut identity is the center's ledger cut at the
   // same revision: a mirrorBaseCut the edge sends is checked against exactly this digest.
-  const ledger = openSqliteEventStore({
-    databasePath: generation.ledgerPath,
-    repoId,
-    generation: generation.metadata.ledgerGeneration,
-    readOnly: true,
-    contentObjectRoot: replicaObjectRoots(generation)[0],
-  });
-  let headDigest: string;
-  try {
-    const head = ledger.eventIdentityAtRevision(revision);
-    headDigest = `sha256:${sha256Text(head === null ? "null\n" : serializeEventHead(head))}`;
-  } finally {
-    ledger.close();
+  const digestKey = `${viewDir}\u0000${generation.ledgerPath}\u0000${generation.metadata.ledgerGeneration}\u0000${revision}`;
+  let headDigest = mirrorHeadDigests.get(digestKey);
+  if (headDigest !== undefined) {
+    mapDelete.call(mirrorHeadDigests, digestKey);
+    mirrorHeadDigests.set(digestKey, headDigest);
+  }
+  if (headDigest === undefined) {
+    const ledger = openSqliteEventStore({
+      databasePath: generation.ledgerPath,
+      repoId,
+      generation: generation.metadata.ledgerGeneration,
+      readOnly: true,
+      contentObjectRoot: replicaObjectRoots(generation)[0],
+    });
+    try {
+      const head = ledger.eventIdentityAtRevision(revision);
+      headDigest = `sha256:${sha256Text(head === null ? "null\n" : serializeEventHead(head))}`;
+      boundedSet(mirrorHeadDigests, digestKey, headDigest, MAX_MIRROR_HEAD_DIGESTS);
+    } finally {
+      ledger.close();
+    }
   }
   return {
     repoId,
@@ -306,13 +392,8 @@ export function readFleetMirrorTaskIndexDocuments(
   if (taskIds.length === 0) return new Map();
   return withReplicaGeneration(view.viewDir, (generation) => {
     if (!generation) throw new FleetMirrorError("replica_unavailable", "Replica generation is unavailable.");
-    const reader = makeTaskProjectionReader({
-      rootDir: generation.rootDir,
-      projectionPath: generation.projectionPath,
-      contentObjectRoots: replicaObjectRoots(generation),
-    });
-    try {
-      return reader.withSession((projection) => {
+    return readMirrorProjection(view.viewDir, generation, (reader) =>
+      reader.withSession((projection) => {
         const result = new Map<string, readonly string[]>();
         for (const taskId of taskIds) {
           const docs = projection
@@ -328,10 +409,8 @@ export function readFleetMirrorTaskIndexDocuments(
           result.set(taskId, docs);
         }
         return result;
-      });
-    } finally {
-      reader.close();
-    }
+      }),
+    );
   });
 }
 
@@ -342,16 +421,9 @@ export function readFleetMirrorTaskIndexDocuments(
 export function readFleetMirrorTaskSnapshot(viewDir: string, taskId: string): TaskLifecycleSnapshot | null {
   return withReplicaGeneration(viewDir, (generation) => {
     if (!generation) return null;
-    const reader = makeTaskProjectionReader({
-      rootDir: generation.rootDir,
-      projectionPath: generation.projectionPath,
-      contentObjectRoots: replicaObjectRoots(generation),
-    });
-    try {
-      return reader.withSession((projection) => projection.read(taskId).snapshot);
-    } finally {
-      reader.close();
-    }
+    return readMirrorProjection(viewDir, generation, (reader) =>
+      reader.withSession((projection) => projection.read(taskId).snapshot),
+    );
   });
 }
 export function scanFleetMirrorWorktree(
@@ -513,13 +585,8 @@ export function applyFleetMirrorCut(
   if (!view) return { outcome: "no_view", fromRevision: null, toRevision: null, dirtyPaths: [], conflicts: [] };
   return withReplicaGeneration(view.viewDir, (generation) => {
     if (!generation) throw new FleetMirrorError("replica_unavailable", "The mirror generation is unavailable.");
-    const reader = makeTaskProjectionReader({
-      rootDir: generation.rootDir,
-      projectionPath: generation.projectionPath,
-      contentObjectRoots: replicaObjectRoots(generation),
-    });
-    try {
-      return reader.withSession((projection) => {
+    return readMirrorProjection(view.viewDir, generation, (reader) =>
+      reader.withSession((projection) => {
         const current = fleetMirrorViewAtProjection(view.viewDir, repoId, generation, projection, {
             includeEntries: false,
           }),
@@ -535,10 +602,8 @@ export function applyFleetMirrorCut(
               result.dirtyPaths,
             );
         return { outcome: blocked ? ("pull_blocked" as const) : ("applied" as const), ...result, conflicts: [] };
-      });
-    } finally {
-      reader.close();
-    }
+      }),
+    );
   });
 }
 

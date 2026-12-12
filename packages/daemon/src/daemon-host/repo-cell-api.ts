@@ -37,6 +37,7 @@ import { readTaskRuntimeContext } from "./task-runtime-context-read.ts";
 import { enqueueRuntimePublication } from "./runtime-publication-queue.ts";
 import { prepareCenterReviewFallback } from "./task-review-dispatch.ts";
 import { readLocalAgentRecords } from "./local-agent-store.ts";
+import { closeFleetMirrorCaches } from "./fleet-edge-mirror.ts";
 
 import { dossierReads } from "./dossier-actions.ts";
 import { readDecisionPointSettings } from "./decision-point-settings-read.ts";
@@ -1338,6 +1339,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
     // at settlement, and a new entry needs a schedule-run-now claim the closing owner no longer
     // issues.
     while (builtinRuns.size > 0) await Promise.allSettled([...builtinRuns.values()]);
+    closeFleetMirrorCaches();
     context.state = "closed";
     await context.runtimeSpawner.close();
     context.runtimeStream.close();

@@ -133,6 +133,7 @@ import { openDaemonWriterEpochs } from "./daemon-host-writer-epoch.ts";
 import { requireAuthorizedFleetAction, requireAuthorizedHostAction } from "./host-action-authorization.ts";
 import { openFleetEdgeRuntime, type FleetEdgeRuntimeRequest } from "./fleet-edge-runtime.ts";
 import {
+  closeFleetMirrorCaches,
   FleetMirrorError,
   mirrorPathsFingerprint,
   pullBlockedMirrorError,
@@ -1474,6 +1475,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ],
         ["managed-rbac.stop", () => managedRbac.stop()],
         ["lifecycle.close", () => lifecycle.close()],
+        ["fleet-mirror-caches.close", async () => closeFleetMirrorCaches()],
         ["watermark-read-cache.clear", async () => watermarkReadCache.clear()],
       ]);
     },

@@ -2,7 +2,7 @@ import { DomainConflictError, type WriteReceipt } from "@harness-anything/kernel
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
-import { locateFleetMirrorView, materializeFleetMirrorView } from "./fleet-edge-mirror.ts";
+import { hasFleetMirrorView, materializeFleetMirrorView } from "./fleet-edge-mirror.ts";
 import { authorizeRepoActionBinding, withAuthorizationDecision } from "./repo-cell-authorization.ts";
 import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import {
@@ -43,8 +43,7 @@ export function reconcileFleetNodeMaterialization(input: {
   const { rootDir } = input;
   const replica = edgeReplica(input.userRoot, input.repoId, input.binding);
   // A preference may precede the first join/backup; every later pull reads the same local setting.
-  if (!replica || !locateFleetMirrorView(replica.viewRoot, input.repoId, replica.nodeId, { includeEntries: false }))
-    return input.receipt;
+  if (!replica || !hasFleetMirrorView(replica.viewRoot, input.repoId, replica.nodeId)) return input.receipt;
   return withEdgeReadModel(replica, (projection, _frame, view, generation) => {
     const result = materializeFleetMirrorView(rootDir, view, projection, generation, {
       request: { reconcileNodePolicy: true },
