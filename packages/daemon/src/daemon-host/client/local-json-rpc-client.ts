@@ -210,6 +210,8 @@ async function requestPooledDaemonJsonRpcAt(
     clearEntryIdleTimer(entry);
     client.ref();
     try {
+      const hello = client.hello();
+      if (hello) assertDaemonAdvertisesMethod(hello, method);
       return await client.request(method, params, responseTimeoutMs);
     } catch (error) {
       evictPooledRpcClient(socketPath, entry.pending);
@@ -377,6 +379,7 @@ export class JsonRpcLineClient {
   private readonly closeListeners: Array<() => void> = [];
   private closed = false;
   private failure: Error | null = null;
+  private helloResult: JsonObject | undefined;
   // Whether the daemon ever answered on this connection. A long parked wait writes its request and
   // then waits minutes or hours for the answer; the daemon can end that connection while the
   // request is still outstanding (build-drift restart, connection recycling). The re-issuing caller
@@ -423,6 +426,7 @@ export class JsonRpcLineClient {
     }
     if (method === "protocol.hello") {
       assertDaemonHello(response.result);
+      this.helloResult = response.result;
       if (
         Array.isArray(response.result.methods) &&
         response.result.methods.includes("protocol.dispatchLifecycle.enable")
@@ -430,6 +434,9 @@ export class JsonRpcLineClient {
         await this.request("protocol.dispatchLifecycle.enable", {}, responseTimeoutMs);
     }
     return response.result;
+  }
+  hello(): JsonObject | undefined {
+    return this.helloResult;
   }
   isClosed(): boolean {
     return this.closed;
