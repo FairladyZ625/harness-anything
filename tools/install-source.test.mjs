@@ -371,29 +371,36 @@ test(
       const installed = runPowerShellInstall(fixture);
       assert.equal(installed.status, 0, installed.stderr);
       const ps1 = path.join(fixture.npmPrefix, "ha.ps1");
-      const payload = 'line1\nline2\r\nsay "hello" \'tick\'\n中文\n```js\nconst value = "ok";\n```\n';
+      const payload = 'line1\nline2\r\nsay "hello" \'tick\'\n$var = "value"\n中文\n```js\nconst value = "ok";\n```\n';
       const payloadFile = path.join(fixture.root, "payload.txt");
-      const capture = path.join(fixture.root, "argv.json");
       writeFileSync(payloadFile, payload, "utf8");
-      const probe = [
-        "$ErrorActionPreference = 'Stop'",
-        "$utf8 = New-Object System.Text.UTF8Encoding $false",
-        `$payload = [System.IO.File]::ReadAllText('${payloadFile.replaceAll("'", "''")}', $utf8)`,
-        `$env:HA_ARGV_CAPTURE = '${capture.replaceAll("'", "''")}'`,
-        "$env:HA_STUB_EXIT = '0'",
-        `& '${ps1.replaceAll("'", "''")}' --prompt $payload 123 true`,
-        "exit $LASTEXITCODE",
-        "",
-      ].join("\r\n");
-      const probePath = path.join(fixture.root, "probe.ps1");
-      writeFileSync(probePath, `\uFEFF${probe}`, "utf8");
-      const forwarded = spawnSync(powershellShell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", probePath], {
-        encoding: "utf8",
-      });
-      assert.equal(forwarded.status, 0, forwarded.stderr);
-      const argv = JSON.parse(readFileSync(capture, "utf8"));
-      assert.deepEqual(argv.slice(1), ["--prompt", payload, "123", "true"]);
-      assert.equal(Buffer.from(argv[2], "utf8").equals(Buffer.from(payload, "utf8")), true);
+      for (const [name, commandArgs] of [
+        ["agent-run", ["agent", "run", "terra", "--prompt"]],
+        ["runtime-steer", ["runtime", "steer", "runtime_session1", "--message"]],
+      ]) {
+        const capture = path.join(fixture.root, `${name}-argv.json`);
+        const probe = [
+          "$ErrorActionPreference = 'Stop'",
+          "$utf8 = New-Object System.Text.UTF8Encoding $false",
+          `$payload = [System.IO.File]::ReadAllText('${payloadFile.replaceAll("'", "''")}', $utf8)`,
+          `$env:HA_ARGV_CAPTURE = '${capture.replaceAll("'", "''")}'`,
+          "$env:HA_STUB_EXIT = '0'",
+          `& '${ps1.replaceAll("'", "''")}' ${commandArgs.join(" ")} $payload`,
+          "exit $LASTEXITCODE",
+          "",
+        ].join("\r\n");
+        const probePath = path.join(fixture.root, `${name}-probe.ps1`);
+        writeFileSync(probePath, `\uFEFF${probe}`, "utf8");
+        const forwarded = spawnSync(
+          powershellShell,
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", probePath],
+          { encoding: "utf8" },
+        );
+        assert.equal(forwarded.status, 0, `${name}: ${forwarded.stderr}`);
+        const argv = JSON.parse(readFileSync(capture, "utf8"));
+        assert.deepEqual(argv.slice(1), [...commandArgs, payload], name);
+        assert.equal(Buffer.from(argv.at(-1), "utf8").equals(Buffer.from(payload, "utf8")), true, name);
+      }
 
       const failed = spawnSync(
         powershellShell,
