@@ -215,6 +215,8 @@ class MultiplexedDaemonStreamConnection {
   private ready: Promise<void>;
   private waiters: MultiplexedAttachWaiter[] = [];
   private subs: MultiplexedStreamSub[] = [];
+  private attachedFacets: string[] = [];
+  private lineQueue = Promise.resolve();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly onEvict: () => void;
 
@@ -238,10 +240,11 @@ class MultiplexedDaemonStreamConnection {
     });
     this.lines.on("close", () => {
       clearTimeout(handshakeTimer);
-      this.fail(streamInterrupted("Daemon closed the stream connection."));
+      const onClosed = () => this.fail(streamInterrupted("Daemon closed the stream connection."));
+      void this.lineQueue.then(onClosed, onClosed);
     });
     this.lines.on("line", (line) => {
-      void this.onLine(line, readyDeferred, handshakeTimer);
+      this.lineQueue = this.lineQueue.then(() => this.onLine(line, readyDeferred, handshakeTimer));
     });
     this.socket.once("connect", () => {
       this.sendFrame(
@@ -265,7 +268,7 @@ class MultiplexedDaemonStreamConnection {
   }
 
   hasFacet(eventMethod: string): boolean {
-    return this.subs.some((sub) => sub.eventMethod === eventMethod);
+    return this.attachedFacets.includes(eventMethod) || this.subs.some((sub) => sub.eventMethod === eventMethod);
   }
 
   async attach(input: {
@@ -320,10 +323,14 @@ class MultiplexedDaemonStreamConnection {
       rejectEnd: endDeferred.reject,
     };
     this.subs = [...this.subs, sub];
+    if (!this.attachedFacets.includes(input.eventMethod)) {
+      this.attachedFacets = [...this.attachedFacets, input.eventMethod];
+    }
     const onAbort = () => {
       this.subs = this.subs.filter((entry) => entry !== sub);
       endDeferred.resolve();
-      this.maybeArmIdleTimer(input.timeoutMs);
+      if (this.subs.length === 0 && this.waiters.length === 0) this.close();
+      else this.maybeArmIdleTimer(input.timeoutMs);
     };
     input.signal.addEventListener("abort", onAbort, { once: true });
     try {
@@ -331,7 +338,8 @@ class MultiplexedDaemonStreamConnection {
     } finally {
       input.signal.removeEventListener("abort", onAbort);
       this.subs = this.subs.filter((entry) => entry !== sub);
-      this.maybeArmIdleTimer(input.timeoutMs);
+      if (this.subs.length === 0 && this.waiters.length === 0 && this.attachedFacets.length > 0) this.close();
+      else this.maybeArmIdleTimer(input.timeoutMs);
     }
   }
 
@@ -429,6 +437,7 @@ class MultiplexedDaemonStreamConnection {
               (error: unknown) => ({ ok: false as const, error }),
             );
           this.subs = this.subs.filter((entry) => entry !== sub);
+          this.attachedFacets = this.attachedFacets.filter((entry) => entry !== sub.eventMethod);
           if (parsed.ok) sub.resolveEnd();
           else sub.rejectEnd(parsed.error instanceof Error ? parsed.error : new Error(String(parsed.error)));
           return;

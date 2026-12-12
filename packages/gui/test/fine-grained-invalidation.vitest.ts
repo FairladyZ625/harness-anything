@@ -152,6 +152,14 @@ describe("fine-grained topic-based ledger invalidation", () => {
       expect(counts.runtime).toBe(baseline.runtime + 1);
       expect(counts.artifacts).toBe(baseline.artifacts + 1);
       expect(counts.events).toBe(baseline.events + 1);
+
+      const afterUnknown = { ...counts };
+      await invalidateLedgerDependents(client, "repo-a", { topics: ["runtime"], fullResync: true });
+
+      expect(counts.wip).toBe(afterUnknown.wip + 1);
+      expect(counts.runtime).toBe(afterUnknown.runtime + 1);
+      expect(counts.artifacts).toBe(afterUnknown.artifacts + 1);
+      expect(counts.events).toBe(afterUnknown.events + 1);
     } finally {
       for (const unsub of unsubs) unsub();
       client.clear();

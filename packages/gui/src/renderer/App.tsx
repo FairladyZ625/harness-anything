@@ -78,6 +78,7 @@ import { adaptProjectionRows } from "./task-adapter.ts";
 import { deriveAttestationLanes, type AttestationPoolTabId } from "./model/attestation-pool.ts";
 import {
   invalidateLedgerDependents,
+  invalidationTopicsForEventType,
   mergeTaskRows,
   useActiveTasksQuery,
   useRecentTerminalTasksQuery,
@@ -307,9 +308,20 @@ function AppShell() {
   // 记日志不吞——置顶区没有逐行反馈位可挂。
   const handleUnpinEntity = useCallback(
     (entityRef: string) => {
+      const eventType = entityRef.startsWith("task/")
+        ? "task_unpinned"
+        : entityRef.startsWith("decision/") || entityRef.startsWith("fact/")
+          ? "decision_unpinned"
+          : "agenda_unpinned";
+      const taskId = entityRef.startsWith("task/") ? entityRef.slice("task/".length) : undefined;
       harnessClient
         .unpinEntity({ repoId: projectId, entityRef })
-        .then(() => invalidateLedgerDependents(queryClient, projectId))
+        .then(() =>
+          invalidateLedgerDependents(queryClient, projectId, {
+            topics: [...invalidationTopicsForEventType(eventType), "agenda", "workspace"],
+            ...(taskId ? { taskId } : {}),
+          }),
+        )
         .catch((error: unknown) => console.error(`[unpinEntity] ${entityRef} failed:`, error));
     },
     [projectId, queryClient],
@@ -544,8 +556,13 @@ function AppShell() {
     if (lastLedgerCut.current === null) {
       lastLedgerCut.current = cut;
     } else if (lastLedgerCut.current !== cut) {
+      const sameRepo = lastLedgerCut.current.startsWith(`${activeRepoId}:`);
       lastLedgerCut.current = cut;
-      void invalidateLedgerDependents(queryClient, activeRepoId);
+      void invalidateLedgerDependents(
+        queryClient,
+        activeRepoId,
+        sameRepo ? { topics: invalidationTopicsForEventType("full_resync"), fullResync: true } : { fullResync: true },
+      );
     }
     // 等在途请求落定后再判恢复:TanStack Query 对无缓存数据的在途 fetch 调用 invalidateQueries
     // 会复用旧 retryer promise,必须等发布前的滞后 replica_syncing 回执落定后再补拉一次真实读。
@@ -554,7 +571,7 @@ function AppShell() {
       isLedgerUnavailableError(workspaceSummaryQuery.error) || isLedgerUnavailableError(agendaQuery.error);
     if (needsRecovery && lastRecoveredCut.current !== cut) {
       lastRecoveredCut.current = cut;
-      void invalidateLedgerDependents(queryClient, activeRepoId);
+      void invalidateLedgerDependents(queryClient, activeRepoId, { fullResync: true });
     }
   }, [
     activeRepoId,

@@ -350,6 +350,7 @@ export interface LedgerInvalidationScope {
   readonly topics?: readonly (LedgerInvalidationTopic | string)[];
   readonly taskId?: string;
   readonly workRootTaskId?: string;
+  readonly fullResync?: boolean;
 }
 
 const KNOWN_INVALIDATION_TOPICS = new Set<string>([
@@ -481,6 +482,7 @@ export async function invalidateLedgerDependents(
 ): Promise<void> {
   const requested = scope?.topics;
   if (
+    scope?.fullResync !== true &&
     requested &&
     requested.length > 0 &&
     requested.every((topic) => topic !== "full_resync" && KNOWN_INVALIDATION_TOPICS.has(topic))

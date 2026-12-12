@@ -126,6 +126,50 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
         }
         seen.push({ method: request.method, repoId: request.params?.repo?.repoId });
         socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: responseFor(request.method) })}\n`);
+        if (request.method === "repo.agentRuntime.attach" && process.env.GUI_SOCKET_SOAK === "1") {
+          let seq = 2;
+          const timer = setInterval(() => {
+            if (socket.destroyed) return;
+            socket.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "repo.agentRuntime.attach.frame",
+                params: {
+                  schema: "agent-runtime-attach-event/v2",
+                  runtimeSessionId: "rt-1",
+                  cursor: { repoId: "new-repo", streamKind: "agent-runtime", streamEpoch: "epoch-1", seq: seq++ },
+                  occurredAt: new Date().toISOString(),
+                  type: "heartbeat",
+                },
+              })}\n`,
+            );
+          }, 500);
+          timer.unref();
+          socket.once("close", () => clearInterval(timer));
+        }
+        if (request.method === "repo.terminal.attach" && process.env.GUI_SOCKET_SOAK === "1") {
+          let seq = 1;
+          const timer = setInterval(() => {
+            if (socket.destroyed) return;
+            socket.write(
+              `${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "repo.terminal.attach.frame",
+                params: {
+                  schema: "terminal-attach-event/v1",
+                  sessionId: "term-1",
+                  seq: seq++,
+                  kind: "output",
+                  utf8: ".",
+                  droppedThrough: null,
+                  occurredAt: new Date().toISOString(),
+                },
+              })}\n`,
+            );
+          }, 500);
+          timer.unref();
+          socket.once("close", () => clearInterval(timer));
+        }
       });
     });
     mkdirSync(path.dirname(socketPath), { recursive: true });
@@ -251,9 +295,7 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
     const terminalEvents: unknown[] = [];
     const runtimeAbort = new AbortController();
     const terminalAbort = new AbortController();
-
-    const tasks = await bridge.invoke("repo.tasks.list", scopedRpcParams("repo.tasks.list", { repoId: "new-repo" }));
-    expect(tasks).toMatchObject({ ok: true });
+    const started = performance.now();
 
     const closeRuntime = await bridge.stream(
       "repo.agentRuntime.attach",
@@ -268,8 +310,28 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
       terminalAbort.signal,
     );
 
-    const wip = await bridge.invoke("repo.tasks.wip", scopedRpcParams("repo.tasks.wip", { repoId: "new-repo" }));
-    expect(wip).toMatchObject({ ok: true });
+    let rpcCalls = 0;
+    do {
+      const results = await Promise.all(
+        (["repo.tasks.list", "repo.tasks.wip", "repo.works.briefs.read"] as const).map((method) =>
+          bridge.invoke(method, scopedRpcParams(method, { repoId: "new-repo" })),
+        ),
+      );
+      for (const result of results) expect(result).toMatchObject({ ok: true });
+      rpcCalls += results.length;
+      if (process.env.GUI_SOCKET_SOAK !== "1") break;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    } while (performance.now() - started < 60_000);
+
+    const streamEvents = runtimeEvents.length + terminalEvents.length;
+    console.log({
+      combinedSoak: process.env.GUI_SOCKET_SOAK === "1",
+      durationMs: Math.round(performance.now() - started),
+      rpcCalls,
+      streamEvents,
+      acceptedConnections,
+      helloRequests,
+    });
     expect(runtimeEvents.length).toBeGreaterThanOrEqual(1);
     expect(terminalEvents.length).toBeGreaterThanOrEqual(1);
     expect(acceptedConnections).toBeLessThanOrEqual(2);
@@ -277,5 +339,5 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
 
     closeRuntime();
     closeTerminal();
-  });
+  }, 75_000);
 });
