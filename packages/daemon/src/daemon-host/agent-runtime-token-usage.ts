@@ -18,7 +18,9 @@ import {
   isValidTokenUsageDetailCursor,
   planTokenUsageWindow,
   readTokenUsageDetailPage,
+  resolveTokenUsageOutcome,
   tokenUsageBucketIndexOf,
+  tokenUsageOutcomeEvidenceFromRow,
   type AgentRuntimeTokenUsageBucket,
   type AgentRuntimeTokenUsageCacheWriteProvenance,
   type AgentRuntimeTokenUsageCost,
@@ -31,6 +33,7 @@ import {
   type AgentRuntimeTokenUsageSessionRow,
   type AgentRuntimeTokenUsageTotals,
   type TokenUsageDetailProjection,
+  type TokenUsageOutcomeEvidence,
 } from "@harness-anything/application/internal/queries/token-usage-detail-read.ts";
 import { coded } from "./agent-runtime-contract.ts";
 import { isValidDispatchStreamId, readDispatchStreamSummary } from "./dispatch-stream.ts";
@@ -247,27 +250,56 @@ function resolveLiveDispatchEntry(
   row: DispatchProjectionRow,
   header: UsageHeader,
   lifecycle: DispatchLifecycleSummary,
+  projection?: TokenUsageProjection,
 ): {
   readonly header: UsageHeader;
   readonly metrics: EffectiveRuntimeMetrics | null;
   readonly endedAt: string | null;
   readonly lifecycle: DispatchLifecycleSummary;
+  readonly evidence: TokenUsageOutcomeEvidence | undefined;
 } {
+  const projectionEvidence = tokenUsageOutcomeEvidenceFromRow(row, lifecycle.displayStatus, projection);
   if (row.metrics != null && row.endedAt != null) {
     return {
       header,
       metrics: row.metrics,
       endedAt: row.endedAt,
       lifecycle,
+      evidence: projectionEvidence,
     };
   }
   const summary = readDispatchStreamSummary(rootDir, header.dispatchId),
-    metrics: EffectiveRuntimeMetrics | null = summary?.runtimeMetrics ?? row.metrics ?? null;
+    metrics: EffectiveRuntimeMetrics | null = summary?.runtimeMetrics ?? row.metrics ?? null,
+    terminalPayload = summary?.terminalOutcome?.payload,
+    lostReason = summary?.records.findLast(
+      (record): record is { readonly kind: "process_lost"; readonly reason: string } =>
+        record.kind === "process_lost" && typeof record.reason === "string",
+    )?.reason,
+    evidence: TokenUsageOutcomeEvidence | undefined =
+      projectionEvidence !== undefined || summary !== null
+        ? {
+            reasonCode: projectionEvidence?.reasonCode ?? terminalPayload?.reasonCode ?? null,
+            classification:
+              projectionEvidence?.classification ??
+              terminalPayload?.attempt?.classification ??
+              summary?.attemptOutcome?.classification ??
+              null,
+            reason:
+              projectionEvidence?.reason ??
+              terminalPayload?.attempt?.reason ??
+              summary?.terminalOutcome?.reason ??
+              summary?.attemptOutcome?.reason ??
+              null,
+            stalledAt: summary?.stalledAt ?? null,
+            lossReason: lostReason ?? null,
+          }
+        : undefined;
   return {
     header,
     metrics,
     endedAt: (summary === null ? null : exitOccurredAt(summary)) ?? row.endedAt ?? null,
     lifecycle,
+    evidence,
   };
 }
 
@@ -420,9 +452,13 @@ export function readAgentRuntimeTokenUsage(input: {
       const prior = startedMs(header) < sinceMs;
       const mutable = cacheable && (row.metrics == null || row.endedAt == null);
       if (mutable) live.push({ row, header, lifecycle, index: prior ? -1 : facts.length });
-      const { metrics, endedAt } = mutable
-        ? { metrics: null, endedAt: null }
-        : resolveLiveDispatchEntry(input.rootDir, row, header, lifecycle);
+      const { metrics, endedAt, evidence } = mutable
+        ? {
+            metrics: null,
+            endedAt: null,
+            evidence: tokenUsageOutcomeEvidenceFromRow(row, lifecycle.displayStatus, input.projection),
+          }
+        : resolveLiveDispatchEntry(input.rootDir, row, header, lifecycle, input.projection);
       pending ||= lifecycle.status === "pending";
       if (prior) {
         if (mutable && !previousCosts.length) previousCosts.push(previous.get("")?.counters.costUsd ?? 0);
@@ -448,7 +484,7 @@ export function readAgentRuntimeTokenUsage(input: {
         );
       if (header.model) accumulate(models, header.model, header.model, header, metrics, lifecycle, cost);
       facts.push({
-        ...sessionRowOf(header, metrics, endedAt, lifecycle),
+        ...sessionRowOf(header, metrics, endedAt, lifecycle, evidence),
         ...(mutable ? { usage: "pending" as const } : {}),
         agentId: header.agentId ?? null,
         agentName: header.agentName ?? null,
@@ -596,17 +632,18 @@ export function readAgentRuntimeTokenUsageDetail(input: {
           "resource_exhausted",
           `Unpaginated token usage detail exceeds ${sessionCeiling} sessions; request paged results with limit and cursor.`,
         );
-      const { header, metrics, endedAt, lifecycle } = resolveLiveDispatchEntry(
+      const { header, metrics, endedAt, lifecycle, evidence } = resolveLiveDispatchEntry(
         input.rootDir,
         row,
         matchedHeader,
         matchedLifecycle,
+        input.projection,
       );
       pending ||= lifecycle.status === "pending";
       if (memberName === null && member.kind === "agent") memberName = header.agentName ?? member.agentId;
       accumulate(totals, "", "", header, metrics, lifecycle);
       accumulateBucket(buckets, header.startedAt, header.model ?? null, metrics, sinceMs, bucketMs, lifecycle);
-      sessions.push(sessionRowOf(header, metrics, endedAt, lifecycle));
+      sessions.push(sessionRowOf(header, metrics, endedAt, lifecycle, evidence));
     },
   );
   sessions.sort(compareSessionOrder);
@@ -981,6 +1018,7 @@ function sessionRowOf(
   metrics: EffectiveRuntimeMetrics | null,
   endedAt: string | null,
   lifecycle: DispatchLifecycleSummary,
+  evidence?: TokenUsageOutcomeEvidence,
 ): AgentRuntimeTokenUsageSessionRow {
   const startedMs = Date.parse(header.startedAt),
     endedMs = endedAt === null ? Number.NaN : Date.parse(endedAt),
@@ -993,10 +1031,7 @@ function sessionRowOf(
     startedAt: header.startedAt,
     endedAt,
     durationMs,
-    // Previous-version analytics vocabulary projection; remove narrowing 2026-12-07.
-    outcome: tokenUsageOutcomeWords.includes(lifecycle.displayStatus as AgentRuntimeTokenUsageOutcome)
-      ? (lifecycle.displayStatus as AgentRuntimeTokenUsageOutcome)
-      : "unknown",
+    outcome: lifecycle.status === "pending" ? "unknown" : resolveTokenUsageOutcome(lifecycle.displayStatus, evidence),
     inputTokens: metrics?.inputTokens ?? 0,
     cacheReadTokens: metrics?.cacheReadTokens ?? 0,
     cacheWriteTokens: metrics?.cacheWriteTokens ?? 0,
@@ -1441,6 +1476,7 @@ function renderUsage(entry: UsageEntry, rootDir: string, until: number): AgentRu
       metrics,
       endedAt,
       lifecycle,
+      evidence,
     } = resolveLiveDispatchEntry(rootDir, item.row, item.header, item.lifecycle);
     const price = dispatchCost(h.model ?? null, metrics).costUsd;
     if (item.index < 0) {
@@ -1450,7 +1486,7 @@ function renderUsage(entry: UsageEntry, rootDir: string, until: number): AgentRu
     }
     const slot = slots.get(item.index)!;
     costs.set(item.index, price);
-    const fact = sessionRowOf(h, metrics, endedAt, lifecycle);
+    const fact = sessionRowOf(h, metrics, endedAt, lifecycle, evidence);
     const amount = fact.totalTokens;
     overlayCounters(result.totals, item, metrics);
     if (slot.bucket >= 0) overlayCounters(result.buckets[slot.bucket]!, item, metrics);

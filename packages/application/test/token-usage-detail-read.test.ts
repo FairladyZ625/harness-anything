@@ -689,3 +689,161 @@ test("RFC 2104 HMAC-SHA256 cursor signatures match short and >64B keys and stay 
     mutablePageSizes.sessions = originalSessionsPageSize;
   }
 });
+
+test("readTokenUsageDetailPage decouples capped and timed_out outcomes from failed via both view and pinned reconstruction", () => {
+  const nowIso = "2026-11-16T12:00:00.000Z",
+    cappedId = "dispatch_00000000000000000000dd01",
+    stalledId = "dispatch_00000000000000000000dd02",
+    failedId = "dispatch_00000000000000000000dd03",
+    pinnedStalledId = "dispatch_00000000000000000000dd04",
+    pinnedStallSession = "runtime-pinned-stall",
+    rows: ReturnType<TaskProjection["readRuntimeDispatchPage"]>["rows"] = [
+      {
+        ...makeDispatchEvent(1, cappedId, "runtime-cap", "2026-11-16T09:00:00.000Z"),
+        event: makeDispatchEvent(1, cappedId, "runtime-cap", "2026-11-16T09:00:00.000Z"),
+        metrics: {
+          inputTokens: 500,
+          cacheReadTokens: 0,
+          outputTokens: 100,
+          totalTokens: 600,
+          toolCallCount: 2,
+          usageUnavailable: false,
+        },
+        endedAt: "2026-11-16T09:02:00.000Z",
+        outcome: "failed",
+        reasonCode: "runtime_spend_cap_exceeded",
+        attemptClassification: "worker_stop",
+        attemptReason: "Dispatch stopped at its token limit: 600 tokens consumed (limit 500).",
+      },
+      {
+        event: makeDispatchEvent(2, stalledId, "runtime-stall", "2026-11-16T09:05:00.000Z"),
+        metrics: {
+          inputTokens: 300,
+          cacheReadTokens: 0,
+          outputTokens: 50,
+          totalTokens: 350,
+          toolCallCount: 1,
+          usageUnavailable: false,
+        },
+        endedAt: "2026-11-16T09:10:00.000Z",
+        outcome: "failed",
+        reasonCode: null,
+        attemptClassification: "dispatch_stalled",
+        attemptReason: "Dispatch stalled after 300000 ms without provider or workspace progress.",
+      },
+      {
+        event: makeDispatchEvent(3, failedId, "runtime-fail", "2026-11-16T09:15:00.000Z"),
+        metrics: {
+          inputTokens: 200,
+          cacheReadTokens: 0,
+          outputTokens: 50,
+          totalTokens: 250,
+          toolCallCount: 1,
+          usageUnavailable: false,
+        },
+        endedAt: "2026-11-16T09:16:00.000Z",
+        outcome: "failed",
+        reasonCode: null,
+        attemptClassification: "gate_red",
+        attemptReason: "Tests failed with exit 1.",
+      },
+      {
+        event: makeDispatchEvent(4, pinnedStalledId, pinnedStallSession, "2026-11-16T09:20:00.000Z"),
+        metrics: {
+          inputTokens: 400,
+          cacheReadTokens: 0,
+          outputTokens: 100,
+          totalTokens: 500,
+          toolCallCount: 1,
+          usageUnavailable: false,
+        },
+        endedAt: "2026-11-16T09:25:00.000Z",
+        outcome: "failed",
+      },
+    ];
+  const makeView = (rev: number, dispatchId: string, runtimeSessionId: string): DispatchLifecycleView => {
+    const req = makeDispatchEvent(rev, dispatchId, runtimeSessionId, "2026-11-16T09:00:00.000Z");
+    const out: Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }> = {
+      schema: "agent-runtime-event/v1",
+      type: "runtime_session_outcome_observed",
+      eventId: `ev-out-${dispatchId}`,
+      opId: `op-out-${dispatchId}`,
+      workspaceRevision: rev + 10,
+      occurredAt: "2026-11-16T09:10:00.000Z",
+      actor: { principal: { personId: "person-a" }, executor: null },
+      source: "local",
+      payload: {
+        runtimeSessionId,
+        dispatchId,
+        outcome: "failed",
+        exitCode: 1,
+        resultRef: `artifact:runtime-result/sha256/${"a".repeat(64)}`,
+        result: { sha256: "a".repeat(64), size: 0, mediaType: "text/plain" },
+      },
+    };
+    let group: DispatchLifecycleGroup | null = null;
+    for (const ev of [req, out]) {
+      const step = reduceDispatchLifecycle(group, ev);
+      if (step.kind === "applied") group = step.group;
+    }
+    return dispatchLifecycleView(group!, dispatchId);
+  };
+  const views = new Map<string, DispatchLifecycleView>([
+    [cappedId, makeView(1, cappedId, "runtime-cap")],
+    [stalledId, makeView(2, stalledId, "runtime-stall")],
+    [failedId, makeView(3, failedId, "runtime-fail")],
+  ]);
+  const pinnedOutcomeEvent: Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }> = {
+    schema: "agent-runtime-event/v1",
+    type: "runtime_session_outcome_observed",
+    eventId: "ev-out-pinned-stall",
+    opId: "op-out-pinned-stall",
+    workspaceRevision: 15,
+    occurredAt: "2026-11-16T09:25:00.000Z",
+    actor: { principal: { personId: "person-a" }, executor: null },
+    source: "local",
+    payload: {
+      runtimeSessionId: pinnedStallSession,
+      dispatchId: pinnedStalledId,
+      outcome: "failed",
+      exitCode: null,
+      resultRef: `artifact:runtime-result/sha256/${"a".repeat(64)}`,
+      result: { sha256: "a".repeat(64), size: 0, mediaType: "text/plain" },
+      attempt: {
+        classification: "dispatch_stalled",
+        reason: "Dispatch stalled after 300000 ms without provider or workspace progress.",
+      },
+    },
+  };
+  const projection: TokenUsageDetailProjection = {
+    readRuntimeDispatchPage: () => ({ rows, done: true, nextCursor: null }),
+    readDispatchLifecycle: ({ dispatchIds }) => ({
+      status: "ready",
+      watermark: 20,
+      sourceRevision: 20,
+      rows: (dispatchIds ?? []).flatMap((id) => {
+        const v = views.get(id);
+        return v ? [v] : [];
+      }),
+      nextCursor: null,
+    }),
+    readRuntimeSessionEventsByType: (sessionId) => (sessionId === pinnedStallSession ? [pinnedOutcomeEvent] : []),
+  };
+  const result = readTokenUsageDetailPage({
+    repoId: "repo-canonical",
+    now: nowIso,
+    range: "today",
+    member: { kind: "agent", agentId: "agent-app" },
+    limit: 10,
+    cursorSecret: "secret-fixture-bytes-000000000000",
+    pricing: makePricing("2026-11-20", "1111111111111111", 1.0),
+    entityLabel: () => null,
+    projection,
+    cut: { status: "ready", watermark: 20, sourceRevision: 20 },
+  });
+  const byDispatch = new Map(result.sessions.map((s) => [s.dispatchId, s.outcome]));
+  assert.equal(byDispatch.get(cappedId), "capped");
+  assert.equal(byDispatch.get(stalledId), "timed_out");
+  assert.equal(byDispatch.get(failedId), "failed");
+  assert.equal(byDispatch.get(pinnedStalledId), "timed_out");
+});

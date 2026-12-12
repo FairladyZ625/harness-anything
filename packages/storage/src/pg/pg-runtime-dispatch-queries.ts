@@ -110,6 +110,9 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
       metrics,
       endedAt: outcome?.payload.endedAt ?? null,
       outcome: outcome?.payload.outcome ?? null,
+      reasonCode: outcome?.payload.reasonCode ?? null,
+      attemptClassification: outcome?.payload.attempt?.classification ?? null,
+      attemptReason: outcome?.payload.attempt?.reason ?? null,
     };
   };
   const dispatchFields = {

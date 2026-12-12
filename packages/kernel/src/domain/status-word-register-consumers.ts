@@ -195,7 +195,7 @@ const catalogs: readonly Catalog[] = [
         agentRuntimeSessionGroupStatusWords:
           "Session group filter and badge report a semantic session state, unknown evidence, a blocked wait, or a lost process.",
         tokenUsageOutcomeWords:
-          "Token usage analytics group dispatches by succeeded, failed, cancelled, stopped, running, or unknown settlement.",
+          "Token usage analytics group dispatches by succeeded, failed, cancelled, stopped, capped, timed_out, running, or unknown settlement.",
       },
     },
   },

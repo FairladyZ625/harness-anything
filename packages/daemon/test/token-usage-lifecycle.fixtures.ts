@@ -95,6 +95,9 @@ export function tokenUsageProjection(
               : summary?.process?.exited
                 ? "succeeded"
                 : null,
+            reasonCode: terminal?.reasonCode ?? null,
+            attemptClassification: terminal?.attempt?.classification ?? null,
+            attemptReason: terminal?.attempt?.reason ?? null,
           };
         }),
         rows = allRows

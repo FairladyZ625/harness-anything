@@ -889,6 +889,8 @@ test("the aggregate answers who spent, on what, how sessions ended and what the 
       { outcome: "failed", sessionCount: 1, totalTokens: 50_000 },
       { outcome: "cancelled", sessionCount: 1, totalTokens: 25_000_000 },
       { outcome: "stopped", sessionCount: 0, totalTokens: 0 },
+      { outcome: "capped", sessionCount: 0, totalTokens: 0 },
+      { outcome: "timed_out", sessionCount: 0, totalTokens: 0 },
       { outcome: "running", sessionCount: 0, totalTokens: 0 },
       { outcome: "unknown", sessionCount: 1, totalTokens: 300 },
     ]);
@@ -1193,6 +1195,8 @@ test("an externally cancelled dispatch keeps the domain word in the member detai
             ["failed", 1],
             ["cancelled", 1],
             ["stopped", 0],
+            ["capped", 0],
+            ["timed_out", 0],
             ["running", 0],
             ["unknown", 3],
           ],

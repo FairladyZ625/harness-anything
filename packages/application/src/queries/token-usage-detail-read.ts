@@ -20,6 +20,7 @@ import {
   dispatchLifecycleView,
   reduceDispatchLifecycle,
   sha256Bytes,
+  type AgentRuntimeEventV1,
   type DispatchLifecycleGroup,
   type DispatchLifecycleView,
   type TaskProjection,
@@ -27,6 +28,76 @@ import {
 
 export type { AgentRuntimeTokenUsageOutcome, AgentRuntimeTokenUsageRange };
 export const agentRuntimeTokenUsageRanges: readonly AgentRuntimeTokenUsageRange[] = agentRuntimeTokenUsageRangeWords;
+
+export interface TokenUsageOutcomeEvidence {
+  readonly reasonCode?: string | null;
+  readonly classification?: string | null;
+  readonly reason?: string | null;
+  readonly stalledAt?: string | null;
+  readonly spendCapExceeded?: boolean;
+  readonly lossReason?: string | null;
+}
+
+const cappedReasonCodes = new Set(["runtime_spend_cap_exceeded", "capped", "max_attempts_exceeded"]);
+const timedOutReasonCodes = new Set(["dispatch_stalled", "print_timeout", "timed_out"]);
+
+function isCappedOutcomeEvidence(evidence: TokenUsageOutcomeEvidence): boolean {
+  if (evidence.spendCapExceeded === true) return true;
+  if (typeof evidence.reasonCode === "string" && cappedReasonCodes.has(evidence.reasonCode)) return true;
+  for (const text of [evidence.reason, evidence.lossReason]) {
+    if (typeof text !== "string" || text.length === 0) continue;
+    if (
+      /^Dispatch stopped at its token limit:/u.test(text) ||
+      /^Runtime session lost: .*\b(?:token limit|spend cap|maxAttempts)\b/iu.test(text) ||
+      /\b(?:runtime_spend_cap_exceeded|spendCapExceeded|max_attempts_exceeded)\b/iu.test(text) ||
+      /\b(?:exceeded|reached|hit) (?:the )?(?:token limit|spend cap|maxAttempts|max attempts)\b/iu.test(text)
+    )
+      return true;
+  }
+  return false;
+}
+
+function isTimedOutOutcomeEvidence(evidence: TokenUsageOutcomeEvidence): boolean {
+  if (typeof evidence.stalledAt === "string" && evidence.stalledAt.length > 0) return true;
+  if (evidence.classification === "dispatch_stalled") return true;
+  if (typeof evidence.reasonCode === "string" && timedOutReasonCodes.has(evidence.reasonCode)) return true;
+  for (const text of [evidence.reason, evidence.lossReason]) {
+    if (typeof text !== "string" || text.length === 0) continue;
+    if (
+      /^(?:Runtime session lost: )?Dispatch stalled after \d+ ms/u.test(text) ||
+      /^agy print_timeout:/u.test(text) ||
+      /^\[agy\] print timeout after /iu.test(text) ||
+      /\b(?:dispatch_stalled|print_timeout|stallTimeoutMs)\b/u.test(text)
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Map a lifecycle displayStatus plus truncation evidence to the token-usage outcome vocabulary.
+ * Accepted deliveries (`succeeded`), explicit cancellations (`cancelled`), and live runs (`running`)
+ * preserve their canonical state; non-delivered terminations with budget/attempt cap or timeout
+ * evidence separate into `capped` and `timed_out` rather than polluting `failed` / `stopped`. */
+export function resolveTokenUsageOutcome(
+  displayStatus: string,
+  evidence?: TokenUsageOutcomeEvidence,
+): AgentRuntimeTokenUsageOutcome {
+  if (
+    displayStatus === "succeeded" ||
+    displayStatus === "cancelled" ||
+    displayStatus === "running" ||
+    displayStatus === "capped" ||
+    displayStatus === "timed_out"
+  )
+    return displayStatus;
+  if (displayStatus === "failed" || displayStatus === "stopped" || displayStatus === "unknown") {
+    if (evidence && isCappedOutcomeEvidence(evidence)) return "capped";
+    if (evidence && isTimedOutOutcomeEvidence(evidence)) return "timed_out";
+  }
+  return tokenUsageOutcomeWords.includes(displayStatus as AgentRuntimeTokenUsageOutcome)
+    ? (displayStatus as AgentRuntimeTokenUsageOutcome)
+    : "unknown";
+}
 
 export interface AgentRuntimeTokenUsageCounters {
   readonly sessionCount: number;
@@ -653,6 +724,47 @@ function canonicalCacheWriteProvenance(metrics: DispatchProjectionRow["metrics"]
   return metrics.cacheWriteTokens === undefined ? "unreported" : null;
 }
 
+export function tokenUsageOutcomeEvidenceFromRow(
+  row: DispatchProjectionRow,
+  displayStatus: string,
+  projection?: Pick<TokenUsageDetailProjection, "readRuntimeSessionEventsByType">,
+  maxRevision?: number,
+): TokenUsageOutcomeEvidence | undefined {
+  if (row.reasonCode !== undefined || row.attemptClassification !== undefined || row.attemptReason !== undefined) {
+    return {
+      reasonCode: row.reasonCode ?? null,
+      classification: row.attemptClassification ?? null,
+      reason: row.attemptReason ?? null,
+    };
+  }
+  if (
+    (displayStatus === "failed" || displayStatus === "stopped" || displayStatus === "unknown") &&
+    typeof projection?.readRuntimeSessionEventsByType === "function"
+  ) {
+    const events = projection.readRuntimeSessionEventsByType(
+        row.event.payload.runtimeSessionId,
+        ["runtime_session_outcome_observed"],
+        {
+          ...(maxRevision === undefined ? {} : { maxRevision }),
+          order: "desc",
+          limit: storageReadPolicy.defaultValue.pageSizes.sessions,
+        },
+      ),
+      matched = events.find(
+        (event): event is Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }> =>
+          event.type === "runtime_session_outcome_observed" &&
+          (event.payload.dispatchId === row.event.payload.dispatchId || event.payload.dispatchId === undefined),
+      );
+    if (matched)
+      return {
+        reasonCode: matched.payload.reasonCode ?? null,
+        classification: matched.payload.attempt?.classification ?? null,
+        reason: matched.payload.attempt?.reason ?? null,
+      };
+  }
+  return undefined;
+}
+
 /** Reconstruct authoritative dispatch+task lifecycle at `<= pinnedWatermark` in O(1) bounded reads:
  * session events use SQL `maxRevision` + `DESC LIMIT` (including `runtime_session_cancelled`) so
  * post-watermark events and heartbeat floods never read current `dispatch_lifecycle_attempt/group_json`
@@ -666,9 +778,10 @@ function reconstructPinnedDispatchOutcome(
   pinnedSourceRevision: number,
 ): AgentRuntimeTokenUsageOutcome {
   if (!projection.readRuntimeSessionEventsByType) {
-    return row.outcome !== null && tokenUsageOutcomeWords.includes(row.outcome as AgentRuntimeTokenUsageOutcome)
-      ? (row.outcome as AgentRuntimeTokenUsageOutcome)
-      : "unknown";
+    return resolveTokenUsageOutcome(
+      row.outcome ?? "unknown",
+      tokenUsageOutcomeEvidenceFromRow(row, row.outcome ?? "unknown"),
+    );
   }
   const payload = row.event.payload,
     sessionBound = storageReadPolicy.defaultValue.pageSizes.sessions,
@@ -773,9 +886,17 @@ function reconstructPinnedDispatchOutcome(
     rows: view === null ? [] : [view],
     nextCursor: null,
   });
-  return tokenUsageOutcomeWords.includes(summary.displayStatus as AgentRuntimeTokenUsageOutcome)
-    ? (summary.displayStatus as AgentRuntimeTokenUsageOutcome)
-    : "unknown";
+  const outcomeEvent = ordered.findLast(
+    (event): event is Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }> =>
+      event.schema === "agent-runtime-event/v1" &&
+      event.type === "runtime_session_outcome_observed" &&
+      (event.payload.dispatchId === payload.dispatchId || event.payload.dispatchId === undefined),
+  );
+  return resolveTokenUsageOutcome(summary.displayStatus, {
+    reasonCode: outcomeEvent?.payload.reasonCode ?? row.reasonCode ?? null,
+    classification: outcomeEvent?.payload.attempt?.classification ?? row.attemptClassification ?? null,
+    reason: outcomeEvent?.payload.attempt?.reason ?? row.attemptReason ?? null,
+  });
 }
 
 function resolvePinnedPageSessions(
@@ -819,8 +940,10 @@ function resolvePinnedPageSessions(
           rows: [view],
           nextCursor: null,
         });
-        if (tokenUsageOutcomeWords.includes(summary.displayStatus as AgentRuntimeTokenUsageOutcome))
-          outcome = summary.displayStatus as AgentRuntimeTokenUsageOutcome;
+        outcome = resolveTokenUsageOutcome(
+          summary.displayStatus,
+          tokenUsageOutcomeEvidenceFromRow(row, summary.displayStatus, projection, pinnedWatermark),
+        );
       } else {
         outcome = reconstructPinnedDispatchOutcome(projection, row, pinnedWatermark, pinnedSourceRevision);
       }

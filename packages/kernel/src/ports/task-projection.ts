@@ -132,6 +132,13 @@ export interface RuntimeDispatchProjectionRow {
   readonly metrics: RuntimeDispatchMetrics | null;
   readonly endedAt: string | null;
   readonly outcome: RuntimeDomain.RuntimeSession["outcome"];
+  readonly reasonCode?: string | null;
+  readonly attemptClassification?:
+    | NonNullable<
+        Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }>["payload"]["attempt"]
+      >["classification"]
+    | null;
+  readonly attemptReason?: string | null;
 }
 export interface RuntimeDispatchPage {
   readonly rows: readonly RuntimeDispatchProjectionRow[];

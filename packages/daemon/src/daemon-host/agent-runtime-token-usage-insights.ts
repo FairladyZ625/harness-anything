@@ -34,8 +34,8 @@ export const tokenUsageSessionBinCeilings: readonly (number | null)[] = Object.f
   100_000_000,
   null,
 ]);
-/** Previous-version analytics vocabulary (remove narrowing 2026-12-07). The display outcome
- * is projected from readDispatchLifecycle; streams supply usage observations only. */
+/** Token-usage analytics outcome vocabulary (re-exported from client-view-status.ts); decouples
+ * budget/attempt-capped (`capped`) and stalled/timed-out (`timed_out`) runs from `failed`/`stopped`. */
 export { tokenUsageOutcomeWords, type AgentRuntimeTokenUsageOutcome };
 
 /** How the sessions a row covers ended. A session's outcome is that of its latest dispatch. */
