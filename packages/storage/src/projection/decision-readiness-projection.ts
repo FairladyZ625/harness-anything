@@ -41,6 +41,7 @@ function prepareReadinessScope(
   decisions: readonly ScopedDecision[],
 ): {
   readonly files: readonly string[];
+  readonly fileSet: ReadonlySet<string>;
   readonly projected: DecisionReadinessProjection[];
   readonly scoped: readonly ScopedReadinessEntry[];
   readonly roots: readonly string[];
@@ -49,9 +50,16 @@ function prepareReadinessScope(
   const fileSet = new Set(treeStdout.split("\n").filter(Boolean)),
     files = [...fileSet].sort(),
     projected = new Array<DecisionReadinessProjection>(decisions.length),
-    scoped: ScopedReadinessEntry[] = [];
+    scoped: ScopedReadinessEntry[] = [],
+    scopes = new Map<string, ScopedReadinessEntry["scope"]>();
   decisions.forEach((decision, index) => {
-    const scope = resolveScope(decision.appliesTo.modules, files, fileSet);
+    const modules = decision.appliesTo.modules,
+      key = JSON.stringify(modules);
+    let scope = scopes.get(key);
+    if (!scope) {
+      scope = resolveScope(modules, files, fileSet);
+      scopes.set(key, scope);
+    }
     if (!scope.ranges.length) {
       projected[index] = unknown(basis, scope.reason);
       return;
@@ -66,7 +74,7 @@ function prepareReadinessScope(
   const roots = unique(scoped.flatMap(({ scope }) => scope.roots)),
     valid = scoped.filter(({ since }) => Number.isFinite(since)),
     earliest = valid.reduce((found, row) => (row.since < found.since ? row : found), valid[0]);
-  return { files, projected, scoped, roots, earliest };
+  return { files, fileSet, projected, scoped, roots, earliest };
 }
 
 function finalizeReadinessProjection(
@@ -169,7 +177,11 @@ export function projectDecisionReadiness(
       ? source.run(input.rootDir, ["ls-tree", "-r", "--name-only", basis])
       : { ok: false as const, stdout: "" };
   if (!tree.ok) return input.decisions.map(() => unknown(basis, "The canonical Git cut is unavailable."));
-  const { files, projected, scoped, roots, earliest } = prepareReadinessScope(basis, tree.stdout, input.decisions);
+  const { files, fileSet, projected, scoped, roots, earliest } = prepareReadinessScope(
+    basis,
+    tree.stdout,
+    input.decisions,
+  );
   if (!scoped.length) return projected;
   const driftRead = earliest
     ? source.run(input.rootDir, [
@@ -187,8 +199,8 @@ export function projectDecisionReadiness(
     ["grep", "-n", "-I", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...roots],
     true,
   );
-  const history = historyReader(new Set(files));
-  if (driftRead.ok) for (const line of driftRead.stdout.split("\n")) history.line(line);
+  const history = historyReader();
+  if (driftRead.ok) history.readBlocks(driftRead.stdout, fileSet);
   const markers = markerReader();
   if (conflictRead.ok) for (const line of conflictRead.stdout.split("\n")) markers.line(line);
   return finalizeReadinessProjection(
@@ -440,7 +452,7 @@ function unique(values: readonly string[]): readonly string[] {
 }
 // Map insertion order retains the first Git observation. Only the maximum
 // timestamp can still change when a later log entry has a newer clock.
-function historyReader(files?: ReadonlySet<string>) {
+function historyReader() {
   const rows: History = new Map();
   let at = "",
     ms = NaN;
@@ -451,11 +463,25 @@ function historyReader(files?: ReadonlySet<string>) {
   }
   return {
     rows,
+    readBlocks(stdout: string, files: ReadonlySet<string>) {
+      // Once every current path has a timestamp, older blocks cannot change
+      // either observation. A clock jump still requires a maximum update.
+      let minimum = Infinity;
+      for (const block of stdout.split("\x1e").slice(1)) {
+        const end = block.indexOf("\n");
+        if (end < 0) continue;
+        const date = block.slice(0, end).trim(),
+          time = Date.parse(date);
+        if (!Number.isFinite(time) || (rows.size === files.size && time <= minimum)) continue;
+        minimum = Math.min(minimum, time);
+        for (const file of block.slice(end + 1).split("\n")) if (files.has(file)) observe(file, date, time);
+      }
+    },
     line(line: string) {
       if (line.startsWith("\x1e")) {
         at = line.slice(1).trim();
         ms = Date.parse(at);
-      } else if (line && Number.isFinite(ms) && (!files || files.has(line))) observe(line, at, ms);
+      } else if (line && Number.isFinite(ms)) observe(line, at, ms);
     },
     mergeOlder(other: History) {
       for (const [file, row] of other) observe(file, row.at, row.max);
