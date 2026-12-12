@@ -1389,6 +1389,34 @@ test("GUI source-proof resolves omitted optional callbacks, concrete class metho
   );
 });
 
+test("React.lazy named-export routes preserve GUI client source evidence", async () => {
+  const { clientEntryEvidence, resolvedGuiClientBindings } = await import("../authorization-source-proof.mjs");
+  const inputs = await baselineAuthorizationInputs();
+  const handoffSources = inputs.constants.actionDeclarations.flatMap((action) =>
+    (action.ontology?.sources ?? [])
+      .filter((source) => source.candidateId.includes("RuntimeHandoff.tsx#RuntimeHandoff"))
+      .map((source) => ({ action, source })),
+  );
+  assert.equal(handoffSources.length, 3);
+
+  const graph = baselineFlowGraph();
+  const witnesses = sourceWitnesses(
+    graph,
+    handoffSources.map(({ source }) => source),
+  );
+  for (const { action, source } of handoffSources) {
+    const node = witnesses.get(source.candidateId);
+    assert.ok(node, `missing witness for ${source.candidateId}`);
+    const resolved = resolvedGuiClientBindings(graph, node, inputs.descriptors);
+    assert.equal(resolved.reachesDaemonTransport, true, source.candidateId);
+    assert.equal(resolved.hasUnprovenCallback, false, source.candidateId);
+    assert.ok(
+      clientEntryEvidence(graph, node, source, action, inputs.descriptors),
+      `expected clientEntryEvidence for ${source.candidateId}`,
+    );
+  }
+});
+
 test("all live non-main GUI client and daemon-local-state sources pass source proof and reject local evasion", async () => {
   const { clientEntryEvidence, clientEntryRequiredRoutes, resolvedGuiClientBindings, technicalPortEvidence } =
     await import("../authorization-source-proof.mjs");
