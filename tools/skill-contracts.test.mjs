@@ -44,6 +44,7 @@ test("repository skills are discoverable with agent metadata", () => {
     "harness-issue",
     "harness-migration",
     "harness-reckoning",
+    "live-acceptance-runner",
     "preset-creator",
     "preset-trigger",
     "self-iteration",
@@ -62,6 +63,7 @@ test("repository skills are discoverable with agent metadata", () => {
     "harness-issue",
     "harness-migration",
     "harness-reckoning",
+    "live-acceptance-runner",
     "preset-trigger",
     "self-iteration",
   ]) {

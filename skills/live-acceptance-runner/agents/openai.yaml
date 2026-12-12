@@ -1,0 +1,4 @@
+interface:
+  display_name: "Live Acceptance Runner"
+  short_description: "Run and repair a real GUI or CLI acceptance journey"
+  default_prompt: "Use $live-acceptance-runner to exercise the real GUI/CLI stack, repair observed defects, and produce current T1/T2-verified live acceptance proof."
