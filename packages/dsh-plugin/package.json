@@ -52,7 +52,7 @@
     "dsh": ">=0.2.0-alpha.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && npm run build:client",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('src/tutorial-content.json', 'dist/tutorial-content.json')\" && npm run build:client",
     "build:client": "tsdown --config tsdown.config.ts",
     "typecheck": "tsc -p tsconfig.json --pretty false",
     "test": "node --test"
@@ -81,6 +81,7 @@
     "tsdown": "^0.22.14"
   },
   "dependencies": {
+    "@harness-anything/daemon": "0.1.0",
     "@harness-anything/kernel": "0.1.0"
   }
 }

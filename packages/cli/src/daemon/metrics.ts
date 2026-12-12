@@ -52,21 +52,25 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
   try {
     const untilMs = Date.now(),
       sinceMs = untilMs - windows[window as keyof typeof windows];
-    const retained = await readMetricsHistory(async (cursor) => {
-      const result = await client.request("observe.tail", {
-        repo: { repoId: target.repoId },
-        payload: {
-          kind: "repo-log",
-          direction: "history",
-          ...(cursor ? { cursor: cursor as unknown as JsonObject } : {}),
-        },
-      });
-      if (result.ok === false && typeof result.code === "string" && typeof result.rejectionExplanation === "string")
-        throw Object.assign(new Error(result.rejectionExplanation), { code: result.code });
-      const errors = validateObserveTailResult(result);
-      if (errors.length) throw new Error(`Invalid observe.tail result: ${errors.join("; ")}`);
-      return result as unknown as ObserveTailResult;
-    }, sinceMs, untilMs);
+    const retained = await readMetricsHistory(
+      async (cursor) => {
+        const result = await client.request("observe.tail", {
+          repo: { repoId: target.repoId },
+          payload: {
+            kind: "repo-log",
+            direction: "history",
+            ...(cursor ? { cursor: cursor as unknown as JsonObject } : {}),
+          },
+        });
+        if (result.ok === false && typeof result.code === "string" && typeof result.rejectionExplanation === "string")
+          throw Object.assign(new Error(result.rejectionExplanation), { code: result.code });
+        const errors = validateObserveTailResult(result);
+        if (errors.length) throw new Error(`Invalid observe.tail result: ${errors.join("; ")}`);
+        return result as unknown as ObserveTailResult;
+      },
+      sinceMs,
+      untilMs,
+    );
     return {
       schema: "daemon-request-metrics/v1",
       ok: true,
@@ -102,7 +106,8 @@ export async function readMetricsHistory(
         { code: "service_rejected" },
       );
     const datedItems = page.items.flatMap((item) => {
-      const atMs = typeof item.at === "string" ? Date.parse(item.at) : Number.NaN;
+      const at = "at" in item ? item.at : undefined;
+      const atMs = typeof at === "string" ? Date.parse(at) : Number.NaN;
       return Number.isFinite(atMs) && atMs <= untilMs ? [{ item, atMs }] : [];
     });
     records.push(...datedItems.filter(({ atMs }) => atMs >= sinceMs).map(({ item }) => ({ ...item })));
