@@ -50,15 +50,16 @@ export async function run(options=parse(process.argv.slice(2))){
     const opLatencies=[...seedResult.batchLatenciesMs,...storageResult.latenciesMs];
     const totalAttempted=seedResult.attemptedOps+storageResult.latenciesMs.length;
     const totalRejected=seedResult.rejectedOps;
+    const profileModule=await import('./benchmark-profile.mts');
     const metrics={
       rejectionRate:totalAttempted>0?round3(totalRejected/totalAttempted):0,
       latencyMs:percentiles(opLatencies),
       eventLoopDelayMs:{p50:round3(loopDelay.percentile(50)/1e6),p95:round3(loopDelay.percentile(95)/1e6),p99:round3(loopDelay.percentile(99)/1e6)},
       walBytes:storageResult.walBytes,
-      fileDescriptorCount:process.getActiveResourcesInfo().length,
+      fileDescriptorCount:profileModule.measureOsFileDescriptorCount(),
       outboxBacklog:percentiles(storageResult.outboxSamples),
     };
-    const profile=await (await import('./benchmark-profile.mts')).collectProfile(fixtureRoot,data,startedAt,'20261212',{tier:options.tier,metrics});
+    const profile=await profileModule.collectProfile(fixtureRoot,data,startedAt,'20261212',{tier:options.tier,metrics});
     const report={...profile,arms:{arm0:reports.seed,arm1:reports.chaos,arm1Oracles:reports.oracle,arm2:reports.daemon??{status:'deferred-to-scale-tier'},arm3:reports.storage,arm4:reports.client??{status:'deferred-to-full-tier'}}};
     mkdirSync(dirname(options.out),{recursive:true});writeFileSync(options.out,JSON.stringify(report,null,2)+'\n');
     console.log(`[bench-1000x] report: ${options.out}`);

@@ -1,11 +1,28 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { hostname, networkInterfaces, totalmem } from 'node:os';
 import { statfs } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { pgRuntimeFixture } from '../../../packages/storage/test/postgres/pg-runtime.fixture.ts';
 import { hasLocalManagedPostgresCache } from './verify-invariants-oracle.mts';
+
+export function measureOsFileDescriptorCount():number{
+  try{
+    if(process.platform==='win32'){
+      const out=execFileSync('powershell',['-NoProfile','-Command',`(Get-Process -Id ${process.pid}).HandleCount`],{encoding:'utf8',windowsHide:true,timeout:5_000}).trim();
+      const count=Number.parseInt(out,10);
+      if(Number.isFinite(count)&&count>0)return count;
+    }else{
+      const count=readdirSync('/dev/fd').length;
+      if(Number.isFinite(count)&&count>0)return count;
+    }
+  }catch{
+    return process.getActiveResourcesInfo().length;
+  }
+  return process.getActiveResourcesInfo().length;
+}
 
 export interface PercentileSummary{p50:number;p95:number;p99:number}
 export interface ProfileMetrics{
