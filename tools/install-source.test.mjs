@@ -385,23 +385,23 @@ test(
           `$payload = [System.IO.File]::ReadAllText('${payloadFile.replaceAll("'", "''")}', $utf8)`,
           `$env:HA_ARGV_CAPTURE = '${capture.replaceAll("'", "''")}'`,
           "$env:HA_STUB_EXIT = '0'",
-          `& '${ps1.replaceAll("'", "''")}' ${commandArgs.join(" ")} $payload`,
+          `& '${ps1.replaceAll("'", "''")}' ${commandArgs.join(" ")} $payload 123 true`,
           "exit $LASTEXITCODE",
           "",
         ].join("\r\n");
         const probePath = path.join(fixture.root, `${name}-probe.ps1`);
         writeFileSync(probePath, `\uFEFF${probe}`, "utf8");
-        const forwarded = spawnSync(
-          powershellShell,
-          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", probePath],
-          { encoding: "utf8" },
-        );
+        const forwarded = spawnSync(powershellShell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", probePath], {
+          encoding: "utf8",
+        });
         assert.equal(forwarded.status, 0, `${name}: ${forwarded.stderr}`);
         const argv = JSON.parse(readFileSync(capture, "utf8"));
-        assert.deepEqual(argv.slice(1), [...commandArgs, payload], name);
-        assert.equal(Buffer.from(argv.at(-1), "utf8").equals(Buffer.from(payload, "utf8")), true, name);
+        assert.deepEqual(argv.slice(1), [...commandArgs, payload, "123", "true"], name);
+        const received = argv[commandArgs.length + 1];
+        assert.deepEqual(Buffer.from(received, "utf8"), Buffer.from(payload, "utf8"), name);
       }
 
+      const capture = path.join(fixture.root, "exit-argv.json");
       const failed = spawnSync(
         powershellShell,
         ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1, "--prompt", "single"],
