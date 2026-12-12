@@ -8,12 +8,15 @@ import {
   type ProjectionCut,
 } from "@harness-anything/application/internal/queries/projection-cut.ts";
 import {
+  extractDeclaredWritePaths,
+  extractReferencedCodePaths,
   selectPassiveTraceContext,
   type GitHistoryPort,
   type PassiveTraceSelection,
   type TraceWorktreeCollision,
   type TraceWorktreeCollisionScan,
 } from "@harness-anything/application/internal/queries/file-trace-read.ts";
+import { normalizeTraceTargetPath } from "@harness-anything/application/internal/queries/standing-policy-index.ts";
 import type { CrossTaskSurfaceOverlapRead } from "@harness-anything/application/internal/queries/task-overlap-read.ts";
 
 /**
@@ -55,6 +58,7 @@ import type { CrossTaskSurfaceOverlapRead } from "@harness-anything/application/
  * cross-task details; the block does not grant query permissions.
  */
 export const CAUSAL_CONTEXT_MAX_BYTES = 8192;
+export const STANDING_POLICY_MAX_BYTES = 1536;
 
 const MAX_DECISIONS = 2,
   MAX_FACTS = 5,
@@ -62,6 +66,7 @@ const MAX_DECISIONS = 2,
   /** dec_9979850C7CE87C17271D78E4D1 CH3: passive reverse-trace tail caps. */
   MAX_TRACE_DECISIONS = 2,
   MAX_TRACE_FACTS = 3,
+  MAX_STANDING_POLICY_SCAN = 200,
   ROOT_OPEN = "<task-context>",
   TRUNCATED_OPEN = '<task-context truncated="yes">',
   ROOT_CLOSE = "</task-context>",
@@ -166,7 +171,49 @@ export function assembleTaskCausalContext(input: {
   // their statements nor their refs belong in the injected block.
   const servedFactRefs = factRefs.filter((ref) => facts.get(ref)?.archived !== true);
   const workPlan = work === null ? undefined : inheritedPlans.get(`task/${work.taskId}`),
-    workGoal = workPlan === undefined ? null : planGoalSummary(workPlan.body);
+    workGoal = workPlan === undefined ? null : planGoalSummary(workPlan.body),
+    standingPolicyRead =
+      typeof projection.listDecisions === "function"
+        ? projection.listDecisions({
+            state: "in_effect",
+            decisionClass: "standing_policy",
+            withBody: false,
+            limit: MAX_STANDING_POLICY_SCAN,
+          })
+        : null;
+  if (standingPolicyRead !== null) reads.push(standingPolicyRead);
+  const effectiveStandingPolicies = (standingPolicyRead?.decisions ?? []).filter(
+    (row) => row.state === "in_effect" && row.decisionClass === "standing_policy",
+  );
+  let cachedPlanBody: string | null | undefined,
+    cachedSelfPackagePath: string | null | undefined = ancestry.packagePath;
+  const readSelfPlanBody = (): string | null => {
+    if (cachedPlanBody !== undefined) return cachedPlanBody;
+    if (cachedSelfPackagePath === null) {
+      const self = projection.readTaskIndex({ taskIds: [taskId] });
+      reads.push(self);
+      cachedSelfPackagePath = self.rows.find((row) => row.taskId === taskId)?.packagePath ?? null;
+    }
+    if (cachedSelfPackagePath === null || typeof projection.readDocument !== "function") {
+      cachedPlanBody = null;
+      return null;
+    }
+    const plan = projection.readDocument(`${cachedSelfPackagePath}/task_plan.md`);
+    reads.push(plan);
+    cachedPlanBody = plan.document?.body ?? null;
+    return cachedPlanBody;
+  };
+  const standingPolicyFit =
+    effectiveStandingPolicies.length === 0
+      ? { kept: [] as DetailLine[], allRefs: [] as string[], omitted: [] as string[] }
+      : selectStandingPolicies(
+          projection,
+          taskId,
+          effectiveStandingPolicies,
+          readSelfPlanBody(),
+          [...(decisionRead?.decisions ?? [])],
+          reads,
+        );
   const passive =
     input.gitHistory === undefined
       ? null
@@ -177,12 +224,14 @@ export function assembleTaskCausalContext(input: {
           decisionIds.slice(0, MAX_DECISIONS),
           servedFactRefs,
           reads,
+          readSelfPlanBody(),
         );
   requireSameProjectionCut("dispatch causal context", reads);
   if (
     work === null &&
     parent === null &&
     decisionIds.length === 0 &&
+    standingPolicyFit.allRefs.length === 0 &&
     (passive === null || passive.decisions.length + passive.facts.length + passive.collisions.length === 0)
   )
     return null;
@@ -256,16 +305,19 @@ export function assembleTaskCausalContext(input: {
   details.push(...factLines);
   if (workGoal !== null && work !== null)
     tails.unshift(detail(`task/${work.taskId}`, `<goal ref="task/${work.taskId}">${xmlText(workGoal)}</goal>`));
-  details.push(...(decisionBlocks[1] ?? []), ...tails);
+  details.push(...(decisionBlocks[1] ?? []), ...standingPolicyFit.kept, ...tails);
   if (traceLines !== null) details.push(...traceLines.tail);
   const refs = [
-    ...(work === null ? [] : [`task/${work.taskId}`]),
-    ...(parent === null || parent.taskId === work?.taskId ? [] : [`task/${parent.taskId}`]),
-    ...decisionIds.slice(0, MAX_DECISIONS).map((decisionId) => `decision/${decisionId}`),
-    ...servedFactRefs,
-    ...(passive?.decisions.map((decision) => `decision/${decision.decisionId}`) ?? []),
-    ...(passive?.facts.map((fact) => fact.ref) ?? []),
-    ...(passive?.collisions.map(({ taskId }) => `task/${taskId}`) ?? []),
+    ...new Set([
+      ...(work === null ? [] : [`task/${work.taskId}`]),
+      ...(parent === null || parent.taskId === work?.taskId ? [] : [`task/${parent.taskId}`]),
+      ...decisionIds.slice(0, MAX_DECISIONS).map((decisionId) => `decision/${decisionId}`),
+      ...servedFactRefs,
+      ...standingPolicyFit.allRefs,
+      ...(passive?.decisions.map((decision) => `decision/${decision.decisionId}`) ?? []),
+      ...(passive?.facts.map((fact) => fact.ref) ?? []),
+      ...(passive?.collisions.map(({ taskId }) => `task/${taskId}`) ?? []),
+    ]),
   ];
   const authorization = decisionExecutionSurface(decisionRead?.decisions ?? [], derives.rows),
     factsNote = servedFactRefs.length > 0 || (passive?.facts.length ?? 0) > 0 ? FACTS_NOTE : null;
@@ -290,7 +342,7 @@ export function assembleTaskCausalContext(input: {
       );
     });
   return [
-    renderWithinBudget(details, refs, factsNote),
+    renderWithinBudget(details, refs, factsNote, standingPolicyFit.omitted.length > 0, standingPolicyFit.omitted),
     ...(authorization === null ? [] : [authorization]),
     ...(inherited.length === 0
       ? []
@@ -353,18 +405,13 @@ function readPassiveTrace(
   forwardDecisionIds: readonly string[],
   forwardFactRefs: readonly string[],
   reads: ProjectionCut[],
+  planBody: string | null,
 ): PassiveTraceSelection | null {
-  const self = projection.readTaskIndex({ taskIds: [taskId] });
-  reads.push(self);
-  const packagePath = self.rows.find((row) => row.taskId === taskId)?.packagePath ?? null;
-  if (packagePath === null) return null;
-  const plan = projection.readDocument(`${packagePath}/task_plan.md`);
-  reads.push(plan);
-  if (plan.document === null) return null;
+  if (planBody === null) return null;
   const selection = selectPassiveTraceContext({
     projection,
     taskId,
-    planBody: plan.document.body,
+    planBody,
     gitHistory,
     excludeDecisionIds: forwardDecisionIds,
     excludeFactRefs: forwardFactRefs,
@@ -373,6 +420,257 @@ function readPassiveTrace(
   });
   if (selection !== null) reads.push(...selection.reads);
   return selection;
+}
+
+const STANDING_POLICY_NON_CODE_PREFIXES = [
+  "http://",
+  "https://",
+  "harness/",
+  ".harness/",
+  "tasks/",
+  "decisions/",
+  "facts/",
+  "artifacts/",
+  "decision/",
+  "task/",
+  "fact/",
+];
+const STANDING_POLICY_FORBIDDEN_CLAUSE =
+  /硬红线|严禁|禁区|禁改|不得|不允许|禁止|不要(?:改|动|写|编辑|触碰)|勿(?:改|动|写)|\b(?:forbidden|out of scope|do not (?:modify|edit|change|touch|write)|must not (?:modify|edit|change|touch|write))\b/iu;
+
+/** Extract non-forbidden repository target paths and module directories from a plan and task metadata. */
+function collectTaskScope(
+  projection: TaskProjectionQueries,
+  taskId: string,
+  planBody: string | null,
+  derivingDecisions: readonly DecisionProjectionRow[],
+  reads: ProjectionCut[],
+): {
+  readonly paths: readonly string[];
+  readonly declaredDirs: readonly string[];
+  readonly productLines: ReadonlySet<string>;
+} {
+  const pathSet = new Set<string>(),
+    declaredDirSet = new Set<string>(),
+    addPath = (raw: string, isDirHint = false) => {
+      const cleaned = raw.trim().replace(/[\\/]+$/u, "");
+      if (!cleaned) return;
+      const normalized = normalizeTraceTargetPath(cleaned);
+      if (!normalized.ok) return;
+      if (STANDING_POLICY_NON_CODE_PREFIXES.some((prefix) => `${normalized.path}/`.toLowerCase().startsWith(prefix)))
+        return;
+      pathSet.add(normalized.path);
+      if (isDirHint || raw.trim().endsWith("/")) declaredDirSet.add(normalized.path);
+    };
+  if (planBody !== null) {
+    const allowedMarkdown = stripForbiddenPlanClauses(planBody);
+    for (const entry of extractDeclaredWritePaths(allowedMarkdown, 20)) addPath(entry, entry.endsWith("/"));
+    for (const entry of extractReferencedCodePaths(allowedMarkdown, 20)) addPath(entry, false);
+    for (const token of extractNonForbiddenModuleTokens(allowedMarkdown)) addPath(token, true);
+  }
+  if (typeof projection.read === "function") {
+    const taskRead = projection.read(taskId, false, false);
+    reads.push(taskRead);
+    const meta = taskRead.snapshot.task?.metadata;
+    if (meta) {
+      for (const surface of meta.surfaces ?? []) addPath(surface, false);
+      if (typeof meta.moduleKey === "string" && meta.moduleKey.trim()) addPath(meta.moduleKey, true);
+    }
+  }
+  const productLines = new Set<string>();
+  for (const decision of derivingDecisions) {
+    for (const pl of decision.appliesTo?.productLines ?? []) {
+      const trimmed = pl.trim();
+      if (trimmed) productLines.add(trimmed);
+    }
+  }
+  return { paths: [...pathSet], declaredDirs: [...declaredDirSet], productLines };
+}
+
+/** Remove forbidden sections/lines (e.g. 硬红线 / 严禁修改) so forbidden paths do not trigger scope hits. */
+function stripForbiddenPlanClauses(markdown: string): string {
+  const kept: string[] = [];
+  let fence: string | undefined;
+  let forbiddenHeadingDepth: number | undefined;
+  for (const line of markdown.split(/\r?\n/u)) {
+    const marker = /^\s{0,3}(\x60{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker !== undefined && fence === undefined) {
+      fence = marker;
+      if (forbiddenHeadingDepth === undefined) kept.push(line);
+      continue;
+    }
+    if (fence !== undefined) {
+      if (marker?.startsWith(fence) && /^\s{0,3}[\x60~]+\s*$/u.test(line)) fence = undefined;
+      if (forbiddenHeadingDepth === undefined) kept.push(line);
+      continue;
+    }
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (heading !== null) {
+      const depth = heading[1]!.length;
+      if (forbiddenHeadingDepth !== undefined && depth <= forbiddenHeadingDepth) forbiddenHeadingDepth = undefined;
+      if (STANDING_POLICY_FORBIDDEN_CLAUSE.test(heading[2]!)) forbiddenHeadingDepth ??= depth;
+      if (forbiddenHeadingDepth === undefined) kept.push(line);
+      continue;
+    }
+    if (forbiddenHeadingDepth !== undefined || STANDING_POLICY_FORBIDDEN_CLAUSE.test(line)) continue;
+    kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+/** Bare multi-segment module tokens (e.g. `packages/connectors`) outside forbidden clauses. */
+function extractNonForbiddenModuleTokens(markdown: string): readonly string[] {
+  const found = new Set<string>();
+  for (const line of markdown.split(/\r?\n/u)) {
+    for (const match of line.matchAll(
+      /(?<![\p{L}\p{N}_./\\:@-])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)(?![\p{L}\p{N}_./\\:@-])/gu,
+    )) {
+      const token = match[1]!;
+      if (/^(?:application|text|image|audio|video)\//iu.test(token)) continue;
+      found.add(token);
+      if (found.size >= 20) return [...found];
+    }
+  }
+  return [...found];
+}
+
+interface MatchedStandingPolicy {
+  readonly row: DecisionProjectionRow;
+  readonly rank: number;
+  readonly specificity: number;
+  readonly hasRedline: boolean;
+  readonly scopeLabel: string;
+}
+
+function selectStandingPolicies(
+  projection: TaskProjectionQueries,
+  taskId: string,
+  candidates: readonly DecisionProjectionRow[],
+  planBody: string | null,
+  derivingDecisions: readonly DecisionProjectionRow[],
+  reads: ProjectionCut[],
+): { readonly kept: DetailLine[]; readonly allRefs: string[]; readonly omitted: string[] } {
+  const scope = collectTaskScope(projection, taskId, planBody, derivingDecisions, reads),
+    matched: MatchedStandingPolicy[] = [];
+  for (const row of candidates) {
+    if (row.state !== "in_effect" || row.decisionClass !== "standing_policy") continue;
+    const hit = matchStandingPolicyScope(row, scope);
+    if (hit !== null) matched.push(hit);
+  }
+  matched.sort(
+    (left, right) =>
+      right.rank - left.rank ||
+      right.specificity - left.specificity ||
+      Number(right.hasRedline) - Number(left.hasRedline) ||
+      (left.row.decisionId < right.row.decisionId ? -1 : left.row.decisionId > right.row.decisionId ? 1 : 0),
+  );
+  const kept: DetailLine[] = [],
+    allRefs: string[] = [],
+    omitted: string[] = [];
+  let usedBytes = 0;
+  for (const item of matched) {
+    const ref = `decision/${item.row.decisionId}`;
+    allRefs.push(ref);
+    const line = renderStandingPolicyLine(item);
+    const cost = byteLength(line) + 1;
+    if (usedBytes + cost > STANDING_POLICY_MAX_BYTES) {
+      omitted.push(ref);
+      continue;
+    }
+    kept.push(detail(ref, line));
+    usedBytes += cost;
+  }
+  return { kept, allRefs, omitted };
+}
+
+function matchStandingPolicyScope(
+  row: DecisionProjectionRow,
+  scope: {
+    readonly paths: readonly string[];
+    readonly declaredDirs: readonly string[];
+    readonly productLines: ReadonlySet<string>;
+  },
+): MatchedStandingPolicy | null {
+  let best: { rank: number; specificity: number; scopeLabel: string } | null = null;
+  const consider = (rank: number, specificity: number, scopeLabel: string) => {
+    if (best === null || rank > best.rank || (rank === best.rank && specificity > best.specificity)) {
+      best = { rank, specificity, scopeLabel };
+    }
+  };
+  for (const rawModule of row.appliesTo.modules) {
+    const mod = rawModule.trim().replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+    if (!mod) continue;
+    if (mod === "*" || mod === "**") {
+      consider(1, 0, mod);
+      continue;
+    }
+    const globMatch = /^(.*)\/\*{1,2}$/u.exec(mod);
+    if (globMatch !== null) {
+      const prefix = globMatch[1]!;
+      if (scope.paths.some((target) => target === prefix || target.startsWith(`${prefix}/`))) {
+        consider(3, prefix.split("/").length, mod);
+      }
+      continue;
+    }
+    const normalized = normalizeTraceTargetPath(mod);
+    const targetPrefix = normalized.ok ? normalized.path : mod;
+    for (const target of scope.paths) {
+      if (target === targetPrefix) {
+        consider(4, targetPrefix.split("/").length, mod);
+      } else if (target.startsWith(`${targetPrefix}/`)) {
+        consider(3, targetPrefix.split("/").length, mod);
+      }
+    }
+    for (const dir of scope.declaredDirs) {
+      if (targetPrefix.startsWith(`${dir}/`)) {
+        consider(3, dir.split("/").length, mod);
+      }
+    }
+  }
+  for (const rawPl of row.appliesTo.productLines) {
+    const pl = rawPl.trim();
+    if (!pl) continue;
+    if (pl === "*") consider(1, 0, "product-line:*");
+    else if (scope.productLines.has(pl)) consider(2, 1, `product-line:${pl}`);
+  }
+  const actions = (row.appliesTo as { readonly actions?: readonly string[] }).actions ?? [];
+  if (actions.some((action) => action.trim() === "*")) consider(1, 0, "action:*");
+  if (best === null) return null;
+  return {
+    row,
+    rank: (best as { rank: number }).rank,
+    specificity: (best as { specificity: number }).specificity,
+    hasRedline: row.rejected.some((entry) => entry.whyNot.trim() !== ""),
+    scopeLabel: (best as { scopeLabel: string }).scopeLabel,
+  };
+}
+
+function renderStandingPolicyLine(item: MatchedStandingPolicy): string {
+  const { row, scopeLabel } = item,
+    ref = `decision/${xmlText(row.decisionId)}`,
+    scopeAttr = xmlText(plainField(scopeLabel, 80)),
+    chosen = row.chosen[0],
+    chosenSummary = chosen
+      ? plainField(chosen.rationale ? `${chosen.text} — ${chosen.rationale}` : chosen.text, 420)
+      : plainField(row.title, 240),
+    rejected = row.rejected.find((entry) => entry.whyNot.trim() !== "") ?? row.rejected[0],
+    prohibition = rejected
+      ? plainField(rejected.whyNot.trim() ? `${rejected.text}（${rejected.whyNot}）` : rejected.text, 240)
+      : "",
+    body = prohibition ? `${chosenSummary} | 禁令: ${prohibition}` : chosenSummary,
+    prefix = `<standing-policy ref="${ref}" scope="${scopeAttr}">`,
+    suffix = "</standing-policy>";
+  let rendered = `${prefix}${xmlText(body)}${suffix}`;
+  if (byteLength(rendered) + 1 > STANDING_POLICY_MAX_BYTES) {
+    const maxBodyBytes = Math.max(32, STANDING_POLICY_MAX_BYTES - 1 - byteLength(prefix) - byteLength(suffix));
+    let clamped = plainField(body, maxBodyBytes);
+    rendered = `${prefix}${xmlText(clamped)}${suffix}`;
+    while (byteLength(rendered) + 1 > STANDING_POLICY_MAX_BYTES && clamped.length > 1) {
+      clamped = plainField(clamped.slice(0, -2), Math.max(1, Math.floor(byteLength(clamped) * 0.75)));
+      rendered = `${prefix}${xmlText(clamped)}${suffix}`;
+    }
+  }
+  return rendered;
 }
 
 /** Every passive line names the plan path that produced it. */
@@ -462,7 +760,7 @@ export function withLocalWorktreeCollisions(context: string | null, scan: TraceW
         .split(" ")
         .filter(Boolean) ?? [],
     kept = lines.flatMap((line) => {
-      const ref = /^<[a-z]+ ref="([^"]+)"/u.exec(line)?.[1];
+      const ref = /^<[a-z-]+ ref="([^"]+)"/u.exec(line)?.[1];
       return ref === undefined ? [] : [detail(ref, line)];
     }),
     details = [
@@ -519,7 +817,7 @@ export function withCrossTaskSurfaceOverlaps(context: string | null, read: Cross
         .split(" ")
         .filter(Boolean) ?? [],
     kept = lines.flatMap((line) => {
-      const ref = /^<[a-z]+ ref="([^"]+)"/u.exec(line)?.[1];
+      const ref = /^<[a-z-]+ ref="([^"]+)"/u.exec(line)?.[1];
       return ref === undefined ? [] : [detail(ref, line)];
     }),
     block = renderWithinBudget(
