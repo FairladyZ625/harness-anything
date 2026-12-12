@@ -28,6 +28,8 @@
     "check": "npm run typecheck && npm run lint && npm test && npm run test:gui && node tools/run-manifest-gates.mjs --package-surface check --exclude typecheck,lint,test-node-all,test-gui",
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint .",
+    "bench:1000x:smoke": "node --experimental-strip-types tools/bench-1000x/tests/run-suite.mts --tier smoke",
+    "bench:1000x:full": "node --experimental-strip-types tools/bench-1000x/tests/run-suite.mts --tier full",
     "test": "node tools/run-node-tests.mjs",
     "test:gui": "node tools/run-gui-tests.mjs",
     "smoke:gui:headless": "node tools/gui-e2e/smoke-headless.mjs",
