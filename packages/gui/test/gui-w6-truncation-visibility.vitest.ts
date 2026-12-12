@@ -125,19 +125,20 @@ function renderDecisions(decisions: DecisionRow[]): string {
   );
 }
 
-describe("W6 Goal 第三项:只显示前 N 条必须显形", () => {
+describe("W6 Goal 第三项:命令面板保留完整搜索并限制 DOM", () => {
   beforeAll(() => setActiveLocale("en-US"));
 
-  it("命令面板完整渲染全部条目,不再有「再显示」按钮", () => {
+  it("命令面板对 5 万条目只挂载视口附近 DOM", () => {
     const markup = renderToStaticMarkup(
       createElement(CommandPalette, {
         open: true,
-        entries: paletteEntries(1_538),
+        entries: paletteEntries(50_000),
         onSelect: noop,
         onClose: noop,
       }),
     );
-    expect(markup.match(/>Task \d+</gu)).toHaveLength(1_538);
+    expect(markup.match(/>Task \d+</gu)?.length ?? 0).toBeGreaterThan(0);
+    expect(markup.match(/>Task \d+</gu)!.length).toBeLessThanOrEqual(30);
     expect(markup).not.toContain('data-testid="command-palette-more"');
     expect(markup).not.toContain("remaining");
   });
