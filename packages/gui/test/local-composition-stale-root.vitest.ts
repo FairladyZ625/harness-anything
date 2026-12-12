@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localUserDaemonEndpoint } from "@harness-anything/daemon/client";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
 import { fixtureDaemonHello } from "../../daemon/test/fixtures/daemon-hello.ts";
-import { createLocalGuiServiceBridge } from "../src/main/local-composition-root.ts";
+import { closeLocalGuiRpcConnections, createLocalGuiServiceBridge } from "../src/main/local-composition-root.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 /**
@@ -22,6 +22,8 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 
 const METHODS = ["repo.tasks.list", "repo.tasks.wip", "repo.works.briefs.read"] as const;
 type Seen = { readonly method: string; readonly repoId: unknown };
+let acceptedConnections = 0,
+  helloRequests = 0;
 
 function writeProject(root: string): void {
   mkdirSync(path.join(root, "harness"), { recursive: true });
@@ -76,6 +78,7 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
 
   async function startDaemon(): Promise<void> {
     server = net.createServer((socket) => {
+      acceptedConnections += 1;
       const lines = createInterface({ input: socket });
       lines.on("line", (line) => {
         const request = JSON.parse(line) as {
@@ -84,6 +87,7 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
           readonly params?: { readonly repo?: { readonly repoId?: unknown } };
         };
         if (request.method === "protocol.hello") {
+          helloRequests += 1;
           socket.write(
             `${JSON.stringify({
               jsonrpc: "2.0",
@@ -102,6 +106,9 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
   }
 
   beforeEach(async () => {
+    seen.length = 0;
+    acceptedConnections = 0;
+    helloRequests = 0;
     parent = mkdtempSync(path.join(tmpdir(), "ha-gui-stale-root-"));
     const oldRoot = path.join(parent, "old-project"),
       newRoot = path.join(parent, "new-project"),
@@ -141,6 +148,7 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
   });
 
   afterEach(async () => {
+    await closeLocalGuiRpcConnections();
     await new Promise<void>((resolve) => (server === undefined ? resolve() : server.close(() => resolve())));
     server = undefined;
     if (previous.root === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
@@ -176,7 +184,22 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
       { method: "repo.works.briefs.read", repoId: "new-repo" },
     ]);
     expect(JSON.stringify([tasks, wip, briefs])).not.toContain("invalid_root");
+    expect({ acceptedConnections, helloRequests }).toEqual({ acceptedConnections: 1, helloRequests: 1 });
   });
+
+  it("shares one handshake across simultaneous reads", async () => {
+    const bridge = createLocalGuiServiceBridge(), started = performance.now();
+    do {
+      const results = await Promise.all(METHODS.map((method) =>
+        bridge.invoke(method, scopedRpcParams(method, { repoId: "new-repo" })),
+      ));
+      for (const result of results) expect(result).toMatchObject({ ok: true });
+      if (process.env.GUI_SOCKET_SOAK !== "1") break;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    } while (performance.now() - started < 60_000);
+    console.log({ elapsedMs: performance.now() - started, calls: seen.length, acceptedConnections, helloRequests });
+    expect({ acceptedConnections, helloRequests }).toEqual({ acceptedConnections: 1, helloRequests: 1 });
+  }, 75_000);
 
   it("switches every repo-scoped read to the project selected in the same window", async () => {
     const bridge = createLocalGuiServiceBridge();

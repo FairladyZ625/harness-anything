@@ -360,8 +360,7 @@ describe("G6-B observe 模型:分页 → 行流", () => {
     expect(differentOffset.caughtUp).toBe(false);
   });
 
-  it("history 翻页 3 次累计超过旧上限,已加载行一条不丢(触顶回看不被截断)", () => {
-    // 3 次触顶翻页:100 行最新页 + 400 + 400 行历史页 = 900 行,超过旧的 500 双侧上限。
+  it("history 翻页 3 次继续保留所读行", () => {
     let state = applyObserveTailPage(initialObserveTail(), revisionPage(range(901, 1000), "history"));
     state = applyObserveTailPage(state, revisionPage(range(501, 900), "history"));
     state = applyObserveTailPage(state, revisionPage(range(101, 500), "history"));
@@ -407,6 +406,18 @@ describe("G6-B observe 模型:分页 → 行流", () => {
     expect(state.rows).toHaveLength(OBSERVE_FOLLOW_ROW_LIMIT);
     expect(state.rows.at(0)!.revision).toBe(111);
     expect(state.rows.at(-1)!.revision).toBe(OBSERVE_FOLLOW_ROW_LIMIT + 110);
+  });
+
+  it("bounds both ends of the history window", () => {
+    const limit = OBSERVE_FOLLOW_ROW_LIMIT * 3;
+    let state = applyObserveViewing(initialObserveTail(), "history");
+    state = applyObserveTailPage(state, revisionPage(range(2, limit + 1), "history"));
+    state = applyObserveTailPage(state, revisionPage([1], "history"));
+    expect(state.rows).toHaveLength(limit);
+    expect(state.rows.at(-1)!.revision).toBe(limit + 1);
+    state = applyObserveTailPage(state, revisionPage([limit + 1], "follow"));
+    expect(state.rows).toHaveLength(limit);
+    expect(state.rows.at(0)!.revision).toBe(2);
   });
 
   it("history gap 标记行插到行头,不裁剪已加载行", () => {

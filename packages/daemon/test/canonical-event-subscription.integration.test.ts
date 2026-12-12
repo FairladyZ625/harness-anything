@@ -11,6 +11,9 @@ import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rp
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { revokeTestPolicyActions, signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { followDaemonEvents, type DaemonEventCursor } from "@harness-anything/daemon/client/sdk";
+import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
+import { openDaemonJsonRpcClientAt, localUserDaemonEndpoint } from "../src/daemon-host/client/local-json-rpc-client.ts";
 
 const auth = {
   transportKind: "unix-socket",
@@ -25,7 +28,107 @@ type Page = {
   readonly nextAfterRevision: number;
   readonly headRevision: number;
   readonly hasMore: boolean;
+  readonly cursor: DaemonEventCursor;
+  readonly snapshotHighWatermark: number;
 };
+
+test(
+  "reconnects from a four-part cursor and replays all events written while disconnected",
+  { timeout: 120_000 },
+  async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), "ha-canonical-event-gap-")),
+      rootDir = path.join(parent, "repo"),
+      userRoot = path.join(parent, "user"),
+      repoId = "event-gap-resume",
+      open = () => openDaemonHost({ daemonId: "event-gap-resume", userRoot });
+    signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
+    let host: Awaited<ReturnType<typeof open>> | undefined;
+    let rpc: Awaited<ReturnType<typeof connect>> | undefined;
+    try {
+      host = await open();
+      assert.equal(
+        (await host.bootstrap({ rootDir, repoId, personId: "owner", displayName: "Owner" }, auth)).outcome,
+        "applied",
+      );
+      rpc = await connect(host, repoId);
+      let initial: Page,
+        initialCursor = 0;
+      do {
+        initial = await rpc.page({ afterRevision: initialCursor, limit: 500 });
+        initialCursor = initial.nextAfterRevision;
+      } while (initial.hasMore);
+      const previous = initial.cursor;
+      rpc.close();
+      rpc = undefined;
+      const expected: string[] = [], delivered: string[] = [], controller = new AbortController();
+      const transport = createUnixSocketTransportServer({
+        daemonId: repoId,
+        socketPath: localUserDaemonEndpoint(userRoot, repoId),
+        createProtocolServer: (authContext, emit, connectionId, connectionSignal) => createJsonRpcProtocolServer({
+          host: host!, build: {commit: null}, authContext: { ...authContext, connectionSignal }, emit, connectionId,
+        }),
+      });
+      await transport.start();
+      try {
+        let connections = 0, current: Awaited<ReturnType<typeof openDaemonJsonRpcClientAt>>;
+        const append = async (index: number) => {
+          const receipt = await host!.run(repoId, { kind: "task-create", taskId: "gap-" + index, title: "Gap " + index }, auth);
+          assert.equal(receipt.outcome, "applied");
+          expected.push(receipt.opId);
+        };
+        await append(0);
+        const result = await followDaemonEvents<CanonicalEventV1>({
+          cursor: previous, signal: controller.signal, pageSize: 7,
+          connect: async () => {
+            connections++;
+            if (connections === 2) {
+              for (let index = 1; index <= 50; index++) await append(index);
+            }
+            current = await openUnauthenticatedLocalTestClient(transport.endpoint, ["receipt.data/v1"]);
+            return current;
+          },
+          onEvent: (event, next) => {
+            delivered.push(event.opId);
+            assert.equal(next.eventSequence, previous.eventSequence + delivered.length);
+            if (delivered.length === 1) current.close();
+            if (delivered.length === 51) controller.abort();
+          },
+        });
+        assert.equal(result.kind, "stopped");
+        assert.equal(connections, 2);
+        assert.deepEqual(delivered, expected);
+        assert.equal(new Set(delivered.slice(1)).size, 50);
+        const receiptClient = await openUnauthenticatedLocalTestClient(transport.endpoint, ["receipt.data/v1"]);
+        try {
+          const receipt = await receiptClient.request("repo.task.create", {
+            repo: {repoId}, payload: {title: "Structured receipt proof", presetId: "standard-task"},
+          });
+          assert.equal(receipt.ok, true, JSON.stringify(receipt));
+          assert.equal(typeof receipt.evidence, "string");
+          assert.equal((receipt.data as {schema?: string} | undefined)?.schema, "receipt-data/v1");
+          const mismatch = await receiptClient.request("repo.events.read", {
+            repo: {repoId},
+            payload: {
+              afterRevision: previous.workspaceRevision,
+              limit: 1,
+              cursor: {...previous, generation: previous.generation + 1},
+            },
+          });
+          assert.equal(mismatch.code, "generation_changed", JSON.stringify(mismatch));
+        } finally {
+          receiptClient.close();
+        }
+      } finally {
+        controller.abort();
+        await transport.stop();
+      }
+    } finally {
+      rpc?.close();
+      await host?.close();
+      removeTempRepository(parent);
+    }
+  },
+);
 
 test(
   "canonical event reads resume by revision after restart and wake on a committed write",
@@ -84,6 +187,8 @@ test(
         schema: "canonical-event-page/v1",
         ok: true,
         repoId,
+        cursor: { repoId, generation: page.cursor.generation, workspaceRevision: cursor, eventSequence: cursor },
+        snapshotHighWatermark: cursor,
         events: [],
         nextAfterRevision: cursor,
         headRevision: cursor,
@@ -159,4 +264,14 @@ async function connect(host: Awaited<ReturnType<typeof openDaemonHost>>, repoId:
       return result as unknown as Page;
     },
   };
+}
+
+async function openUnauthenticatedLocalTestClient(endpoint: string, capabilities: readonly string[]) {
+  const executionCredential = process.env.HARNESS_EXECUTION_CREDENTIAL;
+  delete process.env.HARNESS_EXECUTION_CREDENTIAL;
+  try {
+    return await openDaemonJsonRpcClientAt(endpoint, 5000, 10000, undefined, undefined, capabilities);
+  } finally {
+    if (executionCredential !== undefined) process.env.HARNESS_EXECUTION_CREDENTIAL = executionCredential;
+  }
 }

@@ -13,9 +13,12 @@ import { DaemonProtocolContractError, type JsonObject } from "../protocol/json-r
  * tolerates it; `test/protocol-hello-window-roundtrip.test.ts` freezes that boundary.
  */
 export function daemonHelloParams(params: JsonObject = {}): JsonObject {
-  // Unchanged unary calls can speak to the previous resident during rolling upgrades.
-  const { major, minor } = currentDaemonProtocolVersion;
-  return { protocolVersion: { major, minor: minor - 1 }, ...params };
+  // Capability opt-ins require the current handshake; unchanged unary calls retain N-1 compatibility.
+  const { major, minor } = currentDaemonProtocolVersion,
+    protocolVersion = Object.hasOwn(params, "capabilities")
+      ? currentDaemonProtocolVersion
+      : { major, minor: minor - 1 };
+  return { protocolVersion, ...params };
 }
 
 export function supportsRecoverableStreams(protocol: unknown): boolean {

@@ -405,9 +405,11 @@ function DrilldownDrawer({
   nodeOwners?: ReadonlyMap<string, string>;
   peopleById?: ReadonlyMap<string, string>;
 }) {
-  const sorted = sortByRecentThenPinAndFavoritesFirst(tasks, favorites).sort(
-    (a, b) => Number(isTerminal(a)) - Number(isTerminal(b)),
-  );
+  const sorted = useMemo(() => sortByRecentThenPinAndFavoritesFirst(tasks, favorites).sort(
+    (left, right) => Number(isTerminal(left)) - Number(isTerminal(right)),
+  ), [tasks, favorites]);
+  const [page, setPage] = useState(0), pageSize = 50,
+    pages = Math.ceil(sorted.length / pageSize), current = Math.max(0, Math.min(page, pages - 1));
   return (
     <Drawer open onClose={onClose} ariaLabel={`${laneLabel} · ${STATUS_META[active.status].label}`}>
       <div className="flex flex-col gap-3" data-testid="swimlane-drilldown">
@@ -418,7 +420,14 @@ function DrilldownDrawer({
           <StatusTag status={active.status} />
           <span className="font-mono ui-body text-text-faint">{tasks.length}</span>
         </div>
-        {sorted.map((task) => (
+        {pages > 1 && (
+          <div className="flex items-center justify-between">
+            <button type="button" disabled={current === 0} onClick={() => setPage(current - 1)}>上一页</button>
+            <span>{current + 1} / {pages}</span>
+            <button type="button" disabled={current + 1 === pages} onClick={() => setPage(current + 1)}>下一页</button>
+          </div>
+        )}
+        {sorted.slice(current * pageSize, (current + 1) * pageSize).map((task) => (
           <LaneCard
             key={task.taskId}
             task={task}
@@ -641,6 +650,7 @@ export function SwimlaneBoard({
       </div>
       {activeCell !== null && (
         <DrilldownDrawer
+          key={JSON.stringify([activeCell.lane, activeCell.status])}
           active={activeCell}
           tasks={activeTasks}
           laneLabel={model.labels.get(activeCell.lane)?.title ?? activeCell.lane}

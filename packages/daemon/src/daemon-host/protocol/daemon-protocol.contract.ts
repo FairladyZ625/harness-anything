@@ -117,6 +117,7 @@ type DescriptorParams<Method extends DaemonRpcMethod, Descriptor = DaemonRpcDesc
 type DaemonRpcParamOverrides = {
   readonly "protocol.hello": {
     readonly protocolVersion: ContractVersion;
+    readonly capabilities?: readonly JsonValue[];
     /** Compatibility window only (2026-11-03 CLI); remove with the schema field by 2026-12-04. */
     readonly buildCommit?: string | null;
     readonly sessionEnvironment?: DaemonSessionEnvironment;
@@ -168,6 +169,7 @@ export interface DaemonProtocolHelloResult {
   readonly ok: true;
   readonly protocolVersion: ContractVersion;
   readonly methods: readonly DaemonRpcMethod[];
+  readonly capabilities?: readonly string[];
   readonly build: { readonly commit: string | null };
   readonly warning?: DaemonBuildStaleNotice;
 }

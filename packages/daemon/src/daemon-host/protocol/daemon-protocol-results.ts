@@ -477,7 +477,10 @@ type DaemonGuiReadDataMap = {
   readonly "daemon.gui.home.read": DaemonHomeOverviewResult;
   readonly "daemon.gui.control.receipt": JsonObject;
   readonly "observe.tail": ObserveTailResult;
-  readonly "repo.events.read": import("@harness-anything/kernel").CanonicalEventPage;
+  readonly "repo.events.read": import("@harness-anything/kernel").CanonicalEventPage & {
+    readonly cursor?: import("../client/client-sdk.ts").DaemonEventCursor;
+    readonly snapshotHighWatermark?: number;
+  };
   readonly "repo.tasks.assignmentDirectory": TaskAssignmentDirectory;
   readonly "repo.tasks.claimable": TaskClaimableResult;
   readonly "repo.tasks.list": DaemonTaskSnapshotListResult;
@@ -856,7 +859,12 @@ export type DaemonGuiActionResult = JsonObject & {
   readonly opId: string;
   readonly warnings?: import("@harness-anything/kernel").WriteReceipt["warnings"];
   readonly guidance?: import("@harness-anything/kernel").WriteReceipt["guidance"];
+  readonly data?: ReceiptDataV1;
 };
+
+export type ReceiptDataV1 =
+  | { readonly schema: "receipt-data/v1"; readonly format: "json"; readonly value: JsonObject }
+  | { readonly schema: "receipt-data/v1"; readonly format: "text"; readonly value: string };
 
 export type DaemonGuiActionMethod = (typeof daemonActionRoutes)[number]["method"];
 
@@ -888,6 +896,7 @@ export interface DaemonProtocolErrorResult {
   readonly origin: "daemon";
   readonly code: string;
   readonly evidence: string;
+  readonly data?: ReceiptDataV1;
   readonly error: {
     readonly code: string;
     readonly errcode?: number;

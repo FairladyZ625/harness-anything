@@ -143,6 +143,7 @@ export async function openDaemonJsonRpcClientAt(
   responseTimeoutMs?: number,
   sessionEnvironment?: DaemonSessionEnvironment,
   invokingCommand?: string,
+  capabilities?: readonly string[],
 ): Promise<JsonRpcLineClient> {
   const socket = await connectSocket(socketPath, timeoutMs),
     client = new JsonRpcLineClient(socket, socket);
@@ -155,6 +156,7 @@ export async function openDaemonJsonRpcClientAt(
           ? { sessionEnvironment: sessionEnvironment as JsonObject }
           : {}),
         ...(invokingCommand ? { invokingCommand } : {}),
+        ...(capabilities === undefined ? {} : { capabilities }),
       },
       responseTimeoutMs,
     );
@@ -249,6 +251,15 @@ export class JsonRpcLineClient {
         rpcCode: response.error.code,
       });
     if (!jsonRpcRecord(response.result)) throw new Error(`daemon returned non-object result for ${method}`);
+    if (
+      method === "protocol.hello" &&
+      Object.hasOwn(params, "capabilities") &&
+      response.result.ok === false &&
+      response.result.code === "unknown_field"
+    ) {
+      const { capabilities: _capabilities, protocolVersion: _protocolVersion, ...legacyParams } = params;
+      return this.request("protocol.hello", legacyParams, responseTimeoutMs);
+    }
     if (method === "protocol.hello") {
       assertDaemonHello(response.result);
       if (
