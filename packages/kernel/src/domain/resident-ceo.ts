@@ -761,8 +761,7 @@ export function explainResidentCeoProposalBlock(
         requiredTrust: null,
         currentSenderTrust,
         proposalSenderTrust: recordedTrust,
-        remedy:
-          "This command has no declared risk tier and cannot be delegated by Resident CEO. Report the blocked command.",
+        remedy: "Risk tier unclassified; this command cannot be delegated by Resident CEO. Report the block.",
       };
     }
     if (riskTier === "host_admin_forbidden") {

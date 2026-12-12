@@ -1051,9 +1051,9 @@ export const daemonResidentCeoPolicySources = [
     "Proposal block diagnostics surface advisory_only when executionPolicy blocks execution.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#explainResidentCeoProposalBlock:6d6cdac08a9fd5326ccfcf81e2a2fcbb",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#explainResidentCeoProposalBlock:504e395dafb599bddae3cedfd5d51cf1",
     "residentCeoTieredActions",
-    "Proposal block diagnostics report host_admin_forbidden commands with human-only remedy.",
+    "Proposal block diagnostics report host_admin_forbidden commands with a non-blocking report remedy.",
   ],
   [
     "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#resolveResidentCeoProfileConfiguration:ca951aeda9bb38a51828219345f4aea9",
