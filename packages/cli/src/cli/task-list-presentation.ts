@@ -37,13 +37,20 @@ export function parseTaskList(
 export function presentTaskList(receipt: Record<string, unknown>, command: ThinCommand): Record<string, unknown> {
   if (receipt.ok !== true || !Array.isArray(receipt.rows) || (command.json && !command.tasksOnly)) return receipt;
   const rows = receipt.rows as readonly JsonObject[];
+  let workIds: Set<string> | null = null;
+  if (Array.isArray(receipt.workTaskIds)) {
+    workIds = new Set<string>();
+    for (const id of receipt.workTaskIds) if (typeof id === "string") workIds.add(id);
+  }
   const isWork = (row: JsonObject) =>
-    row.taskClass === "work" ||
-    (receipt.mode !== "tree" &&
-      isRecord(row.rootAssessment) &&
-      typeof row.rootAssessment.directChildCount === "number" &&
-      row.rootAssessment.directChildCount > 0 &&
-      (row.parentTaskId === undefined || row.parentTaskId === null));
+    workIds !== null
+      ? workIds.has(String(row.taskId))
+      : row.taskClass === "work" ||
+        (receipt.mode !== "tree" &&
+          isRecord(row.rootAssessment) &&
+          typeof row.rootAssessment.directChildCount === "number" &&
+          row.rootAssessment.directChildCount > 0 &&
+          (row.parentTaskId === undefined || row.parentTaskId === null));
   const visible = command.tasksOnly ? executableRows(rows, isWork) : { rows, count: Number(receipt.count) };
   const cut = { ...receipt, ...(command.tasksOnly ? visible : {}) };
   const summary = renderTaskList(cut, visible.rows, isWork, command.tasksOnly === true);
