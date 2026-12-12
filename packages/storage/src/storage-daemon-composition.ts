@@ -207,9 +207,11 @@ export function daemonWriterEntryName(storage?: DaemonStorageConfig): string {
   return storage?.backend === "postgres" ? "repo-writer-worker-pg" : "repo-writer-worker";
 }
 
-/** Network PostgreSQL pins its own MVCC backup cut; local engines retain the writer barrier. */
-export function fleetBackupRequiresWriter(storage?: DaemonStorageConfig): boolean {
-  return storage?.backend !== "postgres";
+/** Physical paths are available only for file-backed replicas. SQL readers keep their own query worker. */
+export function fleetReadSource(rootDir: string, storage?: DaemonStorageConfig) {
+  if (storage?.backend === "postgres") return { storage, objectRoot: null };
+  const ledgerPath = sqliteLedgerPath(rootDir);
+  return { ledgerPath, objectRoot: path.join(path.dirname(ledgerPath), "objects", "sha256") };
 }
 
 export function openFleetStorage(input: {
@@ -236,6 +238,7 @@ export function openFleetStorage(input: {
     };
     if (!input.deferReader) reader();
     return {
+      objectRoot: null,
       replicationPosition: () => reader().replication("head") as ReplicationPosition,
       replicationCommits: (after: ReplicationPosition, limit: number) =>
         reader().replication("page", { after, limit }) as {
@@ -285,6 +288,7 @@ export function openFleetStorage(input: {
   });
   return {
     ...ledger,
+    objectRoot: fleetReadSource(input.rootDir).objectRoot,
     startBackup: (
       directory: string,
       projectionPath: string,

@@ -1,3 +1,4 @@
+import { inspectReplica } from "./replication-reader.ts";
 import { existsSync } from "node:fs";
 import { openSqliteEventStore } from "@harness-anything/storage";
 import { withReplicaGeneration, type ReplicaGeneration } from "../../fleet-sync/fleet/replica-generation.ts";
@@ -60,8 +61,8 @@ export async function healMissingReplicaDocumentHeadBlobs(input: {
   readonly peer: FleetPeerOptions;
   readonly chunkBytes?: number;
 }): Promise<HealReplicaDocumentHeadBlobsResult> {
-  const inventory = withReplicaGeneration(input.viewDir, (generation) =>
-    generation ? inspectMissingReplicaDocumentHeadBlobs(generation) : null,
+  const inventory = await withReplicaGeneration(input.viewDir, async (generation) =>
+    generation ? inspectReplica({ kind: "documents", generation }) : null,
   );
   if (!inventory || inventory.missingSha256s.length === 0) {
     return {

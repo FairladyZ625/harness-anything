@@ -14,6 +14,7 @@ import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS, ResourceBudgetExceeded } 
 import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-environment-io.ts";
 import { prepareCenterTaskDeliveryCommand } from "./center-delivery-bundle.ts";
 import {
+  createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -118,7 +119,9 @@ import {
   walSuffixStatus,
   type CachedBackupEntry,
 } from "./snapshot-segments.ts";
-import { readReplicationPage } from "./repoint-lineage.ts";
+import { createReplicationReader, readCenterReplicationBatch } from "./replication-reader.ts";
+export { readCenterReplicationBatch };
+import { replicaObjectFilePath } from "./blob-fetch.ts";
 import { runWalSender } from "./walsender.ts";
 import { createReplicationRetention, openReplicationSlots, replicationSlotKey } from "@harness-anything/storage";
 import { createNodeRetirementAdmission } from "./node-retirement.ts";
@@ -154,6 +157,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   /* @gate-identity non-state/environment-io.f4d8382218704581 */ mkdirSync(options.stateRoot, { recursive: true });
   const closing = new AbortController(),
     centerRelocated = readListenerCenterRelocated(options);
+  const reader = createReplicationReader();
   const wakeHub = createReplicationWakeHub({ subscribe: options.subscribeReplicationHints });
   const nodeAdmission = createNodeRetirementAdmission();
   const deliveries = createFleetDeliveryDrain(options.onDeliverySettled);
@@ -316,10 +320,6 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   // Each built snapshot owns <backupsRoot>/<repoId>/<snapshotId>/ with pin.json so valid pins
   // survive center restarts for byte-range resume and immutable segment reuse.
   const backupsRoot = path.join(options.stateRoot, "replication-backups");
-  const attachedReplicationHead = (repoId: string) =>
-    options.host.status().repos.some((repo) => repo.repoId === repoId && repo.state === "attached")
-      ? readReplicationHead(repoId)
-      : null;
   const removeEmptyRepoBackupDir = (repoDir: string): void => {
     if (existsSync(repoDir) && readdirSync(repoDir).length === 0) {
       /* @gate-identity non-state/environment-io.1f2e3d4c5b6a7980 */ rmSync(repoDir, {
@@ -350,27 +350,27 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     cached: CachedBackup,
     position: import("@harness-anything/storage").ReplicationPosition,
   ): void => pinCachedBackupRetention(cached, (pos) => retentionFor(cached.repoId).pin(pos), position);
-  const readCachedBackupWalStatus = (
-    cached: CachedBackup,
-    activeStore?: ReturnType<typeof openFleetStorage>,
-  ): "available" | "pruned" => {
-    const targetStore =
-      activeStore ??
-      (options.host.status().repos.some((repo) => repo.repoId === cached.repoId && repo.state === "attached")
-        ? openFleetStorage({
-            rootDir: repoRoot(cached.repoId),
-            repoId: cached.repoId,
-            storage: options.storage?.[cached.repoId],
-          })
-        : null);
-    if (!targetStore) return "available";
+  const inspectCachedBackup = (cached: CachedBackup, activeStore?: ReturnType<typeof openFleetStorage>) => {
+    const { repoId } = cached;
+    const repo = activeStore
+      ? null
+      : options.host.status().repos.find((row) => row.repoId === repoId && row.state === "attached");
+    const store =
+      activeStore ?? (repo && openFleetStorage({ rootDir: repo.rootDir, repoId, storage: options.storage?.[repoId] }));
+    if (!store) return { head: null, available: true };
     try {
-      return walSuffixStatus(
-        cached,
-        (pos) => readReplicationPage({ read: (after) => targetStore.replicationCommits(after, 1) }, pos).page,
-      );
+      const suffix = walSuffixStatus(cached, (pos) => {
+        try {
+          return store.replicationCommits(pos, store.objectRoot === null ? 1 : 0);
+        } catch (error) {
+          if ((error as { code?: string }).code !== "revision_conflict") throw error;
+          consumeKnownError(error);
+          return null;
+        }
+      });
+      return { head: store.replicationPosition(), available: suffix === "available" };
     } finally {
-      if (!activeStore) targetStore.close();
+      if (!activeStore) store.close();
     }
   };
   const retireIdleBackupIfStale = (
@@ -381,13 +381,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   ): void => {
     if (cached.users !== 0) return;
     const isV4Segment = cached.format === "v4" && cached.segmentRevision !== null;
-    const matchingStore = activeRepoId === cached.repoId ? activeStore : undefined;
+    const inspection = isV4Segment
+      ? inspectCachedBackup(cached, activeRepoId === cached.repoId ? activeStore : undefined)
+      : null;
     const shouldRetire = retireableIdleBackup({
       candidate: cached,
-      currentHead: isV4Segment
-        ? (matchingStore?.replicationPosition() ?? attachedReplicationHead(cached.repoId))
-        : null,
-      walSuffixAvailable: isV4Segment ? readCachedBackupWalStatus(cached, matchingStore) === "available" : undefined,
+      currentHead: inspection?.head ?? null,
+      walSuffixAvailable: inspection?.available,
       boundaryRevisions: segmentBoundaryRevisions,
       retentionWindowCommits,
       nowMs,
@@ -397,7 +397,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   const evictSnapshotsIfNeeded = (activeRepoId?: string, activeStore?: ReturnType<typeof openFleetStorage>): void => {
     const nowMs = Date.now();
     for (const cached of [...pinnedSnapshots.values()]) {
-      retireIdleBackupIfStale(cached, nowMs, activeRepoId, activeStore);
+      if (activeRepoId === undefined || cached.repoId === activeRepoId)
+        retireIdleBackupIfStale(cached, nowMs, activeRepoId, activeStore);
     }
     for (const victim of selectIdlePinsForEviction(pinnedSnapshots, snapshotMaxPins, snapshotMaxBytes)) {
       retireBackup(victim);
@@ -612,7 +613,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         if (superseding && superseding !== cachedArchive && !superseding.building && superseding.users === 0) {
           retireBackup(superseding);
         }
-        evictSnapshotsIfNeeded();
+        evictSnapshotsIfNeeded(repoId);
       })
       .catch((error: unknown) => {
         rejectArchive(error);
@@ -654,7 +655,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         .map((repo) => repo.repoId),
     readReplicationHead,
     getCachedBackup: (cacheKey) => backupCache.get(cacheKey),
-    isWalAvailable: (cached) => readCachedBackupWalStatus(cached) === "available",
+    isWalAvailable: (cached) => inspectCachedBackup(cached).available,
     retireBackup,
     evictSnapshotsIfNeeded: () => evictSnapshotsIfNeeded(),
     startWarmBuild: (warmInput) =>
@@ -734,9 +735,17 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     nodeAdmission.assertOpen(nodeId);
     const owned = ownedEpochFor(frame.repoId);
     const rootDir = repoRoot(frame.repoId);
-    const store = wakeHub.acquireStore(frame.repoId, rootDir, () =>
-      openFleetStorage({ rootDir, repoId: frame.repoId, storage: options.storage?.[frame.repoId] }),
-    );
+    const storage = options.storage?.[frame.repoId];
+    const store = wakeHub.acquireStore(frame.repoId, rootDir, () => {
+      const shared = openFleetStorage({ rootDir, repoId: frame.repoId, storage });
+      return {
+        ...shared,
+        close: () => {
+          reader.release(frame.repoId);
+          shared.close();
+        },
+      };
+    });
     const lease = (() => {
       try {
         return writerEpoch.withAppendFence(frame.repoId, owned.epoch, owned.holderId, () =>
@@ -779,19 +788,26 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           throw error;
         }
       },
-      read: (after: import("@harness-anything/storage").ReplicationPosition) => {
+      read: async (after: import("@harness-anything/storage").ReplicationPosition) => {
         const head = wakeHub.observeHead(frame.repoId, () => store.replicationPosition());
         return readCenterReplicationBatch({
           head,
           after,
           retentionWindowCommits,
-          readCommits: (cursor, limit) => store.replicationCommits(cursor, limit),
+          readCommits: (cursor, limit) =>
+            store.objectRoot === null
+              ? store.replicationCommits(cursor, limit)
+              : reader.read({ kind: "page", repoId: frame.repoId, rootDir, after: cursor, limit }),
         });
       },
       acknowledged: async (ackSeq?: number) => {
         // The persisted slot ACK is already visible to overview readers while retention advances.
         if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
-        await retention.advance(wakeHub.observeHead(frame.repoId, () => store.replicationPosition()));
+        try {
+          await retention.advance(wakeHub.observeHead(frame.repoId, () => store.replicationPosition()));
+        } finally {
+          markDaemonOperationPhase("replication-stream");
+        }
         if (
           activeBackup &&
           ackSeq !== undefined &&
@@ -829,7 +845,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         const segmentRevision =
           format === "v4" ? segmentBoundaryForRevision(currentHead.revision, segmentBoundaryRevisions) : null;
         const cacheKey = snapshotCacheKey(frame.repoId, format, mode, segmentRevision ?? undefined);
-        evictSnapshotsIfNeeded();
+        evictSnapshotsIfNeeded(frame.repoId, store);
         if (format === "v3" && resumeSnapshot && resumeSnapshot.offset > 0) {
           const pinned = pinnedSnapshots.get(resumeSnapshot.snapshotId);
           if (
@@ -861,9 +877,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         }
         const cached = backupCache.get(cacheKey);
         const walAvailable =
-          cached && !cached.building && format === "v4"
-            ? readCachedBackupWalStatus(cached, store) === "available"
-            : true;
+          cached && !cached.building && format === "v4" ? inspectCachedBackup(cached, store).available : true;
         if (cached && format === "v4" && !cached.building && !walAvailable && cached.users === 0) retireBackup(cached);
         const reuseDecision = backupCacheReuseAction({
           cached,
@@ -918,6 +932,10 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         }
       },
       object: async function* (sha256: string) {
+        if (store.objectRoot !== null) {
+          yield* createReadStream(replicaObjectFilePath(store.objectRoot, sha256), { signal });
+          return;
+        }
         const bytes = store.readContentObject(sha256);
         if (bytes === null) throw new Error(`replication content object missing: ${sha256}`);
         yield bytes;
@@ -1870,6 +1888,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     } finally {
       nodeSessions.close();
       wakeHub.close();
+      await reader.close();
     }
     throw error;
   }
@@ -1924,6 +1943,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       } finally {
         nodeSessions.close();
         wakeHub.close();
+        await reader.close();
       }
     },
     replicaReceipt: () => {
@@ -1953,21 +1973,4 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       ...(repoId === undefined ? {} : { repoId }),
     });
   }
-}
-
-export function readCenterReplicationBatch<T>(input: {
-  readonly head: ReplicationPosition;
-  readonly after: ReplicationPosition;
-  readonly retentionWindowCommits: number;
-  readonly readCommits: (after: ReplicationPosition, limit: number) => T;
-}): T | { readonly commits: []; readonly done: true; readonly head: ReplicationPosition } | null {
-  // A slot beyond the retention cap has lost its suffix (max_slot_wal_keep_size): resync.
-  if (input.head.sequence - input.after.sequence > input.retentionWindowCommits) return null;
-  if (
-    input.head.history === input.after.history &&
-    input.head.sequence === input.after.sequence &&
-    input.head.revision === input.after.revision
-  )
-    return { commits: [], done: true, head: input.head };
-  return input.readCommits(input.after, 64);
 }

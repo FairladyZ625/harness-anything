@@ -292,3 +292,43 @@ test("schedule-scheduler: caches harness.yaml admissionWindowMs by (path, mtimeM
     removeTempRepository(tempRoot);
   }
 });
+
+test("automatic retries back off individually and never reread a clean repository", async () => {
+  const clock = makeFakeClock("2026-08-27T10:00:00.000Z");
+  const slow = makeFixtureRepo("slow", []),
+    clean = makeFixtureRepo("clean", []);
+  let calls = 0;
+  const run = slow.cell.run;
+  slow.cell.run = async (...args) => {
+    if (++calls > 6) return run(...args);
+    throw Object.assign(new Error("waiting for projection"), { code: "projection_pending" });
+  };
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([
+      [slow.repoId, slow.cell],
+      [clean.repoId, clean.cell],
+    ]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    for (const delay of [1000, 2000, 4000, 8000, 16000, 30000]) {
+      const timers = clock.liveTimers();
+      assert.deepEqual(
+        timers.map((t) => t.delayMs),
+        [delay],
+      );
+      clock.value = new Date(Date.parse(clock.now()) + delay).toISOString();
+      timers[0]!.callback();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(calls, 7);
+    assert.equal(clean.listCalls, 1);
+    assert.deepEqual(clock.liveTimers(), []);
+  } finally {
+    await scheduler.close();
+  }
+});

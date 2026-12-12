@@ -68,6 +68,13 @@ export function readReplicationCommits(
     after.sequence > head.sequence
   )
     throw new TaskEventStoreError("revision_conflict", "replication_snapshot_required");
+  // Retention and resume probes only need the validated anchor, never the next transaction's events.
+  if (!limit) {
+    const done = after.sequence === head.sequence;
+    if (!done && !query("SELECT revision FROM replication_log WHERE sequence=?", [after.sequence + 1])[0])
+      throw new TaskEventStoreError("revision_conflict", "replication_snapshot_required");
+    return { commits: [], done, head };
+  }
   const commits: ReplicationCommit[] = [];
   let bytes = 0;
   for (const row of query("SELECT * FROM replication_log WHERE sequence>? ORDER BY sequence LIMIT ?", [

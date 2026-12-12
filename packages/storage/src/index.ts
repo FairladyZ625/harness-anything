@@ -98,7 +98,7 @@ export {
   makeDaemonProjectionReader,
   registerDaemonRepo,
   openFleetStorage,
-  fleetBackupRequiresWriter,
+  fleetReadSource,
   daemonWriterSupportsCommitPhase,
   daemonWriterEntryName,
   readDaemonHarnessConfig,

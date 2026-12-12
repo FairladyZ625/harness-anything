@@ -576,7 +576,7 @@ export interface RepoCell {
   >;
   /** Replication-log retention, run on this repository's single write chain. */
   readonly pruneReplicationLog?: (beforeSequence: number, queueObservation?: RepoCellQueueObservation) => Promise<void>;
-  /** Pins the replication snapshot on the write chain; waits for its archive outside that chain. */
+  /** Pins and archives a committed read snapshot outside the business write queue. */
   readonly fleetBackup?: (
     input: RepoCellFleetBackupInput,
     signal?: AbortSignal,
