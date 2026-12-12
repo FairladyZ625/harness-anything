@@ -16,6 +16,21 @@ test("performance budgets run on nightly and manual lanes with explicit local op
   }
 });
 
+test("pull request events suppress explicit performance-budget opt-in", () => {
+  const originalEvent = process.env.GITHUB_EVENT_NAME;
+  const originalOptIn = process.env.HA_ENFORCE_PERF_TIMING;
+  try {
+    process.env.GITHUB_EVENT_NAME = "pull_request";
+    process.env.HA_ENFORCE_PERF_TIMING = "1";
+    assert.doesNotThrow(() => assertPerformanceBudget(2, 1, "PR performance regression", false, true));
+  } finally {
+    if (originalEvent === undefined) delete process.env.GITHUB_EVENT_NAME;
+    else process.env.GITHUB_EVENT_NAME = originalEvent;
+    if (originalOptIn === undefined) delete process.env.HA_ENFORCE_PERF_TIMING;
+    else process.env.HA_ENFORCE_PERF_TIMING = originalOptIn;
+  }
+});
+
 test("the original strict and inclusive budgets reject regressions", () => {
   assert.throws(() => assertPerformanceBudget(2, 2, "CPU regression", false, true), /CPU regression/u);
   assertPerformanceBudget(2, 2, "inclusive", true, true);
