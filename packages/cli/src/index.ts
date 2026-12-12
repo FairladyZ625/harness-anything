@@ -17,15 +17,7 @@ import {
 } from "./cli/thin-command.ts";
 import { beginCliTiming, cliPhaseEnd, cliPhaseStart, daemonRequestTimer, finishCliTiming } from "./cli/timing.ts";
 import { isRetiredEntityExplain, taskExplainHelpOverlay } from "./cli/thin-command-explain.ts";
-import { parseTaskArtifactRunInvocation, runTaskArtifactCommand } from "./cli-task-artifact-run.ts";
-import { doctorInvocation, renderDoctorReport, runDoctor, runDoctorStorage } from "./cli/thin-command-doctor.ts";
-import { parseAgentRollbackCommand, runAgentRollback } from "./cli-agent-rollback.ts";
-import { parseKbImportCommand, runKbImport } from "./cli-kb-import.ts";
-import { runLedgerAuditExport, runLedgerAuditVerify, runTaskDeliveryCertificate } from "./cli-audit-commands.ts";
-import { parseBackupRetentionInvocation, runBackupRetention } from "./cli/thin-command-backup-retention.ts";
-import { runDoctorHealth } from "./cli/thin-command-doctor-health.ts";
 import { renderCliReceipt } from "./cli/receipt-render-registry.ts";
-import { runWorkWatch } from "./cli-work-watch.ts";
 import { exportSubmissionArtifacts } from "./cli/submission-artifact-export.ts";
 import { presentTaskList } from "./cli/task-list-presentation.ts";
 import { withFactStatementGuidance, withTitleFocusGuidance } from "./cli/guidance-plane.ts";
@@ -39,6 +31,8 @@ import { runOfflineCommandThroughDaemonBin } from "./daemon/offline-command.ts";
 import { createReadStream, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 export { resolveCliVersion } from "./cli-meta.ts";
+
+const loadControl = () => import("./daemon/control.ts");
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   beginCliTiming();
@@ -111,33 +105,18 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     cliPhaseEnd("render", helpRenderStartedAt);
     return 0;
   }
-  const artifactRunInvocation = parseTaskArtifactRunInvocation(argv);
-  if (artifactRunInvocation) {
-    const receipt = await runTaskArtifactCommand(artifactRunInvocation);
-    emit(receipt, artifactRunInvocation.json);
-    return receiptExitCode(receipt);
+  if (argv.includes("--")) {
+    const artifactExitCode = await (await loadControl()).runArtifactCommand(argv, emit, receiptExitCode);
+    if (artifactExitCode !== undefined) return artifactExitCode;
   }
   if (command === "doctor") {
-    const invocation = doctorInvocation(argv);
-    if (!invocation.ok) {
-      emit(cliFailure("doctor", "invalid_field", invocation.reason), argv.includes("--json"));
-      return 2;
-    }
-    if (invocation.mode === "commands")
-      return renderDoctorReport(runDoctor(invocation.rootDir), argv.includes("--json"));
-    if (invocation.mode === "storage") return runDoctorStorage(invocation.rootDir, argv.includes("--json"));
-    return runDoctorHealth(argv, emit);
+    return (await loadControl()).runDoctorCommand(argv, emit);
   }
   if (command === "backup" && argv[firstCliCommandIndex(argv) + 1] === "retention") {
-    const invocation = parseBackupRetentionInvocation(argv);
-    if (typeof invocation === "string") {
-      emit(cliFailure("backup retention", "invalid_field", invocation), argv.includes("--json"));
-      return 2;
-    }
-    return runBackupRetention(invocation);
+    return (await loadControl()).runBackupRetentionCommand(argv, emit);
   }
   if (command === "ledger" && argv[firstCliCommandIndex(argv) + 1] === "audit-verify") {
-    return runLedgerAuditVerify(argv, emit);
+    return (await loadControl()).runLedgerAuditVerifyCommand(argv, emit);
   }
   if (
     feishuControl ||
@@ -149,7 +128,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
         argv[firstCliCommandIndex(argv) + 1] === "auto-upgrade")) ||
     (command === "fleet" && argv[firstCliCommandIndex(argv) + 1] === "center")
   ) {
-    const { runDaemonControl, runFeishuBridgeControl } = await import("./daemon/control.ts");
+    const { runDaemonControl, runFeishuBridgeControl } = await loadControl();
     return feishuControl ? runFeishuBridgeControl(argv, emit) : runDaemonControl(argv, emit);
   }
   const parseStartedAt = cliPhaseStart(),
@@ -222,30 +201,19 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
 
 async function runWorkWatchCommand(typedCommand: ThinCommand): Promise<number> {
   try {
-    return await runWorkWatch(typedCommand);
+    return await (await loadControl()).runWorkWatchCommand(typedCommand);
   } catch (error) {
     emit(cliFailure("work-watch", cliDispatchFailureCode(error) ?? "work_watch_failed", cliErrorMessage(error)), false);
     return 1;
   }
 }
 
-function dispatchThinCommand(typedCommand: ThinCommand): Promise<Record<string, unknown>> {
+async function dispatchThinCommand(typedCommand: ThinCommand): Promise<Record<string, unknown>> {
   const runDaemon = (requested: ThinCommand) =>
     runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json), undefined, daemonRequestTimer);
   const base = { rootDir: typedCommand.rootDir, ...(typedCommand.repoId ? { repoId: typedCommand.repoId } : {}) };
-  if (typedCommand.action.kind === "agent-rollback") {
-    return runAgentRollback(
-      parseAgentRollbackCommand(typedCommand),
-      (requested) => runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json)),
-      base,
-    );
-  }
-  if (typedCommand.action.kind === "kb-import") {
-    return runKbImport(parseKbImportCommand(typedCommand), runDaemon, base);
-  }
-  if (typedCommand.action.kind === "ledger-audit-export") return runLedgerAuditExport(typedCommand, runDaemon);
-  if (typedCommand.action.kind === "task-delivery-certificate")
-    return runTaskDeliveryCertificate(typedCommand, runDaemon);
+  const rare = await (await loadControl()).dispatchRareCommand(typedCommand, runDaemon, base);
+  if (rare !== undefined) return rare;
   if (isRuntimeFacadeCommand(typedCommand)) return runRuntimeFacadeCommand(typedCommand);
   return runDaemon(typedCommand);
 }
