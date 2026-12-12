@@ -112,7 +112,7 @@ test("bundled candidates are decoded once per process while user packages stay l
     removeTempRepository(root);
   }
 });
-test("all thirteen bundled packages resolve through one valid catalog", async () => {
+test("all fourteen bundled packages resolve through one valid catalog", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-preset-builtins-"));
   try {
     const runtime = createRuntime({ userRoot: root }),
@@ -148,6 +148,7 @@ test("all thirteen bundled packages resolve through one valid catalog", async ()
           validity: "valid",
           errorCode: undefined,
         },
+        { id: "live-acceptance", validity: "valid", errorCode: undefined },
         { id: "standard-task", validity: "valid", errorCode: undefined },
         { id: "subtask-expansion", validity: "valid", errorCode: undefined },
         { id: "work-closeout", validity: "valid", errorCode: undefined },
@@ -289,6 +290,13 @@ test("all thirteen bundled packages resolve through one valid catalog", async ()
     }
     const matrix = [
       ["standard-task", "repository-diff", [], ["task.plan", "task.closeout"], ["verify-receipt"]],
+      [
+        "live-acceptance",
+        "repository-diff",
+        ["live-acceptance-proof"],
+        ["task.plan", "task.closeout"],
+        ["verify-live-proof"],
+      ],
       ["docs-task", "task-package-artifact", [], ["task.plan", "task.closeout"], []],
       [
         "lifecycle-blackbox-acceptance",
@@ -413,6 +421,11 @@ for (const sample of [
   {
     presetId: "decision-conformance",
     gates: [],
+    addedPath: null,
+  },
+  {
+    presetId: "live-acceptance",
+    gates: ["live-acceptance-proof"],
     addedPath: null,
   },
 ] as const)

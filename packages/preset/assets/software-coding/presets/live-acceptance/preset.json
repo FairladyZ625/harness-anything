@@ -1,0 +1,239 @@
+{
+  "schema": "preset-manifest/v3",
+  "id": "live-acceptance",
+  "title": "Live Acceptance",
+  "vertical": "software/coding",
+  "version": "1.0.0",
+  "kind": "template-content",
+  "outputShape": "repository-diff",
+  "kernelVersionRange": {
+    "min": "1.0.0",
+    "maxExclusive": "2.0.0"
+  },
+  "capabilityImports": [
+    {
+      "id": "completion-witness",
+      "kind": "checker",
+      "version": "1",
+      "required": true
+    }
+  ],
+  "entrypoints": {
+    "verify-live-proof": {
+      "type": "script",
+      "intent": "Verify live-proof-manifest/v1 anti-forgery invariants, screenshot byte SHA-256 uniqueness, selfcheck zero-error/leak counts, and multi-tenant isolation negative probes.",
+      "inputs": [
+        {
+          "name": "witnessInput",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "requires": [],
+      "produces": [
+        {
+          "id": "completion-witness",
+          "kind": "checker",
+          "version": "1"
+        }
+      ],
+      "sideEffects": [],
+      "command": "checks/verify-live-proof.mjs"
+    }
+  },
+  "completion": {
+    "sources": {
+      "software-coding/live-acceptance-proof": {
+        "kind": "command",
+        "entrypoint": "live-acceptance/verify-live-proof",
+        "predicateType": "software-coding/live-acceptance-proof/v1",
+        "resultSchema": {
+          "type": "object",
+          "required": [
+            "schema",
+            "commitSha",
+            "runningProcessCommit",
+            "generatedAt",
+            "startedAt",
+            "mockMode",
+            "connectivityProbeCount",
+            "stepCount",
+            "screenshotDigest",
+            "multiTenantEnabled",
+            "tenantIsolationPassed",
+            "consoleErrors",
+            "pageErrors",
+            "http5xx",
+            "brokenImages",
+            "externalRequests",
+            "localPathLeaks",
+            "secretLeaks"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "schema": {
+              "type": "string",
+              "const": "live-proof-manifest/v1"
+            },
+            "commitSha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "runningProcessCommit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generatedAt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "startedAt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mockMode": {
+              "type": "string",
+              "enum": [
+                "none",
+                "external-sandbox-only"
+              ]
+            },
+            "connectivityProbeCount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "stepCount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "screenshotDigest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "multiTenantEnabled": {
+              "type": "boolean"
+            },
+            "tenantIsolationPassed": {
+              "type": "boolean"
+            },
+            "consoleErrors": {
+              "type": "integer",
+              "const": 0
+            },
+            "pageErrors": {
+              "type": "integer",
+              "const": 0
+            },
+            "http5xx": {
+              "type": "integer",
+              "const": 0
+            },
+            "brokenImages": {
+              "type": "integer",
+              "const": 0
+            },
+            "externalRequests": {
+              "type": "integer",
+              "const": 0
+            },
+            "localPathLeaks": {
+              "type": "integer",
+              "const": 0
+            },
+            "secretLeaks": {
+              "type": "integer",
+              "const": 0
+            }
+          }
+        }
+      }
+    },
+    "gates": {
+      "live-acceptance-proof": {
+        "source": "software-coding/live-acceptance-proof",
+        "appliesTo": "submission",
+        "subjects": [
+          "artifacts/live-proof-manifest.json"
+        ],
+        "bindings": {
+          "schema": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/schema"
+          },
+          "commitSha": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/commitSha"
+          },
+          "runningProcessCommit": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/runtimeTarget/runningProcessCommit"
+          },
+          "generatedAt": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/generatedAt"
+          },
+          "startedAt": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/runtimeTarget/startedAt"
+          },
+          "mockMode": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/mockMode"
+          },
+          "multiTenantEnabled": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/runtimeTarget/multiTenant/enabled"
+          },
+          "consoleErrors": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/consoleErrors"
+          },
+          "pageErrors": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/pageErrors"
+          },
+          "http5xx": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/http5xx"
+          },
+          "brokenImages": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/brokenImages"
+          },
+          "externalRequests": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/externalRequests"
+          },
+          "localPathLeaks": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/localPathLeaks"
+          },
+          "secretLeaks": {
+            "artifact": "artifacts/live-proof-manifest.json",
+            "pointer": "/selfcheck/secretLeaks"
+          }
+        }
+      }
+    },
+    "closeoutDefaults": {
+      "review": false,
+      "consent": false,
+      "factDisposition": false
+    }
+  },
+  "profiles": [
+    {
+      "id": "baseline",
+      "title": "Live Acceptance",
+      "completionGates": [
+        "live-acceptance-proof"
+      ],
+      "templateSelections": []
+    }
+  ],
+  "defaultProfile": "baseline"
+}
