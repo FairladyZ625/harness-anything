@@ -1,5 +1,6 @@
 import {
   appendResidentCeoActionAudit,
+  assertResidentCeoWakeActive,
   effectiveResidentCeoApprovalGate,
   effectiveResidentCeoExecutionPolicy,
   effectiveResidentCeoSenderTrust,
@@ -35,6 +36,7 @@ export interface ResidentCeoHaCommandPreparation {
 
 export interface ResidentCeoHaCommandExecution {
   readonly resultRef: string | null;
+  readonly spawned?: boolean;
   readonly detail: string;
   readonly taskId?: string | null;
   readonly runtimeSessionId?: string | null;
@@ -81,6 +83,7 @@ export interface ResidentCeoHaCommandReceipt {
 }
 
 interface ResidentCeoHaCommandFlowDeps {
+  readonly recordChild: (person: string, repo: string | undefined, wakeId: string, session: string) => Promise<void>;
   readonly now: () => string;
   readonly createId: () => string;
   readonly port: () => ResidentCeoHaCommandPort | null;
@@ -255,7 +258,10 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
       return deny(authorization.code, authorization.reason, prep.riskTier, prep.targetRef);
     const idempotencyKey = `resident-ceo-ha-${input.wakeId}-${input.sequence}`;
     if (authorization.decision === "execute") {
+      assertResidentCeoWakeActive(await deps.requiredProfile(principalPersonId, repoId), input.wakeId);
       const ran = await runCommand(port, input.command, input.args, idempotencyKey);
+      if (ran.ok && ran.value.spawned && ran.value.runtimeSessionId)
+        await deps.recordChild(principalPersonId, repoId, input.wakeId, ran.value.runtimeSessionId);
       await audit(principalPersonId, repoId, {
         ...auditFields({ ...input, targetRef: prep.targetRef, riskTier: prep.riskTier, trust, triggerPeerRequestId }),
         outcome: ran.ok ? "executed" : "failed",
@@ -288,7 +294,7 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
       fromPersonId: input.actorPersonId,
       summary: input.summary,
       actionKind: "ha_command",
-      sourceChannel: input.channel === "human-chat" ? "human-chat" : "peer-request",
+      sourceChannel: input.channel === "heartbeat" ? "peer-request" : input.channel,
       targetTaskId: null,
       haCommand: {
         command: input.command,
@@ -426,7 +432,7 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
     if (port === null) throw codedError("resident_ceo_delegation_unavailable", "HA command broker is not available.");
     const fields = auditFields({
       wakeId: proposal.wakeId,
-      channel: proposal.sourceChannel === "human-chat" ? "human-chat" : "peer-request",
+      channel: proposal.sourceChannel ?? "peer-request",
       actorPersonId: proposal.fromPersonId,
       command: haCommand.command,
       targetRef: haCommand.targetRef,
@@ -449,9 +455,12 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
               ? { code: "resident_ceo_ha_command_target_unresolved", reason: "Target ownership is unresolved." }
               : null);
     const decidedAt = deps.now();
+    assertResidentCeoWakeActive(await deps.requiredProfile(principalPersonId, options.repoId), proposal.wakeId);
     const ran = blocked
       ? ({ ok: false, code: blocked.code, message: blocked.reason } as const)
       : await runCommand(port, haCommand.command, haCommand.args, `resident-ceo-ha-${proposal.proposalId}`);
+    if (ran.ok && ran.value.spawned && ran.value.runtimeSessionId)
+      await deps.recordChild(principalPersonId, options.repoId, proposal.wakeId, ran.value.runtimeSessionId);
     const built = deps.buildAuditEntry({
       ...fields,
       outcome: ran.ok ? "executed" : blocked ? "denied" : "failed",

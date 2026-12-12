@@ -727,20 +727,14 @@ export function createJsonRpcProtocolServer(options: {
     }
     if (method.startsWith("repo.residentCeo.")) {
       const residentCeoParams = params as { readonly repo: { readonly repoId: string }; readonly payload: JsonObject };
-      const operation = method.slice("repo.residentCeo.".length) as
-          | "config"
-          | "reset-session"
-          | "start"
-          | "stop"
-          | "status"
-          | "chat"
-          | "history"
-          | "proposals"
-          | "approve"
-          | "reject",
+      const operation = method.slice("repo.residentCeo.".length) as Parameters<typeof options.host.residentCeo>[1],
         repo = residentCeoParams.repo.repoId;
       markDaemonOperationPhase(
-        operation === "status" || operation === "proposals" || operation === "history"
+        operation === "status" ||
+          operation === "proposals" ||
+          operation === "history" ||
+          operation === "delegation.read" ||
+          operation === "delegations.list"
           ? "projection-read"
           : "write-prepare",
       );

@@ -9,6 +9,7 @@ import { dispatchStatusWordRegister } from "./status-word-register-dispatch.ts";
 import { inboxStatusWordRegister } from "./status-word-register-inbox.ts";
 import { centerSwitchoverPhases } from "./center-switchover.ts";
 import { channelDeliveryStatuses } from "./channel-adapter.ts";
+import { residentCeoDelegationStatuses } from "./resident-ceo-delegation-lifecycle.ts";
 import { taskThreadStatuses } from "./task-thread.ts";
 import { reviewDecisionCheckStatuses } from "./review.ts";
 
@@ -26,6 +27,19 @@ export const statusWordRegister: readonly StatusWordRegistration[] = [
       word === "running"
         ? "The resident CEO accepts scheduled and event-driven wakeups."
         : "The resident CEO is stopped and does not accept wakeups.",
+    divergence: "entity-scoped" as const,
+  })),
+  ...residentCeoDelegationStatuses.map((word) => ({
+    word,
+    entity: "RuntimeSession" as const,
+    field: "resident CEO delegation status",
+    meaning: {
+      accepted: "The profile reserved the delegation before runtime launch.",
+      running: "The delegation is processing the request.",
+      completed: "The CEO delivered its response and linked proposals.",
+      failed: "The delegation ended without delivery.",
+      cancelled: "The owner cancelled this delegation. Quiescence is reported separately.",
+    }[word],
     divergence: "entity-scoped" as const,
   })),
   ...taskThreadStatuses.map((word) => ({

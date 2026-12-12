@@ -7,6 +7,8 @@ import { actionRpc, optionalEnum, shape, type RpcShape } from "./daemon-protocol
 import {
   decisionProviderVendorWords,
   residentCeoApprovalGateModeWords,
+  residentCeoCallerKindWords,
+  residentCeoDelegationStatusWords,
   residentCeoExecutionPolicyWords,
   residentCeoHistoryCauseFilterWords,
   residentCeoModeWords,
@@ -47,6 +49,65 @@ function settingsActionRpcRule(field: GeneratedSettingsActionInputField): RpcSha
     default:
       return "string?";
   }
+}
+
+const residentCeoSubmission = shape({
+  message: "string",
+  callerId: "string?",
+  callerKind: optionalEnum(residentCeoCallerKindWords),
+  idempotencyKey: "string?",
+});
+
+// The CLI and local RPC clients use these routes. The renderer only receives daemonActionRoutes.
+export const residentCeoDelegationMethods = Object.freeze([
+  {
+    id: "ceo-cancel",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    method: "repo.residentCeo.delegation.cancel",
+    actionKind: "ceo-cancel",
+    requiresRepo: true,
+    commandClass: "admin",
+    params: shape({ repo: shape({ repoId: "string" }), payload: shape({ delegationId: "string", reason: "string?" }) }),
+  },
+  {
+    id: "ceo-delegate",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    method: "repo.residentCeo.delegate",
+    actionKind: "ceo-delegate",
+    requiresRepo: true,
+    commandClass: "admin",
+    params: shape({ repo: shape({ repoId: "string" }), payload: residentCeoSubmission }),
+  },
+  {
+    id: "ceo-delegation-show",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    method: "repo.residentCeo.delegation.read",
+    actionKind: "ceo-delegation-show",
+    requiresRepo: true,
+    commandClass: "repo-read",
+    params: shape({ repo: shape({ repoId: "string" }), payload: shape({ delegationId: "string" }) }),
+  },
+  {
+    id: "ceo-delegations",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    method: "repo.residentCeo.delegations.list",
+    actionKind: "ceo-delegations",
+    requiresRepo: true,
+    commandClass: "repo-read",
+    params: shape({
+      repo: shape({ repoId: "string" }),
+      payload: shape({ status: optionalEnum(residentCeoDelegationStatusWords), limit: "number?" }),
+    }),
+  },
+] as const);
+export type ResidentCeoDelegationMethod = (typeof residentCeoDelegationMethods)[number]["method"];
+
+export function isResidentCeoDelegationMethod(method: string): method is ResidentCeoDelegationMethod {
+  return residentCeoDelegationMethods.some((entry) => entry.method === method);
 }
 
 export const daemonActionRoutes = Object.freeze([
@@ -108,7 +169,10 @@ export const daemonActionRoutes = Object.freeze([
     actionKind: "ceo-stop",
     requiresRepo: true,
     commandClass: "admin",
-    params: shape({ repo: shape({ repoId: "string" }), payload: shape({}) }),
+    params: shape({
+      repo: shape({ repoId: "string" }),
+      payload: shape({ delegationId: "string?", reason: "string?" }),
+    }),
   },
   {
     id: "ceo-status",
@@ -128,7 +192,7 @@ export const daemonActionRoutes = Object.freeze([
     actionKind: "ceo-chat",
     requiresRepo: true,
     commandClass: "admin",
-    params: shape({ repo: shape({ repoId: "string" }), payload: shape({ message: "string" }) }),
+    params: shape({ repo: shape({ repoId: "string" }), payload: residentCeoSubmission }),
   },
   {
     id: "ceo-history",

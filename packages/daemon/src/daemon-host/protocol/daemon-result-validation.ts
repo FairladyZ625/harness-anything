@@ -1,3 +1,4 @@
+import { isResidentCeoDelegationMethod, type ResidentCeoDelegationMethod } from "./daemon-protocol-action-routes.ts";
 import { TASK_SUBMISSION_ARTIFACTS_SCHEMA } from "@harness-anything/application/queries";
 import { validateHomeOverviewResult } from "../home/home-overview-validation.ts";
 import { CANONICAL_EVENT_PAGE_SCHEMA } from "@harness-anything/kernel";
@@ -82,7 +83,8 @@ import { validateResidentCeoRpcResult } from "./daemon-protocol-validate-residen
 export function parseClientRpcResponse(method: string, result: JsonObject): JsonObject {
   if (method === "daemon.runtimeInstance.list" || method === "daemon.runtimeInstance.show")
     return parseRuntimeInstanceRpcResponse(method, result);
-  if (isDaemonActionRoute(method)) return parseDaemonActionResponse(method, result) as JsonObject;
+  if (isDaemonActionRoute(method) || isResidentCeoDelegationMethod(method))
+    return parseDaemonActionResponse(method, result) as JsonObject;
   if (method === "daemon.gui.control.receipt") return parseDaemonReadResult(method, result) as unknown as JsonObject;
   if (isDaemonReadRoute(method) && Object.hasOwn(resultValidators, method))
     return parseDaemonReadResponse(method, result) as unknown as JsonObject;
@@ -603,7 +605,10 @@ function previousDocumentReadResult(value: unknown): unknown {
   }
   return normalized;
 }
-export function parseDaemonActionResult(method: DaemonGuiActionMethod, value: unknown): DaemonGuiActionResult {
+export function parseDaemonActionResult(
+  method: DaemonGuiActionMethod | ResidentCeoDelegationMethod,
+  value: unknown,
+): DaemonGuiActionResult {
   const errors =
     method === "daemon.gui.control.request"
       ? validateDaemonControlReceipt(value)
@@ -626,7 +631,7 @@ export function parseDaemonActionResult(method: DaemonGuiActionMethod, value: un
   return value as DaemonGuiActionResult;
 }
 export function parseDaemonActionResponse(
-  method: DaemonGuiActionMethod,
+  method: DaemonGuiActionMethod | ResidentCeoDelegationMethod,
   value: unknown,
 ): DaemonGuiActionResult | DaemonProtocolErrorResult {
   if (isJsonObject(value) && value.opId === "N/A") {

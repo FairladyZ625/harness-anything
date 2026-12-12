@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { consumeKnownError, readDaemonRegistry } from "@harness-anything/kernel";
 import {
   assertResidentCeoPrincipal,
+  assertResidentCeoWakeActive,
   type ResidentCeoProfile,
   type ResidentCeoWatcherState,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
@@ -310,6 +311,14 @@ export function createResidentCeoRuntimeController(input: {
       now: context.now,
       createId: randomUUID,
       runtime: {
+        trackOwnerWake: (person, run) => runTrackedResidentCeoWake(repoId, person, run),
+        isActive: async (runtimeSessionId) => {
+          const result = await context.host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, auth);
+          return result.settlement == null;
+        },
+        cancel: async (runtimeSessionId, reason) => {
+          await context.host.cancelRuntime(repoId, { runtimeSessionId, reason }, auth);
+        },
         run: async (request) => {
           const receipt = await context.host.spawnRuntime(
               repoId,
@@ -391,27 +400,37 @@ export function createResidentCeoRuntimeController(input: {
                 }
                 return { response, persistentSessionId: session.session.providerSessionId, proposalId, execution };
               }
-              if (request.cause === "human-chat") {
+              if (request.cause === "human-chat" || request.cause === "delegation") {
                 const currentProfile = await profiles.read(request.principalPersonId);
                 if (currentProfile !== null) {
-                  const settledChat = await settleResidentCeoHumanChatTurn({
-                    profile: currentProfile,
-                    principalPersonId: request.principalPersonId,
-                    wakeId: request.wakeId,
-                    userMessage: request.message,
-                    response,
-                    service: {
-                      executeTier0Action: (actionInput) =>
-                        service.executeTier0Action(request.principalPersonId, actionInput, repoId),
-                      executeHaCommand: (haInput) =>
-                        service.executeHaCommand(request.principalPersonId, haInput, repoId),
-                      recordProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
-                      recordTier2Rejection: (rejection) =>
-                        service.recordTier2Rejection(request.principalPersonId, rejection, repoId),
-                      recordDeniedAction: (denied) =>
-                        service.recordDeniedAction(request.principalPersonId, denied, repoId),
-                    },
-                  });
+                  const record = assertResidentCeoWakeActive(currentProfile, request.wakeId);
+                  if (request.cause === "delegation" && !record)
+                    throw context.hostCodedError("resident_ceo_delegation_not_found", "Missing delegation.");
+                  const settledChat = await service.withDelegationEffect(
+                    request.principalPersonId,
+                    repoId,
+                    request.wakeId,
+                    () =>
+                      settleResidentCeoHumanChatTurn({
+                        ...(record?.wake.cause === "delegation" && { callerId: record.caller.id }),
+                        profile: currentProfile,
+                        principalPersonId: request.principalPersonId,
+                        wakeId: request.wakeId,
+                        userMessage: request.message,
+                        response,
+                        service: {
+                          executeTier0Action: (actionInput) =>
+                            service.executeTier0Action(request.principalPersonId, actionInput, repoId),
+                          executeHaCommand: (haInput) =>
+                            service.executeHaCommand(request.principalPersonId, haInput, repoId),
+                          recordProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
+                          recordTier2Rejection: (rejection) =>
+                            service.recordTier2Rejection(request.principalPersonId, rejection, repoId),
+                          recordDeniedAction: (denied) =>
+                            service.recordDeniedAction(request.principalPersonId, denied, repoId),
+                        },
+                      }),
+                  );
                   const chatProposalId =
                     settledChat.actionReceipts.find((entry) => typeof entry.proposalId === "string")?.proposalId ??
                     null;
@@ -998,7 +1017,6 @@ export function createResidentCeoRuntimeController(input: {
     profiles: residentCeoProfiles,
     service: residentCeoService,
     reconcileRunningWake: reconcileRunningResidentCeoWake,
-    runTrackedWake: runTrackedResidentCeoWake,
     startWatcher: watchResidentCeoInbox,
     stopWatcher: (repoId: string, principalPersonId: string): void => {
       mailboxPump.stopWatcher(residentCeoWatcherKey(repoId, principalPersonId));

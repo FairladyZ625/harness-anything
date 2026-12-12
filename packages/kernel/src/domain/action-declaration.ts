@@ -15,6 +15,8 @@ export const actionPresentation = {
     name: "重置常驻 CEO 会话",
     description: "清除当前主理人的常驻 CEO provider session。",
   },
+  "ceo-delegate": { domain: "daemon", name: "提交委派", description: "向常驻 CEO 提交一项外部委派。" },
+  "ceo-cancel": { domain: "daemon", name: "取消委派", description: "按编号取消一项常驻 CEO 委派。" },
   "ceo-chat": { domain: "daemon", name: "续聊常驻 CEO", description: "向当前主理人的常驻 CEO 发送消息。" },
   "ceo-approve": {
     domain: "daemon",
@@ -524,6 +526,8 @@ export const actionDeclarations = Object.freeze([
   hostAdmin("ceo-stop", undefined, false),
   hostAdmin("ceo-reset-session", undefined, false),
   hostAdmin("ceo-chat", undefined, false),
+  hostAdmin("ceo-delegate", undefined, false),
+  hostAdmin("ceo-cancel", undefined, false),
   hostAdmin("ceo-approve", undefined, false),
   hostAdmin("ceo-reject", undefined, false),
   declare("daemon-fleet-center-switch", "admin", { scope: "host-local", writer: "caller-process" }),

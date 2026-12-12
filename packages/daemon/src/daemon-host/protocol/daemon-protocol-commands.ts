@@ -33,6 +33,7 @@ import { peopleProtocolCommands } from "./daemon-protocol-commands-people.ts";
 import { relationProtocolCommands } from "./daemon-protocol-commands-relation.ts";
 import {
   daemonActionRoutes,
+  residentCeoDelegationMethods,
   interactiveRpcMethods,
   daemonStreamFacets,
   providerMethods,
@@ -46,6 +47,8 @@ import {
   AGENDA_PIN_CRITERIA,
   daemonRepoModeWords,
   residentCeoApprovalGateModeWords,
+  residentCeoCallerKindWords,
+  residentCeoDelegationStatusWords,
   residentCeoExecutionPolicyWords,
   residentCeoHistoryCauseFilterWords,
   residentCeoModeWords,
@@ -522,6 +525,25 @@ const peerProtocolCommands = (
   return read ? defineEdgeReplicaQueryOnlyReadCommand(command) : defineCenterForwardWriteCommand(command);
 });
 
+const residentCeoSubmissionInputs = [
+  cliInput("--message", "single", true, { code: "invalid_field" }, { field: "message", pathKind: "non-path" }),
+  cliInput(
+    "--idempotency-key",
+    "single",
+    false,
+    { code: "invalid_field" },
+    { field: "idempotencyKey", pathKind: "non-path" },
+  ),
+  cliInput("--caller-id", "single", false, { code: "invalid_field" }, { field: "callerId", pathKind: "non-path" }),
+  cliInput(
+    "--caller-kind",
+    "single",
+    false,
+    { code: "invalid_field" },
+    { field: "callerKind", pathKind: "non-path", enum: residentCeoCallerKindWords },
+  ),
+] as const;
+
 const residentCeoProtocolCommands = Object.freeze([
   defineHostAdminCommand({
     id: "ceo-config",
@@ -740,10 +762,38 @@ const residentCeoProtocolCommands = Object.freeze([
     hostAuthority: "own-session",
     phase: "ResidentCeo",
     path: ["ceo", "stop"],
-    summary: "Stop the signed-in person's resident CEO.",
+    summary: "Stop the resident CEO or cancel only the specified delegation.",
     method: "repo.residentCeo.stop",
     payloadFields: [],
-    inputs: [],
+    inputs: [
+      cliInput(
+        "--delegation-id",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { field: "delegationId", pathKind: "non-path" },
+      ),
+      cliInput("--reason", "single", false, { code: "invalid_field" }, { field: "reason", pathKind: "non-path" }),
+    ],
+  }),
+  defineHostAdminCommand({
+    id: "ceo-cancel",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    path: ["ceo", "cancel"],
+    summary: "Cancel one delegation and report remaining active sessions.",
+    method: "repo.residentCeo.delegation.cancel",
+    payloadFields: [],
+    inputs: [
+      cliInput(
+        "--delegation-id",
+        "single",
+        true,
+        { code: "invalid_field" },
+        { field: "delegationId", pathKind: "non-path" },
+      ),
+      cliInput("--reason", "single", false, { code: "invalid_field" }, { field: "reason", pathKind: "non-path" }),
+    ],
   }),
   defineRepoReadCommand({
     id: "ceo-status",
@@ -764,8 +814,53 @@ const residentCeoProtocolCommands = Object.freeze([
     summary: "Send a message to the signed-in person's resident CEO and continue its persistent provider session.",
     method: "repo.residentCeo.chat",
     payloadFields: [],
+    inputs: residentCeoSubmissionInputs,
+  }),
+  defineHostAdminCommand({
+    id: "ceo-delegate",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    path: ["ceo", "delegate"],
+    summary: "Submit an external delegation and return its durable ID.",
+    method: "repo.residentCeo.delegate",
+    payloadFields: [],
+    inputs: residentCeoSubmissionInputs,
+  }),
+  defineRepoReadCommand({
+    id: "ceo-delegation-show",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    path: ["ceo", "delegation", "show", "<delegation-id>"],
+    summary: "Read a delegation with its bound proposals and delivery receipt.",
+    method: "repo.residentCeo.delegation.read",
+    positional: "delegationId",
+    positionalInputs: [{ name: "<delegation-id>", pathKind: "non-path", pathReader: "none" }],
+    payloadFields: [],
+    inputs: [],
+  }),
+  defineRepoReadCommand({
+    id: "ceo-delegations",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    path: ["ceo", "delegations"],
+    summary: "List recent delegations, newest first.",
+    method: "repo.residentCeo.delegations.list",
+    payloadFields: [],
     inputs: [
-      cliInput("--message", "single", true, { code: "invalid_field" }, { field: "message", pathKind: "non-path" }),
+      cliInput(
+        "--status",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { field: "status", pathKind: "non-path", enum: residentCeoDelegationStatusWords },
+      ),
+      cliInput(
+        "--limit",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { field: "limit", pathKind: "non-path", projection: "number", regex: "^[1-9][0-9]*$" },
+      ),
     ],
   }),
   defineRepoReadCommand({
@@ -1704,6 +1799,7 @@ export const fleetProtocolMethods = Object.freeze([
 
 export const daemonOwnedRpcMethods = Object.freeze([
   ...daemonProtocolMethods,
+  ...residentCeoDelegationMethods,
   ...runtimeInstanceMethods,
   ...providerMethods,
   ...runtimeInstanceAuthMethods,

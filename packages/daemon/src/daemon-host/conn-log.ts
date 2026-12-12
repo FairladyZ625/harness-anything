@@ -26,6 +26,8 @@ const routineMethods = new Set([
   "repo.reckoning.signals.read",
   "repo.policy.metadata.read",
   "repo.residentCeo.status",
+  "repo.residentCeo.delegation.read",
+  "repo.residentCeo.delegations.list",
   "repo.residentCeo.history",
   "repo.residentCeo.proposals",
 ]);

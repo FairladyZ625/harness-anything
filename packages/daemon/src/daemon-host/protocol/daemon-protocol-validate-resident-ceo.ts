@@ -1,10 +1,33 @@
 import { isJsonObject } from "./json-rpc-types.ts";
 import { validationError } from "./daemon-protocol-validate-entities.ts";
-import { residentCeoWakeCauseWords } from "./daemon-protocol-vocabulary.ts";
+import {
+  residentCeoCallerKindWords,
+  residentCeoDelegationStatusWords,
+  residentCeoWakeCauseWords,
+} from "./daemon-protocol-vocabulary.ts";
 import { isValidResidentCeoSessionRotationMetadata } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 
 function isNullableString(value: unknown): boolean {
   return value === null || typeof value === "string";
+}
+
+function validDelegation(value: unknown): boolean {
+  return (
+    isJsonObject(value) &&
+    typeof value.delegationId === "string" &&
+    Number.isSafeInteger(value.version) &&
+    Number.isSafeInteger(value.rootDelegationVersion) &&
+    residentCeoDelegationStatusWords.some((status) => status === value.status) &&
+    isJsonObject(value.caller) &&
+    typeof value.caller.id === "string" &&
+    (residentCeoCallerKindWords as readonly string[]).includes(String(value.caller.kind)) &&
+    isJsonObject(value.wake) &&
+    value.wake.delegationId === value.delegationId &&
+    (value.delivery === null ||
+      (isJsonObject(value.delivery) &&
+        value.delivery.delegationId === value.delegationId &&
+        value.delivery.rootDelegationVersion === value.rootDelegationVersion))
+  );
 }
 
 function isValidResidentCeoProfileValue(value: unknown): boolean {
@@ -43,6 +66,11 @@ function isValidResidentCeoProfileValue(value: unknown): boolean {
     return false;
   if (value.approvalGate !== undefined && !isJsonObject(value.approvalGate)) return false;
   if (value.proposals !== undefined && (!Array.isArray(value.proposals) || !value.proposals.every(isJsonObject)))
+    return false;
+  if (
+    value.delegations !== undefined &&
+    (!Array.isArray(value.delegations) || !value.delegations.every(validDelegation))
+  )
     return false;
   if (value.history !== undefined && (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry)))
     return false;
@@ -123,6 +151,62 @@ export function validateResidentCeoRpcResult(method: string, value: unknown): re
         ),
       ];
   }
+  if (
+    method === "repo.residentCeo.delegations.list" &&
+    (!Array.isArray(value.delegations) || !value.delegations.every(validDelegation))
+  )
+    return [validationError(method, "delegations", value.delegations, "expected delegation records")];
+  if (method === "repo.residentCeo.delegation.read") {
+    const record = value.delegation;
+    if (
+      !isJsonObject(record) ||
+      !validDelegation(record) ||
+      !Array.isArray(value.proposals) ||
+      !value.proposals.every(
+        (p) =>
+          isJsonObject(p) &&
+          p.delegationId === record.delegationId &&
+          p.rootDelegationVersion === record.rootDelegationVersion,
+      ) ||
+      !(
+        value.delivery === null ||
+        (isJsonObject(value.delivery) &&
+          value.delivery.delegationId === record.delegationId &&
+          value.delivery.rootDelegationVersion === record.rootDelegationVersion)
+      )
+    )
+      return [validationError(method, "delegation", record, "expected bound proposals and delivery")];
+  }
+  const submission =
+    method === "repo.residentCeo.delegate" || (method === "repo.residentCeo.chat" && value.delegationId !== undefined);
+  const cancellation =
+    method === "repo.residentCeo.delegation.cancel" ||
+    (method === "repo.residentCeo.stop" && value.delegationId !== undefined);
+  if (
+    (submission || cancellation) &&
+    (!isJsonObject(value.delegation) ||
+      !validDelegation(value.delegation) ||
+      value.delegationId !== value.delegation.delegationId)
+  )
+    return [validationError(method, "delegation", value.delegation, "expected matching delegation")];
+  if (submission && (typeof value.deduplicated !== "boolean" || !isNullableString(value.response)))
+    return [validationError(method, "response", value.response, "expected submission receipt")];
+  if (
+    cancellation &&
+    (value.status !== "cancelled" ||
+      typeof value.quiescent !== "boolean" ||
+      typeof value.ceoStillRunning !== "boolean" ||
+      ![
+        value.cancelledWakeRuntimeSessionIds,
+        value.cancelledProposalIds,
+        value.cancelledChildRuntimeSessionIds,
+        value.remainingActiveRuntimeSessionIds,
+      ].every((ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string")) ||
+      (value.quiescent &&
+        Array.isArray(value.remainingActiveRuntimeSessionIds) &&
+        value.remainingActiveRuntimeSessionIds.length))
+  )
+    return [validationError(method, "quiescent", value.quiescent, "expected cancellation proof")];
   if (method === "repo.residentCeo.chat" && value.response !== undefined && !isNullableString(value.response))
     return [validationError(method, "response", value.response, "must be a string or null")];
   if (method === "repo.residentCeo.proposals") {

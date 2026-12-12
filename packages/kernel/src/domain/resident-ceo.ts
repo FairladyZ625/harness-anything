@@ -35,6 +35,13 @@ import {
   type ResidentCeoWakeStatus,
 } from "./resident-ceo-history.ts";
 
+import {
+  bindResidentCeoProposal,
+  residentCeoDelegationForWake,
+  type ResidentCeoDelegationBinding,
+  type ResidentCeoDelegationRecord,
+} from "./resident-ceo-delegation-lifecycle.ts";
+export * from "./resident-ceo-delegation-lifecycle.ts";
 export * from "./resident-ceo-actions.ts";
 export * from "./resident-ceo-auth-policy.ts";
 export * from "./resident-ceo-history.ts";
@@ -107,7 +114,7 @@ export type ResidentCeoGateEvaluation =
       readonly verdict: ResidentCeoGateVerdict;
     };
 
-export interface ResidentCeoWakeReceipt {
+export interface ResidentCeoWakeReceipt extends ResidentCeoDelegationBinding {
   readonly wakeId: string;
   readonly cause: ResidentCeoWakeCause;
   readonly requestedAt: string;
@@ -124,7 +131,7 @@ export interface ResidentCeoProposalTerminalOutcome {
   readonly reportedAt: string;
 }
 
-export interface ResidentCeoDelegationProposal {
+export interface ResidentCeoDelegationProposal extends ResidentCeoDelegationBinding {
   readonly proposalId: string;
   readonly peerRequestId: string;
   readonly fromPersonId: string;
@@ -197,6 +204,7 @@ export interface ResidentCeoProfile {
   readonly persistentSessionId: string | null;
   readonly status: ResidentCeoProfileStatus;
   readonly lastWake: ResidentCeoWakeReceipt | null;
+  readonly delegations?: readonly ResidentCeoDelegationRecord[];
   readonly proposals?: readonly ResidentCeoDelegationProposal[];
   readonly actionAuditLog?: readonly ResidentCeoActionAuditEntry[];
   readonly history?: readonly ResidentCeoHistoryEntry[];
@@ -1153,7 +1161,13 @@ export function residentCeoWakeReceipt(input: {
   readonly persistentSessionId?: string | null;
   readonly detail?: string | null;
 }): ResidentCeoProfile {
+  const delegation = residentCeoDelegationForWake(input.profile, input.wakeId);
   const receipt: ResidentCeoWakeReceipt = {
+    ...(delegation && {
+      delegationId: delegation.delegationId,
+      rootDelegationVersion: delegation.rootDelegationVersion,
+      caller: delegation.caller,
+    }),
     wakeId: input.wakeId,
     cause: input.cause,
     requestedAt: input.requestedAt,
@@ -1191,6 +1205,7 @@ export function upsertResidentCeoProposal(
   proposal: ResidentCeoDelegationProposal,
   updatedAt: string,
 ): ResidentCeoProfile {
+  proposal = bindResidentCeoProposal(profile, proposal);
   const existing = profile.proposals ?? [];
   const next = existing.some((entry) => entry.proposalId === proposal.proposalId)
     ? existing.map((entry) => (entry.proposalId === proposal.proposalId ? proposal : entry))

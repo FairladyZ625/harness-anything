@@ -1,3 +1,4 @@
+import { isResidentCeoDelegationMethod, type ResidentCeoDelegationMethod } from "./daemon-protocol-action-routes.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { generatedSettingsFieldProtocolProjection } from "@harness-anything/preset/internal/preset-command-contract";
 import {
@@ -141,7 +142,7 @@ export function validateDaemonRpcCall(value: unknown): readonly string[] {
       );
     }
   }
-  if (!errors.length && isNamedActionRoute(value.method))
+  if (!errors.length && (isNamedActionRoute(value.method) || isResidentCeoDelegationMethod(value.method)))
     errors.push(...validateNamedActionPayload(value.method, (value.params as JsonObject).payload));
   if (!errors.length && value.method === "repo.terminal.attach") {
     const { afterSeq, daemonGeneration } = (value.params as JsonObject).payload as JsonObject;
@@ -394,7 +395,10 @@ export const parseDaemonRpcParams = ((method: string, params: unknown) => {
   };
 }) as ParseDaemonRpcParams;
 
-export function validateNamedActionPayload(method: DaemonGuiActionMethod, value: unknown): string[] {
+export function validateNamedActionPayload(
+  method: DaemonGuiActionMethod | ResidentCeoDelegationMethod,
+  value: unknown,
+): string[] {
   if (!isJsonObject(value)) return ["GUI action payload must be an object"];
   const errors: string[] = [...rejectSecretKeys(value)],
     exactItem = (item: unknown, required: readonly string[], optional: readonly string[] = []) =>

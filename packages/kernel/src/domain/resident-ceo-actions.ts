@@ -45,7 +45,7 @@ export type ResidentCeoProposalActionKind = ResidentCeoTier1ActionKind | "ha_com
 export type ResidentCeoCleanupMode = (typeof residentCeoCleanupModes)[number];
 export type ResidentCeoActionAuditOutcome = (typeof residentCeoActionAuditOutcomes)[number];
 export type ResidentCeoPeerReplyOutcome = (typeof residentCeoPeerReplyOutcomes)[number];
-export type ResidentCeoProposalSourceChannel = "peer-request" | "human-chat";
+export type ResidentCeoProposalSourceChannel = "peer-request" | "human-chat" | "delegation";
 type ResidentCeoTier2ForbiddenAction = (typeof residentCeoTier2ForbiddenActions)[number];
 
 const TARGET_NODE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -701,6 +701,8 @@ export function evaluateResidentCeoTier0Access(
     }
     return allowTier0Access("owner-direct");
   }
+  if (input.channel === "delegation" && !residentCeoDelegationAllowlist(profile).includes(input.actorPersonId))
+    return denyTier0Access("resident_ceo_tier0_target_denied", "External caller needs explicit sender trust.");
   const allowedTargets = new Set([profile.principalPersonId, ...residentCeoDelegationAllowlist(profile)]);
   if (input.actionKind === "peer_ask") {
     if (!input.targetPersonId || !allowedTargets.has(input.targetPersonId)) {

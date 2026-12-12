@@ -44,7 +44,15 @@ const directRepoActionMethods = new Set([
   "repo.task.witness.run",
 ]);
 const envelopeRepoActionMethods = new Set(["repo.task.run", "repo.task.read", "repo.trace.read"]);
-const residentCeoOperations = new Set(["start", "stop", "status", "history", "proposals"]);
+const residentCeoOperations = new Set([
+  "start",
+  "stop",
+  "status",
+  "history",
+  "proposals",
+  "delegation.read",
+  "delegations.list",
+]);
 const RESIDENT_CEO_MAX_HA_DETAIL_CHARS = 1_500;
 
 type ResidentCeoHaBrokerRoute =
@@ -383,11 +391,13 @@ export function makeResidentCeoHaBroker(
       case "runtime_spawn": {
         const spawned = await bridge.host.spawnRuntime(
           repoId,
-          { ...args, ...(nonEmptyString(args.dispatchKey) ? {} : { dispatchKey: input.idempotencyKey }) },
+          // Scope a new runtime to this wake or approval. Reusing a caller's key could adopt a sibling.
+          { ...args, dispatchKey: input.idempotencyKey },
           auth,
         );
         const runtimeSessionId = typeof spawned.runtimeSessionId === "string" ? spawned.runtimeSessionId : null;
         return {
+          spawned: true,
           resultRef: runtimeSessionId ? `session/${runtimeSessionId}` : targetRef,
           runtimeSessionId,
           taskId: nonEmptyString(args.taskId) ? args.taskId : null,

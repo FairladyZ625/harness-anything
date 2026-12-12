@@ -8,6 +8,7 @@ import {
   parseResidentCeoTurnActions,
   RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN,
   RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN,
+  type ResidentCeoWakeCause,
   type ResidentCeoLeaseSnapshot,
   type ResidentCeoProfile,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
@@ -102,19 +103,23 @@ function requireUnblockedLease(
   return { hasOwnExpiredLease: checked.hasOwnExpiredLease };
 }
 
-export function buildResidentCeoHumanChatPrompt(profile: ResidentCeoProfile, message: string): string {
+export function buildResidentCeoHumanChatPrompt(
+  profile: ResidentCeoProfile,
+  message: string,
+  external = false,
+): string {
   if (effectiveResidentCeoExecutionPolicy(profile) !== "approval-gated") return message;
   return [
     "You are the owner's Resident CEO running in a read-only sandbox (permissionMode: read-only, MCP disabled).",
     "For normal questions, reply in plain text.",
-    'When the owner asks you to execute an authorized Tier 0 or Tier 1 action, respond with a JSON object (optionally fenced in ```json) using either a single action or {"reply":"...","actions":[...]}.',
+    'When the sender asks you to execute an authorized Tier 0 or Tier 1 action, respond with a JSON object (optionally fenced in ```json) using either a single action or {"reply":"...","actions":[...]}.',
     "Supported Tier 0 actions (max 3 per turn): peer_ask {action,toPersonId,summary,requestKind?,claim?,requestedAction?,workId?}, peer_reply {action,requestId,claim,requestedAction?,outcome?,reason?}, runtime_steer {action,runtimeSessionId|dispatchId,prompt}.",
     'Supported Tier 1 actions (owner-direct auto-executed on human-chat): promote_and_dispatch {action,title,workId?,agentId?,targetNodeId?,prompt?,rationale}, start_and_dispatch_existing {action,taskId,agentId?,targetNodeId?,prompt?,rationale}, archive_or_cancel_unleased {action,taskId,cleanupMode?:"archive"|"cancel",rationale}, doc_sync_plan {action,taskId,planContent,rationale}.',
     "Tier 2 actions (review_consent, task_complete, force_takeover, merge_pr, modify_ci_gate) are strictly forbidden and always fail-closed rejected.",
     ...residentCeoHaCommandProtocolLines(),
     ...(profile.defaultWorkId ? [`Configured default workId: ${profile.defaultWorkId}`] : []),
     ...(profile.defaultAgentId ? [`Configured default agentId: ${profile.defaultAgentId}`] : []),
-    "Owner message:",
+    external ? "External delegation (sender trust policy applies):" : "Owner message:",
     message,
   ].join("\n");
 }
@@ -492,14 +497,14 @@ interface ResidentCeoTurnActionServicePort {
   }>;
   readonly recordTier2Rejection: (input: {
     readonly wakeId: string;
-    readonly channel: "human-chat" | "peer-request" | "heartbeat";
+    readonly channel: ResidentCeoWakeCause;
     readonly actorPersonId: string;
     readonly rawAction: string;
     readonly rationale: string;
   }) => Promise<ResidentCeoActionReceipt>;
   readonly recordDeniedAction: (input: {
     readonly wakeId: string;
-    readonly channel: "human-chat" | "peer-request" | "heartbeat";
+    readonly channel: ResidentCeoWakeCause;
     readonly tier: "tier0" | "tier1" | "tier2" | "ha_command";
     readonly actionKind: string;
     readonly actorPersonId: string;
@@ -518,6 +523,7 @@ function extractOwnerMessage(prompt: string): string {
 export async function settleResidentCeoHumanChatTurn(input: {
   readonly profile: ResidentCeoProfile;
   readonly principalPersonId: string;
+  readonly callerId?: string;
   readonly wakeId: string;
   readonly userMessage: string;
   readonly response: string;
@@ -526,15 +532,19 @@ export async function settleResidentCeoHumanChatTurn(input: {
   if (effectiveResidentCeoExecutionPolicy(input.profile) !== "approval-gated") {
     return { response: input.response, actionReceipts: [] };
   }
-  const cleanUserMessage = extractOwnerMessage(input.userMessage);
+  const channel = input.callerId === undefined ? "human-chat" : "delegation";
+  const actorPersonId = input.callerId ?? input.principalPersonId;
+  const cleanUserMessage =
+    input.userMessage.split("External delegation (sender trust policy applies):\n").at(-1) ?? input.userMessage;
+  const summary = channel === "human-chat" ? extractOwnerMessage(input.userMessage) : cleanUserMessage;
   const parsed = parseResidentCeoTurnActions(input.response, {
-    channel: "human-chat",
+    channel,
     fallbackToProposeTask: false,
     fallback: {
-      summary: cleanUserMessage,
+      summary,
       defaultWorkId: input.profile.defaultWorkId ?? null,
       defaultAgentId: input.profile.defaultAgentId ?? null,
-      requestedAction: cleanUserMessage,
+      requestedAction: summary,
     },
   });
   if (parsed.mode === "reply_only" || parsed.mode === "advise_only") {
@@ -552,10 +562,10 @@ export async function settleResidentCeoHumanChatTurn(input: {
         receipts.push(
           await input.service.recordDeniedAction({
             wakeId: input.wakeId,
-            channel: "human-chat",
+            channel,
             tier: "ha_command",
             actionKind: action.command,
-            actorPersonId: input.principalPersonId,
+            actorPersonId,
             errorCode: limited ? "resident_ceo_ha_command_limit_exceeded" : "resident_ceo_delegation_unavailable",
             detail: limited
               ? `HA command ${action.command} exceeded per-turn limit (${RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN}).`
@@ -567,13 +577,13 @@ export async function settleResidentCeoHumanChatTurn(input: {
       receipts.push(
         await input.service.executeHaCommand({
           wakeId: input.wakeId,
-          channel: "human-chat",
-          actorPersonId: input.principalPersonId,
+          channel,
+          actorPersonId,
           sequence: index,
           command: action.command,
           args: action.args,
           rationale: action.rationale,
-          summary: cleanUserMessage,
+          summary,
         }),
       );
       continue;
@@ -582,8 +592,8 @@ export async function settleResidentCeoHumanChatTurn(input: {
       receipts.push(
         await input.service.recordTier2Rejection({
           wakeId: input.wakeId,
-          channel: "human-chat",
-          actorPersonId: input.principalPersonId,
+          channel,
+          actorPersonId,
           rawAction: action.rawAction,
           rationale: action.rationale,
         }),
@@ -594,10 +604,10 @@ export async function settleResidentCeoHumanChatTurn(input: {
       receipts.push(
         await input.service.recordDeniedAction({
           wakeId: input.wakeId,
-          channel: "human-chat",
+          channel,
           tier: "tier1",
           actionKind: action.rawAction || "unknown",
-          actorPersonId: input.principalPersonId,
+          actorPersonId,
           errorCode: action.errorCode,
           detail: action.reason,
         }),
@@ -609,10 +619,10 @@ export async function settleResidentCeoHumanChatTurn(input: {
         receipts.push(
           await input.service.recordDeniedAction({
             wakeId: input.wakeId,
-            channel: "human-chat",
+            channel,
             tier: "tier0",
             actionKind: action.actionKind,
-            actorPersonId: input.principalPersonId,
+            actorPersonId,
             errorCode: "resident_ceo_tier0_limit_exceeded",
             detail: `Tier 0 action ${action.actionKind} exceeded per-turn limit (${RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN}).`,
           }),
@@ -623,22 +633,21 @@ export async function settleResidentCeoHumanChatTurn(input: {
       receipts.push(
         await input.service.executeTier0Action({
           wakeId: input.wakeId,
-          channel: "human-chat",
-          actorPersonId: input.principalPersonId,
+          channel,
+          actorPersonId,
           targetPersonId: action.actionKind === "peer_ask" ? action.toPersonId : null,
           action,
         }),
       );
       continue;
     }
-    // Tier 1 action -> owner-direct via recordProposal
-    const syntheticPeerId = `human-chat:${input.wakeId}:${index}`;
+    const syntheticPeerId = `${channel}:${input.wakeId}:${index}`;
     const recorded = await input.service.recordProposal({
       peerRequestId: syntheticPeerId,
-      fromPersonId: input.principalPersonId,
-      summary: cleanUserMessage,
+      fromPersonId: actorPersonId,
+      summary,
       actionKind: action.actionKind,
-      sourceChannel: "human-chat",
+      sourceChannel: channel,
       targetTaskId: action.actionKind === "promote_and_dispatch" ? null : action.targetTaskId,
       cleanupMode: action.actionKind === "archive_or_cancel_unleased" ? action.cleanupMode : null,
       planContent: action.actionKind === "doc_sync_plan" ? action.planContent : null,

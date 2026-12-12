@@ -215,6 +215,24 @@ test("preset process RPC enforces object inputs and keeps status closed", () => 
   const start = { repo: { repoId: "alpha" }, payload: { presetId: "user-canary", entrypoint: "check", inputs: { title: "Canary" }, idempotencyKey: "once" } }, status = { repo: { repoId: "alpha" }, payload: { runId: "run_1" } };
   assert.equal(parseDaemonRpcParams("repo.preset.run.start", start).ok, true); assert.equal(parseDaemonRpcParams("repo.preset.run.start", { ...start, payload: { ...start.payload, allowScripts: true } }).ok, false); assert.equal(parseDaemonRpcParams("repo.preset.run.start", { ...start, payload: { ...start.payload, inputs: "open" } }).ok, false); assert.equal(parseDaemonRpcParams("repo.preset.run.status", status).ok, true); assert.equal(parseDaemonRpcParams("repo.preset.run.status", { ...status, payload: { ...status.payload, retry: true } }).ok, false);
 });
+test("delegation RPCs keep closed payloads without adding renderer actions", () => {
+  const cases = new Map<string, Record<string, unknown>>([
+    ["repo.residentCeo.delegation.cancel", { delegationId: "del_a", reason: "Withdraw" }],
+    [
+      "repo.residentCeo.delegate",
+      { message: "Review", callerId: "sender", callerKind: "service", idempotencyKey: "request" },
+    ],
+    ["repo.residentCeo.delegation.read", { delegationId: "del_a" }],
+    ["repo.residentCeo.delegations.list", { status: "running", limit: 2 }],
+  ]);
+  for (const [method, payload] of cases) {
+    const repo = { repoId: "alpha" };
+    assert.equal(isDaemonActionRoute(method), false, method);
+    assert.equal(parseDaemonRpcParams(method, { repo, payload }).ok, true, method);
+    assert.equal(parseDaemonRpcParams(method, { repo, payload: { ...payload, unexpected: true } }).ok, false, method);
+  }
+});
+
 // prettier-ignore
 
 test("GUI action facets are exact, typed, and exclude the generic runner", () => {

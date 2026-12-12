@@ -90,6 +90,31 @@
         "read": false
       }
     },
+    "ceo-cancel": {
+      "owner": "daemon",
+      "concurrency": {
+        "expectedVersion": {
+          "authority": "not-applicable"
+        },
+        "leasePolicy": {
+          "authority": "daemon-host"
+        },
+        "occurrenceClaim": {
+          "authority": "not-applicable"
+        },
+        "idempotency": {
+          "authority": "caller-owned"
+        },
+        "artifactOwnership": {
+          "owner": "host-local",
+          "refTemplate": "daemon-host"
+        }
+      },
+      "execution": {
+        "ingress": "ceo-cancel",
+        "read": false
+      }
+    },
     "ceo-chat": {
       "owner": "daemon",
       "concurrency": {
@@ -137,6 +162,31 @@
       },
       "execution": {
         "ingress": "ceo-config",
+        "read": false
+      }
+    },
+    "ceo-delegate": {
+      "owner": "daemon",
+      "concurrency": {
+        "expectedVersion": {
+          "authority": "not-applicable"
+        },
+        "leasePolicy": {
+          "authority": "daemon-host"
+        },
+        "occurrenceClaim": {
+          "authority": "not-applicable"
+        },
+        "idempotency": {
+          "authority": "caller-owned"
+        },
+        "artifactOwnership": {
+          "owner": "host-local",
+          "refTemplate": "daemon-host"
+        }
+      },
+      "execution": {
+        "ingress": "ceo-delegate",
         "read": false
       }
     },
@@ -2236,6 +2286,12 @@
         "route": "assignment-migrate",
         "role": "support",
         "order": 0
+      }
+    ],
+    "ceo-delegate": [
+      {
+        "candidateId": "action:packages/kernel:packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#failure:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "ceo-delegate"
       }
     ],
     "daemon-connection-add": [
