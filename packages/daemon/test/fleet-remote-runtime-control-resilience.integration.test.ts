@@ -601,7 +601,8 @@ test(
     const openUpstreams = new Set<net.Socket>();
     const allProxySockets = new Set<net.Socket>();
     const cliCommandUpstreams: net.Socket[] = [];
-    let positiveControlDownstream: net.Socket | undefined;
+    const proxyUpstreamsByClientPort = new Map<number, net.Socket>();
+    let positiveControlClientPort: number | undefined;
     let positiveControlUpstreamResolve!: (socket: net.Socket) => void;
     const positiveControlUpstream = new Promise<net.Socket>((resolve) => {
       positiveControlUpstreamResolve = resolve;
@@ -616,7 +617,11 @@ test(
       allProxySockets.add(downstream);
       allProxySockets.add(upstream);
       openUpstreams.add(upstream);
-      if (downstream === positiveControlDownstream) positiveControlUpstreamResolve(upstream);
+      const clientPort = downstream.remotePort;
+      if (clientPort !== undefined) {
+        proxyUpstreamsByClientPort.set(clientPort, upstream);
+        if (clientPort === positiveControlClientPort) positiveControlUpstreamResolve(upstream);
+      }
       if (captureCliConnections) {
         cliCommandUpstreams.push(upstream);
         if (cliCommandUpstreams.length === 1) firstCliConnectionResolve(upstream);
@@ -635,6 +640,7 @@ test(
         openUpstreams.delete(upstream);
         allProxySockets.delete(downstream);
         allProxySockets.delete(upstream);
+        if (clientPort !== undefined) proxyUpstreamsByClientPort.delete(clientPort);
         downstream.destroy();
         upstream.destroy();
       };
@@ -773,7 +779,14 @@ test(
 
     // Positive control: an unrelated accepted TCP socket takes the old array position [1]. It
     // sends no client data, so it cannot be mistaken for the CLI retry response.
-    positiveControlDownstream = net.connect(proxyPort, "127.0.0.1");
+    const positiveControlDownstream = net.connect(proxyPort, "127.0.0.1");
+    positiveControlDownstream.once("connect", () => {
+      const clientPort = positiveControlDownstream.localPort;
+      if (clientPort === undefined) throw new Error("Positive-control socket has no local port");
+      positiveControlClientPort = clientPort;
+      const upstream = proxyUpstreamsByClientPort.get(clientPort);
+      if (upstream) positiveControlUpstreamResolve(upstream);
+    });
     const unrelatedUpstream = await positiveControlUpstream;
     const unrelatedIndex = cliCommandUpstreams.indexOf(unrelatedUpstream);
     cliCommandUpstreams.splice(unrelatedIndex, 1);
