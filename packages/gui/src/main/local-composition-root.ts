@@ -10,7 +10,7 @@ import type {
 import { parseClientRpcResponse } from "@harness-anything/daemon/client";
 import { guiDaemonReadOnly, guiDaemonUserRoot, guiGlobalDaemonTarget } from "./gui-daemon-target.ts";
 import { interactiveRpcDescriptor } from "@harness-anything/daemon/protocol";
-import { streamDaemonFacetAt } from "@harness-anything/daemon/client";
+import { closePooledDaemonStreams, streamDaemonFacetAt } from "@harness-anything/daemon/client";
 import type { FirstRunBootstrapInput } from "../api/first-run-contract.ts";
 import { closeRepoScopedTargetWatchers, defaultRegistryReader, resolveRepoScopedTarget } from "./repo-scoped-target.ts";
 import { DEFAULT_GUI_CONNECT_TIMEOUT_MS, guiRequestTimeouts, type GuiRequestTimeouts } from "./gui-local-settings.ts";
@@ -81,6 +81,7 @@ export function createLocalGuiServiceBridge(): GuiServiceBridge {
         method,
         payload: params.payload,
         signal,
+        reuseConnection: true,
         onValue: emit,
         onClosed: (failure) =>
           emit({
@@ -335,6 +336,7 @@ export async function closeLocalGuiRpcConnections(): Promise<void> {
     const daemon = await client.catch(() => undefined);
     await daemon?.closePooledDaemonJsonRpcClients();
   }
+  await closePooledDaemonStreams();
   closeRepoScopedTargetWatchers();
 }
 

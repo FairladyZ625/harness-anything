@@ -134,6 +134,13 @@
         "order": 1324
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/client/local-json-rpc-stream.ts#MultiplexedDaemonStreamConnection.sendFrame:c12fae408ae73b43f0420d0f98e51ada",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1325
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/client/terminal-relay.ts#relayDaemonTerminal.detach.onValue:00ffc94ec39010ca2b2cbb453ac9c9fb",
         "route": "daemon-local-state",
         "role": "technical-port",

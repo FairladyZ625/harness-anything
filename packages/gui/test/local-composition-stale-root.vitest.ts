@@ -20,7 +20,13 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
  * 修后:每条请求按 repoId 从 daemon registry 取该仓的 canonicalRoot;旧根不再参与。
  */
 
-const METHODS = ["repo.tasks.list", "repo.tasks.wip", "repo.works.briefs.read"] as const;
+const METHODS = [
+  "repo.tasks.list",
+  "repo.tasks.wip",
+  "repo.works.briefs.read",
+  "repo.agentRuntime.attach",
+  "repo.terminal.attach",
+] as const;
 type Seen = { readonly method: string; readonly repoId: unknown };
 let acceptedConnections = 0,
   helloRequests = 0;
@@ -62,6 +68,27 @@ function responseFor(method: string): unknown {
   if (method === "repo.tasks.list") return taskList();
   if (method === "repo.tasks.wip") return taskWip();
   if (method === "repo.works.briefs.read") return workBriefs();
+  if (method === "repo.agentRuntime.attach") {
+    return {
+      ok: true,
+      status: "attached",
+      runtimeSessionId: "rt-1",
+      cursor: { repoId: "new-repo", streamKind: "agent-runtime", streamEpoch: "epoch-1", seq: 1 },
+      events: [],
+    };
+  }
+  if (method === "repo.terminal.attach") {
+    return {
+      schema: "terminal-attach/v1",
+      ok: true,
+      sessionId: "term-1",
+      attachmentId: "att-1",
+      daemonGeneration: 1,
+      status: "attached",
+      replayFromSeq: 0,
+      outputSeq: 0,
+    };
+  }
   throw new Error(`unexpected fixture method ${method}`);
 }
 
@@ -192,7 +219,9 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
       started = performance.now();
     do {
       const results = await Promise.all(
-        METHODS.map((method) => bridge.invoke(method, scopedRpcParams(method, { repoId: "new-repo" }))),
+        (["repo.tasks.list", "repo.tasks.wip", "repo.works.briefs.read"] as const).map((method) =>
+          bridge.invoke(method, scopedRpcParams(method, { repoId: "new-repo" })),
+        ),
       );
       for (const result of results) expect(result).toMatchObject({ ok: true });
       if (process.env.GUI_SOCKET_SOAK !== "1") break;
@@ -214,5 +243,39 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
       { method: "repo.tasks.wip", repoId: "third-repo" },
       { method: "repo.works.briefs.read", repoId: "third-repo" },
     ]);
+  });
+
+  it("keeps combined unary RPC and multiple facet stream subscriptions within <= 2 sockets", async () => {
+    const bridge = createLocalGuiServiceBridge();
+    const runtimeEvents: unknown[] = [];
+    const terminalEvents: unknown[] = [];
+    const runtimeAbort = new AbortController();
+    const terminalAbort = new AbortController();
+
+    const tasks = await bridge.invoke("repo.tasks.list", scopedRpcParams("repo.tasks.list", { repoId: "new-repo" }));
+    expect(tasks).toMatchObject({ ok: true });
+
+    const closeRuntime = await bridge.stream(
+      "repo.agentRuntime.attach",
+      { repo: { repoId: "new-repo" }, payload: { runtimeSessionId: "rt-1" } },
+      (value) => runtimeEvents.push(value),
+      runtimeAbort.signal,
+    );
+    const closeTerminal = await bridge.stream(
+      "repo.terminal.attach",
+      { repo: { repoId: "new-repo" }, payload: { sessionId: "term-1", cols: 80, rows: 24 } },
+      (value) => terminalEvents.push(value),
+      terminalAbort.signal,
+    );
+
+    const wip = await bridge.invoke("repo.tasks.wip", scopedRpcParams("repo.tasks.wip", { repoId: "new-repo" }));
+    expect(wip).toMatchObject({ ok: true });
+    expect(runtimeEvents.length).toBeGreaterThanOrEqual(1);
+    expect(terminalEvents.length).toBeGreaterThanOrEqual(1);
+    expect(acceptedConnections).toBeLessThanOrEqual(2);
+    expect(helloRequests).toBeLessThanOrEqual(2);
+
+    closeRuntime();
+    closeTerminal();
   });
 });

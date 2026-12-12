@@ -28,6 +28,7 @@ interface DaemonSocketStream {
   readonly onValue: (value: unknown) => void;
   readonly timeoutMs?: number;
   readonly invokingCommand?: string;
+  readonly reuseConnection?: boolean;
 }
 
 export function streamAgentRuntimeAt(
@@ -56,7 +57,10 @@ export async function streamDaemonFacetAt(
   void consumeDaemonStream({
     ...input,
     signal,
-    read: (payload, onValue, active) => readDaemonStreamAt({ ...input, payload, onValue, signal: active }),
+    read: (payload, onValue, active) =>
+      input.reuseConnection === true
+        ? readPooledDaemonStreamAt({ ...input, payload, onValue, signal: active })
+        : readDaemonStreamAt({ ...input, payload, onValue, signal: active }),
     onValue: (value) => {
       input.onValue(value);
       opened = true;
@@ -184,4 +188,326 @@ function streamProtocolErrorDetail(result: Record<string, unknown>, error: Recor
     if (typeof candidate === "string" && candidate.trim() !== "") return candidate;
   }
   return null;
+}
+
+interface MultiplexedStreamSub {
+  readonly eventMethod: string;
+  readonly method: DaemonStreamMethod;
+  readonly onValue: (value: unknown) => void | Promise<void>;
+  readonly resolveEnd: () => void;
+  readonly rejectEnd: (error: Error) => void;
+}
+
+interface MultiplexedAttachWaiter {
+  readonly id: number;
+  readonly resolve: (result: unknown) => void;
+  readonly reject: (error: Error) => void;
+}
+
+const helloFrameId = 1;
+
+class MultiplexedDaemonStreamConnection {
+  readonly socketPath: string;
+  private readonly socket: ReturnType<typeof createDaemonEndpointSocket>;
+  private readonly lines: ReturnType<typeof createInterface>;
+  private nextId = 2;
+  private closed = false;
+  private ready: Promise<void>;
+  private waiters: MultiplexedAttachWaiter[] = [];
+  private subs: MultiplexedStreamSub[] = [];
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly onEvict: () => void;
+
+  constructor(socketPath: string, timeoutMs: number, invokingCommand: string | undefined, onEvict: () => void) {
+    this.socketPath = socketPath;
+    this.onEvict = onEvict;
+    this.socket = createDaemonEndpointSocket(socketPath);
+    this.lines = createInterface({ input: this.socket });
+    const readyDeferred = Promise.withResolvers<void>();
+    this.ready = readyDeferred.promise;
+    const handshakeTimer = setTimeout(() => {
+      this.fail(streamInterrupted("Daemon did not answer the stream handshake."));
+    }, timeoutMs);
+    this.socket.once("error", (error) => {
+      clearTimeout(handshakeTimer);
+      this.fail(streamInterrupted(error.message));
+    });
+    this.lines.on("error", (error) => {
+      clearTimeout(handshakeTimer);
+      this.fail(streamInterrupted(error.message));
+    });
+    this.lines.on("close", () => {
+      clearTimeout(handshakeTimer);
+      this.fail(streamInterrupted("Daemon closed the stream connection."));
+    });
+    this.lines.on("line", (line) => {
+      void this.onLine(line, readyDeferred, handshakeTimer);
+    });
+    this.socket.once("connect", () => {
+      this.sendFrame(
+        helloFrameId,
+        "protocol.hello",
+        daemonHelloParams({
+          protocolVersion: currentDaemonProtocolVersion,
+          ...executionCredentialParams(),
+          ...(invokingCommand ? { invokingCommand } : {}),
+        }),
+      );
+    });
+    this.ready.then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  hasFacet(eventMethod: string): boolean {
+    return this.subs.some((sub) => sub.eventMethod === eventMethod);
+  }
+
+  async attach(input: {
+    readonly method: DaemonStreamMethod;
+    readonly eventMethod: string;
+    readonly repoId: string;
+    readonly payload: StreamPayload;
+    readonly onValue: (value: unknown) => void | Promise<void>;
+    readonly signal: AbortSignal;
+    readonly timeoutMs: number;
+  }): Promise<void> {
+    this.clearIdleTimer();
+    this.socket.ref();
+    await this.ready;
+    if (input.signal.aborted || this.closed) return;
+    const id = this.nextId++;
+    const responseDeferred = Promise.withResolvers<unknown>();
+    this.waiters = [...this.waiters, { id, resolve: responseDeferred.resolve, reject: responseDeferred.reject }];
+    const attachTimer = setTimeout(() => {
+      this.waiters = this.waiters.filter((entry) => entry.id !== id);
+      responseDeferred.reject(streamInterrupted("Daemon did not answer the stream attach."));
+    }, input.timeoutMs);
+    this.sendFrame(id, input.method, { repo: { repoId: input.repoId }, payload: input.payload });
+    let result: unknown;
+    try {
+      result = await responseDeferred.promise;
+    } finally {
+      clearTimeout(attachTimer);
+    }
+    if (isJsonObject(result) && result.ok === false && isJsonObject(result.error)) {
+      const code =
+        typeof result.error.code === "string" && result.error.code.trim() !== ""
+          ? result.error.code
+          : typeof result.code === "string" && result.code.trim() !== ""
+            ? result.code
+            : "invalid_result";
+      const detail = streamProtocolErrorDetail(result, result.error) ?? `${input.method} failed (${code})`;
+      throw new DaemonProtocolContractError(code, detail);
+    }
+    const receipt = parseDaemonStreamResult(input.method, result);
+    await input.onValue(receipt);
+    if (receipt.ok !== true || input.signal.aborted) {
+      this.maybeArmIdleTimer(input.timeoutMs);
+      return;
+    }
+    const endDeferred = Promise.withResolvers<void>();
+    const sub: MultiplexedStreamSub = {
+      eventMethod: input.eventMethod,
+      method: input.method,
+      onValue: input.onValue,
+      resolveEnd: endDeferred.resolve,
+      rejectEnd: endDeferred.reject,
+    };
+    this.subs = [...this.subs, sub];
+    const onAbort = () => {
+      this.subs = this.subs.filter((entry) => entry !== sub);
+      endDeferred.resolve();
+      this.maybeArmIdleTimer(input.timeoutMs);
+    };
+    input.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      await endDeferred.promise;
+    } finally {
+      input.signal.removeEventListener("abort", onAbort);
+      this.subs = this.subs.filter((entry) => entry !== sub);
+      this.maybeArmIdleTimer(input.timeoutMs);
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.clearIdleTimer();
+    this.onEvict();
+    this.lines.close();
+    this.socket.destroy();
+    const err = streamInterrupted("Daemon stream connection closed.");
+    for (const waiter of this.waiters.splice(0)) waiter.reject(err);
+    for (const sub of this.subs.splice(0)) sub.rejectEnd(err);
+  }
+
+  private sendFrame(id: number, method: string, params: unknown): void {
+    if (this.closed) return;
+    this.socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  }
+
+  private async onLine(
+    line: string,
+    readyDeferred: PromiseWithResolvers<void>,
+    handshakeTimer: ReturnType<typeof setTimeout>,
+  ): Promise<void> {
+    const parsedLine = await Promise.resolve(line).then(
+      (raw) => ({ ok: true as const, value: JSON.parse(raw) as unknown }),
+      () => ({ ok: false as const }),
+    );
+    if (!parsedLine.ok) {
+      this.fail(new DaemonProtocolContractError("invalid_result", "Invalid stream JSON."));
+      return;
+    }
+    const value: unknown = parsedLine.value;
+    if (!isJsonObject(value)) {
+      this.fail(new DaemonProtocolContractError("invalid_result", "Invalid stream envelope."));
+      return;
+    }
+    if (value.id === helloFrameId) {
+      clearTimeout(handshakeTimer);
+      if (isJsonObject(value.error)) {
+        const message =
+          typeof value.error.message === "string" && value.error.message.trim() !== ""
+            ? value.error.message
+            : "protocol.hello failed on stream connection";
+        const err = new DaemonProtocolContractError("invalid_result", message);
+        readyDeferred.reject(err);
+        this.fail(err);
+        return;
+      }
+      const outcome = await Promise.resolve()
+        .then(() => {
+          assertDaemonHello(value.result);
+          if (!supportsRecoverableStreams(value.result.protocolVersion)) throw recoverableStreamUpgradeRequired();
+        })
+        .then(
+          () => ({ ok: true as const }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+      if (!outcome.ok) {
+        const err = outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
+        readyDeferred.reject(err);
+        this.fail(err);
+        return;
+      }
+      readyDeferred.resolve();
+      return;
+    }
+    if (typeof value.id === "number") {
+      const waiter = this.waiters.find((entry) => entry.id === value.id);
+      if (!waiter) return;
+      this.waiters = this.waiters.filter((entry) => entry.id !== value.id);
+      if (isJsonObject(value.error)) {
+        const message =
+          typeof value.error.message === "string" && value.error.message.trim() !== ""
+            ? value.error.message
+            : `stream attach returned JSON-RPC error ${String(value.error.code ?? "")}`;
+        waiter.reject(new DaemonProtocolContractError("invalid_result", message));
+      } else {
+        waiter.resolve(value.result);
+      }
+      return;
+    }
+    if (typeof value.method === "string") {
+      for (const sub of this.subs) {
+        if (value.method === sub.eventMethod) {
+          await sub.onValue(parseDaemonStreamEvent(sub.method, value.params));
+          return;
+        }
+        if (value.method === `${sub.eventMethod}.end`) {
+          const parsed = await Promise.resolve()
+            .then(() => parseDaemonStreamEnd(value.params))
+            .then(
+              () => ({ ok: true as const }),
+              (error: unknown) => ({ ok: false as const, error }),
+            );
+          this.subs = this.subs.filter((entry) => entry !== sub);
+          if (parsed.ok) sub.resolveEnd();
+          else sub.rejectEnd(parsed.error instanceof Error ? parsed.error : new Error(String(parsed.error)));
+          return;
+        }
+      }
+    }
+  }
+
+  private fail(error: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.clearIdleTimer();
+    this.onEvict();
+    this.lines.close();
+    this.socket.destroy();
+    for (const waiter of this.waiters.splice(0)) waiter.reject(error);
+    for (const sub of this.subs.splice(0)) sub.rejectEnd(error);
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  private maybeArmIdleTimer(idleMs: number): void {
+    if (this.closed || this.subs.length > 0 || this.waiters.length > 0) return;
+    this.socket.unref();
+    this.clearIdleTimer();
+    const timer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.subs.length === 0 && this.waiters.length === 0) this.close();
+    }, idleMs);
+    timer.unref();
+    this.idleTimer = timer;
+  }
+}
+
+let pooledStreamConnections: MultiplexedDaemonStreamConnection[] = [];
+
+async function readPooledDaemonStreamAt(
+  input: Omit<DaemonSocketStream, "onValue"> & {
+    readonly signal: AbortSignal;
+    readonly onValue: (value: unknown) => void | Promise<void>;
+  },
+): Promise<void> {
+  if (input.signal.aborted) return;
+  const facet = daemonStreamFacetByMethod.get(input.method);
+  if (!facet) throw new DaemonProtocolContractError("method_not_allowed", "Unknown daemon stream.");
+  const timeoutMs = input.timeoutMs ?? daemonProtocolFleetPolicy.defaultValue.client.streamSilenceMs;
+  let conn = pooledStreamConnections.find((entry) => entry.socketPath === input.socketPath && !entry.isClosed());
+  if (conn && conn.hasFacet(facet.eventMethod)) {
+    return readDaemonStreamAt(input);
+  }
+  if (!conn) {
+    while (pooledStreamConnections.length > 0) {
+      const oldest = pooledStreamConnections.shift();
+      oldest?.close();
+    }
+    const created = new MultiplexedDaemonStreamConnection(input.socketPath, timeoutMs, input.invokingCommand, () => {
+      pooledStreamConnections = pooledStreamConnections.filter((entry) => entry !== created);
+    });
+    pooledStreamConnections = [...pooledStreamConnections, created];
+    conn = created;
+  }
+  return conn.attach({
+    method: input.method,
+    eventMethod: facet.eventMethod,
+    repoId: input.repoId,
+    payload: input.payload,
+    onValue: input.onValue,
+    signal: input.signal,
+    timeoutMs,
+  });
+}
+
+export async function closePooledDaemonStreams(): Promise<void> {
+  const entries = pooledStreamConnections;
+  pooledStreamConnections = [];
+  for (const entry of entries) entry.close();
 }

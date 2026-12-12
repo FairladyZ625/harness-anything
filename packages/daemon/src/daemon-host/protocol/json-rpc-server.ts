@@ -163,7 +163,7 @@ export function createJsonRpcProtocolServer(options: {
     readonly detach: () => void;
   };
   const subscriptions = new Set<Subscription>();
-  let openingStream = false;
+  let activeStreamEventMethods: string[] = [];
   let streamServerClosed = false;
   // Abandonment hooks for parked waits: called when this server closes, so a parked reply never
   // holds the shutdown drain window open.
@@ -958,9 +958,10 @@ export function createJsonRpcProtocolServer(options: {
       method: DaemonStreamMethod,
       open: () => Promise<Subscription>,
     ): Promise<JsonRpcResponse | undefined> {
-      if (openingStream || subscriptions.size > 0)
+      const eventMethod = daemonStreamFacetByMethod.get(method)!.eventMethod;
+      if (activeStreamEventMethods.includes(eventMethod))
         return reply(method, daemonProtocolError(method, "stream_already_open", "Use one connection per stream."));
-      openingStream = true;
+      activeStreamEventMethods = [...activeStreamEventMethods, eventMethod];
       let subscription: Subscription | undefined;
       let handedOff = false;
       try {
@@ -969,13 +970,15 @@ export function createJsonRpcProtocolServer(options: {
         if (initial.ok && !streamServerClosed && !options.authContext.connectionSignal?.aborted) {
           const active = subscription;
           subscriptions.add(active);
-          setImmediate(() => void pump(active, daemonStreamFacetByMethod.get(method)!.eventMethod));
+          setImmediate(() => void pump(active, eventMethod));
           handedOff = true;
         }
         return reply(method, initial);
       } finally {
-        openingStream = false;
-        if (!handedOff) subscription?.detach();
+        if (!handedOff) {
+          activeStreamEventMethods = activeStreamEventMethods.filter((entry) => entry !== eventMethod);
+          subscription?.detach();
+        }
       }
     }
   };
@@ -1084,6 +1087,7 @@ export function createJsonRpcProtocolServer(options: {
       releaseHello();
       for (const subscription of subscriptions) subscription.detach();
       subscriptions.clear();
+      activeStreamEventMethods = [];
       // Parked waits hold no work, so teardown owes them no drain window: settle them now, in
       // silence, instead of parking each one through the shutdown drain deadline.
       const abandoned = [...parkedWaitAborts];
@@ -1107,6 +1111,7 @@ export function createJsonRpcProtocolServer(options: {
         await options.emit(eventMethod, next.event);
       }
     } finally {
+      activeStreamEventMethods = activeStreamEventMethods.filter((entry) => entry !== eventMethod);
       subscription.detach();
       subscriptions.delete(subscription);
     }
