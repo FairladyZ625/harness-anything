@@ -21,7 +21,7 @@ import {
   type ScheduleListRow,
 } from "./protocol/daemon-protocol-validate-results.ts";
 import { fleetEdgeBackoffMs } from "./fleet-edge-task.ts";
-import { cellErrorCode } from "./repo-cell-errors.ts";
+import { cellCodedError, cellErrorCode } from "./repo-cell-errors.ts";
 import { scheduleOutcomeFromRuntime } from "./schedule-runtime-outcome.ts";
 import type { RepoCell, RepoCellBinding } from "./repo-cell-types.ts";
 
@@ -114,6 +114,17 @@ export function makeScheduleScheduler(input: {
     sessionBlocked = new Map<string, number>(),
     runtimeIneligibleLogged = new Set<string>(),
     repoStates = new Map<string, CachedRepoScheduleState>(),
+    reads = new WeakSet<RepoCell>(),
+    delayed = new WeakMap<
+      RepoCell,
+      {
+        generation: number | null;
+        mode: DaemonRepoMode | null;
+        rootDir: string;
+        request: ReturnType<typeof listSchedules>;
+      }
+    >(),
+    retryAt = new Map<string, { at: number; delay: number }>(),
     admissionWindowCache = new Map<string, CachedAdmissionWindow>(),
     dirtyRepoIds = new Set<string>();
   // Consecutive unanswered Schedule reads per remote-edge repository; cleared by the first answer.
@@ -179,7 +190,18 @@ export function makeScheduleScheduler(input: {
     await refresh();
   };
 
-  const refresh = (repoId?: string): Promise<void> => enqueueWork("refresh", repoId === undefined ? "all" : [repoId]);
+  const refresh = (repoId?: string): Promise<void> => {
+    // Explicit invalidations supersede the retry clock. Timer retries keep their own streak.
+    if (repoId === undefined) {
+      retryAt.clear();
+      for (const cell of input.cells.values()) WeakMap.prototype.delete.call(delayed, cell);
+    } else {
+      mapDelete.call(retryAt, repoId);
+      const cell = input.cells.get(repoId);
+      if (cell) WeakMap.prototype.delete.call(delayed, cell);
+    }
+    return enqueueWork("refresh", repoId === undefined ? "all" : [repoId]);
+  };
 
   const close = (): Promise<void> => {
     closed = true;
@@ -225,15 +247,21 @@ export function makeScheduleScheduler(input: {
     if (timer) clearTimer(timer);
     timer = null;
     const plan = await evaluationPlan(scope);
-    let retryAfterMs = plan.pending ? Math.min(1_000, plan.retryAfterMs) : plan.retryAfterMs;
+    if (closed) return;
+    let retryAfterMs = plan.retryAfterMs;
     if (plan.missed.length) {
       const settlement = await applyMissed(plan.missed, humanBlocked, Date.parse(now()));
-      if (settlement === "transient") retryAfterMs = Math.min(1_000, retryAfterMs);
-      if (settlement === "human-blocked")
+      if (settlement === "transient") {
+        retryAfterMs = Math.min(1_000, retryAfterMs);
+        for (const entry of plan.missed) plan.retryRepoIds.add(entry.target.repoId);
+      }
+      if (settlement === "human-blocked") {
+        for (const entry of plan.missed) plan.retryRepoIds.add(entry.target.repoId);
         retryAfterMs = Math.min(
           retryAfterMs,
           ...[...humanBlocked.values()].map((at) => Math.max(0, at - Date.parse(now()))),
         );
+      }
       // A changed plan re-evaluates at once. A receipt rejection is the cell's final verdict
       // on that interval — recorded, never retried on a timer — and the due batch below still
       // arms, so one repository's verdict cannot freeze every other schedule.
@@ -303,8 +331,9 @@ export function makeScheduleScheduler(input: {
     await reconcile({ dirtyAll: false, dirtyRepoIds: firedRepoIds });
   }
 
-  function armRetry(delayMs = 1_000, retryRepoIds?: ReadonlySet<string>): void {
-    const targets = retryRepoIds?.size ? [...retryRepoIds] : ("all" as const);
+  function armRetry(delayMs: number, retryRepoIds: ReadonlySet<string>): void {
+    const deadline = Date.parse(now()) + delayMs;
+    const targets = [...retryRepoIds].filter((id) => (retryAt.get(id)?.at ?? 0) <= deadline);
     timer = setTimer(() => {
       timer = null;
       void enqueueWork("refresh", targets);
@@ -315,9 +344,8 @@ export function makeScheduleScheduler(input: {
   async function evaluationPlan(scope: EvaluationScope): Promise<{
     readonly due: DueOccurrence[];
     readonly missed: MissedOccurrences[];
-    readonly pending: boolean;
     readonly retryAfterMs: number;
-    readonly retryRepoIds: ReadonlySet<string>;
+    readonly retryRepoIds: Set<string>;
   }> {
     const observedAt = now(),
       observedMs = Date.parse(observedAt),
@@ -326,7 +354,12 @@ export function makeScheduleScheduler(input: {
       currentOccurrences = new Set<string>(),
       stillUnreachable = new Map<string, number>(),
       retryRepoIds = new Set<string>();
-    let pending = false;
+    const deadline = performance.now() + 125;
+    const defer = (repoId: string) => {
+      const delay = Math.min(30_000, (retryAt.get(repoId)?.delay ?? 500) * 2);
+      retryAt.set(repoId, { at: Date.parse(now()) + delay, delay });
+      retryRepoIds.add(repoId);
+    };
 
     // Clean up cached state for detached or unavailable repositories.
     for (const [repoId, cached] of [...repoStates.entries()]) {
@@ -335,14 +368,15 @@ export function makeScheduleScheduler(input: {
         mapDelete.call(repoStates, repoId);
         mapDelete.call(admissionWindowCache, cached.rootDir);
         mapDelete.call(sessionBlocked, repoId);
+        mapDelete.call(retryAt, repoId);
       }
     }
 
-    for (const [repoId, cell] of input.cells) {
-      const { mode, state, rootDir } = cell.status();
-      if (state !== "attached") continue;
+    const entries = [...input.cells].flatMap(([repoId, cell]) => {
+      const { mode, state, rootDir, generation } = cell.status();
+      if (state !== "attached") return [];
       const target = targetFor(repoId, cell);
-      if (!target) continue;
+      if (!target) return [];
 
       const cached = repoStates.get(repoId);
       const needsFetch =
@@ -351,24 +385,65 @@ export function makeScheduleScheduler(input: {
         cached === undefined ||
         cached.mode !== mode ||
         cached.rootDir !== rootDir ||
-        cached.pending ||
-        cached.unreachable.size > 0 ||
         (cached.sessionBlockedUntil !== null && cached.sessionBlockedUntil <= observedMs) ||
-        hasActiveRun(cached.schedules) ||
         (scope.includeDueAt !== undefined && hasCachedDueOrMissed(cached, scope.includeDueAt));
 
+      return [{ repoId, cell, mode, rootDir, generation, target, cached, needsFetch }];
+    });
+    // Only schedule-list is fanned out. Apply settlements in repository order, after checking
+    // the attachment is still the one whose read was launched.
+    const pending = entries.filter((entry) => entry.needsFetch).values();
+    const results = new Map<string, { schedules: readonly ScheduleListRow[] } | { error: unknown }>();
+    const readNext = async () => {
+      for (const { repoId, cell, target, generation, rootDir, mode } of pending) {
+        if (closed) return;
+        // Keep at most one in-flight list per cell. A consistently slow list must still make
+        // progress: the next timer consumes its answer once, unless explicitly invalidated.
+        if (reads.has(cell) || performance.now() >= deadline) continue;
+        const prior = delayed.get(cell);
+        let request: ReturnType<typeof listSchedules>;
+        if (prior && prior.generation === generation && prior.rootDir === rootDir && prior.mode === mode) {
+          request = prior.request;
+        } else {
+          reads.add(cell);
+          request = listSchedules(target).finally(() => WeakSet.prototype.delete.call(reads, cell));
+          delayed.set(cell, { generation, rootDir, mode, request });
+        }
+        const result = await withinPass(request, deadline).then(
+          (schedules) => ({ schedules }),
+          (error: unknown) => ({ error }),
+        );
+        if (!reads.has(cell)) WeakMap.prototype.delete.call(delayed, cell);
+        results.set(repoId, result);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, entries.length) }, readNext));
+
+    for (const { repoId, cell: attached, mode, rootDir, generation, target, cached, needsFetch } of entries) {
+      if (closed || input.cells.get(repoId) !== attached) continue;
+      const result = results.get(repoId);
+      if (attached.status().state !== "attached" && !(result && "error" in result)) continue;
+      const cell = {
+        status: () => attached.status(),
+        scheduleOccurrenceSettlementOwner: (dispatchId: string | undefined) =>
+          withinPass(attached.scheduleOccurrenceSettlementOwner(dispatchId), deadline),
+        hasBuiltinExecutor: (claimFence: string) => withinPass(attached.hasBuiltinExecutor(claimFence), deadline),
+      };
       let repoState: CachedRepoScheduleState;
-      if (needsFetch) {
+      if (needsFetch || !cached) {
         let schedules: readonly ScheduleListRow[], admissionWindowMs: number;
         try {
-          schedules = await listSchedules(target);
+          if (result && "error" in result) throw result.error;
+          const current = cell.status();
+          if (!result || current.generation !== generation || current.rootDir !== rootDir || current.mode !== mode)
+            throw readDeadline;
+          schedules = result.schedules;
           sessionBlocked.delete(repoId);
           admissionWindowMs = scheduleAdmissionWindowMs(rootDir, admissionWindowCache, readConfigText);
         } catch (error) {
           consumeKnownError(error);
           if (cellErrorCode(error) === "projection_pending") {
-            pending = true;
-            retryRepoIds.add(repoId);
+            defer(repoId);
             repoStates.set(repoId, {
               repoId,
               mode,
@@ -382,6 +457,7 @@ export function makeScheduleScheduler(input: {
             });
             continue;
           }
+          mapDelete.call(retryAt, repoId);
           if (cell.status().state !== "attached") {
             mapDelete.call(repoStates, repoId);
             mapDelete.call(admissionWindowCache, rootDir);
@@ -450,107 +526,114 @@ export function makeScheduleScheduler(input: {
         let repoPending = false;
         const resolvedSchedules: ScheduleListRow[] = [];
         for (let schedule of schedules) {
-          if (schedule.state !== "invalid") {
-            const active = schedule.status.activeRun as ScheduleActiveRunV1 | null;
-            if (
-              active?.runtimeSessionId &&
-              (await cell.scheduleOccurrenceSettlementOwner(active.dispatchId)) === "runtime-attempt"
-            ) {
-              let runtime: AgentRuntimeSessionResult | null = null;
-              try {
-                runtime = await target.readRuntimeSession(active.runtimeSessionId);
-              } catch (error) {
-                consumeKnownError(error);
-                if (cellErrorCode(error) === "projection_pending") {
-                  repoPending = true;
-                  continue;
-                }
-                console.warn(
-                  `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} runtime read failed: ${errorMessage(error)}`,
-                );
-              }
-              if (runtime?.settlement) {
-                const terminal = runtime.settlement;
-                let rejectionCode: string | null;
+          try {
+            if (schedule.state !== "invalid") {
+              const active = schedule.status.activeRun as ScheduleActiveRunV1 | null;
+              if (
+                active?.runtimeSessionId &&
+                (await cell.scheduleOccurrenceSettlementOwner(active.dispatchId)) === "runtime-attempt"
+              ) {
+                let runtime: AgentRuntimeSessionResult | null = null;
                 try {
-                  const settlement = makeDaemonCommandReceipt(
-                    "schedule-settle",
-                    await target.execute({
-                      kind: "schedule-settle",
-                      scheduleId: schedule.scheduleId,
-                      claimFence: active.claimFence,
-                      outcome: scheduleOutcomeFromRuntime(terminal.outcome, runtime.result?.text ?? null),
-                      endedAt: runtime.session.activity.lastObservedAt,
-                      ...(terminal.reason ? { detail: terminal.reason } : {}),
-                      idempotencyKey: `${active.runtimeSessionId}:schedule-terminal-recovery`,
-                    }),
-                  );
-                  rejectionCode = daemonCommandReceiptRejectionCode(settlement);
+                  runtime = await withinPass(target.readRuntimeSession(active.runtimeSessionId), deadline);
                 } catch (error) {
                   consumeKnownError(error);
+                  if (cellErrorCode(error) === "projection_pending") {
+                    repoPending = true;
+                    continue;
+                  }
                   console.warn(
-                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement failed: ${errorMessage(error)}`,
+                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} runtime read failed: ${errorMessage(error)}`,
                   );
-                  repoPending = true;
-                  continue;
                 }
-                if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
-                  let refreshed: readonly ScheduleListRow[];
+                if (runtime?.settlement) {
+                  const terminal = runtime.settlement;
+                  let rejectionCode: string | null;
                   try {
-                    refreshed = await listSchedules(target);
+                    const settlement = makeDaemonCommandReceipt(
+                      "schedule-settle",
+                      await target.execute({
+                        kind: "schedule-settle",
+                        scheduleId: schedule.scheduleId,
+                        claimFence: active.claimFence,
+                        outcome: scheduleOutcomeFromRuntime(terminal.outcome, runtime.result?.text ?? null),
+                        endedAt: runtime.session.activity.lastObservedAt,
+                        ...(terminal.reason ? { detail: terminal.reason } : {}),
+                        idempotencyKey: `${active.runtimeSessionId}:schedule-terminal-recovery`,
+                      }),
+                    );
+                    rejectionCode = daemonCommandReceiptRejectionCode(settlement);
                   } catch (error) {
                     consumeKnownError(error);
+                    console.warn(
+                      `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement failed: ${errorMessage(error)}`,
+                    );
                     repoPending = true;
                     continue;
                   }
-                  const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
-                  if (!current) {
+                  if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
+                    let refreshed: readonly ScheduleListRow[];
+                    try {
+                      refreshed = await withinPass(listSchedules(target), deadline);
+                    } catch (error) {
+                      consumeKnownError(error);
+                      repoPending = true;
+                      continue;
+                    }
+                    const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
+                    if (!current) {
+                      repoPending = true;
+                      continue;
+                    }
+                    schedule = current;
+                    const activeClaimFence =
+                      schedule.state === "invalid"
+                        ? null
+                        : ((schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
+                    if (activeClaimFence === active.claimFence) {
+                      // A Fleet edge can see the center's applied receipt before its replica cut
+                      // includes that settlement. Never record single-flight against that stale claim.
+                      repoPending = true;
+                      continue;
+                    }
+                  } else {
+                    console.warn(
+                      `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
+                    );
                     repoPending = true;
                     continue;
                   }
-                  schedule = current;
-                  const activeClaimFence =
-                    schedule.state === "invalid"
-                      ? null
-                      : ((schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
-                  if (activeClaimFence === active.claimFence) {
-                    // A Fleet edge can see the center's applied receipt before its replica cut
-                    // includes that settlement. Never record single-flight against that stale claim.
-                    repoPending = true;
-                    continue;
-                  }
-                } else {
-                  console.warn(
-                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
-                  );
-                  repoPending = true;
-                  continue;
                 }
               }
             }
-          }
-          if (schedule.state !== "invalid" && mode !== "remote-edge") {
-            const builtin = schedule.spec.target.kind === "builtin";
-            if (
-              builtin &&
-              schedule.status.activeRun &&
-              !(await cell.hasBuiltinExecutor((schedule.status.activeRun as ScheduleActiveRunV1).claimFence))
-            ) {
-              const active = schedule.status.activeRun as ScheduleActiveRunV1;
-              await target.execute({
-                kind: "schedule-settle",
-                scheduleId: schedule.scheduleId,
-                claimFence: active.claimFence,
-                outcome: "unknown",
-                endedAt: observedAt,
-                detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
-                idempotencyKey: `builtin-recovery:${active.claimFence}`,
-              });
-              repoPending = true;
-              continue;
+            if (schedule.state !== "invalid" && mode !== "remote-edge") {
+              const builtin = schedule.spec.target.kind === "builtin";
+              if (
+                builtin &&
+                schedule.status.activeRun &&
+                !(await cell.hasBuiltinExecutor((schedule.status.activeRun as ScheduleActiveRunV1).claimFence))
+              ) {
+                const active = schedule.status.activeRun as ScheduleActiveRunV1;
+                await target.execute({
+                  kind: "schedule-settle",
+                  scheduleId: schedule.scheduleId,
+                  claimFence: active.claimFence,
+                  outcome: "unknown",
+                  endedAt: observedAt,
+                  detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
+                  idempotencyKey: `builtin-recovery:${active.claimFence}`,
+                });
+                repoPending = true;
+                continue;
+              }
             }
+            resolvedSchedules.push(schedule);
+          } catch (error) {
+            if (error !== readDeadline) throw error;
+            consumeKnownError(error);
+            repoPending = true;
+            break;
           }
-          resolvedSchedules.push(schedule);
         }
 
         repoState = {
@@ -565,6 +648,8 @@ export function makeScheduleScheduler(input: {
           sessionBlockedUntil: null,
         };
         repoStates.set(repoId, repoState);
+        if (repoPending) defer(repoId);
+        else mapDelete.call(retryAt, repoId);
       } else {
         repoState = cached;
         if (repoState.sessionBlockedUntil !== null) {
@@ -574,7 +659,6 @@ export function makeScheduleScheduler(input: {
       }
 
       if (repoState.pending) {
-        pending = true;
         retryRepoIds.add(repoId);
       }
       for (const [failureKey, count] of repoState.unreachable) {
@@ -647,10 +731,11 @@ export function makeScheduleScheduler(input: {
     for (const key of humanBlocked.keys()) if (!currentMissed.has(key)) humanBlocked.delete(key);
     unreachable = stillUnreachable;
     const retryAfterMs = Math.min(
+      ...[...retryAt.values()].map(({ at }) => Math.max(0, at - Date.parse(now()))),
       ...[...unreachable.values()].map((failures) => fleetEdgeBackoffMs(failures - 1)),
       ...[...sessionBlocked.values()].map((at) => Math.max(0, at - observedMs)),
     );
-    return { due, missed, pending, retryAfterMs, retryRepoIds };
+    return { due, missed, retryAfterMs, retryRepoIds };
   }
 
   // Yielding is neither a claim nor a settlement: the occurrence stays open for a capable node.
@@ -702,8 +787,19 @@ export function makeScheduleScheduler(input: {
   return { start, refresh, close };
 }
 
-function hasActiveRun(schedules: readonly ScheduleListRow[]): boolean {
-  return schedules.some((schedule) => schedule.state !== "invalid" && schedule.status.activeRun !== null);
+const readDeadline = cellCodedError("projection_pending", "Schedule read deferred");
+async function withinPass<T>(read: Promise<T>, deadline: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(readDeadline), Math.max(0, deadline - performance.now()));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function hasCachedDueOrMissed(cached: CachedRepoScheduleState, observedAt: string): boolean {

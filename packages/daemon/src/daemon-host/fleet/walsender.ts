@@ -37,14 +37,16 @@ import {
 
 const compressPack = promisify(zstdCompress);
 
+type WalPage = {
+  readonly commits: readonly ReplicationCommit[];
+  readonly done: boolean;
+  readonly head: ReplicationPosition;
+} | null;
+
 export interface ReplicationSource {
   readonly authorize?: () => Promise<void>;
   readonly updateAccessToken?: (accessToken: string) => void;
-  readonly read: (after: ReplicationPosition) => {
-    readonly commits: readonly ReplicationCommit[];
-    readonly done: boolean;
-    readonly head: ReplicationPosition;
-  } | null;
+  readonly read: (after: ReplicationPosition) => WalPage | Promise<WalPage>;
   /**
    * Register the waiter and recheck sequence under the same owner; never lose a commit between read and wait.
    * `"keepalive"` means the shared cursor did not advance, so the sender can emit `replica.progress`
@@ -493,6 +495,7 @@ export async function runWalSender(input: {
     assertOwner();
     input.onActivity?.("authorizing");
     await source.authorize?.();
+    assertOwner();
     if (idleKeepalive) {
       idleKeepalive = false;
       await peer.send({ type: "replica.progress", head: position! });
@@ -502,9 +505,10 @@ export async function runWalSender(input: {
       if (wake === "keepalive") idleKeepalive = true;
       continue;
     }
-    const read = readReplicationPage(source, position),
+    const read = await readReplicationPage(source, position),
       page = read.page,
       reason = read.reason;
+    assertOwner();
     if (page === null) {
       if (start.capabilities?.includes(REPOINT_RESUME_ONLY)) {
         await peer.send({ type: "replica.failure", code: "replication_resume_unavailable", message: reason });

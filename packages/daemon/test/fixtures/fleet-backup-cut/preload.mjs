@@ -13,7 +13,6 @@ import { DatabaseSync } from "node:sqlite";
 export const probeKey = "fleet-backup-cut/v1";
 const NativeWorker = threads.Worker;
 const NativeMessageChannel = threads.MessageChannel;
-const nativePortPost = threads.MessagePort.prototype.postMessage;
 let restore;
 
 export function installAdapter(config) {
@@ -26,22 +25,7 @@ export function installAdapter(config) {
       producerThreadId: threadId,
       order: Atomics.add(new Int32Array(config.shared), 1, 1),
     });
-  const received = (message) => {
-    if (message.schema === "harness-repo-writer-cancel/v1")
-      emit({ event: "cancel-received", requestId: message.requestId });
-    if (message.schema === "harness-repo-writer-request/v1" && message.payload?.action?.taskId === config.taskId)
-      queueMicrotask(() => emit({ event: "write-received", requestId: message.requestId }));
-  };
-  // The orchestration thread owns the cell and receives requests/cancellation on
-  // the transferred port, rather than the canonical writer's parentPort.
-  const receiveBootstrap = ({ port, bootstrap }) => {
-    if (bootstrap?.schema === "harness-repo-writer-bootstrap/v1") port.on("message", received);
-  };
-  if (/[\\/]repo-orchestration-worker\.(?:ts|js)$/u.test(process.argv[1] ?? ""))
-    parentPort.on("message", receiveBootstrap);
-  const peers = new WeakMap(),
-    targets = new WeakMap(),
-    snapshots = new Set();
+  const peers = new WeakMap();
   class ObservedMessageChannel extends NativeMessageChannel {
     constructor() {
       super();
@@ -49,18 +33,6 @@ export function installAdapter(config) {
     }
   }
   threads.MessageChannel = ObservedMessageChannel;
-  threads.MessagePort.prototype.postMessage = function (message, ...args) {
-    const targetThreadId = targets.get(this);
-    if (targetThreadId !== undefined && message.schema === "harness-repo-writer-request/v1") {
-      if (message.payload?.action?.taskId === config.taskId)
-        emit({ event: "write-dispatched", requestId: message.requestId, targetThreadId });
-      if (message.method === "fleetBackup") {
-        snapshots.add(message.requestId);
-        emit({ event: "snapshot-dispatched", requestId: message.requestId, targetThreadId });
-      }
-    }
-    return nativePortPost.call(this, message, ...args);
-  };
   let backups = 0;
   class ObservedWorker extends NativeWorker {
     constructor(url, options = {}) {
@@ -91,7 +63,8 @@ export function installAdapter(config) {
         ports.port1.on("message", (entry) => channel.postMessage(entry));
         this.on("message", (message) => {
           if (message.kind === "pinned") emit({ event: "pinned", position: message.metadata.position, targetThreadId });
-          if (message.kind === "complete") emit({ event: "archive-complete", targetThreadId });
+          if (message.kind === "complete")
+            emit({ event: "archive-complete", position: message.archive.metadata.position, targetThreadId });
         });
         this.on("error", (error) => emit({ event: "backup-error", message: error.message, targetThreadId }));
         this.on("exit", (code) => {
@@ -104,19 +77,8 @@ export function installAdapter(config) {
         this.postMessage = function (message, ...args) {
           const port = peers.get(message.port);
           if (port && message.bootstrap?.schema === "harness-repo-writer-bootstrap/v1") {
-            targets.set(port, targetThreadId);
             port.on("message", (receipt) => {
               if (receipt.schema !== "harness-repo-writer-receipt/v1") return;
-              // fleetBackup receipts carry no task id; request ids link them to the dispatch.
-              if (snapshots.has(receipt.requestId))
-                emit({
-                  event: "snapshot-receipt",
-                  requestId: receipt.requestId,
-                  outcome: receipt.outcome,
-                  error: receipt.error,
-                  queueHead: receipt.queueHead ?? null,
-                  targetThreadId,
-                });
               if (receipt.value?.taskId === config.taskId)
                 emit({
                   event: "writer-receipt",
@@ -136,10 +98,8 @@ export function installAdapter(config) {
   restore = () => {
     threads.Worker = NativeWorker;
     threads.MessageChannel = NativeMessageChannel;
-    threads.MessagePort.prototype.postMessage = nativePortPost;
     syncBuiltinESMExports();
     channel.close();
-    parentPort?.off("message", receiveBootstrap);
     restore = undefined;
   };
   return () => restore();

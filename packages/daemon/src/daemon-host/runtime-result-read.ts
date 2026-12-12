@@ -1,10 +1,9 @@
 import { locateFleetMirrorView, type FleetMirrorView } from "./fleet-edge-mirror.ts";
 import { replicaObjectRoots, withReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
-import { openSqliteEventStore } from "@harness-anything/storage";
-import { sha256Bytes } from "@harness-anything/kernel";
+import { readContentObjectRange } from "@harness-anything/storage/sqlite";
 import { readCanonicalRuntimeResult } from "@harness-anything/application/internal/queries/runtime-result-read.ts";
 import {
-  BlobDigestMismatchError,
+  readReplicaObject,
   BlobNotFetchedOfflineError,
   EdgeBlobError,
   readEdgeViewBlobLazy,
@@ -47,22 +46,12 @@ export function readEdgeViewBlobRange(
   return withReplicaGeneration(view.viewDir, (generation) => {
     if (!generation)
       throw Object.assign(new Error("Replica generation is unavailable."), { code: "replica_unavailable" });
-    const store = openSqliteEventStore({
-      databasePath: generation.ledgerPath,
-      repoId: generation.metadata.repoId,
-      generation: generation.metadata.ledgerGeneration,
-      readOnly: true,
-      contentObjectRoot: replicaObjectRoots(generation)[0],
-    });
-    try {
-      const range = store.readContentObjectRange(sha256, offset, length);
-      if (range === null && generation.metadata.schema === "fleet-basebackup/v4") {
-        throw new BlobNotFetchedOfflineError(sha256);
-      }
-      return range;
-    } finally {
-      store.close();
+    for (const root of replicaObjectRoots(generation)) {
+      const range = readContentObjectRange(root, sha256, offset, length);
+      if (range !== null) return range;
     }
+    if (generation.metadata.schema === "fleet-basebackup/v4") throw new BlobNotFetchedOfflineError(sha256);
+    return null;
   });
 }
 
@@ -81,20 +70,6 @@ function edgeObjectWithSchema(
   if (!/^[a-f0-9]{64}$/u.test(sha256)) return { bytes: null, schema: null };
   return withReplicaGeneration(view.viewDir, (generation) => {
     if (!generation) throw new EdgeBlobError("replica_unavailable", "Replica generation is unavailable.");
-    const store = openSqliteEventStore({
-      databasePath: generation.ledgerPath,
-      repoId: generation.metadata.repoId,
-      generation: generation.metadata.ledgerGeneration,
-      readOnly: true,
-      contentObjectRoot: replicaObjectRoots(generation)[0],
-    });
-    try {
-      const bytes = store.readContentObject(sha256);
-      if (bytes && sha256Bytes(bytes) !== sha256)
-        throw new BlobDigestMismatchError(sha256, "Content does not match its replica object digest.");
-      return { bytes, schema: generation.metadata.schema };
-    } finally {
-      store.close();
-    }
+    return { bytes: readReplicaObject(generation, sha256), schema: generation.metadata.schema };
   });
 }

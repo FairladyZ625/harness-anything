@@ -1,56 +1,52 @@
 import {
   assertWriterEpochFenceDescriptor,
-  openFleetStorage,
+  configureWriterEpochStorage,
+  fleetReadSource,
+  startBaseBackup,
   type DaemonStorageConfig,
 } from "@harness-anything/storage";
-import type { RepoCellApiContext } from "./repo-cell-types.ts";
-import type { RepoCell } from "./repo-cell-types.ts";
-import { chainRepoCellWrite } from "./repo-cell.ts";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
+import type { RepoCell, RepoCellApiContext, RepoCellFleetBackupInput } from "./repo-cell-types.ts";
 
-/** The snapshot owns a write turn only until both read views are pinned, never through archiving. */
+/** The backup worker pins a matching read-only pair. Neither worker startup nor archiving needs a writer turn. */
+export async function readFleetBackup(
+  input: { readonly rootDir: string; readonly repoId: string; readonly storage?: DaemonStorageConfig },
+  request: RepoCellFleetBackupInput,
+  signal?: AbortSignal,
+  projectionPath?: string,
+) {
+  signal?.throwIfAborted();
+  const { writerEpochFence, ...options } = request;
+  configureWriterEpochStorage(writerEpochFence, input.storage);
+  assertWriterEpochFenceDescriptor(writerEpochFence);
+  const source = fleetReadSource(input.rootDir, input.storage);
+  const backup = await startBaseBackup(
+    source.storage
+      ? { ...options, repoId: input.repoId, storage: source.storage }
+      : {
+          ...options,
+          expectedRepoId: input.repoId,
+          ledgerPath: source.ledgerPath,
+          projectionPath: projectionPath ?? defaultLifecycleTaskProjectionPath(input.rootDir),
+        },
+    signal,
+  );
+  const archive = await backup.complete;
+  assertWriterEpochFenceDescriptor(writerEpochFence);
+  return archive;
+}
+
 export function makeRepoCellFleetBackup(
-  cell: Pick<
-    RepoCellApiContext,
-    "rootDir" | "input" | "tail" | "writeQueue" | "state" | "latched" | "cellCodedError" | "projection"
-  >,
+  cell: Pick<RepoCellApiContext, "rootDir" | "input" | "state" | "latched" | "cellCodedError" | "projection">,
   storage?: DaemonStorageConfig,
 ): NonNullable<RepoCell["fleetBackup"]> {
-  return (request, signal, observation) => {
-    const pinned = chainRepoCellWrite(
-      cell.tail,
-      async () => {
-        signal?.throwIfAborted();
-        if (cell.state !== "attached") throw cell.cellCodedError("repo_unavailable", cell.latched());
-        assertWriterEpochFenceDescriptor(request.writerEpochFence);
-        const source = openFleetStorage({
-          rootDir: cell.rootDir,
-          repoId: cell.input.repoId,
-          storage,
-          deferReader: true,
-        });
-        try {
-          return await source.startBackup(request.directory, cell.projection.path, signal, {
-            mode: request.mode,
-            format: request.format,
-            hotSetThresholdBytes: request.hotSetThresholdBytes,
-            sqliteBaseBackupCacheDirectory: request.sqliteBaseBackupCacheDirectory,
-            deferSqliteBaseBackupCachePublish: request.deferSqliteBaseBackupCachePublish,
-          });
-        } finally {
-          source.close();
-        }
-      },
-      {
-        queue: cell.writeQueue,
-        label: observation?.label ?? { command: "replication-snapshot", requestId: null },
-        ...(observation ? { observation } : {}),
-      },
+  return async (request, signal) => {
+    if (cell.state !== "attached") throw cell.cellCodedError("repo_unavailable", cell.latched());
+    return readFleetBackup(
+      { rootDir: cell.rootDir, repoId: cell.input.repoId, storage },
+      request,
+      signal,
+      cell.projection.path,
     );
-    cell.tail = pinned.then(
-      () => undefined,
-      () => undefined,
-    );
-    // The IPC receipt contains a completed, cloneable archive. Its pending request does not own tail.
-    return pinned.then(({ complete }) => complete);
   };
 }

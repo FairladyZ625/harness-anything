@@ -34,6 +34,7 @@ export interface BaseBackupArchive {
   readonly segmentRevision?: number;
 }
 export interface SqliteBaseBackupInput {
+  readonly expectedRepoId?: string;
   readonly readerProfile?: BaseBackupMetadata["readerProfile"];
   readonly ledgerPath: string;
   readonly projectionPath: string;
@@ -59,10 +60,10 @@ export interface PostgresBaseBackupInput {
   readonly deferSqliteBaseBackupCachePublish?: boolean;
 }
 export type BaseBackupInput = SqliteBaseBackupInput | PostgresBaseBackupInput;
-/** Observational span lasts through archive completion, beyond the earlier writer-barrier release. */
+/** Observational span lasts through archive completion, beyond the initial read snapshot. */
 export const fleetBaseBackupTrace = tracingChannel<{ repoId: string | null }>("harness.fleet.basebackup");
 
-/** Call under the repo writer/projection barrier; release it once this resolves, not after complete. */
+/** Resolves when the worker pins matching snapshots. Archive completion is reported separately. */
 export function startBaseBackup(
   input: BaseBackupInput,
   signal?: AbortSignal,

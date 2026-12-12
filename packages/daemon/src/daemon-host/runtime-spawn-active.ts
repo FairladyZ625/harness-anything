@@ -169,6 +169,7 @@ export function createActiveRuntime(base: ActiveRuntimeBase): ActiveRuntime {
 type RuntimeObservationHandles = {
   timer: NodeJS.Timeout | null;
   livenessTimer: NodeJS.Timeout | null;
+  publishedActivity: "live" | "unknown" | null;
   pendingProcessState: "alive" | "unknown" | null;
   pendingLivenessOpId: string | null;
   monitor: ReturnType<typeof openRuntimeWorkspaceMonitor> | null;
@@ -295,6 +296,7 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
   const handles: RuntimeObservationHandles = {
     timer: null,
     livenessTimer: null,
+    publishedActivity: null,
     pendingProcessState: null,
     pendingLivenessOpId: null,
     monitor: null,
@@ -405,7 +407,8 @@ function activityHeartbeatIntervalMs(): number {
 
 const runtimeLivenessDebounceMs = 15_000;
 
-/** Canonical `lastObservedAt` does not move on stream output. Publish `live` at a bounded rate while it does. */
+/** Publish the first progress checkpoint promptly. Subsequent live observations share the
+ * stall horizon, while every output still advances the local handle and dispatch stream. */
 async function publishActivityHeartbeat(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
@@ -425,18 +428,29 @@ async function publishActivityHeartbeat(
     active.lastCanonicalActivityAtMs = observedAtMs;
     return;
   }
-  if (observedAtMs - active.lastCanonicalActivityAtMs < intervalMs) return;
+  const handles = observationHandles.get(active);
+  if (!handles || handles.disposed) return;
+  const windowMs = handles.publishedActivity === "live" ? DEFAULT_RUNTIME_STALL_TIMEOUT_MS : intervalMs;
+  const previousState = handles.publishedActivity;
+  if (previousState !== "unknown" && observedAtMs - active.lastCanonicalActivityAtMs < windowMs) return;
   const previous = active.lastCanonicalActivityAtMs;
+  // Both output and substantive progress can arrive before the same receipt.
+  active.lastCanonicalActivityAtMs = observedAtMs;
+  handles.publishedActivity = "live";
   try {
     await context.publishRuntimeEvent(
       "runtime_session_liveness_changed",
       { runtimeSessionId: active.runtimeSessionId, liveness: "live" },
-      `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
+      previousState === "unknown"
+        ? `runtime-observation-${active.dispatchId}-${randomUUID()}`
+        : `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
       active.binding,
     );
-    active.lastCanonicalActivityAtMs = observedAtMs;
   } catch (error) {
-    active.lastCanonicalActivityAtMs = previous;
+    if (active.lastCanonicalActivityAtMs === observedAtMs) {
+      active.lastCanonicalActivityAtMs = previous;
+      handles.publishedActivity = previousState;
+    }
     consumeKnownError(error);
     process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
       code: "RUNTIME_ACTIVITY_HEARTBEAT_FAILED",
@@ -466,11 +480,8 @@ async function publishStableCloudLiveness(
   const attempt = lifecycle.rows.find(({ attempt: current }) => current.runtimeSessionId === active.runtimeSessionId);
   if (!attempt || attempt.policy.attemptSettled) return;
   if (attempt.attempt.process === targetProcessState) {
-    if (
-      targetProcessState !== "alive" ||
-      observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs()
-    )
-      return;
+    if (targetProcessState === "alive") await publishActivityHeartbeat(context, active, observedAtMs);
+    return;
   }
   await context.publishRuntimeEvent(
     "runtime_session_liveness_changed",
@@ -479,6 +490,8 @@ async function publishStableCloudLiveness(
     active.binding,
   );
   active.lastCanonicalActivityAtMs = observedAtMs;
+  const handles = observationHandles.get(active);
+  if (handles) handles.publishedActivity = targetProcessState === "alive" ? "live" : "unknown";
 }
 
 /** Fold repeated state observations and publish a stable flip or a cooling heartbeat. */
@@ -585,6 +598,8 @@ export function attachActiveRuntime(
             if (lifecycle.status !== "ready") throw dispatchLifecyclePendingError(lifecycle, context.runtimeSpawnError);
             const attempt = lifecycle.rows.find(({ attempt }) => attempt.runtimeSessionId === runtimeSessionId);
             if (!attempt || attempt.policy.attemptSettled || attempt.attempt.process !== "unknown") return;
+            const handles = observationHandles.get(active);
+            if (handles) handles.publishedActivity = "unknown";
             if ((await isRuntimeProcessProvenStopped(context, active, attempt.attempt)) !== "proven_stopped") return;
             active.lossReason = lossReason ?? "runtime process group was lost";
             removeRuntimeCallbackRelay(active.dispatchId);

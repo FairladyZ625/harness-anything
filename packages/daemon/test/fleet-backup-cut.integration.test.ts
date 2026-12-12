@@ -12,15 +12,17 @@ test("a first replica preserves one cut across a real center write between SELEC
 test("a real center write after pinning preserves first replica catch-up", { timeout: 120_000 }, (t) =>
   runCut(t, "after-pinned"),
 );
-test("a cancelled snapshot waiter never starts its worker and releases the write queue", { timeout: 120_000 }, (t) =>
+test("a cancelled backup queue waiter never starts a worker or occupies the write queue", { timeout: 120_000 }, (t) =>
   runLifecycle(t, "queued-abort"),
 );
-test("a failure before pinning preserves its error and releases the write queue", { timeout: 120_000 }, (t) =>
+test("a failure before pinning preserves its error and leaves the write queue free", { timeout: 120_000 }, (t) =>
   runLifecycle(t, "before-pinned-failure"),
 );
-test("an archive failure after pinning preserves its error and releases the write queue", { timeout: 120_000 }, (t) =>
-  runLifecycle(t, "after-pinned-failure"),
+test(
+  "an archive failure after pinning preserves its error and leaves the write queue free",
+  { timeout: 120_000 },
+  (t) => runLifecycle(t, "after-pinned-failure"),
 );
-test("cancelling an archive after pinning releases its worker and the write queue", { timeout: 120_000 }, (t) =>
+test("cancelling a pinned archive stops its worker and leaves the write queue free", { timeout: 120_000 }, (t) =>
   runLifecycle(t, "after-pinned-abort"),
 );

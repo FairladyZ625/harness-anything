@@ -292,3 +292,97 @@ test("schedule-scheduler: caches harness.yaml admissionWindowMs by (path, mtimeM
     removeTempRepository(tempRoot);
   }
 });
+
+test("automatic retries back off individually and never reread a clean repository", async () => {
+  const clock = makeFakeClock("2026-08-27T10:00:00.000Z");
+  const slow = makeFixtureRepo("slow", []),
+    clean = makeFixtureRepo("clean", []);
+  let calls = 0;
+  const run = slow.cell.run;
+  slow.cell.run = async (...args) => {
+    if (++calls > 6) return run(...args);
+    throw Object.assign(new Error("waiting for projection"), { code: "projection_pending" });
+  };
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([
+      [slow.repoId, slow.cell],
+      [clean.repoId, clean.cell],
+    ]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    for (const delay of [1000, 2000, 4000, 8000, 16000, 30000]) {
+      const timers = clock.liveTimers();
+      assert.deepEqual(
+        timers.map((t) => t.delayMs),
+        [delay],
+      );
+      clock.value = new Date(Date.parse(clock.now()) + delay).toISOString();
+      timers[0]!.callback();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(calls, 7);
+    assert.equal(clean.listCalls, 1);
+    assert.deepEqual(clock.liveTimers(), []);
+  } finally {
+    await scheduler.close();
+  }
+});
+
+test("an automatic retry consumes the slow list result once without starving that repository", async () => {
+  const clock = makeFakeClock("2026-08-27T10:00:00.000Z");
+  const repo = makeFixtureRepo("delayed", [makeSchedule("after-deadline")]);
+  const pending = Promise.withResolvers<void>();
+  repo.setGate(pending.promise);
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[repo.repoId, repo.cell]]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(clock.liveTimers()[0]!.delayMs, 1000);
+    pending.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    clock.value = "2026-08-27T10:00:01.000Z";
+    clock.liveTimers()[0]!.callback();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(repo.listCalls, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 1799000);
+  } finally {
+    pending.resolve();
+    await scheduler.close();
+  }
+});
+
+test("an explicit invalidation supersedes a delayed schedule answer", async () => {
+  const clock = makeFakeClock("2026-08-27T10:00:00.000Z");
+  const repo = makeFixtureRepo("invalidated", [makeSchedule("removed")]);
+  const pending = Promise.withResolvers<void>();
+  repo.setGate(pending.promise);
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[repo.repoId, repo.cell]]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    pending.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    repo.schedules.length = 0;
+    await scheduler.refresh(repo.repoId);
+    assert.equal(repo.listCalls, 2);
+    assert.deepEqual(clock.liveTimers(), []);
+  } finally {
+    pending.resolve();
+    await scheduler.close();
+  }
+});
