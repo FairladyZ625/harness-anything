@@ -18,7 +18,7 @@ import { pgTaskIndexQueries, type PgTaskIndexQueries } from "./pg-task-index-que
 import { pgValueQueries, type PgValueQueries } from "./pg-value-queries.ts";
 
 export { createPostgresPool } from "../postgres/transaction.ts";
-export { resolvePostgresEventStoreScope } from "./backend.ts";
+export { resolvePostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 export type { ContentBlobStore, ContentBlobStoreConfig };
 
 const loadAdjacent = createRequire(import.meta.url);
