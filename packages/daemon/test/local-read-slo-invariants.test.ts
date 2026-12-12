@@ -1148,6 +1148,7 @@ test("SLO Invariant 5 (S5): home.read runs 1 dispatch/repo cold, 0 warm with liv
 test("SLO Invariant 6 (PR #5115): repo.agentRuntime.tokenUsage 30d settled dispatches perform 0 .jsonl stream opens", () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-slo-token-30d-"));
   const originalOpenSync = fs.openSync;
+  const exists = fs.existsSync;
   const nowIso = "2026-12-11T12:00:00.000Z";
   const settledCount = 125;
   const settledRows: ReturnType<TaskProjection["readRuntimeDispatchPage"]>["rows"][number][] = [];
@@ -1234,6 +1235,11 @@ test("SLO Invariant 6 (PR #5115): repo.agentRuntime.tokenUsage 30d settled dispa
   };
 
   try {
+    let layoutProbes = 0;
+    fs.existsSync = (candidate) => {
+      if (String(candidate).endsWith("harness.yaml")) layoutProbes++;
+      return exists(candidate);
+    };
     const openedPaths: string[] = [];
     fs.openSync = ((...args: Parameters<typeof fs.openSync>) => {
       openedPaths.push(String(args[0]));
@@ -1254,6 +1260,20 @@ test("SLO Invariant 6 (PR #5115): repo.agentRuntime.tokenUsage 30d settled dispa
       openedPaths.filter((p) => p.endsWith(".jsonl")),
       [],
       "settled 30d dispatches must perform 0 .jsonl event-stream file opens",
+    );
+
+    assert.equal(layoutProbes, 0, "settled rows must not resolve the stream layout");
+    const first = settledRows[0]!;
+    const invalid = { ...first, event: { ...first.event, payload: { ...first.event.payload, dispatchId: "../bad" } } };
+    assert.throws(
+      () =>
+        agentRuntimeTokenUsageHandler({
+          rootDir,
+          now: () => nowIso,
+          projection: makeProjection([invalid], lifecycleEntries),
+          range: "30d",
+        }),
+      /dispatch id is invalid/u,
     );
 
     // Adding 1 live unsettled dispatch opens ONLY that 1 live stream (still 0 opens for the 125 settled rows).
@@ -1331,6 +1351,7 @@ test("SLO Invariant 6 (PR #5115): repo.agentRuntime.tokenUsage 30d settled dispa
     );
   } finally {
     fs.openSync = originalOpenSync;
+    fs.existsSync = exists;
     syncBuiltinESMExports();
     removeTempRepository(rootDir);
   }

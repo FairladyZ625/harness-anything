@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
 import type { DecisionReadinessProjection } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { projectDecisionReadinessAsync } from "@harness-anything/storage";
@@ -82,6 +84,33 @@ const defaultAsyncGitReadinessRunner: AsyncDecisionReadinessGitRunner = (
   );
 };
 
+// Git replaces loose refs atomically. Read their contents on every request, even
+// when timestamps coincide. Leave packed refs, gitfiles and other layouts to Git.
+async function looseHead(rootDir: string, signal?: AbortSignal): Promise<AsyncDecisionReadinessGitResult> {
+  const unresolved = { ok: false, stdout: "" };
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return unresolved;
+  const gitDir = path.join(rootDir, ".git");
+  const readRef = async (name: string) => {
+    const file = path.join(gitDir, name);
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.size > 4096) return "";
+    return (await readFile(file, { encoding: "utf8", signal })).trimEnd();
+  };
+  try {
+    const head = await readRef("HEAD");
+    if (/^[0-9a-f]{40}$/u.test(head)) return { ok: true, stdout: head };
+    const ref = /^ref: (refs\/heads\/[\w.-]+(?:\/[\w.-]+)*)$/u.exec(head)?.[1];
+    if (!ref || ref.split("/").some((part) => part.startsWith("."))) return unresolved;
+    const sha = await readRef(ref);
+    if (/^[0-9a-f]{40}$/u.test(sha) && (await readRef("HEAD")) === head) return { ok: true, stdout: sha };
+    return unresolved;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    return unresolved;
+  }
+}
+
 function decisionScopeHash(
   decisions: readonly {
     readonly decisionId: string;
@@ -111,7 +140,9 @@ export async function completeDecisionListReadiness<T extends DaemonDecisionList
 ): Promise<T> {
   if (result.projection === "summary" || result.decisions.length === 0) return result;
   const fullDecisions = result.decisions;
-  const head = await runGit(rootDir, ["rev-parse", "HEAD"], false, signal);
+  signal?.throwIfAborted();
+  const loose = runGit === defaultAsyncGitReadinessRunner ? await looseHead(rootDir, signal) : null;
+  const head = loose?.ok ? loose : await runGit(rootDir, ["rev-parse", "HEAD"], false, signal);
   const headSha = head.ok ? head.stdout : "";
   const cacheKey = `${repoId}\0${headSha}\0${decisionScopeHash(fullDecisions)}`;
   const cached = cache.get(cacheKey);

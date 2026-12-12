@@ -180,14 +180,18 @@ function readDecisionCollection(
           WHERE owner_ref = 'decision/' || decision.decision_id ORDER BY relation_id
         )
       ), '[]') AS relations_json
-    FROM requested_decisions JOIN decision ON decision.decision_id = requested_decisions.decision_id ${bodyJoin}
-    ORDER BY requested_decisions.request_order`;
-  return queryRows<DecisionCollectionRecord>(db, sql, ...values).map((row) =>
-    decisionCollectionRow(row, withReview, readBlob),
-  );
+    FROM requested_decisions JOIN decision ON decision.decision_id = requested_decisions.decision_id ${bodyJoin}`;
+  // The request already assigns a unique position to each occurrence. Ordering
+  // the joined payload in SQLite would copy all history and text into a temp B-tree.
+  const ordered: DecisionProjectionRow[] = [];
+  for (const row of queryRows<DecisionCollectionRecord>(db, sql, ...values))
+    ordered[row.request_order] = decisionCollectionRow(row, withReview, readBlob);
+  // Drop holes from missing ids and the one-based row_number() used for pages.
+  return ordered.filter((row) => row !== undefined);
 }
 
 interface DecisionCollectionRecord extends ProjectionSqlRow {
+  readonly request_order: number;
   readonly decision_id: string;
   readonly state: string;
   readonly title: string;
