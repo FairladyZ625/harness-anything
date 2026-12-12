@@ -1,43 +1,18 @@
-import { createRequire } from "node:module";
-import { extname } from "node:path";
-import { MessageChannel, type MessagePort } from "node:worker_threads";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import type { PgEpochRequest } from "../postgres/pg-epoch-transaction.ts";
-import type { PostgresTaskEventStoreRequest } from "../postgres/pg-task-event-store.ts";
-import { createPostgresPool } from "../postgres/transaction.ts";
+import path from "node:path";
+import { dialectRuntimeRoleUnsafeQuery, ensurePoolDialectCapabilities } from "../postgres/dialect.ts";
+import { createContentBlobStore } from "../postgres/s3-content-blob-store.ts";
+import { pgEpochTransactions, type PgEpochRequest } from "../postgres/pg-epoch-transaction.ts";
 import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
+import type { PostgresTaskEventStoreRequest, PostgresTaskEventStoreResult } from "../postgres/pg-task-event-store.ts";
+import { withPostgresTransaction, createPostgresPool } from "../postgres/transaction.ts";
+import type { WriterEpochLease } from "../writer-epoch-contract.ts";
+import { createPgStorageBackend } from "./backend.ts";
+import { initializePgTerminalMaterialization } from "./pg-query-model-materialize.ts";
+import { maintainPgRelationCycleAuditPage } from "./pg-relation-cycle-audit.ts";
+import { readAuthoredNode } from "../authored-node-read.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
-import { restorePgQueryError } from "./pg-task-query-reader.ts";
-
-const loadAdjacent = createRequire(import.meta.url);
-
-/** The worker module stays off the static writer graph. It runs in-process only after a session opens. */
-function startInProcessPgQuerySession(
-  input: {
-    readonly requestPort: MessagePort;
-    readonly responsePort: MessagePort;
-    readonly ready: Int32Array;
-    readonly state: Int32Array;
-    readonly scope: PgProjectionScope;
-    readonly repoId: string;
-    readonly path: string;
-    readonly requireRuntimeRole?: boolean;
-    readonly authoredRoot?: string;
-    readonly blobStore?: ContentBlobStoreConfig;
-  },
-  pool: ReturnType<typeof createPostgresPool>,
-  authority: ReturnType<typeof createPostgresPool> | null,
-): { readonly close: () => Promise<void> } {
-  const worker = loadAdjacent(`./pg-task-query-worker${extname(import.meta.filename)}`) as {
-    startPgQuerySession: (
-      input: object,
-      pool: ReturnType<typeof createPostgresPool>,
-      authority: ReturnType<typeof createPostgresPool> | null,
-      options: { readonly ownsPools?: boolean; readonly admitLiveRelationCycles?: boolean },
-    ) => { readonly close: () => Promise<void> };
-  };
-  return worker.startPgQuerySession(input, pool, authority, { ownsPools: true, admitLiveRelationCycles: true });
-}
+import { verifyPostgresRuntimeSchema } from "./pg-schema-migration.ts";
 
 export interface PgNativeAsyncSessionOptions {
   readonly connectionString: string;
@@ -47,38 +22,19 @@ export interface PgNativeAsyncSessionOptions {
   readonly authoredRoot?: string;
   readonly scope: PgProjectionScope;
   readonly repoId: string;
-  readonly path?: string;
   readonly statementTimeoutMs?: number;
 }
 
-interface NativeResponse {
-  readonly id: number;
-  readonly fatal?: boolean;
-  readonly result?: unknown;
-  readonly error?: {
-    readonly name: string;
-    readonly message: string;
-    readonly fields?: Readonly<Record<string, unknown>>;
-  };
-}
-
-interface PendingResponse {
-  readonly resolve: (response: NativeResponse) => void;
-  readonly reject: (error: Error) => void;
-}
-
-/**
- * In-process PostgreSQL session. Queries are pg.Pool promises on this thread.
- * Callers await the reply port. Nothing on this path blocks with Atomics.wait.
- */
+/** PostgreSQL event and writer-epoch operations on native pg.Pool promises. */
 export interface PgNativeAsyncSession {
-  readonly canonical: (request: PostgresTaskEventStoreRequest) => Promise<unknown>;
-  readonly epoch: (request: PgEpochRequest) => Promise<unknown>;
+  readonly canonical: (request: PostgresTaskEventStoreRequest) => Promise<PostgresTaskEventStoreResult>;
+  readonly epoch: (request: PgEpochRequest) => Promise<WriterEpochLease | number | null>;
   readonly close: () => Promise<void>;
 }
 
 export function openPgNativeAsyncSession(options: PgNativeAsyncSessionOptions): PgNativeAsyncSession {
   const statementTimeoutMs = options.statementTimeoutMs ?? storageReadPolicy.defaultValue.deadlines.query;
+  const scope = { ...options.scope, readers: options.scope.readers ?? [] };
   const pool = createPostgresPool(options.connectionString, {
       max: 4,
       statement_timeout: statementTimeoutMs,
@@ -91,90 +47,112 @@ export function openPgNativeAsyncSession(options: PgNativeAsyncSessionOptions): 
           connectionTimeoutMillis: statementTimeoutMs,
         })
       : null,
-    { port1, port2 } = new MessageChannel(),
-    ready = new Int32Array(new SharedArrayBuffer(12)),
-    state = new Int32Array(new SharedArrayBuffer(12));
-  port1.start();
-  port2.start();
-  port1.unref();
-  port2.unref();
-  const pending = new Map<number, PendingResponse>();
-  const dropWaiter = pending.delete.bind(pending);
-  let nextId = 0;
-  let failed: Error | undefined;
-  let readyGate: PendingResponse | undefined;
-  const sessionClosed = () => {
-    const error = new Error("PostgreSQL native session closed");
-    Reflect.set(error, "code", "pg_query_worker_exited");
-    return error;
-  };
-  const readyPromise = new Promise<void>((resolve, reject) => {
-    readyGate = {
-      resolve: (response) => {
-        if (response.error) reject(restorePgQueryError(response.error));
-        else resolve();
-      },
-      reject,
-    };
-  });
-  const fail = (error: Error) => {
-    if (failed) return;
-    failed = error;
-    readyGate?.reject(error);
-    for (const waiter of pending.values()) waiter.reject(error);
-    pending.clear();
-  };
-  port1.on("message", (message: NativeResponse) => {
-    if (message.fatal) {
-      fail(message.error ? restorePgQueryError(message.error) : new Error("PostgreSQL native session failed"));
-      return;
-    }
-    if (message.id === 0 && pending.has(0) === false) {
-      readyGate?.resolve(message);
-      readyGate = undefined;
-      return;
-    }
-    const waiter = pending.get(message.id);
-    if (!waiter) return;
-    dropWaiter(message.id);
-    waiter.resolve(message);
-  });
-  port1.on("close", () => {
-    if (!failed) fail(sessionClosed());
-  });
-  const session = startInProcessPgQuerySession(
-    {
-      requestPort: port2,
-      responsePort: port2,
-      ready,
-      state,
-      scope: options.scope,
+    blobStore = options.blobStore ? createContentBlobStore(options.blobStore) : undefined,
+    backend = createPgStorageBackend({
+      pool,
       repoId: options.repoId,
-      path: options.path ?? "postgres:native-async",
-      ...(options.requireRuntimeRole === undefined ? {} : { requireRuntimeRole: options.requireRuntimeRole }),
-      ...(options.authoredRoot === undefined ? {} : { authoredRoot: options.authoredRoot }),
-      ...(options.blobStore === undefined ? {} : { blobStore: options.blobStore }),
-    },
-    pool,
-    authority,
-  );
-  const request = async (op: "canonical" | "epoch", args: readonly unknown[]): Promise<unknown> => {
-    await readyPromise;
-    if (failed) throw failed;
-    const id = ++nextId;
-    const response = await new Promise<NativeResponse>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      port1.postMessage({ id, op, args });
-    });
-    if (response.error) throw restorePgQueryError(response.error);
-    return response.result;
+      scope,
+      blobStore,
+      admitLiveRelationCycles: true,
+      ...(options.authoredRoot
+        ? {
+            readAuthoredDocument: (logicalPath) => {
+              const node = readAuthoredNode(path.join(options.authoredRoot!, ...logicalPath.split("/")));
+              return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
+            },
+          }
+        : {}),
+    }),
+    eventStore = backend.eventStore,
+    epochs = authority ? pgEpochTransactions(authority) : null;
+  let closed = false,
+    failure: Error | undefined;
+  let closing: Promise<void> | undefined;
+  const assertOpen = () => {
+    if (failure) throw failure;
+    if (closed) throw Object.assign(new Error("PostgreSQL native session closed"), { code: "pg_query_worker_exited" });
   };
+  const onPoolError = (error: Error) => {
+    failure ??= error;
+  };
+  pool.on("error", onPoolError);
+  authority?.on("error", onPoolError);
+  const initialize = async () => {
+    const client = await pool.connect();
+    try {
+      const capabilities = await ensurePoolDialectCapabilities(pool, client);
+      const durability = (await client.query<{ synchronous_commit: string }>("SHOW synchronous_commit")).rows[0];
+      if (!durability || !["on", "remote_apply"].includes(durability.synchronous_commit))
+        throw Object.assign(new Error("PostgreSQL runtime requires synchronous_commit=on or remote_apply"), {
+          code: "pg_synchronous_commit_unsafe",
+        });
+      if (options.requireRuntimeRole) {
+        const role = (await client.query<{ unsafe: boolean }>(dialectRuntimeRoleUnsafeQuery(capabilities))).rows[0];
+        if (!role || role.unsafe)
+          throw Object.assign(new Error("PostgreSQL runtime requires a non-owner role without BYPASSRLS"), {
+            code: "pg_runtime_role_unsafe",
+          });
+        await verifyPostgresRuntimeSchema(client, capabilities);
+      }
+    } finally {
+      client.release();
+    }
+    for (;;) {
+      const page = await withPostgresTransaction(
+        pool,
+        (client) => maintainPgRelationCycleAuditPage(client, scope),
+        scope,
+      );
+      if (page.done) break;
+    }
+    await withPostgresTransaction(
+      pool,
+      async (client) => {
+        const metadata = await client.query<{ watermark: string }>(
+          "SELECT watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'",
+          [scope.tenantId, scope.projectId, scope.policyEpoch],
+        );
+        await initializePgTerminalMaterialization(
+          client,
+          scope,
+          Number(metadata.rows[0]?.watermark ?? 0),
+          undefined,
+          blobStore,
+        );
+      },
+      scope,
+    );
+  };
+  const ready = initialize();
   return {
-    canonical: (value) => request("canonical", [value]),
-    epoch: (value) => request("epoch", [value]),
-    close: async () => {
-      failed ??= sessionClosed();
-      await session.close();
+    canonical: async (request) => {
+      assertOpen();
+      await ready;
+      assertOpen();
+      return eventStore.execute(request);
     },
+    epoch: async (request) => {
+      assertOpen();
+      await ready;
+      assertOpen();
+      if (!epochs) throw new Error("PG epoch authority is unavailable without an authority connection");
+      return epochs.execute(request);
+    },
+    close: () =>
+      (closing ??= (async () => {
+        closed = true;
+        await Promise.allSettled([ready]);
+        try {
+          await epochs?.close();
+        } finally {
+          try {
+            await blobStore?.close?.();
+          } finally {
+            pool.removeListener("error", onPoolError);
+            authority?.removeListener("error", onPoolError);
+            await Promise.all([authority?.end(), pool.end()]);
+          }
+        }
+      })()),
   };
 }
