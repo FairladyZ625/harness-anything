@@ -201,6 +201,7 @@ test("dispatch-stream summary keeps lastProgressAt anchored across heartbeats an
     assert.equal(afterEdit.lastProgressAt, "2026-12-09T00:00:40.000Z");
 
     const info = readDispatchProgressInfo(rootDir, dispatchId)!;
+    assert.equal(info.lastObservedAt, afterEdit.lastObservedAt);
     assert.equal(info.lastWorkspaceActivityAt, "2026-12-09T00:00:40.000Z");
     assert.deepEqual(info.recentCommands, [
       {

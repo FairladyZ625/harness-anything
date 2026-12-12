@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { contentObjectSize, readContentObject, readContentObjectRange } from "@harness-anything/storage/sqlite";
 import { sha256Bytes } from "@harness-anything/kernel";
 import {
   listLedgerClaimedContentObjects,
   openFleetStorage,
-  openSqliteEventStore,
+  fleetReadSource,
   writeFileDurablyStream,
   type DaemonStorageConfig,
 } from "@harness-anything/storage";
@@ -85,51 +86,26 @@ export async function handleFleetBlobGetFrame(input: {
   const ctx = await input.nodeContext(nodeId, frame.repoId, frame.accessToken);
   await input.admitReplicaRead(ctx);
   const rootDir = input.repoRoot(ctx.repoId);
-  const store = openFleetStorage({
-    rootDir,
-    repoId: ctx.repoId,
-    storage: input.storage?.[ctx.repoId],
-  });
+  const storage = input.storage?.[ctx.repoId];
+  const { objectRoot } = fleetReadSource(rootDir, storage);
+  const store = objectRoot === null ? openFleetStorage({ rootDir, repoId: ctx.repoId, storage }) : null;
   try {
     const offset = frame.offset ?? 0;
     const requestedLength = Math.min(frame.length ?? FLEET_BLOB_GET_CHUNK_BYTES, FLEET_CHUNK_BYTES);
-    let totalSize: number;
-    let slice: Uint8Array;
-    if (
-      "readContentObjectSize" in store &&
-      typeof store.readContentObjectSize === "function" &&
-      "readContentObjectRange" in store &&
-      typeof store.readContentObjectRange === "function"
-    ) {
-      const size = store.readContentObjectSize(frame.sha256);
-      if (size === null) {
-        throw new FleetFault("content_blob_missing", `Content blob ${frame.sha256} is not present at the center.`);
-      }
-      if (offset > size) {
-        throw new FleetFault("invalid_field", `Blob offset ${offset} exceeds total blob size ${size}.`);
-      }
-      totalSize = size;
-      const toRead = Math.min(requestedLength, Math.max(0, totalSize - offset));
-      if (toRead === 0) {
-        slice = Buffer.alloc(0);
-      } else {
-        const range = store.readContentObjectRange(frame.sha256, offset, toRead);
-        if (range === null) {
-          throw new FleetFault("content_blob_missing", `Content blob ${frame.sha256} is not present at the center.`);
-        }
-        slice = range;
-      }
-    } else {
-      const bytes = store.readContentObject(frame.sha256);
-      if (bytes === null) {
-        throw new FleetFault("content_blob_missing", `Content blob ${frame.sha256} is not present at the center.`);
-      }
-      totalSize = bytes.byteLength;
-      if (offset > totalSize) {
-        throw new FleetFault("invalid_field", `Blob offset ${offset} exceeds total blob size ${totalSize}.`);
-      }
-      slice = bytes.subarray(offset, Math.min(totalSize, offset + requestedLength));
-    }
+    const totalSize = store ? store.readContentObjectSize(frame.sha256) : contentObjectSize(objectRoot!, frame.sha256);
+    if (totalSize === null)
+      throw new FleetFault("content_blob_missing", `Content blob ${frame.sha256} is not present at the center.`);
+    if (offset > totalSize)
+      throw new FleetFault("invalid_field", `Blob offset ${offset} exceeds total blob size ${totalSize}.`);
+    const length = Math.min(requestedLength, totalSize - offset);
+    const slice =
+      length === 0
+        ? Buffer.alloc(0)
+        : store
+          ? store.readContentObjectRange(frame.sha256, offset, length)
+          : readContentObjectRange(objectRoot!, frame.sha256, offset, length);
+    if (slice === null)
+      throw new FleetFault("content_blob_missing", `Content blob ${frame.sha256} is not present at the center.`);
     const eof = offset + slice.byteLength >= totalSize;
     return immediate({
       schema: "fleet.blob.get.result/v1",
@@ -143,7 +119,7 @@ export async function handleFleetBlobGetFrame(input: {
       eof,
     });
   } finally {
-    store.close();
+    store?.close();
   }
 }
 
@@ -319,25 +295,10 @@ export async function readEdgeViewBlobLazy(input: {
     if (!generation) {
       throw new EdgeBlobError("replica_unavailable", "Replica generation is unavailable.");
     }
-    const store = openSqliteEventStore({
-      databasePath: generation.ledgerPath,
-      repoId: generation.metadata.repoId,
-      generation: generation.metadata.ledgerGeneration,
-      readOnly: true,
-      contentObjectRoot: replicaObjectRoot(generation),
-    });
-    try {
-      const bytes = store.readContentObject(input.sha256);
-      if (bytes !== null) {
-        if (sha256Bytes(bytes) !== input.sha256) {
-          throw new BlobDigestMismatchError(input.sha256, "local replica object digest mismatch");
-        }
-        return { hit: true as const, bytes };
-      }
-      return { hit: false as const, objectRoot: replicaObjectRoot(generation) };
-    } finally {
-      store.close();
-    }
+    const bytes = readReplicaObject(generation, input.sha256);
+    return bytes === null
+      ? { hit: false as const, objectRoot: replicaObjectRoot(generation) }
+      : { hit: true as const, bytes };
   });
   if (localCheck.hit) return localCheck.bytes;
 
@@ -364,24 +325,22 @@ export async function readEdgeViewBlobLazy(input: {
     if (!generation) {
       throw new EdgeBlobError("replica_unavailable", "Replica generation is unavailable.");
     }
-    const store = openSqliteEventStore({
-      databasePath: generation.ledgerPath,
-      repoId: generation.metadata.repoId,
-      generation: generation.metadata.ledgerGeneration,
-      readOnly: true,
-      contentObjectRoot: replicaObjectRoot(generation),
-    });
-    try {
-      const bytes = store.readContentObject(input.sha256);
-      if (bytes === null) throw new BlobNotFetchedOfflineError(input.sha256);
-      if (sha256Bytes(bytes) !== input.sha256) {
-        throw new BlobDigestMismatchError(input.sha256, "cached blob digest mismatch after fetch");
-      }
-      return bytes;
-    } finally {
-      store.close();
-    }
+    const bytes = readReplicaObject(generation, input.sha256);
+    if (bytes === null) throw new BlobNotFetchedOfflineError(input.sha256);
+    return bytes;
   });
+}
+
+/** Generation pins protect the shared CAS and the previous on-disk layout. Neither lives in SQLite. */
+export function readReplicaObject(generation: ReplicaGeneration, sha256: string): Uint8Array | null {
+  for (const root of replicaObjectRoots(generation)) {
+    const bytes = readContentObject(root, sha256);
+    if (bytes === null) continue;
+    if (sha256Bytes(bytes) !== sha256)
+      throw new BlobDigestMismatchError(sha256, "local replica object digest mismatch");
+    return bytes;
+  }
+  return null;
 }
 
 export interface ReplicaObjectInventory {

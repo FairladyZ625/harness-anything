@@ -5,13 +5,8 @@ import {
   type TaskProjection,
 } from "@harness-anything/kernel";
 import { nodeLocalWriteCommandTopology } from "@harness-anything/preset/internal/preset-command-contract";
-import {
-  acquireRepoStorageLock,
-  assertWriterEpochFenceDescriptor,
-  configureWriterEpochStorage,
-  openFleetStorage,
-  fleetBackupRequiresWriter,
-} from "@harness-anything/storage";
+import { acquireRepoStorageLock } from "@harness-anything/storage";
+import { readFleetBackup } from "./repo-cell-fleet-backup.ts";
 import path from "node:path";
 import { makeCanonicalEventWait } from "./canonical-event-wait.ts";
 import { makeAgentRuntimeStreamHub } from "./agent-runtime-stream.ts";
@@ -673,31 +668,8 @@ export async function openRepoCellProxy(
       ),
     pruneReplicationLog: (beforeSequence) => requestWriter("pruneReplicationLog", beforeSequence),
     fleetBackup: async (request, signal) => {
-      if (fleetBackupRequiresWriter(input.storage))
-        return requestWriter(
-          "fleetBackup",
-          request,
-          undefined,
-          signal,
-          options.requestTimeoutMs === undefined ? { requestTimeoutMs: null, slotTimeoutMs: null } : undefined,
-        );
-      signal?.throwIfAborted();
       if (closed || !writerAttached(supervisor.status())) throw cellCodedError("repo_unavailable", latched());
-      configureWriterEpochStorage(request.writerEpochFence, input.storage);
-      assertWriterEpochFenceDescriptor(request.writerEpochFence);
-      const source = openFleetStorage({ ...input, deferReader: true });
-      try {
-        const backup = await source.startBackup(request.directory, "", signal, {
-          mode: request.mode,
-          format: request.format,
-          hotSetThresholdBytes: request.hotSetThresholdBytes,
-          sqliteBaseBackupCacheDirectory: request.sqliteBaseBackupCacheDirectory,
-          deferSqliteBaseBackupCachePublish: request.deferSqliteBaseBackupCachePublish,
-        });
-        return await backup.complete;
-      } finally {
-        source.close();
-      }
+      return readFleetBackup(input, request, signal);
     },
     close: async () => {
       if (closed) return;

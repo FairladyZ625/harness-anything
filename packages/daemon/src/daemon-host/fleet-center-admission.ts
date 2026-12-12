@@ -14,9 +14,7 @@ import type { IdentityCenterAuthority } from "./transport/auth-context.ts";
 import {
   readReplicaGeneration,
   quarantineReplicaView,
-  replicaObjectRoots,
   updateReplicaGenerationPosition,
-  type ReplicaGeneration,
 } from "../fleet-sync/fleet/replica-generation.ts";
 import { FLEET_SESSION_CAPABILITY } from "./fleet/command-protocol.ts";
 import { prefetchReplicaBlobs } from "./fleet/blob-fetch.ts";
@@ -59,7 +57,7 @@ import { assertFleetEdgeRepositoryGit } from "./fleet-edge-git-preflight.ts";
 import { readFleetCenterGitMetadata } from "./fleet-edge-git-preflight.ts";
 import { locateFleetMirrorView } from "./fleet-edge-mirror.ts";
 import { oidcCenterSelections } from "./oidc-center-selection.ts";
-import { openSqliteEventStore } from "@harness-anything/storage";
+import { inspectReplica } from "./fleet/replication-reader.ts";
 import { requestFleetReplicaToken } from "./fleet/replica-token.ts";
 import { systemCaCertificates } from "./tls-ca-certificate.ts";
 /** The center's node registry: Identity verifies the machine credential and names the node's owner. */
@@ -523,7 +521,7 @@ export async function repointFleetEdgeMirrorFenced(
     view = locateFleetMirrorView(viewRoot, request.repoId, previous.nodeId, { includeEntries: false });
   if (!generation || !view)
     throw new FleetEdgeConfigError("replica_unavailable", "The edge has no durable replica cut to use for repoint.");
-  const ledgerCut = readReplicaLedgerCut(generation, request.repoId),
+  const ledgerCut = await inspectReplica({ kind: "cut", generation, repoId: request.repoId }),
     pointerPosition = generation.metadata.position,
     ledgerPositionValid =
       ledgerCut.position.history === pointerPosition.history &&
@@ -662,6 +660,7 @@ export async function repointFleetEdgeMirrorFenced(
     signal: deadline,
     timeoutMs,
   });
+  const currentLedgerCut = await inspectReplica({ kind: "cut", generation, repoId: request.repoId });
   const current = readReplicaGeneration(viewDir);
   if (
     JSON.stringify(readFleetEdgeConfig(input.userRoot, request.repoId)) !== JSON.stringify(previous) ||
@@ -673,7 +672,6 @@ export async function repointFleetEdgeMirrorFenced(
       "replica_cut_changed",
       "The edge config or replica advanced during preflight. Retry repoint.",
     );
-  const currentLedgerCut = readReplicaLedgerCut(current, request.repoId);
   if (
     currentLedgerCut.position.history !== ledgerCut.position.history ||
     currentLedgerCut.position.sequence !== ledgerCut.position.sequence ||
@@ -751,7 +749,9 @@ export async function repointFleetEdgeMirrorFenced(
     await repointStream.abortStagedStream();
     if (wrotePendingRepoint) {
       const afterAbort = readReplicaGeneration(viewDir),
-        epochAfterAbort = afterAbort ? readReplicaLedgerCut(afterAbort, request.repoId).writerEpoch : 0;
+        epochAfterAbort = afterAbort
+          ? (await inspectReplica({ kind: "cut", generation: afterAbort, repoId: request.repoId })).writerEpoch
+          : 0;
       if (epochAfterAbort < head.writerEpoch) removeFleetEdgePendingRepoint(input.userRoot, request.repoId);
     }
     if (error instanceof FleetReplicaStreamDownError) {
@@ -859,33 +859,6 @@ function buildEdgeConnectionConfig(
     ...(previous?.maxAgeMs !== undefined ? { maxAgeMs: previous.maxAgeMs } : {}),
     ...(previous?.maxLagRevisions !== undefined ? { maxLagRevisions: previous.maxLagRevisions } : {}),
   };
-}
-
-interface ReplicaLedgerCut {
-  readonly writerEpoch: number;
-  readonly position: ReplicationPosition;
-  readonly tipPresent: boolean;
-}
-
-function readReplicaLedgerCut(generation: ReplicaGeneration, repoId: string): ReplicaLedgerCut {
-  const ledger = openSqliteEventStore({
-    databasePath: generation.ledgerPath,
-    repoId,
-    generation: generation.metadata.ledgerGeneration,
-    readOnly: true,
-    contentObjectRoot: replicaObjectRoots(generation)[0],
-  });
-  try {
-    const position = ledger.replicationPosition(),
-      tipPresent = position.revision === 0 || ledger.eventIdentityAtRevision(position.revision) !== null;
-    return {
-      writerEpoch: ledger.writerFence()?.epoch ?? 0,
-      position,
-      tipPresent,
-    };
-  } finally {
-    ledger.close();
-  }
 }
 
 export interface FleetEdgePrefetchRequest {

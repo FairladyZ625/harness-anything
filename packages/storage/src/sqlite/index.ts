@@ -33,6 +33,7 @@ export type {
   SqliteOutboxBaseline,
   SqliteWriterFence,
 } from "../store/sqlite-event-store-types.ts";
+export { contentObjectSize, readContentObject, readContentObjectRange } from "../store/content-objects.ts";
 export { sqliteLedgerPath, SQLITE_LEDGER_GENERATION } from "../store/sqlite-ledger-layout.ts";
 export { closeSqliteEventStoresUnder } from "../store/sqlite-ledger-connections.ts";
 export { applyAttachMigrations } from "../store/attach-migrations.ts";

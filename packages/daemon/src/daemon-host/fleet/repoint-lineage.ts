@@ -13,15 +13,15 @@ import type { ReplicationSource } from "./walsender.ts";
 
 export const REPOINT_RESUME_ONLY = "repoint-resume-only/v1";
 
-export function readReplicationPage(
+export async function readReplicationPage(
   source: Pick<ReplicationSource, "read">,
   position: ReplicationPosition | null,
-): {
-  readonly page: ReturnType<ReplicationSource["read"]>;
+): Promise<{
+  readonly page: Awaited<ReturnType<ReplicationSource["read"]>>;
   readonly reason: string;
-} {
+}> {
   try {
-    return { page: position === null ? null : source.read(position), reason: "replication window unavailable" };
+    return { page: position === null ? null : await source.read(position), reason: "replication window unavailable" };
   } catch (error) {
     // A different history requires a new snapshot; every other read failure propagates.
     if ((error as { readonly code?: unknown }).code !== "revision_conflict") throw error;
@@ -52,11 +52,17 @@ export async function readFleetRepointLineage(input: {
       const head = source.replicationPosition(),
         page =
           head.sequence - input.position.sequence <= input.retentionWindowCommits
-            ? readReplicationPage({ read: (after) => source.replicationCommits(after, 1) }, input.position).page
+            ? (
+                await readReplicationPage(
+                  { read: (after) => source.replicationCommits(after, source.objectRoot === null ? 1 : 0) },
+                  input.position,
+                )
+              ).page
             : null,
         resumeAvailable =
           page !== null &&
-          (page.head.sequence === input.position.sequence ||
+          (source.objectRoot !== null ||
+            page.head.sequence === input.position.sequence ||
             page.commits[0]?.position.sequence === input.position.sequence + 1);
       return {
         replicationSequence: head.sequence,

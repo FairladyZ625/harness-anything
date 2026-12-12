@@ -3,6 +3,7 @@ import {
   validateStorageReadWindow,
 } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import {
+  latestRuntimeActivityAt,
   publicRuntimeSession,
   publicRuntimeInstallation,
   runtimeSessionMissingOutcomeEvidence,
@@ -141,11 +142,14 @@ export function makeAgentRuntimeReadModel(input: {
           ? readRuntimeSessionContextOccupancy(input.projection, input.rootDir, session.runtimeSessionId)
           : null,
       attemptChain = detail.attemptChain === true ? input.readAttemptChain?.(session.runtimeSessionId) : undefined,
-      progressSummary =
+      progressInfo =
         input.rootDir !== undefined && dispatch !== null
+          ? readDispatchProgressInfo(input.rootDir, dispatch.payload.dispatchId)
+          : null,
+      progressSummary =
+        progressInfo && dispatch
           ? buildSessionProgressSummary({
-              rootDir: input.rootDir,
-              dispatchId: dispatch.payload.dispatchId,
+              progressInfo,
               fallbackStartedAt: startedEvent?.occurredAt ?? dispatch.occurredAt ?? observedSession.lastObservedAt,
               settledAt:
                 lifecycle.policy?.attemptSettled || observedSession.outcome !== null
@@ -215,7 +219,10 @@ export function makeAgentRuntimeReadModel(input: {
       ...(controlReceipts.length > 0 ? { controlReceipts } : {}),
       ...(progressSummary ? { progressSummary } : {}),
       activity: {
-        lastObservedAt: observedSession.lastObservedAt,
+        lastObservedAt:
+          progressInfo && lifecycle.policy?.processAlive && !lifecycle.policy.attemptSettled
+            ? latestRuntimeActivityAt([observedSession.lastObservedAt, progressInfo.lastObservedAt])
+            : observedSession.lastObservedAt,
         outcome: observedSession.outcome,
         exitCode: observedSession.exitCode,
         resultRef: observedSession.resultRef,
@@ -546,16 +553,14 @@ function onceProcessTable(readTable: () => HostProcessTableResult): () => HostPr
 }
 
 function buildSessionProgressSummary(input: {
-  readonly rootDir: string;
-  readonly dispatchId: string;
+  readonly progressInfo: NonNullable<ReturnType<typeof readDispatchProgressInfo>>;
   readonly fallbackStartedAt: string;
   readonly settledAt: string | null;
   readonly processAlive: boolean;
   readonly now?: () => string;
   readonly getProcessTable: () => HostProcessTableResult;
 }): import("./agent-runtime-contract.ts").AgentRuntimeSessionProgressSummaryDto | undefined {
-  const progressInfo = readDispatchProgressInfo(input.rootDir, input.dispatchId);
-  if (progressInfo === null) return undefined;
+  const { progressInfo } = input;
   const parsedNow = input.now ? Date.parse(input.now()) : Date.now(),
     nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now(),
     startedMs = Date.parse(progressInfo.startedAt),
