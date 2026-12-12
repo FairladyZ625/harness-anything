@@ -1,0 +1,40 @@
+name: Scale nightly 1000x
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Isolated benchmark tier
+        type: choice
+        options: [smoke, scale, full]
+        default: smoke
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      HARNESS_DAEMON_USER_ROOT: ${{ runner.temp }}/bench-daemon
+      HARNESS_DAEMON_ID: bench-nightly
+      HARNESS_MANAGED_POSTGRES_CACHE_DIR: ${{ runner.temp }}/bench-postgres
+      HARNESS_KEYCLOAK_RUNTIME_CACHE_DIR: ${{ runner.temp }}/bench-keycloak
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node --experimental-strip-types tools/bench-1000x/tests/run-suite.mts --tier "${{ inputs.tier || 'smoke' }}" --out "${{ runner.temp }}/bench-1000x-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-1000x-${{ github.sha }}
+          path: ${{ runner.temp }}/bench-1000x-report.json
+          if-no-files-found: ignore
