@@ -29,7 +29,7 @@ export function registerDaemonRepo(input: DaemonRegistryRegisterInput, ledgerMod
     return writeDaemonRegistryRepo({ ...input, authoredBranch: null });
   const storage = input.repoId ? readDaemonStorageConfig(input.userRoot)[input.repoId] : undefined;
   if (storage?.backend === "postgres") {
-    return writeDaemonRegistryRepo({ ...input, authoredBranch: storage.gitFollower?.branch ?? null });
+    return writeDaemonRegistryRepo({ ...input, authoredBranch: null });
   }
   const canonicalRoot = canonicalDaemonRegistryRoot(input.canonicalRoot);
   const ledger = resolveLedgerGitLayout(canonicalRoot);
@@ -138,14 +138,7 @@ export function readDaemonStorageConfig(userRoot?: string): Readonly<Record<stri
     resolvePostgresEventStoreScope(config.scope as import("./storage-backend.ts").StorageScope | undefined);
     if (config.materialize !== undefined && typeof config.materialize !== "boolean")
       throw new TypeError("materialize must be boolean");
-    if (
-      config.gitFollower !== undefined &&
-      (!config.gitFollower ||
-        typeof config.gitFollower !== "object" ||
-        typeof (config.gitFollower as { branch?: unknown }).branch !== "string" ||
-        !(config.gitFollower as { branch: string }).branch)
-    )
-      throw new TypeError("Git follower requires a branch");
+    delete config.gitFollower;
   }
   return value as Readonly<Record<string, DaemonStorageConfig>>;
 }

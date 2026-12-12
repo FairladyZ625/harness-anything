@@ -99,8 +99,6 @@ export type {
 export {
   makePgCanonicalEventStore,
   type PgCanonicalEventStoreOptions,
-  type PgGitFollowerHandle,
-  type PgGitFollowerMountContext,
   type PgSqlQueryReaderFactory,
 } from "./pg-canonical-event-store.ts";
 export { openPgWriterEpoch } from "./pg-writer-epoch.ts";

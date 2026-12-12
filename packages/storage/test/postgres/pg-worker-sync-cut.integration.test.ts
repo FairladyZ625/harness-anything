@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { serializePersistedCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { MessageChannel, Worker } from "node:worker_threads";
@@ -14,7 +13,7 @@ import { waitForPgQueryWorker } from "../../src/pg/pg-task-query-reader.ts";
 import { createPgStorageBackend } from "../../src/pg/backend.ts";
 import { makeTaskEventReader, makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { makeDaemonProjectionReader, openFleetStorage } from "../../src/storage-daemon-composition.ts";
-import { bundle, eventAt, initRepo } from "../store/task-event-store.fixtures.ts";
+import { bundle, eventAt } from "../store/task-event-store.fixtures.ts";
 import type { PostgresTaskEventStoreRequest } from "../../src/postgres/pg-task-event-store.ts";
 import type { PostgresStorageBackendConfig } from "../../src/storage-backend.ts";
 
@@ -286,11 +285,9 @@ test(
       clean = createPgStorageBackend({ pool: fixture.pool, repoId: "clean", scope: cleanScope });
     const rootDir = join(fixture.root, "worktree");
     mkdirSync(rootDir);
-    initRepo(rootDir);
-    execFileSync("git", ["branch", "authored"], { cwd: rootDir, stdio: "pipe" });
     await backend.eventStore.execute(append(repoId, 1));
     await clean.eventStore.execute(append("clean", 1));
-    const store = makeTaskEventStore({ repoId, storage: { ...storage, gitFollower: { branch: "authored" } }, rootDir });
+    const store = makeTaskEventStore({ repoId, storage, rootDir });
     const reader = makeTaskEventReader({ repoId, storage });
     const projection = makeDaemonProjectionReader({ repoId, storage, rootDir });
     const cleanReader = makeDaemonProjectionReader({
@@ -302,7 +299,9 @@ test(
       await store.settlePendingMaterialization!();
       const baseline = store.followerStatus!();
       console.log("S2_FOLLOWER_BASELINE", JSON.stringify({ baseline, health: store.materializationHealth?.() }));
-      assert.equal(baseline.git.cut?.revision, 1);
+      assert.equal(Object.hasOwn(baseline, "git"), false);
+      assert.equal(baseline.worktree.status, "verified");
+      assert.equal(baseline.worktree.cut?.revision, 1);
       await backend.eventStore.execute(append(repoId, 2));
       // A visible, unconfirmed tail is a fixture state. S1 separately tests the cancelled-COMMIT injection.
       await fixture.adminPool.query(
@@ -318,9 +317,9 @@ test(
       assert.ok(cleanReader.withSession((q) => q.list({})));
       await store.settlePendingMaterialization!();
       const deferred = store.followerStatus!();
-      assert.equal(deferred.git.status, "pending");
-      assert.equal(deferred.git.cut?.revision, 1);
-      assert.equal(deferred.git.commitSha, baseline.git.commitSha);
+      assert.equal(deferred.worktree.status, "pending");
+      assert.equal(deferred.worktree.reason, "sync_replication_unconfirmed");
+      assert.deepEqual(deferred.worktree.cut, baseline.worktree.cut);
       assert.equal(deferred.worktree.cut?.revision, 1);
       console.log(
         "S2_PROJECTION_CUT",
@@ -329,7 +328,8 @@ test(
       await strict(fixture, false);
       assert.ok(projection.withSession((q) => q.list({})));
       await store.settlePendingMaterialization!();
-      assert.equal(store.followerStatus!().git.cut?.revision, 2);
+      assert.equal(store.followerStatus!().worktree.status, "verified");
+      assert.equal(store.followerStatus!().worktree.cut?.revision, 2);
       await fixture.adminPool.query("DELETE FROM ha_repo_sync_watermarks WHERE repo_id=$1", [repoId]);
       assert.ok(
         projection.withSession((q) => q.list({})),

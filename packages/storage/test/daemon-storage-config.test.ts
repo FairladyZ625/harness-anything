@@ -1,10 +1,10 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readDaemonStorageConfig } from "../src/storage-daemon-composition.ts";
+import { readDaemonStorageConfig, registerDaemonRepo } from "../src/storage-daemon-composition.ts";
 import { makeTaskEventReader } from "../src/store/task-event-store.ts";
 import { makeTaskProjectionReader } from "../src/projection/rebuildable-task-projection.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -27,13 +27,22 @@ test("retired pglite backend config is rejected without falling back to sqlite",
   }
 });
 
-test("absent deployment config preserves SQLite; explicit PG config preserves its independent Git and tree options", () => {
+test("absent deployment config preserves SQLite; PG ignores retired Git settings and preserves tree policy", () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-storage-config-"));
   try {
     assert.deepEqual(readDaemonStorageConfig(root), {});
     const config = { repo: { ...valid, materialize: false, gitFollower: { branch: "main" } } };
     writeFileSync(path.join(root, "daemon-storage.json"), JSON.stringify(config));
-    assert.deepEqual(readDaemonStorageConfig(root), config);
+    mkdirSync(path.join(root, "harness"));
+    writeFileSync(path.join(root, "harness", "harness.yaml"), "schema: harness-anything/v1\n");
+    const registered = registerDaemonRepo({
+      userRoot: root,
+      repoId: "repo",
+      canonicalRoot: root,
+      createConvenienceLinks: false,
+    });
+    assert.equal(registered.repo.authoredBranch, null);
+    assert.deepEqual(readDaemonStorageConfig(root), { repo: { ...valid, materialize: false } });
     writeFileSync(path.join(root, "daemon-storage.json"), JSON.stringify({ repo: valid }));
     assert.deepEqual(readDaemonStorageConfig(root), { repo: valid });
   } finally {
@@ -77,7 +86,6 @@ test("malformed external PG scope is rejected before any connection or local fal
       { ...valid, authorityConnectionString: undefined },
       { ...valid, backend: "unknown" },
       { ...valid, materialize: "false" },
-      { ...valid, gitFollower: { branch: "" } },
       { ...valid, blobStore: "s3" },
       { ...valid, blobStore: { backend: "gcs", bucket: "b", region: "us-east-1" } },
       { ...valid, blobStore: { backend: "s3", bucket: "", region: "us-east-1" } },

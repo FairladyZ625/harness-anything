@@ -47,13 +47,6 @@
         "order": 74
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.checkpointSource.eventIdentityAtRevision.event:1b8b94ada7c0571fd0d7c002a438a4a6",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
-        "order": 60
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.head:0c5977f53622e945ce3a877cf87ffc7d",
         "route": "daemon-local-state",
         "role": "technical-port",

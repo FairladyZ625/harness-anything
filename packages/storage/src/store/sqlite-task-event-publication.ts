@@ -7,9 +7,8 @@ import {
 } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
 import type { CanonicalEventV1 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
-import { resolveHarnessLayout, type HarnessLayoutInput } from "@harness-anything/kernel/internal/layout/index.ts";
+import type { resolveHarnessLayout, HarnessLayoutInput } from "@harness-anything/kernel/internal/layout/index.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
-import { localRuntimeStateFileSystem as conversionFiles } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
 import {
   canonicalDocumentClaims,
   canonicalDocumentMode,
@@ -19,7 +18,6 @@ import {
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { resolveLedgerGitLayout, ledgerAuthoredPath, ledgerGitPath } from "./ledger-git-layout.ts";
 import {
-  alignFollowerIndex,
   localGitObjectRefStore,
   localGitObjectRefStoreAsync,
   localGitWorktreeSettlement,
@@ -34,7 +32,6 @@ import type {
   PublicationDelete,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
-import { publishFollowerCut } from "./task-event-store-git-refs.ts";
 
 export interface CertifiedGitFollower {
   readonly commitSha: string;
@@ -51,70 +48,6 @@ export interface CertifiedGitFollower {
 export interface FollowerCheckpointSource {
   readonly metadata: () => { readonly repoId: string; readonly generation: number; readonly revision: number };
   readonly eventIdentityAtRevision: (revision: number) => EventHead | null;
-}
-
-export function publishConvertedGeneration(input: {
-  readonly rootInput: HarnessLayoutInput;
-  readonly repoId: string;
-  readonly store: SqliteEventStore;
-  readonly authoredBranch?: string;
-}): { readonly commitSha: string; readonly revision: number; readonly changed: boolean } {
-  const layout = resolveHarnessLayout(input.rootInput),
-    ledger = resolveLedgerGitLayout(input.rootInput),
-    branch = input.authoredBranch ?? localGitObjectRefStore.currentBranch(ledger.rootDir);
-  if (!branch) throw new TaskEventStoreError("publication_indeterminate", "authored branch is detached");
-  const authoredRef = `refs/heads/${branch}`,
-    parent = localGitObjectRefStore.resolveCommit(ledger.rootDir, authoredRef),
-    manifestBytes = localGitObjectRefStore.readPath(
-      ledger.rootDir,
-      parent,
-      ledgerGitPath(ledger, followerManifestPath),
-    ),
-    retiredLegacy = legacyRetirements(ledger, parent),
-    snapshot = input.store.readSnapshot(() => {
-      const revision = input.store.revision();
-      if (revision === 0) return null;
-      const cut = canonicalLedgerCut(input.repoId, input.store.eventIdentityAtRevision(revision)),
-        closureEvents = readEventsThrough(input.store, revision),
-        files = [
-          ...followerFiles(
-            ledger,
-            closureEvents,
-            input.store.readContentObject,
-            cut,
-            input.store.metadata().generation,
-          ),
-          ...retiredLegacy,
-        ],
-        directories = followerDirectories(ledger, closureEvents, files, undefined, layout.decisionsRoot),
-        checkpoint = certifiedFollowerRevisionFromManifest(manifestBytes, input.store, true);
-      return { revision, cut, files, directories, checkpoint };
-    });
-  if (!snapshot) return { commitSha: parent, revision: 0, changed: false };
-  const { revision, cut, files, directories, checkpoint } = snapshot,
-    baseline = captureConversionBaseline(input.rootInput, ledger.rootDir, parent, files),
-    commit = publishFollowerCut(ledger.rootDir, authoredRef, parent, checkpoint, cut, files);
-  if (
-    !worktreeMatchesBaseline(ledger.rootDir, baseline, files) ||
-    settleWorktree(layout, ledger.rootDir, files, baseline).conflicts.length > 0
-  )
-    throw new TaskEventStoreError("publication_indeterminate", "authored worktree has concurrent edits");
-  settleWorktreeDirectories(ledger.rootDir, directories);
-  alignFollowerIndex({
-    repoRoot: ledger.rootDir,
-    authoredRef,
-    authoredPrefix: ledger.authoredPrefix,
-    head: commit,
-    previous:
-      commit === parent
-        ? localGitObjectRefStore.hasCommit(ledger.rootDir, `${commit}^`)
-          ? `${commit}^`
-          : null
-        : parent,
-    ...(commit === parent ? { visibility: files } : {}),
-    retiredLegacyPaths: new Set(retiredLegacy.map((file) => file.delete)),
-  });
-  return { commitSha: commit, revision, changed: commit !== parent };
 }
 
 export function readCertifiedGitFollower(input: {
@@ -344,12 +277,8 @@ export function settleWorktreeDirectories(
  * The revision whose cut `commit`'s manifest binds by head digest. Content addressing binds the rest of the tree to
  * that commit, so it is not re-rendered here; `readCertifiedGitFollower` is the full read-back.
  */
-export function certifiedFollowerRevisionFromManifest(
-  bytes: Buffer | null,
-  source: FollowerCheckpointSource,
-  resetPriorGeneration = false,
-): number {
-  return bytes ? manifestRevision(bytes, source, resetPriorGeneration) : 0;
+export function certifiedFollowerRevisionFromManifest(bytes: Buffer | null, source: FollowerCheckpointSource): number {
+  return bytes ? manifestRevision(bytes, source) : 0;
 }
 
 export function peekFollowerManifestRevision(bytes: Buffer | null): number | null {
@@ -364,10 +293,9 @@ export function certifiedFollowerRevision(
   ledger: ReturnType<typeof resolveLedgerGitLayout>,
   commit: string,
   source: FollowerCheckpointSource,
-  resetPriorGeneration = false,
 ): number {
   const bytes = localGitObjectRefStore.readPath(ledger.rootDir, commit, ledgerGitPath(ledger, followerManifestPath));
-  return certifiedFollowerRevisionFromManifest(bytes, source, resetPriorGeneration);
+  return certifiedFollowerRevisionFromManifest(bytes, source);
 }
 
 /** The revision the worktree's own manifest names, or 0 (settle the whole closure) when it names no SQLite cut. */
@@ -380,14 +308,14 @@ export function physicalWorktreeRevision(
   return manifestRevision(node.bytes, source);
 }
 
-function manifestRevision(bytes: Buffer, source: FollowerCheckpointSource, resetPriorGeneration = false): number {
+function manifestRevision(bytes: Buffer, source: FollowerCheckpointSource): number {
   const parsed = decodeFollowerManifest(bytes),
     revision = Number(parsed.cut?.revision),
     metadata = source.metadata();
   // A prior generation cannot certify any prefix of this ledger, even at the same integer revision.
   if (
-    ((metadata.generation === 3 && (parsed.generation === 1 || parsed.generation === 2)) ||
-      (resetPriorGeneration && metadata.generation === 2 && parsed.generation === 1)) &&
+    metadata.generation === 3 &&
+    (parsed.generation === 1 || parsed.generation === 2) &&
     parsed.cut?.repoId === metadata.repoId &&
     Number.isSafeInteger(revision) &&
     revision >= 0
@@ -655,51 +583,6 @@ export function settleVisibleChange(
   return true;
 }
 
-/** Offline conversion preserves the restored draft overlay before settling accepted content. */
-export function captureConversionBaseline(
-  rootInput: HarnessLayoutInput,
-  repoRoot: string,
-  parent: string,
-  files: readonly PublicationFile[],
-): ReadonlyMap<string, string> {
-  const baseline = new Map(captureGitBaseline(repoRoot, parent, files).worktree);
-  const drafts: { path: string; mode: string | null; sha256: string | null; preservedPath: string | null }[] = [];
-  for (const file of files) {
-    const target = "target" in file ? file.target : "delete" in file ? file.delete : null;
-    if (target === null) continue;
-    const node = localGitWorktreeSettlement.readNode(`${repoRoot}/${target}`);
-    const current = worktreeFingerprint(node);
-    const settled =
-      "target" in file ? `${file.mode}:${publicationDigest(file.body)}:${Buffer.byteLength(file.body)}` : "missing";
-    if (current === baseline.get(target) || current === settled) continue;
-    const preservedPath = node
-      ? localGitWorktreeSettlement.preserveConflict(
-          resolveHarnessLayout(rootInput),
-          `${repoRoot}/${target}`,
-          target,
-          parent,
-        )
-      : null;
-    if (
-      node &&
-      localGitWorktreeSettlement.readNode(`${resolveHarnessLayout(rootInput).rootDir}/${preservedPath}`)?.sha256 !==
-        node.sha256
-    )
-      throw new TaskEventStoreError("publication_indeterminate", `draft preservation differs: ${target}`);
-    drafts.push({ path: target, mode: node?.mode ?? null, sha256: node?.sha256 ?? null, preservedPath });
-    baseline.set(target, current);
-  }
-  if (drafts.length) {
-    const directory = `${resolveHarnessLayout(rootInput).localRoot}/operations/conversion-drafts/${parent}`;
-    conversionFiles.mkdirp(directory);
-    const manifest = `${JSON.stringify({ schema: "conversion-drafts/v1", parent, drafts }, null, 2)}\n`;
-    const target = `${directory}/manifest.json`;
-    if (!conversionFiles.createExclusiveText(target, manifest) && conversionFiles.readText(target) !== manifest)
-      throw new TaskEventStoreError("publication_indeterminate", "conversion draft preservation manifest differs");
-  }
-  return baseline;
-}
-
 function gitBaselineTargets(files: readonly PublicationFile[]): readonly string[] {
   return files.flatMap((file) => {
     const target = "target" in file ? file.target : "delete" in file ? file.delete : null;
@@ -764,27 +647,6 @@ export async function captureGitBaselineAsync(
       }),
     );
   return { worktree: buildBaselineFromTree(targets, tree, bodies), tree };
-}
-
-export function worktreeMatchesBaseline(
-  repoRoot: string,
-  baseline: ReadonlyMap<string, string>,
-  files: readonly PublicationFile[],
-): boolean {
-  const settled = new Map(
-    files.flatMap((file) =>
-      "target" in file
-        ? [[file.target, `${file.mode}:${publicationDigest(file.body)}:${Buffer.byteLength(file.body)}`]]
-        : "delete" in file
-          ? [[file.delete, "missing"]]
-          : [],
-    ),
-  );
-  for (const [target, fingerprint] of baseline) {
-    const current = worktreeFingerprint(localGitWorktreeSettlement.readNode(`${repoRoot}/${target}`));
-    if (current !== fingerprint && current !== settled.get(target)) return false;
-  }
-  return true;
 }
 
 function publicationBytes(body: string | Uint8Array): Buffer {

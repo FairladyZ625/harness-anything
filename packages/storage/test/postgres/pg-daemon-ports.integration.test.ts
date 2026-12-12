@@ -121,11 +121,11 @@ test("daemon PG storage factories expose canonical lifecycle ports without local
         payload: { ...base.payload, task: { ...base.payload.task, taskId } },
       };
     };
-    for (const gitOnly of [false, true])
+    for (const mode of ["local", "remote-center"] as const)
       await t.test(
-        `PG ${gitOnly ? "Git-only" : "tree"} keeps materialized Task documents when its snapshot cache is missing`,
+        `PG ${mode} leaves Git unchanged and keeps materialized Task documents when the snapshot cache is missing`,
         async () => {
-          const id = `pg-metadata-guard-${gitOnly}`,
+          const id = `pg-metadata-guard-${mode}`,
             root = join(fixture.root, id),
             taskId = `task_${id}`;
           mkdirSync(root, { recursive: true });
@@ -137,13 +137,14 @@ test("daemon PG storage factories expose canonical lifecycle ports without local
           const branch = execFileSync("git", ["-C", root, "symbolic-ref", "--short", "HEAD"], {
               encoding: "utf8",
             }).trim(),
+            head = () => execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+            initialHead = head(),
             configuration = {
               ...storage,
               scope: { ...storage.scope, projectId: id },
-              materialize: !gitOnly,
-              ...(gitOnly ? { gitFollower: { branch } } : {}),
+              gitFollower: { branch },
             },
-            follower = makeTaskEventStore({ rootDir: root, repoId: id, storage: configuration }),
+            follower = makeTaskEventStore({ rootDir: root, repoId: id, storage: configuration, mode }),
             logical = `tasks/${taskId}-guard/INDEX.md`,
             body = "# Retained Task document\n",
             claim = {
@@ -170,15 +171,12 @@ test("daemon PG storage factories expose canonical lifecycle ports without local
               readFileSync(join(root, "harness/context/bootstrap.md"), "utf8"),
               "Unadmitted bootstrap prose\n",
             );
-            if (gitOnly)
-              assert.equal(
-                execFileSync("git", ["-C", root, "show", `${branch}:harness/context/bootstrap.md`], {
-                  encoding: "utf8",
-                }),
-                "Unadmitted bootstrap prose\n",
-              );
+            assert.equal(follower.currentCommit(), null);
+            assert.equal(Object.hasOwn(follower.followerStatus(), "git"), false);
+            assert.deepEqual(follower.followerStatus().worktree.cut, follower.currentCut());
+            assert.equal(head(), initialHead);
             const marker = join(resolveHarnessLayout(root).localRoot, "fleet-materialized.json"),
-              before = gitOnly ? follower.currentCommit()!.sha : readFileSync(marker, "utf8");
+              before = readFileSync(marker, "utf8");
             await withPostgresTransaction(
               fixture.pool,
               (client) =>
@@ -195,16 +193,9 @@ test("daemon PG storage factories expose canonical lifecycle ports without local
             );
             await follower.settlePendingMaterialization!("metadata guard corrupt");
             assert.equal(follower.materializationHealth().state, "failed");
-            if (gitOnly) {
-              assert.equal(follower.currentCommit()!.sha, before);
-              assert.equal(
-                execFileSync("git", ["-C", root, "show", `${branch}:harness/${logical}`], { encoding: "utf8" }),
-                body,
-              );
-            } else {
-              assert.equal(readFileSync(join(resolveHarnessLayout(root).authoredRoot, logical), "utf8"), body);
-              assert.equal(readFileSync(marker, "utf8"), before);
-            }
+            assert.equal(readFileSync(join(resolveHarnessLayout(root).authoredRoot, logical), "utf8"), body);
+            assert.equal(readFileSync(marker, "utf8"), before);
+            assert.equal(head(), initialHead);
             const rebuilt = makeTaskProjection({ rootDir: root, storage: configuration, eventStore: follower });
             try {
               rebuilt.rebuild();
@@ -390,128 +381,28 @@ test("daemon PG storage factories expose canonical lifecycle ports without local
         authority.close();
       }
     });
-    await t.test("Git following is optional and shares the existing VCS publication port", async () => {
-      assert.equal(store!.currentCommit(), null);
-      initRepo(rootDir);
-      const branch = execFileSync("git", ["-C", rootDir, "symbolic-ref", "--short", "HEAD"], {
-          encoding: "utf8",
-        }).trim(),
-        follower = makeTaskEventStore({ rootDir, repoId, storage: { ...storage, gitFollower: { branch } } });
-      try {
-        await follower.settlePendingMaterialization!("test Git follower");
-        assert.match(follower.currentCommit()!.sha, /^[0-9a-f]{40}$/u);
-        assert.equal(follower.followerStatus().git.status, "verified");
-        assert.deepEqual(follower.currentCut(), store!.currentCut());
-        assert.equal(
-          execFileSync("git", ["-C", rootDir, "diff", "--name-only", "HEAD", "--", "harness"], {
-            encoding: "utf8",
-          }).trim(),
-          "",
-        );
-      } finally {
-        await follower.drain();
-      }
-    });
-    await t.test(
-      "failed PG Git publication retries its durable cut without another append",
-      { timeout: 5_000 },
-      async () => {
-        const retryRoot = join(fixture.root, "follower-retry"),
-          retryRepoId = "pg-follower-retry";
-        mkdirSync(retryRoot, { recursive: true });
-        initRepo(retryRoot);
-        const branch = execFileSync("git", ["-C", retryRoot, "symbolic-ref", "--short", "HEAD"], {
-          encoding: "utf8",
-        }).trim();
-        let rejectFirstPublication = true,
-          reportFailure!: () => void,
-          reportRecovery!: () => void;
-        const failureReported = new Promise<void>((resolve) => {
-            reportFailure = resolve;
-          }),
-          recoveryReported = new Promise<void>((resolve) => {
-            reportRecovery = resolve;
-          }),
-          retryStore = makeTaskEventStore({
-            rootDir: retryRoot,
-            repoId: retryRepoId,
-            storage: {
-              ...storage,
-              scope: { ...storage.scope, tenantId: "tenant-follower-retry", projectId: "project-follower-retry" },
-              gitFollower: { branch },
-            },
-            killpoint: (point) => {
-              if (rejectFirstPublication && point === "after_git_commit") {
-                rejectFirstPublication = false;
-                throw new Error("injected first PG Git publication failure");
-              }
-            },
-            onMaterializationHealthChange: (health) => {
-              if (health.state === "failed") reportFailure();
-              else if (health.state === "ok") reportRecovery();
-            },
-          }),
-          event = createdAt("task-pg-follower-retry", 1);
-        try {
-          const receipt = retryStore.append({ event, plan: taskLifecycleWritePlan(event), blobs: [] });
-          assert.equal(receipt.status, "applied", "post-commit follower failure must not replace PG acceptance");
-          await failureReported;
-          assert.equal(retryStore.readHead()?.revision, 1);
-          assert.equal(retryStore.materializationHealth().state, "failed");
-          assert.equal(retryStore.materializationHealth().pendingWalEvents, 1);
-
-          await recoveryReported;
-          assert.equal(retryStore.followerStatus().git.status, "verified");
-          assert.equal(retryStore.followerStatus().git.cut?.revision, 1);
-          assert.equal(retryStore.followerStatus().worktree.status, "verified");
-          assert.equal(retryStore.followerStatus().worktree.cut?.revision, 1);
-          assert.equal(retryStore.materializationHealth().state, "ok");
-          assert.equal(retryStore.materializationHealth().pendingWalEvents, 0);
-          assert.equal(
-            JSON.parse(
-              execFileSync("git", ["-C", retryRoot, "show", `${branch}:harness/events/segments/manifest.json`], {
-                encoding: "utf8",
-              }),
-            ).cut.revision,
-            1,
-          );
-        } finally {
-          await retryStore.drain();
-        }
-      },
-    );
-    await t.test("Git following can advance its cut while authored tree materialization is disabled", async () => {
-      const branch = execFileSync("git", ["-C", rootDir, "symbolic-ref", "--short", "HEAD"], {
-          encoding: "utf8",
-        }).trim(),
-        manifest = join(rootDir, "harness/events/segments/manifest.json"),
-        before = readFileSync(manifest, "utf8"),
-        follower = makeTaskEventStore({
-          rootDir,
-          repoId,
-          storage: { ...storage, materialize: false, gitFollower: { branch } },
+    await t.test("PG accepts documents without publishing files or Git when materialization is disabled", async () => {
+      const id = "pg-disabled-tree",
+        root = join(fixture.root, id),
+        logical = "context/disabled.md",
+        disabled = makeTaskEventStore({
+          rootDir: root,
+          repoId: id,
+          storage: { ...storage, scope: { ...storage.scope, projectId: id }, materialize: false },
         });
       try {
-        const event = createdAt("task-object-follower", store!.readHead()!.revision + 1);
-        follower.append({ event, plan: taskLifecycleWritePlan(event), blobs: [] });
-        const logical = "context/object-only-follower.md",
-          body = "# Object-only follower\n";
-        follower.append(docBundle(follower, body, follower.readHead()!.revision + 1, "object-only-document", logical));
-        await follower.settlePendingMaterialization!("object-only Git follower");
-        assert.equal(
-          execFileSync("git", ["-C", rootDir, "show", `${branch}:harness/${logical}`], { encoding: "utf8" }),
-          body,
-          "Git still follows canonical documents while the authored worktree is disabled",
-        );
-        assert.equal(existsSync(join(rootDir, "harness", logical)), false);
-        assert.match(follower.currentCommit()!.sha, /^[0-9a-f]{40}$/u);
-        assert.equal(follower.followerStatus().git.status, "verified");
-        assert.equal(follower.followerStatus().worktree.status, "pending");
-        assert.equal(follower.materializationHealth().pendingWalEvents, 0);
-        assert.equal(readFileSync(manifest, "utf8"), before);
-        assert.throws(() => follower.materialize({ paths: ["harness.yaml"] }), /disabled/u);
+        const receipt = disabled.append(docBundle(disabled, "database only", 1, "disabled-document", logical));
+        assert.equal(receipt.status, "applied");
+        await disabled.settlePendingMaterialization!("disabled tree");
+        assert.equal(disabled.readHead()?.revision, 1);
+        assert.equal(disabled.currentCommit(), null);
+        assert.equal(Object.hasOwn(disabled.followerStatus(), "git"), false);
+        assert.equal(disabled.followerStatus().worktree.status, "pending");
+        assert.equal(disabled.materializationHealth().pendingWalEvents, 0);
+        assert.equal(existsSync(resolveHarnessLayout(root).authoredRoot), false);
+        assert.throws(() => disabled.materialize({ paths: [logical] }), /disabled/u);
       } finally {
-        await follower.drain();
+        await disabled.drain();
       }
     });
     for (const named of [false, true])
