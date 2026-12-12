@@ -46,7 +46,7 @@ const comparisons = new Set(["<", "<=", ">", ">="]);
 const pollHelperModule = /(?:^|\/)wait-for-condition(?:\.[cm]?[jt]s)?$/u;
 const pollHelperName = /^eventually/u;
 const deadlineOption = /^(?:timeoutMs|timeout|intervalMs)$/u;
-const elapsedName = /(?:(?:duration|elapsed|latency|cpu|write|read|exit|wall)Ms|p\d\d(?:Ms)?|cpuPercent)$/iu;
+const elapsedName = /(?:(?:duration|elapsed|latency|cpu|write|read|exit|wall)Ms|[\w]*p\d\d(?:Ms)?|cpuPercent)$/iu;
 
 // Follow writes in the same lexical variable, including assignments after a literal fixture
 // initializer. References come from ESLint's existing scope graph; no program-wide data-flow pass.
