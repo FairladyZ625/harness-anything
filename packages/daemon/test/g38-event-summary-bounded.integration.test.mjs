@@ -51,7 +51,7 @@ import {
 } from "../../../tools/gates/cost-budget-reads.mjs";
 import { readObserveEventTail } from "../src/daemon-host/observe-tail.ts";
 import { READ_PROBES, measureReadScale } from "./fixtures/g38-read-cost.mjs";
-import { READ_HISTORY_BATCH_SIZE, seedReadLedger } from "./fixtures/g38-read-ledger.mjs";
+import { rebuildReadProjection, seedPgReadLedger } from "./fixtures/g38-read-pg-seed.mjs";
 import { installReadProbe, planRowsRead, resetReadProbe, snapshotReadProbe } from "./fixtures/g38-read-probe.mjs";
 import { createReadFixtureRuntime } from "./fixtures/g38-read-runtime.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -133,48 +133,28 @@ if (!isMainThread) {
       },
     };
     nativeFixture = await pgRuntimeFixture();
+    const options = {
+      ...backendOptions,
+      pool: nativeFixture.pool,
+      scope: { tenantId: "g38", projectId: "read", policyEpoch: 0, readers: [] },
+    };
+    await seedPgReadLedger(options, dimension, size);
+    await nativeFixture.adminPool.query("ANALYZE ha_events");
+    await rebuildReadProjection(nativeFixture.adminPool);
+    // Populate exactly the input written by the previous-binary INSERT trigger. The native
+    // upgrade consumer separately proves an actual old-column INSERT reaches this function.
+    await nativeFixture.adminPool.query(
+      "UPDATE ha_events SET default_summary_json=ha_default_summary_source(event_json) WHERE event_id='history-large-event'",
+    );
+    await nativeFixture.adminPool.query("ANALYZE");
     backend = {
-      ...createPgStorageBackend({
-        ...backendOptions,
-        pool: nativeFixture.pool,
-        scope: { tenantId: "g38", projectId: "read", policyEpoch: 0, readers: [] },
-      }),
+      ...createPgStorageBackend(options),
       pool: nativeFixture.pool,
       close: async () => {
         await nativeFixture.pool.end();
         await nativeFixture.close();
       },
     };
-    const bundles = [],
-      writerFence = { repoId: "g38-read", holderId: "read-fixture", epoch: 1 };
-    let collecting = false;
-    await seedReadLedger(
-      {
-        append: async (bundle) => {
-          if (collecting) bundles.push(bundle);
-          else await backend.eventStore.append(bundle, bundle.event.workspaceRevision - 1, writerFence);
-        },
-        beginHistory: () => {
-          collecting = true;
-        },
-      },
-      dimension,
-      size,
-    );
-    for (let offset = 0; offset < bundles.length; offset += READ_HISTORY_BATCH_SIZE) {
-      const batch = bundles.slice(offset, offset + READ_HISTORY_BATCH_SIZE),
-        baseRevision = batch[0].event.workspaceRevision - 1,
-        last = batch.pop();
-      await backend.eventStore.append({ ...last, preceding: batch }, baseRevision, writerFence);
-    }
-    if (nativeFixture) {
-      // Populate exactly the input written by the previous-binary INSERT trigger. The native
-      // upgrade consumer separately proves an actual old-column INSERT reaches this function.
-      await nativeFixture.adminPool.query(
-        "UPDATE ha_events SET default_summary_json=ha_default_summary_source(event_json) WHERE event_id='history-large-event'",
-      );
-    }
-    await (nativeFixture?.adminPool ?? backend.pool).query("ANALYZE");
     respond({ ready: true });
   } catch (error) {
     respond({ error: { message: error.message, stack: error.stack } });

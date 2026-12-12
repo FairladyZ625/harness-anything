@@ -6,12 +6,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { localGitWorktreeSettlement } from "../../../storage/src/store/local-version-control-system.ts";
 import { maintainPgRelationCycleAuditPage } from "../../../storage/src/pg/pg-relation-cycle-audit.ts";
-import { makePostgresTaskEventStore } from "../../../storage/src/postgres/pg-task-event-store.ts";
-import { rebuildPgProjection } from "../../../storage/src/pg/pg-task-event-materialize.ts";
+import { rebuildReadProjection, seedPgReadLedger } from "./g38-read-pg-seed.mjs";
 import { createPgStorageBackend } from "../../../storage/src/pg/backend.ts";
 import { withPostgresTransaction } from "../../../storage/src/postgres/transaction.ts";
 import { pgRuntimeFixture } from "../../../storage/test/postgres/pg-runtime.fixture.ts";
-import { seedReadLedger, READ_HISTORY_BATCH_SIZE } from "./g38-read-ledger.mjs";
 import { installReadProbe, resetReadProbe, snapshotReadProbe, planRowsRead } from "./g38-read-probe.mjs";
 
 let sqlRowsRead = 0,
@@ -49,39 +47,6 @@ const respond = (value) => {
   Atomics.store(state, 0, 1);
   Atomics.notify(state, 0);
 };
-async function rebuild(pool) {
-  await withPostgresTransaction(
-    pool,
-    async (client) => {
-      const keys = ["g38", "read", "g38-read"];
-      const rows = (
-        await client.query(
-          "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
-          keys,
-        )
-      ).rows;
-      const events = rows.map((row) => JSON.parse(row.event_json));
-      const readers = new Map(rows.map((row, index) => [events[index].opId, row.readers]));
-      await rebuildPgProjection(
-        client,
-        { tenantId: "g38", projectId: "read", policyEpoch: 0 },
-        {
-          events,
-          sourceRevision: events.at(-1)?.workspaceRevision ?? 0,
-          readEventReaders: (event) => readers.get(event.opId) ?? [],
-          readContentBlob: async (sha256) =>
-            (
-              await client.query(
-                "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-                ["g38", "read", sha256],
-              )
-            ).rows[0]?.body ?? null,
-        },
-      );
-    },
-    { tenantId: "g38", projectId: "read", policyEpoch: 0, readers: [] },
-  );
-}
 try {
   pgFixture = await pgRuntimeFixture();
   const scope = {
@@ -99,36 +64,12 @@ try {
     },
     scope,
   };
-  // Commit the same bounded receipts and blobs. Only the final cut is queried, so
-  // use the production buffered replay once instead of projecting every intermediate cut.
-  const writer = makePostgresTaskEventStore(options);
   backend = { ...createPgStorageBackend(options), pool: pgFixture.pool };
   const writing = performance.now();
-  const bundles = [],
-    writerFence = { repoId: "g38-read", holderId: "read-fixture", epoch: 1 };
-  let collecting = false;
   const directRelationFixture =
     (lowVisibility || allVisible) &&
     (dimension === "relation-visibility" || dimension === "relations") &&
     size >= 10_000;
-  const seeded = directRelationFixture
-    ? { baseRevision: 0, growth: 0 }
-    : await seedReadLedger(
-        {
-          append: async (bundle) => {
-            if (collecting) bundles.push(bundle);
-            else await writer.append(bundle, bundle.event.workspaceRevision - 1, writerFence);
-          },
-          beginHistory: () => {
-            collecting = true;
-          },
-        },
-        dimension,
-        size,
-      );
-  // Both selected and historical command results stay bounded: a single all-history
-  // command would make receipt hydration another growing input, beyond this axis.
-  let accepted;
   if (directRelationFixture) {
     await pgFixture.adminPool.query(
       `INSERT INTO ha_relations
@@ -162,24 +103,14 @@ try {
       [size, allVisible],
     );
   } else {
-    for (let offset = 0; offset < bundles.length; offset += READ_HISTORY_BATCH_SIZE) {
-      const batch = bundles.slice(offset, offset + READ_HISTORY_BATCH_SIZE),
-        baseRevision = batch[0].event.workspaceRevision - 1,
-        last = batch.pop();
-      accepted = await writer.append({ ...last, preceding: batch }, baseRevision, writerFence);
-    }
-    assert.equal(
-      accepted.cut.revision,
-      seeded.baseRevision + seeded.growth,
-      "PG fixture did not seed the committed collection size",
-    );
+    await seedPgReadLedger(options, dimension, size);
   }
   const beforeAnalyze = performance.now();
   if (!directRelationFixture) await pgFixture.adminPool.query("ANALYZE ha_events");
   const projecting = performance.now();
   // The isolated bulk loader can ANALYZE relations during replay before the
   // dirty-reference join. Measured recovery still runs on the scoped runtime pool.
-  if (!directRelationFixture) await rebuild(pgFixture.adminPool);
+  if (!directRelationFixture) await rebuildReadProjection(pgFixture.adminPool);
   if (lowVisibility && !directRelationFixture) {
     // Keep the authorization port unchanged and make only the fixture's relation rows sparse:
     // the last 1% in the relation-id order are visible to the reader. This is an adversarial
@@ -265,7 +196,7 @@ parentPort.on("message", async ({ method, args = [] }) => {
       await pgFixture.close();
       parentPort.close();
     } else if (method === "rebuild") {
-      await rebuild(backend.pool);
+      await rebuildReadProjection(backend.pool);
     } else if (method === "canonical") result = await backend.eventStore.execute(args[0]);
     else result = await backend.projection[method](...args);
     respond({ result });
