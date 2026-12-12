@@ -242,7 +242,10 @@ test("decoder accepts many complete frames per chunk and rejects oversized remai
   assert.throws(() => partial.finish(), /mid-frame/u);
 });
 
-test("sender streams eventless commits to the real replica and records an applied ACK", async (t) => {
+test("sender streams eventless commits to the real replica and records an applied ACK", (t) => eventlessPage(t, 1));
+test("a page of eventless outcomes advances the durable pointer at the ACK boundary", (t) => eventlessPage(t, 64));
+
+async function eventlessPage(t: import("node:test").TestContext, pageSize: number) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-stream-core-"));
   t.after(() => removeTempRepository(root));
   const center = openSqliteEventStore({ repoId: "stream", databasePath: path.join(root, "center.sqlite") });
@@ -294,6 +297,17 @@ test("sender streams eventless commits to the real replica and records an applie
         summary: "eventless command",
       },
     });
+    if (pageSize > 1) {
+      for (let i = 0; i < 30; i++) {
+        center.appendCommand({
+          fence,
+          events: [],
+          rejectionCode: "test",
+          intent: { opId: "extra-" + i, intentDigest: `sha256:${"b".repeat(64)}`, summary: "same revision" },
+        });
+      }
+    }
+    const pointers: number[] = [];
     const key = { repoId: "stream", nodeId: "replica" };
     let projected = 0;
     await primaryPeer.send({
@@ -307,7 +321,7 @@ test("sender streams eventless commits to the real replica and records an applie
       lease: slots.claim(key, center.replicationPosition().history),
       signal: abort.signal,
       source: {
-        read: (after) => center.replicationCommits(after, 1),
+        read: (after) => center.replicationCommits(after, pageSize),
         wait: async () => {
           abort.abort(stop);
           throw stop;
@@ -329,6 +343,7 @@ test("sender streams eventless commits to the real replica and records an applie
       signal: abort.signal,
       target: {
         position: replica.position,
+        updatePosition: (pos) => pointers.push(pos.sequence),
         apply: (commit) => replica.apply(commit, []),
         installObject: async () => {
           throw new Error("unexpected object");
@@ -344,6 +359,8 @@ test("sender streams eventless commits to the real replica and records an applie
     const results = await Promise.allSettled([sender, receiver]);
     assert.ok(results.every((result) => result.status === "rejected" && result.reason === stop));
     assert.equal(projected, center.replicationPosition().sequence);
+    assert.equal(pointers.at(-1), projected);
+    if (pageSize > 1) assert.ok(pointers.length <= 2, "eventless page rewrote the generation pointer per outcome");
     assert.deepEqual(replica.position(), center.replicationPosition());
     assert.deepEqual(slots.cursor(key), { durable: replica.position(), applied: replica.position() });
     const read = openSqliteEventStore({ databasePath: replicaPath, readOnly: true });
@@ -358,7 +375,7 @@ test("sender streams eventless commits to the real replica and records an applie
     replica.close();
     center.close();
   }
-});
+}
 
 test("receiver reports an apply failure to the sender before closing the stream", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-stream-failure-core-"));

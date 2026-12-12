@@ -332,3 +332,57 @@ test("automatic retries back off individually and never reread a clean repositor
     await scheduler.close();
   }
 });
+
+test("an automatic retry consumes the slow list result once without starving that repository", async () => {
+  const clock = makeFakeClock("2026-08-27T10:00:00.000Z");
+  const repo = makeFixtureRepo("delayed", [makeSchedule("after-deadline")]);
+  const pending = Promise.withResolvers<void>();
+  repo.setGate(pending.promise);
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[repo.repoId, repo.cell]]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(clock.liveTimers()[0]!.delayMs, 1000);
+    pending.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    clock.value = "2026-08-27T10:00:01.000Z";
+    clock.liveTimers()[0]!.callback();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(repo.listCalls, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 1799000);
+  } finally {
+    pending.resolve();
+    await scheduler.close();
+  }
+});
+
+test("an explicit invalidation supersedes a delayed schedule answer", async () => {
+  const clock = makeFakeClock("2026-08-27T10:00:00.000Z");
+  const repo = makeFixtureRepo("invalidated", [makeSchedule("removed")]);
+  const pending = Promise.withResolvers<void>();
+  repo.setGate(pending.promise);
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[repo.repoId, repo.cell]]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    pending.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    repo.schedules.length = 0;
+    await scheduler.refresh(repo.repoId);
+    assert.equal(repo.listCalls, 2);
+    assert.deepEqual(clock.liveTimers(), []);
+  } finally {
+    pending.resolve();
+    await scheduler.close();
+  }
+});

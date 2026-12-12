@@ -598,9 +598,11 @@ export async function runWalReceiver(input: {
       const token = await input.refreshAccessToken();
       return token ? { refreshed: true, token } : { refreshed: false };
     };
+    let projected: ReplicationPosition | null = null;
     const ack = async (position: ReplicationPosition) => {
       try {
         await target.project(position);
+        projected = position;
       } catch (error) {
         await reportFailure(error);
         throw error;
@@ -1075,14 +1077,19 @@ export async function runWalReceiver(input: {
             await reportFailure(error);
             throw error;
           }
-          try {
-            await target.project(commit.position);
-          } catch (error) {
-            await reportFailure(error);
-            throw error;
+          // Every outcome is durable above. Within a page, eventless outcomes advance only
+          // sequence. Publish their final pointer at replica.progress, before the page ACK.
+          if (projected?.history !== commit.position.history || projected.revision !== commit.position.revision) {
+            try {
+              await target.project(commit.position);
+              projected = commit.position;
+            } catch (error) {
+              await reportFailure(error);
+              throw error;
+            }
+            target.updatePosition?.(commit.position);
           }
           target.changedPaths?.(stagedCommit.changedPaths());
-          target.updatePosition?.(commit.position);
         } finally {
           stagedCommit.close();
         }
