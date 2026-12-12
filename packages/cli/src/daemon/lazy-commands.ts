@@ -19,21 +19,21 @@ export async function runCittyControlDomain(
   },
 ): Promise<number> {
   let exitCode = 0;
-  const dispatch = async (fn: () => Promise<number>) => {
+  const capture = async (fn: () => Promise<number>) => {
     exitCode = await fn();
   };
   const root = defineCommand({
     meta: { name: "ha", description: "Harness Anything lazy control router" },
     subCommands: {
-      doctor: defineCommand({ run: () => dispatch(() => runDoctorCommand(argv, emit)) }),
-      backup: defineCommand({ run: () => dispatch(() => runBackupRetentionCommand(argv, emit)) }),
-      ledger: defineCommand({ run: () => dispatch(() => runLedgerAuditVerifyCommand(argv, emit)) }),
-      channel: defineCommand({ run: () => dispatch(() => handlers.runFeishuBridgeControl(argv, emit)) }),
-      daemon: defineCommand({ run: () => dispatch(() => handlers.runDaemonControl(argv, emit)) }),
-      gui: defineCommand({ run: () => dispatch(() => handlers.runDaemonControl(argv, emit)) }),
-      fde: defineCommand({ run: () => dispatch(() => handlers.runDaemonControl(argv, emit)) }),
-      edge: defineCommand({ run: () => dispatch(() => handlers.runDaemonControl(argv, emit)) }),
-      fleet: defineCommand({ run: () => dispatch(() => handlers.runDaemonControl(argv, emit)) }),
+      doctor: defineCommand({ run: () => capture(() => runDoctorCommand(argv, emit)) }),
+      backup: defineCommand({ run: () => capture(() => runBackupRetentionCommand(argv, emit)) }),
+      ledger: defineCommand({ run: () => capture(() => runLedgerAuditVerifyCommand(argv, emit)) }),
+      channel: defineCommand({ run: () => capture(() => handlers.runFeishuBridgeControl(argv, emit)) }),
+      daemon: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
+      gui: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
+      fde: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
+      edge: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
+      fleet: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
     },
   });
   await runCommand(root, { rawArgs: [domain] });

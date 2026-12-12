@@ -63,7 +63,7 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
           },
         });
         if (result.ok === false && typeof result.code === "string" && typeof result.rejectionExplanation === "string")
-          throw Object.assign(new Error(result.rejectionExplanation), { code: result.code });
+          throw codedMetricsError(result.rejectionExplanation, result.code);
         const errors = validateObserveTailResult(result);
         if (errors.length) throw new Error(`Invalid observe.tail result: ${errors.join("; ")}`);
         return result as unknown as ObserveTailResult;
@@ -86,6 +86,12 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
   }
 }
 
+function codedMetricsError(message: string, code: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
 /** Stream history pages directly into bounded-memory metrics without retaining raw records. */
 export async function streamMetricsHistory(
   read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>,
@@ -99,11 +105,9 @@ export async function streamMetricsHistory(
     const page = await read(cursor);
     pages += 1;
     if (page.status !== "ready")
-      throw Object.assign(
-        new Error(
-          `Metrics history ${page.status}: ${JSON.stringify(page.status === "gap" ? page.gap : page.status === "unavailable" ? page.unavailable : {})}`,
-        ),
-        { code: "service_rejected" },
+      throw codedMetricsError(
+        `Metrics history ${page.status}: ${JSON.stringify(page.status === "gap" ? page.gap : page.status === "unavailable" ? page.unavailable : {})}`,
+        "service_rejected",
       );
     let reachedWindowCutoff = false;
     for (const item of page.items) {
@@ -127,7 +131,7 @@ export async function streamMetricsHistory(
         history: { pages, retainedHistoryExhausted: true, sourceCursor: page.sourceCursor },
       };
     if (page.historyCursor === null || JSON.stringify(page.historyCursor) === JSON.stringify(cursor))
-      throw Object.assign(new Error("Metrics history cursor did not advance."), { code: "service_rejected" });
+      throw codedMetricsError("Metrics history cursor did not advance.", "service_rejected");
     cursor = page.historyCursor;
   }
 }

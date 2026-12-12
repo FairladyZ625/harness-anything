@@ -405,12 +405,6 @@
         "order": 13
       },
       {
-        "candidateId": "action:packages/cli:packages/cli/src/daemon/metrics.ts#runDaemonMetrics.retained:cd8e6ef0cb3693185d0bc199ee8f6238",
-        "route": "repository-read",
-        "role": "support",
-        "order": 12
-      },
-      {
         "candidateId": "action:packages/cli:packages/cli/src/daemon/probe/probe-run.ts#pingDaemon:2f638c5dc7800592316a4d2847e35de2",
         "route": "repository-read",
         "role": "support",

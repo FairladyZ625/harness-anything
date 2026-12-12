@@ -38,4 +38,6 @@ export interface TutorialCopy {
   readonly sections: readonly TutorialSection[];
 }
 export const TUTORIAL_LAYOUT = content.layout as unknown as readonly (readonly (readonly [string, number])[])[];
-export const tutorialCopy: Readonly<Record<"zh" | "en", TutorialCopy>> = content.tutorialCopy;
+const zh: TutorialCopy = { ...content.tutorialCopy.zh, retry: "重试" };
+const en: TutorialCopy = { ...content.tutorialCopy.en, retry: "Retry" };
+export const tutorialCopy: Readonly<Record<"zh" | "en", TutorialCopy>> = { zh, en };

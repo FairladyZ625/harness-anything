@@ -894,9 +894,25 @@ test("task-list presentation identifies work roots from its bounded task rows", 
   const receipt = await presentTaskList(
     {
       ok: true,
-      rows: [{ taskId: "work-1", title: "Wave 3", status: "active", taskClass: "work" }],
-      count: 1,
-      mode: "rows",
+      rows: [
+        { taskId: "work-1", title: "Wave 3", status: "active", taskClass: "work" },
+        {
+          taskId: "task-derived",
+          title: "Derived work fixture",
+          status: "planned",
+          taskClass: "standard",
+          rootAssessment: { isRoot: false, reason: "none", directChildCount: 1, threshold: 3 },
+        },
+        {
+          taskId: "task-leaf",
+          title: "Leaf task",
+          status: "planned",
+          taskClass: "standard",
+          rootAssessment: { isRoot: false, reason: "none", directChildCount: 0, threshold: 3 },
+        },
+      ],
+      count: 3,
+      mode: "flat",
       watermark: 1,
       sourceRevision: 1,
       evidence: JSON.stringify({ rows: [] }),
@@ -904,6 +920,8 @@ test("task-list presentation identifies work roots from its bounded task rows", 
     parsed.command,
   );
   assert.match(String(receipt.summary), /\[work\] Wave 3/u);
+  assert.match(String(receipt.summary), /\[work\] Derived work fixture/u);
+  assert.doesNotMatch(String(receipt.summary), /\[work\] Leaf task/u);
 });
 
 test("task-create help renders recommended presets only from effective catalog rows", () => {

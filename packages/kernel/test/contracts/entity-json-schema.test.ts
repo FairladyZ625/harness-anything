@@ -25,7 +25,12 @@ const uniqueObjectsSchema: EntityDocumentJsonSchema = {
 
 test("uniqueItems compares object values independently of property insertion order", () => {
   assert.match(
-    validateEntityJsonSchema(uniqueObjectsSchema, { values: [{ alpha: 1, beta: 2 }, { beta: 2, alpha: 1 }] }).join("\n"),
+    validateEntityJsonSchema(uniqueObjectsSchema, {
+      values: [
+        { alpha: 1, beta: 2 },
+        { beta: 2, alpha: 1 },
+      ],
+    }).join("\n"),
     /entries must be unique/u,
   );
 });

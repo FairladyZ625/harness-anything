@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -12,8 +12,8 @@ export function resolveLocalDaemonStatusEndpoint(
   if (injected) return injected;
   const userRoot = path.resolve(env.HARNESS_DAEMON_USER_ROOT || path.join(os.homedir(), ".harness"));
   const daemonId = env.HARNESS_DAEMON_ID || "default";
-  const hash = createHash("sha256").update(`${userRoot}\0${daemonId}`).digest("hex").slice(0, 16);
-  const key = `u-${hash}`;
+  const digest = hash("sha256", `${userRoot}\0${daemonId}`, "hex").slice(0, 16);
+  const key = `u-${digest}`;
   if (platform === "win32") return `\\\\.\\pipe\\harness-anything-${key}`;
   const uid = process.getuid?.() ?? 0;
   return path.join("/tmp", `harness-anything-${uid}`, `daemon-${uid}-${key}.sock`);

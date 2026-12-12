@@ -1120,7 +1120,7 @@
         "explain": "EntityDocumentJsonSchema: Generic JSON-schema interpreter, including recursive value/shape validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/entity-json-schema.ts#validateNodeValue:2708d02cd37a6ec07c9acd83a560413d",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/entity-json-schema.ts#validateNodeValue:504ef8c3492c43f9f1bccaa7f2a2639e",
             "route": "packages/kernel/src/domain/entity-json-schema.ts#validateNodeValue"
           }
         ],
@@ -1437,6 +1437,30 @@
           }
         ],
         "order": 80
+      },
+      {
+        "id": "kernel/src/schemas/completion-json-schema.ts#CompletionJsonSchema.validateCompletionPredicateValue",
+        "symbol": "packages/kernel/src/schemas/completion-json-schema.ts#validateCompletionPredicateValue",
+        "explain": "CompletionJsonSchema: Synchronous Draft-07 completion predicate schema validator.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/schemas/completion-json-schema.ts#validateCompletionPredicateValue:c4ac653ee57a0e4fdf7737a4292028ff",
+            "route": "packages/kernel/src/schemas/completion-json-schema.ts#validateCompletionPredicateValue"
+          }
+        ],
+        "order": 57
+      },
+      {
+        "id": "kernel/src/schemas/completion-json-schema.ts#CompletionJsonSchema.validateNode",
+        "symbol": "packages/kernel/src/schemas/completion-json-schema.ts#validateNode",
+        "explain": "CompletionJsonSchema: Recursive Draft-07 completion predicate node validator.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/schemas/completion-json-schema.ts#validateNode:6d8ccd817385b4e3ba03ef0649a2cf68",
+            "route": "packages/kernel/src/schemas/completion-json-schema.ts#validateNode"
+          }
+        ],
+        "order": 57.5
       },
       {
         "id": "kernel/src/skill-eval-gate.ts#SkillEvalResult",

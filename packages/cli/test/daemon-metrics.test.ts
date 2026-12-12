@@ -200,8 +200,8 @@ test("streamMetricsHistory aggregates >4096 rows in bounded histograms without r
   const entry = list(result.metrics);
   assert.equal(entry.durationMs.sampleCount, 5_500);
   assert.equal(entry.durationMs.maxMs, 100);
-  assert.ok(entry.durationMs.p50Ms !== null && entry.durationMs.p50Ms >= 49 && entry.durationMs.p50Ms <= 51);
-  assert.ok(entry.durationMs.p95Ms !== null && entry.durationMs.p95Ms >= 94 && entry.durationMs.p95Ms <= 96);
+  assert.ok(entry.durationMs.p50Ms !== null && Math.abs(entry.durationMs.p50Ms - 50) <= 1);
+  assert.ok(entry.durationMs.p95Ms !== null && Math.abs(entry.durationMs.p95Ms - 95) <= 1);
   assert.equal(result.metrics.coverage.silentIntervals.length, 1);
   assert.equal(result.metrics.coverage.silentIntervals[0]!.durationMs, 6_000_000);
 });

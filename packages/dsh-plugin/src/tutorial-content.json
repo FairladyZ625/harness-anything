@@ -18,13 +18,7 @@
       "commandLabel": "命令",
       "contents": "目录",
       "next": "下一页：",
-      "tabs": [
-        "开始使用",
-        "第一次走一遍",
-        "用哪个 skill",
-        "出问题怎么办",
-        "按仓库定制"
-      ],
+      "tabs": ["开始使用", "第一次走一遍", "用哪个 skill", "出问题怎么办", "按仓库定制"],
       "sections": [
         {
           "id": "what",
@@ -320,13 +314,7 @@
       "commandLabel": "Command",
       "contents": "Contents",
       "next": "Next:",
-      "tabs": [
-        "Get started",
-        "Your first run",
-        "Which skill",
-        "Troubleshooting",
-        "Tailor it"
-      ],
+      "tabs": ["Get started", "Your first run", "Which skill", "Troubleshooting", "Tailor it"],
       "sections": [
         {
           "id": "what",
@@ -607,55 +595,23 @@
   },
   "layout": [
     [
-      [
-        "what",
-        1
-      ],
-      [
-        "check",
-        1
-      ],
-      [
-        "install",
-        1
-      ]
+      ["what", 1],
+      ["check", 1],
+      ["install", 1]
     ],
     [
-      [
-        "first-run",
-        2
-      ],
-      [
-        "presets",
-        1
-      ]
+      ["first-run", 2],
+      ["presets", 1]
     ],
     [
-      [
-        "skills",
-        2
-      ],
-      [
-        "usage",
-        2
-      ]
+      ["skills", 2],
+      ["usage", 2]
     ],
     [
-      [
-        "trouble",
-        3
-      ],
-      [
-        "limits",
-        1
-      ]
+      ["trouble", 3],
+      ["limits", 1]
     ],
-    [
-      [
-        "customize",
-        3
-      ]
-    ]
+    [["customize", 3]]
   ],
   "repositoryUrl": "https://github.com/FairladyZ625/harness-anything"
 }

@@ -1,6 +1,6 @@
 import { addDuration, createDurationHistogram, durationPercentile, type DurationHistogram } from "./slo-metrics.ts";
 
-const EXACT_SAMPLE_LIMIT = 4_096;
+const EXACT_SAMPLE_CAP = 4_096;
 const SILENT_INTERVAL_MS = 3_600_000;
 const BUCKET_MS = 60_000;
 const MAX_MINUTE_BUCKETS = 10_081; // 7d + 1
@@ -33,7 +33,7 @@ function recordTiming(timing: StreamingTiming, value: unknown): void {
   timing.maxMs = timing.maxMs === null ? value : Math.max(timing.maxMs, value);
   if (timing.exact !== null) {
     timing.exact.push(value);
-    if (timing.exact.length > EXACT_SAMPLE_LIMIT) {
+    if (timing.exact.length > EXACT_SAMPLE_CAP) {
       const histogram = createDurationHistogram();
       for (const sample of timing.exact) addDuration(histogram, sample);
       timing.histogram = histogram;
@@ -145,7 +145,7 @@ export function createRequestWindowMetricsAccumulator(
     if (lastObservedMs === null || atMs > lastObservedMs) lastObservedMs = atMs;
     if (exactTimestamps !== null) {
       exactTimestamps.push(atMs);
-      if (exactTimestamps.length > EXACT_SAMPLE_LIMIT) {
+      if (exactTimestamps.length > EXACT_SAMPLE_CAP) {
         bucketMinMs = new Float64Array(bucketCount).fill(Number.NaN);
         bucketMaxMs = new Float64Array(bucketCount).fill(Number.NaN);
         for (const ts of exactTimestamps) recordTimestampInBuckets(ts);

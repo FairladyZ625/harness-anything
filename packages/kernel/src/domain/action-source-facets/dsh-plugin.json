@@ -71,6 +71,12 @@
         "order": 278
       },
       {
+        "candidateId": "action:packages/dsh-plugin:packages/dsh-plugin/src/daemon-status-probe.ts#probeLocalDaemonStatus:5b4b0501a65c8a77a126f44fcdccaef6",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 282
+      },
+      {
         "candidateId": "action:packages/dsh-plugin:packages/dsh-plugin/src/index.ts#apply.subprocess.spawn:ed069afd182fe623906493ff8f538007",
         "route": "daemon-local-state",
         "role": "technical-port",
