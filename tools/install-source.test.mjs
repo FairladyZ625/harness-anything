@@ -599,6 +599,9 @@ function createFixture(root) {
   // The installer downloads Electron through the package's own install.js and then
   // verifies path.txt; model both in the fixture so the test exercises the real
   // installer sequence instead of failing on a missing Electron tree.
+  mkdirSync(path.join(installRoot, "node_modules", "typescript", "bin"), { recursive: true });
+  writeFileSync(path.join(installRoot, "node_modules", ".package-lock.json"), "{}\n");
+  writeFileSync(path.join(installRoot, "node_modules", "typescript", "bin", "tsc"), "");
   const electronRoot = path.join(installRoot, "node_modules", "electron");
   mkdirSync(path.join(electronRoot, "dist"), { recursive: true });
   writeFileSync(path.join(electronRoot, "package.json"), '{"name":"electron","version":"0.0.0"}\n');
