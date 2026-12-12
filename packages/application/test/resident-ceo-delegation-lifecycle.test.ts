@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeResidentCeoService, type ResidentCeoRuntime } from "../src/resident-ceo.ts";
+import { makeResidentCeoService, type ResidentCeoRuntime, type ResidentCeoServiceInput } from "../src/resident-ceo.ts";
 import {
   createResidentCeoProfile,
   type ResidentCeoProfile,
@@ -18,7 +18,11 @@ const external = (key: string) => ({
   prompt: key,
 });
 
-function fixture(runtime: ResidentCeoRuntime) {
+function fixture(
+  runtime: ResidentCeoRuntime,
+  syncPromotedTasks?: (profile: ResidentCeoProfile) => Promise<void>,
+  delegation?: ResidentCeoServiceInput["delegation"],
+) {
   let profile: ResidentCeoProfile = {
     ...createResidentCeoProfile(
       {
@@ -46,6 +50,8 @@ function fixture(runtime: ResidentCeoRuntime) {
       now: () => at,
       createId: () => String(++ids),
       runtime,
+      ...(syncPromotedTasks ? { syncPromotedTasks } : {}),
+      ...(delegation ? { delegation } : {}),
     });
   return {
     open,
@@ -197,4 +203,177 @@ test("failed launches remain addressable without dispatching a retry", async () 
   assert.equal(retry.deduplicated, true);
   assert.equal(retry.delegation.status, "failed");
   assert.equal(count, 1);
+});
+
+test("capacity checks retain a pending delegation with an active child and replay its idempotency key", async () => {
+  let launches = 0;
+  const active = new Set<string>(["child-live"]);
+  const db = fixture({
+    run: async () => {
+      launches++;
+      return {
+        runtimeSessionId: "wake-session-" + launches,
+        awaitResponse: async () => ({ response: "settled", persistentSessionId: null }),
+      };
+    },
+    isActive: async (sessionId) => active.has(sessionId),
+    cancel: async (sessionId) => active.delete(sessionId),
+  });
+  const service = db.open();
+  const first = await service.submitDelegation(owner, external("retained"));
+  const record = first.delegation;
+  const pending = await service.recordProposal(owner, {
+    wakeId: record.wake.wakeId,
+    sourceChannel: "delegation",
+    fromPersonId: "sender",
+    peerRequestId: "pending-peer",
+    summary: "still needs approval",
+    proposedTitle: "child work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    proposedWorkId: null,
+    rationale: "reason",
+  });
+  const prior = db.current().delegations!.find((entry) => entry.delegationId === first.delegationId)!;
+  const settledRecords = Array.from({ length: 199 }, (_, index) => ({
+    ...prior,
+    delegationId: "settled-" + index,
+    idempotencyKey: "settled-key-" + index,
+    status: "completed" as const,
+    childRuntimeSessionIds: [],
+    wake: {
+      ...prior.wake,
+      wakeId: "settled-wake-" + index,
+      runtimeSessionId: null,
+    },
+    delivery: { ...prior.delivery!, delegationId: "settled-" + index },
+  }));
+  db.set({
+    ...db.current(),
+    delegations: [{ ...prior, childRuntimeSessionIds: ["child-live"] }, ...settledRecords],
+  });
+  const initialLaunches = launches;
+  for (let index = 0; index < 205; index++) {
+    await service.submitDelegation(owner, external("after-" + index));
+  }
+  assert.ok(db.current().delegations?.some((entry) => entry.delegationId === first.delegationId));
+  assert.ok(db.current().proposals?.some((entry) => entry.proposalId === pending.proposal.proposalId));
+  const retry = await service.submitDelegation(owner, external("retained"));
+  assert.equal(retry.deduplicated, true);
+  assert.equal(launches, initialLaunches + 205);
+  assert.equal((await service.getDelegation(owner, first.delegationId)).delegation.delegationId, first.delegationId);
+  const cancelled = await service.cancelDelegation(owner, first.delegationId);
+  assert.deepEqual(cancelled.cancelledProposalIds, [pending.proposal.proposalId]);
+  assert.equal(cancelled.quiescent, true);
+});
+
+test("delegation show and list reconcile approved child task delivery through the outcome service", async () => {
+  let syncs = 0;
+  let terminal = false;
+  let peerReports = 0;
+  const db = fixture(
+    {
+      run: async () => ({
+        runtimeSessionId: "wake",
+        awaitResponse: async () => ({ response: "wake response", persistentSessionId: null }),
+      }),
+    },
+    async (profile) => {
+      syncs++;
+      if (!terminal) return;
+      for (const proposal of profile.proposals ?? []) {
+        await db.open().reportPromotedTaskOutcome(owner, {
+          proposalId: proposal.proposalId,
+          taskStatus: "done",
+          summary: "merged",
+          deliveryCommitSha: "d".repeat(40),
+          executionId: "execution",
+        });
+      }
+    },
+    {
+      createTask: async () => ({ taskId: "task-child" }),
+      promote: async () => assert.fail("delegation proposals create tasks directly"),
+      rejectPeerRequest: async () => assert.fail("no peer rejection expected"),
+      reportTerminalOutcome: async () => {
+        peerReports++;
+      },
+    },
+  );
+  const service = db.open();
+  const submitted = await service.submitDelegation(owner, external("show-sync"));
+  await service.getDelegation(owner, submitted.delegationId);
+  await service.listDelegations(owner, {});
+  assert.equal(syncs, 0);
+  const { proposal } = await service.recordProposal(owner, {
+    wakeId: submitted.delegation.wake.wakeId,
+    sourceChannel: "delegation",
+    fromPersonId: "sender",
+    peerRequestId: "synthetic",
+    summary: "child work",
+    proposedTitle: "task",
+    proposedWorkId: "work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "reason",
+  });
+  const pending = await service.getDelegation(owner, submitted.delegationId);
+  assert.equal(pending.delegation.status, "running");
+  assert.equal(pending.delivery, null);
+  assert.equal(syncs, 0);
+  await service.approveProposal(owner, { proposalId: proposal.proposalId });
+  const active = await service.getDelegation(owner, submitted.delegationId);
+  assert.equal(active.delegation.status, "running");
+  assert.equal(active.delivery, null);
+  assert.equal(syncs, 1);
+  terminal = true;
+  const shown = await service.getDelegation(owner, submitted.delegationId);
+  assert.equal(syncs, 2);
+  assert.equal(shown.delegation.status, "completed");
+  assert.equal(shown.delivery?.response, "wake response");
+  assert.equal(shown.delivery?.deliveryCommitSha, "d".repeat(40));
+  assert.equal(shown.delivery?.taskDeliveries?.[0]?.taskId, "task-child");
+  assert.equal(shown.delivery?.taskDeliveries?.[0]?.executionId, "execution");
+  assert.equal(peerReports, 0);
+  await service.listDelegations(owner, {});
+  await service.getDelegation(owner, submitted.delegationId);
+  assert.equal(syncs, 2);
+});
+
+test("capacity runtime preflight protects settled live sessions and skips ordinary admission and replay", async () => {
+  const checked: string[] = [];
+  const db = fixture({
+    run: async () => ({
+      runtimeSessionId: "wake",
+      awaitResponse: async () => ({ response: "reply", persistentSessionId: null }),
+    }),
+    isActive: async (id) => {
+      checked.push(id);
+      return id === "live-child" || id === "live-wake";
+    },
+  });
+  const service = db.open();
+  const first = await service.submitDelegation(owner, external("live-only"));
+  assert.deepEqual(checked, []);
+  const settled = first.delegation;
+  db.set({
+    ...db.current(),
+    delegations: Array.from({ length: 200 }, (_, index) => ({
+      ...settled,
+      delegationId: index === 0 ? settled.delegationId : "settled-" + index,
+      idempotencyKey: index === 0 ? settled.idempotencyKey : "key-" + index,
+      childRuntimeSessionIds: index === 0 ? ["live-child"] : [],
+      wake: { ...settled.wake, runtimeSessionId: index === 1 ? "live-wake" : null },
+    })),
+  });
+  assert.equal((await service.submitDelegation(owner, external("live-only"))).deduplicated, true);
+  assert.deepEqual(checked, []);
+  await service.submitDelegation(owner, external("new"));
+  assert.deepEqual(checked, ["live-child", "live-wake"]);
+  assert.ok(db.current().delegations?.some((entry) => entry.delegationId === settled.delegationId));
+  assert.ok(db.current().delegations?.some((entry) => entry.delegationId === "settled-1"));
+  assert.equal(
+    db.current().delegations?.some((entry) => entry.delegationId === "settled-2"),
+    false,
+  );
 });

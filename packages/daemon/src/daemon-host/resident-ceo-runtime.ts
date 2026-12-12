@@ -286,6 +286,20 @@ export function createResidentCeoRuntimeController(input: {
     const service = makeResidentCeoService({
       profiles,
       history,
+      syncPromotedTasks: async (profile) => {
+        await syncResidentCeoPromotedTaskOutcomes({
+          host: context.host,
+          repoId,
+          profile,
+          auth,
+          reportOutcome: (proposalId, taskStatus, summary, deliveryCommitSha, executionId) =>
+            residentCeoService(repoId, auth).reportPromotedTaskOutcome(
+              profile.principalPersonId,
+              { proposalId, taskStatus, summary, deliveryCommitSha, executionId },
+              repoId,
+            ),
+        });
+      },
       delegation: makeResidentCeoDelegationExecutor(
         {
           host: context.host,
@@ -670,10 +684,10 @@ export function createResidentCeoRuntimeController(input: {
           repoId,
           profile,
           auth: boundAuth,
-          reportOutcome: (proposalId, taskStatus, summary) =>
+          reportOutcome: (proposalId, taskStatus, summary, deliveryCommitSha, executionId) =>
             residentCeoService(repoId, boundAuth).reportPromotedTaskOutcome(
               principalPersonId,
-              { proposalId, taskStatus, summary },
+              { proposalId, taskStatus, summary, deliveryCommitSha, executionId },
               repoId,
             ),
         });

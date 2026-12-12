@@ -274,6 +274,7 @@ export interface ResidentCeoServiceInput {
   readonly approvalGate?: ResidentCeoApprovalGatePort;
   readonly now: () => string;
   readonly createId: () => string;
+  readonly syncPromotedTasks?: (profile: ResidentCeoProfile) => Promise<void>;
 }
 
 export interface ResidentCeoProposalDraft {
@@ -456,9 +457,11 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
     principalPersonId: string,
     repoId: string | undefined,
     buildNext: (current: ResidentCeoProfile) => ResidentCeoProfile,
+    preflight?: (current: ResidentCeoProfile) => Promise<void>,
   ): Promise<ResidentCeoProfile> => {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const current = await requiredProfile(principalPersonId, repoId);
+      await preflight?.(current);
       const next = buildNext(current);
       if (next === current) return current;
       const [settled] = await Promise.allSettled([update(current, next)]);
@@ -1750,6 +1753,8 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         readonly proposalId: string;
         readonly taskStatus: ResidentCeoPromotedTaskTerminalState;
         readonly summary: string;
+        readonly deliveryCommitSha?: string | null;
+        readonly executionId?: string | null;
       },
       repoId?: string,
     ): Promise<{
@@ -1759,31 +1764,36 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
     }> => {
       const profile = await requiredProfile(principalPersonId, repoId);
       const proposal = findResidentCeoProposal(profile, outcomeInput.proposalId);
-      if (
-        proposal.status !== "promoted" ||
-        proposal.promotedTaskId === null ||
-        proposal.terminalOutcome !== null ||
-        effectiveResidentCeoProposalSourceChannel(proposal) !== "peer-request" ||
-        effectiveResidentCeoProposalActionKind(proposal) !== "promote_and_dispatch"
-      )
+      if (proposal.status !== "promoted" || proposal.promotedTaskId === null || proposal.terminalOutcome !== null)
         return { profile, proposal, reported: false };
-      const delegation = requiredDelegation();
-      await delegation.reportTerminalOutcome({
-        peerRequestId: proposal.peerRequestId,
-        promotedTaskId: proposal.promotedTaskId,
-        taskStatus: outcomeInput.taskStatus,
-        summary: outcomeInput.summary,
-        idempotencyKey: `resident-ceo-outcome-${proposal.proposalId}-${outcomeInput.taskStatus}`,
-      });
+      const shouldReportToPeer =
+        effectiveResidentCeoProposalSourceChannel(proposal) === "peer-request" &&
+        effectiveResidentCeoProposalActionKind(proposal) === "promote_and_dispatch";
+      if (shouldReportToPeer) {
+        const delegation = requiredDelegation();
+        await delegation.reportTerminalOutcome({
+          peerRequestId: proposal.peerRequestId,
+          promotedTaskId: proposal.promotedTaskId,
+          taskStatus: outcomeInput.taskStatus,
+          summary: outcomeInput.summary,
+          idempotencyKey: `resident-ceo-outcome-${proposal.proposalId}-${outcomeInput.taskStatus}`,
+        });
+      }
       const reportedAt = input.now();
       const saved = await commitProfileMutation(principalPersonId, repoId, (current) =>
         recordResidentCeoProposalTerminalOutcome(current, proposal.proposalId, {
           taskStatus: outcomeInput.taskStatus,
           summary: outcomeInput.summary,
           reportedAt,
+          deliveryCommitSha: outcomeInput.deliveryCommitSha ?? null,
+          executionId: outcomeInput.executionId ?? null,
         }),
       );
-      return { profile: saved, proposal: findResidentCeoProposal(saved, proposal.proposalId), reported: true };
+      return {
+        profile: saved,
+        proposal: findResidentCeoProposal(saved, proposal.proposalId),
+        reported: shouldReportToPeer,
+      };
     },
   };
 }

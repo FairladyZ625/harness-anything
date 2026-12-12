@@ -1,4 +1,5 @@
 import type { ResidentCeoDelegationProposal, ResidentCeoProfile, ResidentCeoWakeReceipt } from "./resident-ceo.ts";
+import type { ResidentCeoPromotedTaskTerminalState } from "./resident-ceo.ts";
 import {
   RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS,
   RESIDENT_CEO_MAX_HISTORY_RESPONSE_CHARS,
@@ -18,6 +19,16 @@ export interface ResidentCeoDelegationBinding {
   readonly caller?: ResidentCeoCaller;
 }
 
+export interface ResidentCeoDelegationTaskDelivery {
+  readonly proposalId: string;
+  readonly taskId: string;
+  readonly taskStatus: ResidentCeoPromotedTaskTerminalState;
+  readonly summary: string;
+  readonly completedAt: string;
+  readonly deliveryCommitSha: string | null;
+  readonly executionId?: string | null;
+}
+
 export interface ResidentCeoDelegationRecord {
   readonly delegationId: string;
   readonly rootDelegationVersion: number;
@@ -26,6 +37,7 @@ export interface ResidentCeoDelegationRecord {
   readonly caller: ResidentCeoCaller;
   readonly status: ResidentCeoDelegationStatus;
   readonly wake: ResidentCeoWakeReceipt;
+  readonly wakeResponse?: string | null;
   readonly childRuntimeSessionIds: readonly string[];
   readonly delivery: {
     readonly delegationId: string;
@@ -34,6 +46,8 @@ export interface ResidentCeoDelegationRecord {
     readonly response: string;
     readonly runtimeSessionId: string | null;
     readonly proposalIds: readonly string[];
+    readonly taskDeliveries?: readonly ResidentCeoDelegationTaskDelivery[];
+    readonly deliveryCommitSha?: string | null;
   } | null;
   readonly cancellationReason?: string;
   readonly launching?: boolean;
@@ -68,6 +82,93 @@ export function delegationProposals(profile: ResidentCeoProfile, record: Residen
   );
 }
 
+export function delegationHasOpenProposals(profile: ResidentCeoProfile, record: ResidentCeoDelegationRecord) {
+  return delegationProposals(profile, record).some(
+    (proposal) =>
+      proposal.status === "pending_approval" ||
+      (proposal.status === "promoted" && proposal.promotedTaskId !== null && proposal.terminalOutcome === null),
+  );
+}
+
+export function isResidentCeoDelegationOpen(
+  profile: ResidentCeoProfile,
+  record: ResidentCeoDelegationRecord,
+  activeRuntimeSessionIds?: ReadonlySet<string>,
+) {
+  if (
+    record.status === "accepted" ||
+    record.status === "running" ||
+    Boolean(record.launching) ||
+    (record.pendingEffects ?? 0) > 0 ||
+    delegationHasOpenProposals(profile, record)
+  )
+    return true;
+  return Boolean(
+    activeRuntimeSessionIds &&
+      ((record.wake.runtimeSessionId !== null && activeRuntimeSessionIds.has(record.wake.runtimeSessionId)) ||
+        record.childRuntimeSessionIds.some((sessionId) => activeRuntimeSessionIds.has(sessionId))),
+  );
+}
+
+export function reconcileResidentCeoDelegation(
+  profile: ResidentCeoProfile,
+  delegationId: string,
+  at: string,
+): ResidentCeoProfile {
+  const record = profile.delegations?.find((entry) => entry.delegationId === delegationId);
+  if (!record || record.status === "cancelled" || record.wake.status === "running") return profile;
+  if (record.wake.status !== "succeeded") return profile;
+  const proposals = delegationProposals(profile, record);
+  if (delegationHasOpenProposals(profile, record)) {
+    return updateResidentCeoDelegation(profile, { ...record, status: "running", delivery: null }, at);
+  }
+  const taskDeliveries = proposals.flatMap((proposal) =>
+    proposal.status === "promoted" && proposal.promotedTaskId !== null && proposal.terminalOutcome !== null
+      ? [
+          {
+            proposalId: proposal.proposalId,
+            taskId: proposal.promotedTaskId,
+            taskStatus: proposal.terminalOutcome.taskStatus,
+            summary: proposal.terminalOutcome.summary,
+            completedAt: proposal.terminalOutcome.reportedAt,
+            deliveryCommitSha: proposal.terminalOutcome.deliveryCommitSha ?? null,
+            ...(proposal.terminalOutcome.executionId === undefined
+              ? {}
+              : { executionId: proposal.terminalOutcome.executionId }),
+          },
+        ]
+      : [],
+  );
+  const latestCommit =
+    taskDeliveries
+      .filter((delivery) => delivery.deliveryCommitSha !== null)
+      .sort((left, right) => right.completedAt.localeCompare(left.completedAt))[0]?.deliveryCommitSha ?? null;
+  const times = [
+    at,
+    ...proposals.flatMap((proposal) =>
+      proposal.terminalOutcome ? [proposal.terminalOutcome.reportedAt] : proposal.decidedAt ? [proposal.decidedAt] : [],
+    ),
+    ...(record.wake.completedAt ? [record.wake.completedAt] : []),
+  ];
+  const completedAt = times.sort().at(-1) ?? at;
+  const nextRecord: ResidentCeoDelegationRecord = {
+    ...record,
+    status:
+      proposals.length > 0 && proposals.every((proposal) => proposal.status === "failed") ? "failed" : "completed",
+    delivery: {
+      delegationId: record.delegationId,
+      rootDelegationVersion: record.rootDelegationVersion,
+      completedAt,
+      response: record.wakeResponse ?? record.delivery?.response ?? "",
+      runtimeSessionId: record.wake.runtimeSessionId,
+      proposalIds: proposals.map((proposal) => proposal.proposalId),
+      taskDeliveries,
+      deliveryCommitSha: latestCommit,
+    },
+  };
+  return updateResidentCeoDelegation(profile, nextRecord, at);
+}
+
 export function bindResidentCeoProposal(profile: ResidentCeoProfile, proposal: ResidentCeoDelegationProposal) {
   const record = assertResidentCeoWakeActive(profile, proposal.wakeId);
   return record
@@ -80,7 +181,11 @@ export function bindResidentCeoProposal(profile: ResidentCeoProfile, proposal: R
     : proposal;
 }
 
-export function admitResidentCeoDelegation(profile: ResidentCeoProfile, record: ResidentCeoDelegationRecord) {
+export function admitResidentCeoDelegation(
+  profile: ResidentCeoProfile,
+  record: ResidentCeoDelegationRecord,
+  activeRuntimeSessionIds?: ReadonlySet<string>,
+) {
   const records = profile.delegations ?? [];
   if (record.idempotencyKey !== null) {
     const prior = records.find((entry) => entry.idempotencyKey === record.idempotencyKey);
@@ -99,9 +204,7 @@ export function admitResidentCeoDelegation(profile: ResidentCeoProfile, record: 
     throw failure("resident_ceo_busy", "Resident CEO has a turn in progress.");
   const retained = [...records];
   if (retained.length >= RESIDENT_CEO_MAX_DELEGATIONS) {
-    const oldest = retained.findIndex(
-      (entry) => entry.status !== "running" && entry.status !== "accepted" && !entry.launching && !entry.pendingEffects,
-    );
+    const oldest = retained.findIndex((entry) => !isResidentCeoDelegationOpen(profile, entry, activeRuntimeSessionIds));
     if (oldest < 0) throw failure("resident_ceo_busy", "All delegation slots are active.");
     retained.splice(oldest, 1);
   }
@@ -143,25 +246,22 @@ export function applyResidentCeoWake(
     );
   }
   const status = wake.status === "succeeded" ? "completed" : wake.status;
-  return updateResidentCeoDelegation(
+  const updated = updateResidentCeoDelegation(
     shared,
     {
       ...record,
-      status,
+      status: wake.status === "succeeded" ? "running" : status,
+      wakeResponse:
+        wake.status === "succeeded"
+          ? (response ?? "").slice(0, RESIDENT_CEO_MAX_HISTORY_RESPONSE_CHARS)
+          : record.wakeResponse,
       wake: { ...wake, detail: wake.detail?.slice(0, RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS) ?? null },
       launching: wake.status === "running" && !wake.runtimeSessionId,
-      delivery:
-        status === "completed"
-          ? {
-              delegationId: record.delegationId,
-              rootDelegationVersion: record.rootDelegationVersion,
-              completedAt: wake.completedAt!,
-              response: (response ?? "").slice(0, RESIDENT_CEO_MAX_HISTORY_RESPONSE_CHARS),
-              runtimeSessionId: wake.runtimeSessionId,
-              proposalIds: delegationProposals(profile, record).map((proposal) => proposal.proposalId),
-            }
-          : null,
+      delivery: null,
     },
     next.updatedAt,
   );
+  return wake.status === "succeeded"
+    ? reconcileResidentCeoDelegation(updated, record.delegationId, next.updatedAt)
+    : updated;
 }
