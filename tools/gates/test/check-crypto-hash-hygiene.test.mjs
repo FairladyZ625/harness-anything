@@ -62,11 +62,16 @@ describe("crypto-hash hygiene gate", () => {
   });
 
   it("runs the standalone production scan successfully", () => {
-    const result = spawnSync(process.execPath, ["tools/gates/check-crypto-hash-hygiene.mjs"], {
+    const result = spawnSync(process.execPath, ["tools/gates/check-crypto-hash-hygiene.mjs", "--json"], {
       cwd: process.cwd(),
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-    process.stdout.write(result.stdout);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.totalDeepClones, 0);
+    process.stdout.write(
+      `crypto-hash hygiene package counts: ${JSON.stringify(report.packageCounts)} total=${report.totalCryptoCalls} deepClones=${report.totalDeepClones}\n`,
+    );
   });
 });
