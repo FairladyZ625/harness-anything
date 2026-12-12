@@ -1,5 +1,5 @@
 import type * as AccessStatus from "@harness-anything/kernel/internal/domain/access-status.ts";
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import {
   applyCanonicalTree,
@@ -173,7 +173,6 @@ export function withFleetReplicaPullLock<T>(_viewDir: string, operation: () => P
 }
 
 const MAX_MIRROR_READERS = 16;
-const MAX_MIRROR_METADATA = 64;
 const MAX_MIRROR_HEAD_DIGESTS = 256;
 const MIRROR_READER_IDLE_MS = 15_000;
 const mapDelete = Map.prototype.delete;
@@ -185,7 +184,6 @@ interface CachedMirrorReader {
   timer?: NodeJS.Timeout;
 }
 const mirrorReaders = new Map<string, CachedMirrorReader>();
-const mirrorViews = new Map<string, FleetMirrorView>();
 const mirrorHeadDigests = new Map<string, string>();
 
 function evictMirrorReader(key: string): void {
@@ -199,8 +197,6 @@ function evictMirrorReader(key: string): void {
 export function closeFleetMirrorCaches(viewDir?: string): void {
   for (const [key, cached] of mirrorReaders)
     if (viewDir === undefined || cached.viewDir === viewDir) evictMirrorReader(key);
-  for (const [key, view] of mirrorViews)
-    if (viewDir === undefined || view.viewDir === viewDir) mapDelete.call(mirrorViews, key);
   for (const key of mirrorHeadDigests.keys())
     if (viewDir === undefined || key.startsWith(`${viewDir}\u0000`)) mapDelete.call(mirrorHeadDigests, key);
 }
@@ -248,25 +244,6 @@ function boundedSet<K, V>(cache: Map<K, V>, key: K, value: V, maximum: number): 
   while (cache.size > maximum) mapDelete.call(cache, cache.keys().next().value!);
 }
 
-function projectionStat(pathname: string): string {
-  const stat = statSync(pathname, { throwIfNoEntry: false });
-  return stat ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : "missing";
-}
-
-function mirrorViewCacheKey(viewDir: string, generation: ReplicaGeneration): string {
-  return JSON.stringify([
-    viewDir,
-    generation.rootDir,
-    generation.metadata.position.history,
-    generation.metadata.position.sequence,
-    generation.metadata.projectionSchema,
-    generation.metadata.ledgerGeneration,
-    generation.metadata.readerProfile,
-    projectionStat(generation.projectionPath),
-    projectionStat(`${generation.projectionPath}-wal`),
-  ]);
-}
-
 export function hasFleetMirrorView(viewRoot: string, repoId: string, viewId?: string): boolean {
   const viewsRoot = path.join(viewRoot, "repos", repoId, "views"),
     entries = existsSync(viewsRoot) ? readdirSync(viewsRoot, { withFileTypes: true }) : [];
@@ -298,21 +275,10 @@ export function locateFleetMirrorView(
     const viewDir = path.join(viewsRoot, entry.name);
     const view = withReplicaGeneration(viewDir, (generation): FleetMirrorView | null => {
       if (!generation) return null;
-      const cacheKey = options.includeEntries === false ? mirrorViewCacheKey(viewDir, generation) : null;
-      if (options.includeEntries === false) {
-        const cached = mirrorViews.get(cacheKey!);
-        if (cached) {
-          mapDelete.call(mirrorViews, cacheKey!);
-          mirrorViews.set(cacheKey!, cached);
-          return cached;
-        }
-      }
       return readMirrorProjection(viewDir, generation, (reader) =>
-        reader.withSession((projection) => {
-          const result = fleetMirrorViewAtProjection(viewDir, repoId, generation, projection, options);
-          if (cacheKey !== null) boundedSet(mirrorViews, cacheKey, result, MAX_MIRROR_METADATA);
-          return result;
-        }),
+        reader.withSession((projection) =>
+          fleetMirrorViewAtProjection(viewDir, repoId, generation, projection, options),
+        ),
       );
     });
     if (view && (!best || view.revision > best.revision)) best = view;

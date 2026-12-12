@@ -514,7 +514,11 @@ test("fleet mirror caches avoid repeated SQLite opens and follow WAL and generat
     );
   assert.equal(projectionOpens, warmedProjectionOpens, "a warm cut reopened the projection database");
   assert.equal(ledgerOpens, warmedLedgerOpens, "a warm cut reopened the ledger database");
-  assert.equal(projectionSessionPrepares, warmedSessionPrepares, "a warm cut missed cached metadata");
+  assert.equal(
+    projectionSessionPrepares,
+    warmedSessionPrepares + 10,
+    "a warm cut did not read the live projection watermark on every call",
+  );
 
   const opensBeforePresence = projectionOpens + ledgerOpens;
   for (let index = 0; index < 10; index += 1)
@@ -659,4 +663,42 @@ test("fleet mirror caches avoid repeated SQLite opens and follow WAL and generat
   assert.equal(afterRotation.revision, initial.revision + 1);
   assert.notEqual(afterRotation.headDigest, initial.headDigest);
   assert.equal(existsSync(generation.rootDir), false, "the retired generation remained pinned by a cached reader");
+
+  const rotatedGeneration = readReplicaGeneration(fixture.viewDir)!,
+    closesBeforeCleanup = sqliteCloses;
+  locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+  closeFleetMirrorCaches(fixture.viewDir);
+  assert.ok(sqliteCloses > closesBeforeCleanup, "cache cleanup did not close the retained projection reader");
+  assert.equal(existsSync(rotatedGeneration.rootDir), true);
+});
+
+test("fleet mirror cut reads observe a WAL watermark update without filesystem stat invalidation", async (t) => {
+  closeFleetMirrorCaches();
+  const fixture = await makeFixture(2);
+  t.after(() => {
+    closeFleetMirrorCaches(fixture.viewDir);
+    removeTempRepository(fixture.root);
+  });
+
+  const initial = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+  assert.ok(initial);
+  const generation = readReplicaGeneration(fixture.viewDir)!,
+    database = new DatabaseSync(generation.projectionPath);
+  try {
+    const head = database.prepare("SELECT head_digest FROM projection_meta WHERE singleton = 1").get() as {
+      readonly head_digest: string;
+    };
+    database
+      .prepare(
+        "UPDATE projection_meta SET watermark = ?, scan_cursor = NULL, scanned_revision = ?, head_digest = ? WHERE singleton = 1",
+      )
+      .run(initial.revision + 1, initial.revision + 1, head.head_digest);
+  } finally {
+    database.close();
+  }
+
+  const updated = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+  assert.ok(updated);
+  assert.equal(updated.revision, initial.revision + 1, "the next read returned the cached pre-WAL cut");
+  assert.notEqual(updated.headDigest, initial.headDigest, "the next read returned the cached pre-WAL digest");
 });
