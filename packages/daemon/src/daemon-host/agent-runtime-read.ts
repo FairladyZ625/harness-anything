@@ -579,6 +579,7 @@ function buildSessionProgressSummary(input: {
     elapsedSec,
     sinceLastWorktreeChangeSec,
     recentCommands: progressInfo.recentCommands,
+    suspectedPollingLoop: progressInfo.suspectedPollingLoop,
     activeChildProcesses,
   };
 }

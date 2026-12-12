@@ -12,12 +12,15 @@ export interface RecentCommandSummary {
   readonly lastObservedAt: string;
 }
 
+const POLLING_COMMAND_PATTERN =
+  /^(?:(?:get-childitem|gci|dir|ls|find|findstr|where|test-path|stat|pwd|git\s+status|git\s+diff|tasklist|ps|ps\s+aux)\b|(?:cat|type)\s+[^|>]*\.(?:log|json|txt)\b)/iu;
+
 export interface ProviderProgressObservation {
   readonly substantive: boolean;
   readonly commands: readonly ExtractedProviderCommand[];
 }
 
-const MAX_RECENT_COMMANDS = 5;
+const MAX_RECENT_COMMANDS = 3;
 const MAX_COMMAND_WINDOW = 64;
 const MAX_TRACKED_KEYS = 512;
 const MAX_COMMAND_LENGTH = 240;
@@ -548,10 +551,20 @@ export function createDispatchProgressTracker(kindId?: string) {
       .map(({ command, repeatCount, lastObservedAt }) => ({ command, repeatCount, lastObservedAt }));
   };
 
+  const suspectedPollingLoop = (): boolean => {
+    const recent = recentInvocationOrder.slice(-6);
+    if (recent.length < 2) return false;
+    const normalized = recent.map((entry) => normalizeCommandText(entry.command));
+    const last = normalized.at(-1);
+    if (last === undefined || !POLLING_COMMAND_PATTERN.test(last)) return false;
+    return normalized.some((command, index) => command === last && normalized.indexOf(command) !== index);
+  };
+
   return {
     noteWorkspaceActivity,
     observeProviderEvent,
     recentCommands,
+    suspectedPollingLoop,
   };
 }
 

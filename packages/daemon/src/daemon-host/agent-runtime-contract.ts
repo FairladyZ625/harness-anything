@@ -216,6 +216,7 @@ export interface AgentRuntimeSessionProgressSummaryDto {
   readonly elapsedSec: number;
   readonly sinceLastWorktreeChangeSec: number | null;
   readonly recentCommands: readonly AgentRuntimeRecentCommandDto[];
+  readonly suspectedPollingLoop: boolean;
   readonly activeChildProcesses: AgentRuntimeActiveChildProcessesDto;
 }
 export interface AgentRuntimeSessionDto {
@@ -834,6 +835,7 @@ function validSessionProgressSummary(value: unknown): value is AgentRuntimeSessi
       "elapsedSec",
       "sinceLastWorktreeChangeSec",
       "recentCommands",
+      "suspectedPollingLoop",
       "activeChildProcesses",
     ]) &&
     Number.isSafeInteger(value.elapsedSec) &&
@@ -842,6 +844,7 @@ function validSessionProgressSummary(value: unknown): value is AgentRuntimeSessi
       (Number.isSafeInteger(value.sinceLastWorktreeChangeSec) && Number(value.sinceLastWorktreeChangeSec) >= 0)) &&
     Array.isArray(value.recentCommands) &&
     value.recentCommands.every(validRecentCommand) &&
+    typeof value.suspectedPollingLoop === "boolean" &&
     validActiveChildProcesses(value.activeChildProcesses)
   );
 }

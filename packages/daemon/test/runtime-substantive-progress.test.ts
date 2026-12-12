@@ -105,6 +105,7 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
     ).substantive,
     false,
   );
+  assert.equal(tracker.suspectedPollingLoop(), true);
   // A different command advances progress.
   assert.equal(
     tracker.observeProviderEvent(
@@ -113,6 +114,7 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
     ).substantive,
     true,
   );
+  assert.equal(tracker.suspectedPollingLoop(), false);
   // A workspace change resets duplicate-command suppression so re-running the test command counts.
   tracker.noteWorkspaceActivity();
   assert.equal(
@@ -130,6 +132,7 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
       lastObservedAt: "2026-12-09T00:00:05.000Z",
     },
   ]);
+  assert.equal(tracker.suspectedPollingLoop(), false);
 });
 
 test("Pi JSON events report message and tool progress while session metadata stays quiet", () => {
@@ -210,6 +213,7 @@ test("dispatch-stream summary keeps lastProgressAt anchored across heartbeats an
         lastObservedAt: "2026-12-09T00:00:20.000Z",
       },
     ]);
+    assert.equal(info.suspectedPollingLoop, true);
   } finally {
     removeTempRepository(rootDir);
   }
@@ -496,6 +500,7 @@ test("agent-runtime-read exposes progressSummary in overview and session reads a
           lastObservedAt: "2026-12-09T02:05:00.000Z",
         },
       ],
+      suspectedPollingLoop: true,
       activeChildProcesses: {
         available: true,
         processes: [

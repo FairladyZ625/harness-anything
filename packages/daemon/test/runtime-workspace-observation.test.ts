@@ -394,7 +394,7 @@ test("attachActiveRuntime skips workspace monitor creation when the spawner is a
   assert.equal(authReleased, 1);
 });
 
-test("watcher filters .harness-test-logs, .test-runtime, .git, and node_modules noise paths", (t) => {
+test("watcher filters test, download, cache, git, and dependency noise paths", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-workspace-noise-filter-"));
   let changed: ((event: string, filename: string | null) => void) | undefined;
   const watcher = Object.assign(new EventEmitter(), { close: () => undefined, unref: () => undefined });
@@ -415,6 +415,11 @@ test("watcher filters .harness-test-logs, .test-runtime, .git, and node_modules 
     ".harness-test-logs/run-1/stdout.log",
     "packages/daemon/.harness-test-logs/run-2/stderr.log",
     ".test-runtime/playwright/chromium/chrome",
+    ".runtime-cache/chromium/chrome",
+    ".cache/downloads/chromium.zip",
+    "downloads/browser.zip",
+    "test-results/run-1/results.json",
+    "playwright-report/index.html",
     "packages/gui/.test-runtime/electron/dist.zip",
     ".git/index.lock",
     "node_modules/pkg/index.js",
