@@ -224,6 +224,9 @@ test("multi-vendor DecisionProvider adapter registry covers google, perplexity, 
   assert.equal(captured.at(-1)?.headers["x-goog-api-key"], "goog-test-secret-1111");
   assert.equal(captured.at(-1)?.headers.authorization, undefined);
   assert.equal(captured.at(-1)?.body.input, "probe");
+  const probeQuestions = captured.at(-1)?.body.questions as { decision: Record<string, unknown> };
+  assert.equal(probeQuestions.decision.type, "noul");
+  assert.ok(!("criteria" in probeQuestions.decision));
 
   const googleNoul = await service.port.decide({
     subjectRef: "task/google-noul",
@@ -255,6 +258,11 @@ test("multi-vendor DecisionProvider adapter registry covers google, perplexity, 
   });
   assert.equal(googleChoice.result.type, "choice");
   assert.equal(googleChoice.result.selected, "ship");
+  const choiceQuestions = captured.at(-1)?.body.questions as { decision: Record<string, unknown> };
+  assert.deepEqual(choiceQuestions.decision.criteria, {
+    ship: { label: "Ship", criterion: "clean" },
+    hold: { label: "Hold", criterion: "issues" },
+  });
   assert.equal(Object.getPrototypeOf(googleChoice.distribution), null);
   assert.deepEqual(googleChoice.usage, { inputTokens: 64, outputTokens: 0, reportedCost: null });
 

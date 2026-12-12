@@ -49,7 +49,12 @@ const googleAdapter: DecisionProviderAdapter = {
       body: {
         model: input.model,
         input: input.state.join("\n\n"),
-        questions: { decision: input.question },
+        questions: {
+          decision:
+            input.question.type === "noul"
+              ? { type: input.question.type, instructions: input.question.instructions }
+              : input.question,
+        },
       },
       timeoutMs: input.timeoutMs,
       ...(input.signal ? { signal: input.signal } : {}),
