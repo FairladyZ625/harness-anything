@@ -1,5 +1,11 @@
+import { watch, type FSWatcher } from "node:fs";
+import path from "node:path";
+import { daemonRegistryPaths } from "@harness-anything/kernel/daemon-registry";
 import { readDaemonRegistry, type DaemonRegistry } from "@harness-anything/kernel";
 import { guiDaemonUserRoot } from "./gui-daemon-target.ts";
+
+const registries = new Map<string, DaemonRegistry>(),
+  watchers = new Map<string, FSWatcher>();
 
 /**
  * PLT-EdgeGUI-W3:repo 作用域请求的 daemon target 解析。
@@ -49,6 +55,30 @@ export function resolveRepoScopedTarget(
 }
 
 /** electron-main 用的缺省装配:registry 读 kernel 的唯一事实源,userRoot 来自环境。 */
-export function defaultRegistryReader(): DaemonRegistry {
-  return readDaemonRegistry({ userRoot: guiDaemonUserRoot() });
+export function defaultRegistryReader(root = guiDaemonUserRoot()): DaemonRegistry {
+  const userRoot = path.resolve(root),
+    cached = registries.get(userRoot);
+  if (cached) return cached;
+  const registryPath = daemonRegistryPaths({ userRoot }).registryPath,
+    directory = path.dirname(registryPath);
+  if (!watchers.has(userRoot)) {
+    const watcher = watch(directory, { persistent: false }, (_event, filename) => {
+      if (filename === null || filename.toString() === path.basename(registryPath)) registries.delete(userRoot);
+    });
+    watcher.on("error", () => {
+      watchers.delete(userRoot);
+      registries.delete(userRoot);
+      watcher.close();
+    });
+    watchers.set(userRoot, watcher);
+  }
+  const registry = readDaemonRegistry({ userRoot });
+  registries.set(userRoot, registry);
+  return registry;
+}
+
+export function closeRepoScopedTargetWatchers(): void {
+  for (const watcher of watchers.values()) watcher.close();
+  watchers.clear();
+  registries.clear();
 }

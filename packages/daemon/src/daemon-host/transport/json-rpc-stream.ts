@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { allDaemonProtocolMethods } from "../protocol/daemon-protocol-commands.ts";
+import { JSON_LINE_FRAME_MAX_BYTES } from "../runtime-relay-target.ts";
 import type { Readable, Writable } from "node:stream";
 import type { DaemonAuthenticationContext, DaemonTransportKind } from "./auth-context.ts";
 import { createJsonLineFrameReader, encodeJsonLineFrame, isJsonRpcRequestLike } from "./frame-codec.ts";
@@ -48,12 +50,16 @@ export interface JsonRpcStreamOptions {
    * turn moves back to that stall's start; later frames are returned unchanged.
    */
   readonly adjustFrameArrival?: (observedAtMs: number) => number;
+  readonly maxBufferedOutputBytes?: number;
 }
 
 // A stopping daemon gives an in-flight request this long to reply before the
 // stream is torn down: long enough for a normal write to finish, short enough
 // that one stuck request cannot hold shutdown open.
 const shutdownDrainMs = 5_000;
+const defaultMaxBufferedOutputBytes = JSON_LINE_FRAME_MAX_BYTES * 2;
+const resyncOutputReserveBytes = 256;
+const maxPendingFrames = 128;
 
 function shutdownDrainDeadline(): Promise<void> {
   return new Promise((resolve) => {
@@ -71,8 +77,12 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     ? undefined
     : options.createProtocolServer(authContext, emit, connectionId, disconnected.signal);
   let waitingForAuthentication = options.authenticateFirstFrame !== undefined;
+  const outputLimit = options.maxBufferedOutputBytes ?? defaultMaxBufferedOutputBytes;
+  let pendingHead: { encoded: string; bytes: number; repoId: string } | undefined;
+  let drain: Promise<void> | undefined;
   let queue = Promise.resolve();
-  let concurrentFrames: Promise<void>[] = [];
+  const concurrentFrames = new Set<Promise<void>>();
+  let pendingFrames = 0;
   const drainAll = (): Promise<unknown> => Promise.allSettled([queue, ...concurrentFrames]);
 
   options.input.on("data", (chunk: Buffer | string) => {
@@ -84,7 +94,7 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     const batch = reader.flush();
     enqueueFrames(batch.frames, batch.frameBytes);
     if (batch.error) failConnection(parseError(batch.error));
-    else queue = queue.finally(() => drainAll().then(() => server?.close()));
+    else void drainAll().then(() => server?.close());
   });
   options.input.on("error", (error: Error) => failConnection(error));
   options.input.on("close", disconnect);
@@ -128,27 +138,22 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     for (let index = 0; index < frames.length; index += 1) {
       const frame = frames[index],
         bytes = frameBytes?.[index];
-      // Long-running parked/LLM frames wait on external runtimes or events. Run them after any
-      // preceding handshake/serialized frames without head-of-line blocking subsequent reads on
-      // the same connection (e.g. remote-proxy or multiplexed JsonRpcLineClient callers).
-      if (!waitingForAuthentication && isConcurrentLongRunningFrame(frame)) {
-        const afterBarrier = queue;
-        const task = afterBarrier
-          .then(() => handleFrame(frame, frameReceivedAt, bytes, eventLoopStallMs))
-          .catch((error: unknown) => {
-            failConnection(error instanceof Error ? error : new Error(String(error)));
-          })
-          .finally(() => {
-            concurrentFrames = concurrentFrames.filter((entry) => entry !== task);
-          });
-        concurrentFrames.push(task);
-        continue;
-      }
-      queue = queue
+      if (disconnected.signal.aborted) return;
+      if (pendingFrames >= maxPendingFrames) return resync();
+      pendingFrames++;
+      const concurrent = !waitingForAuthentication && isConcurrentFrame(frame);
+      const barrier = isHelloFrame(frame) ? drainAll() : queue;
+      const task = barrier
         .then(() => handleFrame(frame, frameReceivedAt, bytes, eventLoopStallMs))
         .catch((error: unknown) => {
           failConnection(error instanceof Error ? error : new Error(String(error)));
+        })
+        .finally(() => {
+          pendingFrames--;
+          concurrentFrames.delete(task);
         });
+      if (concurrent) concurrentFrames.add(task);
+      else queue = task;
     }
   }
 
@@ -158,6 +163,7 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     frameBytes: number | undefined,
     eventLoopStallMs: number,
   ): Promise<void> {
+    if (disconnected.signal.aborted) return;
     if (waitingForAuthentication) {
       const result = options.authenticateFirstFrame?.(frame, authContext);
       if (!result?.ok) {
@@ -200,19 +206,57 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     options.output.end();
   }
 
-  function writeFrame(frame: unknown): number {
-    return writeFrameWithBackpressure(frame).bytes;
+  function resync(headCursor?: unknown): void {
+    const notice = encodeJsonLineFrame({
+      jsonrpc: "2.0",
+      method: "stream_resync_required",
+      params: { reason: "slow_consumer", ...(headCursor === undefined ? {} : { headCursor }) },
+    });
+    disconnect();
+    options.input.pause();
+    server?.close();
+    if (options.output.writableLength + Buffer.byteLength(notice) <= outputLimit) options.output.write(notice);
+    options.output.end();
   }
-  function writeFrameWithBackpressure(frame: unknown): { readonly bytes: number; readonly writable: boolean } {
-    if (disconnected.signal.aborted || !options.output.writable) return { bytes: 0, writable: true };
-    const encoded = encodeJsonLineFrame(frame);
-    return { bytes: Buffer.byteLength(encoded, "utf8"), writable: options.output.write(encoded) };
+  function writeFrame(frame: unknown): number {
+    if (disconnected.signal.aborted || !options.output.writable) return 0;
+    const encoded = encodeJsonLineFrame(frame), bytes = Buffer.byteLength(encoded);
+    if (options.output.writableLength + bytes + (pendingHead?.bytes ?? 0) > outputLimit - resyncOutputReserveBytes) {
+      resync();
+      return 0;
+    }
+    send(encoded);
+    return bytes;
+  }
+  function send(encoded: string): void {
+    if (options.output.write(encoded) || drain) return;
+    options.input.pause();
+    drain = writableReady(options.output).then(() => {
+      drain = undefined;
+      if (disconnected.signal.aborted || !options.output.writable) return;
+      const head = pendingHead;
+      pendingHead = undefined;
+      if (head) send(head.encoded);
+      if (!drain) options.input.resume();
+    });
   }
   async function emit(method: string, params: Record<string, unknown>): Promise<void> {
-    if (writeFrameWithBackpressure({ jsonrpc: "2.0", method, params }).writable) return;
-    await writableReady(options.output);
+    if (disconnected.signal.aborted || !options.output.writable) return;
+    const headCursor = params.headCursor;
+    if (headCursor && typeof headCursor === "object" && "repoId" in headCursor) {
+      if (drain) {
+        const encoded = encodeJsonLineFrame({ jsonrpc: "2.0", method, params: { headCursor } }),
+          bytes = Buffer.byteLength(encoded), repoId = String(headCursor.repoId);
+        if ((pendingHead && pendingHead.repoId !== repoId) ||
+            options.output.writableLength + bytes > outputLimit - resyncOutputReserveBytes) return resync(headCursor);
+        pendingHead = { encoded, bytes, repoId };
+      } else writeFrame({ jsonrpc: "2.0", method, params });
+      return;
+    }
+    if (writeFrame({ jsonrpc: "2.0", method, params })) await drain;
   }
   function disconnect(): void {
+    pendingHead = undefined;
     if (!disconnected.signal.aborted) disconnected.abort();
   }
 }
@@ -221,10 +265,12 @@ function writableReady(output: Writable): Promise<void> {
     const done = () => {
       output.off("drain", done);
       output.off("close", done);
+      output.off("finish", done);
       resolve();
     };
     output.once("drain", done);
     output.once("close", done);
+    output.once("finish", done);
   });
 }
 
@@ -232,19 +278,24 @@ function parseError(error: Error): Error {
   return new Error(`Invalid JSON-RPC frame: ${error.message}`);
 }
 
-const concurrentLongRunningMethods: ReadonlySet<string> = new Set([
+const concurrentMethods: ReadonlySet<string> = new Set([
+  ...allDaemonProtocolMethods.filter((route) => "commandClass" in route && route.commandClass === "repo-read").map((route) => route.method),
   "repo.residentCeo.chat",
   "repo.agentRuntime.sessions.await",
   "repo.events.read",
 ]);
 
-function isConcurrentLongRunningFrame(frame: unknown): boolean {
+function isConcurrentFrame(frame: unknown): boolean {
   return (
     isJsonRpcRequestLike(frame) &&
     !Array.isArray(frame) &&
     typeof frame.method === "string" &&
-    concurrentLongRunningMethods.has(frame.method)
+    concurrentMethods.has(frame.method)
   );
+}
+
+function isHelloFrame(frame: unknown): boolean {
+  return !Array.isArray(frame) && isJsonRpcRequestLike(frame) && (frame as JsonRpcRequest).method === "protocol.hello";
 }
 
 function streamErrorResponse(id: null, code: number, message: string): JsonRpcErrorResponse {

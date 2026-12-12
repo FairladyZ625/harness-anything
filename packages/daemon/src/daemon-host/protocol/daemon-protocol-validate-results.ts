@@ -403,6 +403,7 @@ export function validateDaemonProtocolError(value: unknown): readonly string[] {
     shapeError = recordShapeError(entityId, value, DAEMON_PROTOCOL_ERROR_SCHEMA.required, [
       ...DAEMON_PROTOCOL_ERROR_SCHEMA.required,
       "diagnostic",
+      "data",
     ]);
   if (shapeError) return [shapeError];
   if (!isJsonObject(value)) return [];
@@ -440,6 +441,8 @@ export function validateDaemonProtocolError(value: unknown): readonly string[] {
     ];
   if (value.diagnostic !== undefined && !isStructuredDiagnostic(value.diagnostic))
     return [validationError(entityId, "diagnostic", value.diagnostic, "must be a structured receipt diagnostic")];
+  if (value.data !== undefined && !isReceiptData(value.data))
+    return [validationError(entityId, "data", value.data, "must be structured receipt data")];
   return [];
 }
 
@@ -727,6 +730,7 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
       "schema",
       "ok",
       "command",
+      "data",
       ...writeReceiptFields,
       ...guiReceiptExtensions,
       ...taskFields,
@@ -757,6 +761,8 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
   else if (!daemonActionRoutes.some(({ actionKind }) => actionKind === value.command))
     errors.push(validationError(entityId, "command", value.command, "must name a declared GUI action"));
   else errors.push(...writeReceipt(receipt));
+  if (value.data !== undefined && !isReceiptData(value.data))
+    errors.push(validationError(entityId, "data", value.data, "must be structured receipt data"));
   if (
     (value.ok === false &&
       (!exactRecord(value.error, ["code"]) || !nonEmpty(value.error.code) || value.error.code !== value.code)) ||
@@ -811,6 +817,15 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
     errors.push(validationError(entityId, "targetNodeId", value.targetNodeId, "must be a non-empty string"));
   errors.push(...fleetVersionWarningErrors(entityId, value.versionWarning));
   return errors;
+}
+
+function isReceiptData(value: unknown): boolean {
+  if (!isJsonObject(value) || value.schema !== "receipt-data/v1") return false;
+  return value.format === "json"
+    ? exactRecord(value, ["schema", "format", "value"]) && isJsonObject(value.value)
+    : value.format === "text" &&
+        exactRecord(value, ["schema", "format", "value"]) &&
+        typeof value.value === "string";
 }
 
 export function serializeSchema(value: unknown, validate: (value: unknown) => readonly string[]): string {

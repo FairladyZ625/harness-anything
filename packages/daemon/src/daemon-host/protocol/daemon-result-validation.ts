@@ -286,7 +286,17 @@ const resultValidators = {
     Array.isArray(value.events) &&
     Number.isSafeInteger(value.headRevision) &&
     Number.isSafeInteger(value.nextAfterRevision) &&
-    typeof value.hasMore === "boolean"
+    typeof value.hasMore === "boolean" &&
+    (value.cursor === undefined ||
+      (isJsonObject(value.cursor) &&
+        value.cursor.repoId === value.repoId &&
+        typeof value.cursor.generation === "number" &&
+        Number.isSafeInteger(value.cursor.generation) &&
+        value.cursor.generation >= 0 &&
+        value.cursor.workspaceRevision === value.nextAfterRevision &&
+        value.cursor.eventSequence === value.nextAfterRevision)) &&
+    (value.snapshotHighWatermark === undefined ||
+      (Number.isSafeInteger(value.snapshotHighWatermark) && value.snapshotHighWatermark === value.headRevision))
       ? []
       : ["invalid canonical event page"],
   "repo.tasks.assignmentDirectory": validateTaskAssignmentDirectory,

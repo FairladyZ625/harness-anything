@@ -5,6 +5,11 @@ import { assertDaemonHello, daemonHelloParams } from "../src/daemon-host/client/
 import { shape, validateShape } from "../src/daemon-host/protocol/daemon-protocol-results.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
+import { createJsonRpcProtocolServer, addStructuredReceiptData } from "../src/daemon-host/protocol/json-rpc-server.ts";
+import { JsonRpcLineClient } from "../src/daemon-host/client/local-json-rpc-client.ts";
+import { PassThrough, Writable } from "node:stream";
+import { daemonProtocolError as createProtocolError } from "../src/daemon-host/protocol/daemon-protocol-validate-results.ts";
+import { validateDaemonProtocolError } from "../src/daemon-host/protocol/daemon-protocol-validate-results.ts";
 
 // The hello schema of the previous release (98b51e9), frozen verbatim. The previous daemon is
 // already running when a new CLI starts, so this is the object its closed validator sees: any new
@@ -39,6 +44,80 @@ test("a current client completes hello against the frozen previous-release contr
   // also reports the version. Both must be admitted without widening the window itself.
   assertDaemonHello(reply);
   assertDaemonHello({ ok: true, protocolVersion: currentDaemonProtocolVersion });
+});
+
+test("receipt data capability is opt-in and unavailable to the previous-version handshake", async () => {
+  const server = createJsonRpcProtocolServer({
+    host: {} as never,
+    authContext: { transportKind: "unix-socket" },
+    build: { loadedBuildId: null, commit: null, builtAt: null },
+    emit: async () => undefined,
+  });
+  const call = async (id: number, params: JsonObject) => {
+    const response = await server.handle({ jsonrpc: "2.0", id, method: "protocol.hello", params });
+    assert.ok(response && "result" in response);
+    return response.result as JsonObject;
+  };
+  try {
+    const current = await call(1, {
+        protocolVersion: currentDaemonProtocolVersion,
+        capabilities: ["receipt.data/v1", "unsupported/v1"],
+      }),
+      previous = await call(2, { protocolVersion: { major: 1, minor: 0 }, capabilities: ["receipt.data/v1"] });
+    assert.deepEqual(current.capabilities, ["receipt.data/v1"]);
+    assert.deepEqual(previous.capabilities, []);
+  } finally {
+    server.close();
+  }
+  assert.deepEqual(
+    addStructuredReceiptData({ evidence: '{"schema":"task-receipt/v1","count":2}' }),
+    {
+      evidence: '{"schema":"task-receipt/v1","count":2}',
+      data: { schema: "receipt-data/v1", format: "json", value: { schema: "task-receipt/v1", count: 2 } },
+    },
+  );
+  assert.deepEqual(addStructuredReceiptData({ evidence: "opaque:receipt" }), {
+    evidence: "opaque:receipt",
+    data: { schema: "receipt-data/v1", format: "text", value: "opaque:receipt" },
+  });
+  assert.deepEqual(
+    validateDaemonProtocolError(addStructuredReceiptData(createProtocolError("task-run", "rejected", "No run."))),
+    [],
+  );
+});
+
+test("a capability hello retries with the legacy schema when an N-1 peer rejects the new field", async () => {
+  const input = new PassThrough();
+  const sent: JsonObject[] = [];
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      const request = JSON.parse(String(chunk)) as { id: number; params: JsonObject };
+      sent.push(request.params);
+      input.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: request.id,
+          result: Object.hasOwn(request.params, "capabilities")
+            ? { ok: false, code: "unknown_field" }
+            : { ok: true, protocolVersion: { major: 1, minor: 0 } },
+        })}\n`,
+      );
+      callback();
+    },
+  });
+  const client = new JsonRpcLineClient(input, output);
+  try {
+    const hello = await client.request("protocol.hello", { capabilities: ["receipt.data/v1"] });
+    assert.equal(hello.ok, true);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0]?.protocolVersion && (sent[0].protocolVersion as JsonObject).minor, 1);
+    assert.equal(Object.hasOwn(sent[1]!, "capabilities"), false);
+    assert.deepEqual(sent[1]?.protocolVersion, { major: 1, minor: 0 });
+  } finally {
+    client.close();
+    input.destroy();
+    output.destroy();
+  }
 });
 
 test("a 1.0 hello admits unary calls and refuses stream attach before decoding old cursors", async () => {

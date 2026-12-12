@@ -1107,7 +1107,7 @@ export const daemonRepositoryReadMethods = Object.freeze([
     commandClass: "repo-read",
     params: shape({
       repo: shape({ repoId: "string" }),
-      payload: shape({ afterRevision: "number", limit: "number", waitMs: "number?" }),
+      payload: shape({ afterRevision: "number", limit: "number", waitMs: "number?", cursor: "json?" }),
     }),
   },
   {
@@ -1239,6 +1239,7 @@ export const daemonProtocolMethods = Object.freeze([
     requiresRepo: false,
     params: shape({
       protocolVersion: shape({ major: "number", minor: "number" }),
+      capabilities: "array?",
       // Accepted only for the 1.0 compatibility window: the 2026-11-03 CLI sent it and no daemon
       // reads it. Remove by 2026-12-04, with the unary 1.0 compatibility window.
       buildCommit: "string-null?",
