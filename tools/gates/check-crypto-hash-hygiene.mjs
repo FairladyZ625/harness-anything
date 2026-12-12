@@ -235,6 +235,10 @@ export const ALLOWED_BOUNDARY_FILES = Object.freeze({
     1,
     "① runtime execution credential digest",
   ),
+  "packages/daemon/src/daemon-host/runtime-relay-target.ts": boundary(
+    1,
+    "④ stable local IPC endpoint identity kept compatible with an already-running daemon",
+  ),
   "packages/daemon/src/daemon-host/runtime-handoff-store.ts": boundary(
     2,
     "② runtime handoff blob verification and ④ sha256-prefixed goalDigest",

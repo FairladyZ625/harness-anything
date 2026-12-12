@@ -1,5 +1,5 @@
 import type * as ClientStatus from "@harness-anything/kernel/internal/domain/client-view-status.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { existsSync } from "node:fs";
 import path from "node:path";
