@@ -8,7 +8,7 @@ import { mockRpcBridge } from "./mock-rpc-bridge.ts";
 // `authentication_required` 渲染成「台账桥读取失败: 需要登录后才能…」,既与账号卡
 // 「尚未登录」重复又因侧栏宽度被硬裁断。这里挂真实的 App,用桥接替身让两条台账读
 // 都回 authentication_required——断言的是业主在 DOM 上看到的侧栏,而不是某个内部函数。
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -417,6 +417,7 @@ describe("sidebar ledger failure surface", () => {
       });
 
     expect(summaryReads).toBeGreaterThan(initialSummaryReads);
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="workspace-replica-syncing"]')).toBeNull());
     expect(container.querySelector('[data-testid="workspace-replica-syncing"]')).toBeNull();
     expect(statusPanel(container).querySelector('[data-testid="ledger-syncing-state"]')).toBeNull();
     expect(statusPanel(container).querySelector('[data-testid="task-error-state"]')).toBeNull();
@@ -625,6 +626,7 @@ describe("sidebar ledger failure surface", () => {
       });
 
     expect(edgeSummaryCalls).toBe(2);
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="workspace-replica-syncing"]')).toBeNull());
     expect(container.querySelector('[data-testid="workspace-replica-syncing"]')).toBeNull();
     expect(statusPanel(container).querySelector('[data-testid="ledger-syncing-state"]')).toBeNull();
     expect(statusPanel(container).querySelector('[data-testid="task-error-state"]')).toBeNull();

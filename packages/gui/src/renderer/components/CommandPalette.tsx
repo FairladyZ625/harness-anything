@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MagnifyingGlass, ArrowRight } from "@phosphor-icons/react";
 import { entityKindAxisVar } from "../graph/kindVisuals.ts";
 import { useImeKeyDown } from "./primitives/ime-composition.ts";
-import type { TaskRow } from "../model/types.ts";
-import { isWorkContainer } from "../model/work-collections.ts";
+import type { PaletteEntry } from "../model/palette-index.ts";
+
+export { buildPaletteIndex } from "../model/palette-index.ts";
+export type { PaletteEntry, PaletteRow } from "../model/palette-index.ts";
 
 /**
  * ⌘K 命令面板(REQ-GUI-01):跨实体搜索 + 快速跳转。
@@ -12,55 +14,6 @@ import { isWorkContainer } from "../model/work-collections.ts";
  * 不消费任何写 IPC;只触发导航(onSelect ref)。
  * 渲染已加载页的匹配结果;事实仍有后续页时显示搜索范围与续页入口。
  */
-export interface PaletteEntry {
-  ref: string;
-  label: string;
-  sub?: string;
-  /** 实体种类:内建 kind 或已注册 kind 读面上声明出来的 kind,没有清单。 */
-  entity: string;
-  entityLabel?: string;
-}
-
-/** 一条通用搜索行:声明实体从这里进索引,不给每个 kind 加一个形参。 */
-export interface PaletteRow {
-  ref: string;
-  label: string;
-  sub?: string;
-  entity: string;
-}
-
-export function buildPaletteIndex(
-  tasks: ReadonlyArray<Pick<TaskRow, "taskId" | "title" | "taskClass" | "workId"> & { coordinationStatus?: string }>,
-  decisions: ReadonlyArray<{ decisionId: string; title: string; state?: string }>,
-  facts: ReadonlyArray<{ anchor: string; taskId?: string; text: string; category?: string; archived?: boolean }>,
-  extra: ReadonlyArray<PaletteRow> = [],
-): PaletteEntry[] {
-  const entries: PaletteEntry[] = [];
-  for (const t of tasks) {
-    entries.push({
-      ref: `task/${t.taskId}`,
-      label: t.title,
-      sub: t.coordinationStatus,
-      entity: "task",
-      ...(isWorkContainer(t) ? { entityLabel: "[work]" } : {}),
-    });
-  }
-  for (const d of decisions) {
-    entries.push({ ref: `decision/${d.decisionId}`, label: d.title, sub: d.state, entity: "decision" });
-  }
-  for (const f of facts) {
-    entries.push({
-      ref: f.anchor.startsWith("fact/") ? f.anchor : `fact/${f.anchor}`,
-      label: f.text,
-      // 已归档行(facet 默认隐藏,开关放行时才进来)带标记,避免被当成活事实。
-      sub: f.archived ? `已归档 · ${f.category ?? ""}` : f.category,
-      entity: "fact",
-    });
-  }
-  for (const row of extra) entries.push({ ...row });
-  return entries;
-}
-
 export function CommandPalette({
   open,
   entries,

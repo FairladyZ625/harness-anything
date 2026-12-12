@@ -1,7 +1,6 @@
-import { TodosView } from "./views/TodosView.tsx";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageEntryBoundary } from "./components/primitives/EntryBoundary.tsx";
 import { pageEntryIdentity } from "./components/primitives/page-entry-identity.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DecisionState, TaskRow } from "./model/types.ts";
 import type { CenterSwitchInput, PromoteFromEdgeInput } from "../api/center-settings-contract.ts";
@@ -10,32 +9,65 @@ import { ThemeProvider } from "./theme.tsx";
 import { FleetVersionWarningBanner } from "./components/FleetVersionWarningBanner.tsx";
 import { GuiBuildWarningBanner } from "./components/GuiBuildWarningBanner.tsx";
 import { HomeView } from "./views/HomeView.tsx";
-import { LiveFloorView } from "./views/LiveFloorView.tsx";
-import { OverviewView } from "./views/OverviewView.tsx";
-import { AgendaView } from "./views/AgendaView.tsx";
-import { BoardView } from "./views/BoardView.tsx";
-import { AttestationPoolView } from "./views/AttestationPoolView.tsx";
-import { FactDetailRoute } from "./views/EntityDetailView.tsx";
-import { DecisionDetailRoute } from "./components/decisionDetail/DecisionDetailView.tsx";
 import { decisionDetailLocation } from "./navigation/decisionReviewRoutes.ts";
-import { FreshnessView } from "./views/FreshnessView.tsx";
-import { CadenceView } from "./views/CadenceView.tsx";
-import { EntityWorkspace } from "./components/EntityWorkspace.tsx";
-import { PresetsView } from "./views/PresetsView.tsx";
-import { EntitiesView } from "./views/EntitiesView.tsx";
-import { SettingsView } from "./views/SettingsView.tsx";
-import { IdentityAccessView } from "./views/IdentityAccessView.tsx";
-import { SystemView } from "./views/SystemView.tsx";
-import { DaemonObserveView } from "./views/DaemonObserveView.tsx";
-import { taskDetailEntry } from "./views/task-detail-entry.tsx";
-import { CollaborationView } from "./views/CollaborationView.tsx";
+const TodosView = lazy(() => import("./views/TodosView.tsx").then(({ TodosView }) => ({ default: TodosView })));
+const LiveFloorView = lazy(() =>
+  import("./views/LiveFloorView.tsx").then(({ LiveFloorView }) => ({ default: LiveFloorView })),
+);
+const OverviewView = lazy(() =>
+  import("./views/OverviewView.tsx").then(({ OverviewView }) => ({ default: OverviewView })),
+);
+const AgendaView = lazy(() => import("./views/AgendaView.tsx").then(({ AgendaView }) => ({ default: AgendaView })));
+const BoardView = lazy(() => import("./views/BoardView.tsx").then(({ BoardView }) => ({ default: BoardView })));
+const AttestationPoolView = lazy(() =>
+  import("./views/AttestationPoolView.tsx").then(({ AttestationPoolView }) => ({ default: AttestationPoolView })),
+);
+const FactDetailRoute = lazy(() =>
+  import("./views/EntityDetailView.tsx").then(({ FactDetailRoute }) => ({ default: FactDetailRoute })),
+);
+const DecisionDetailRoute = lazy(() =>
+  import("./components/decisionDetail/DecisionDetailView.tsx").then(({ DecisionDetailRoute }) => ({
+    default: DecisionDetailRoute,
+  })),
+);
+const FreshnessView = lazy(() =>
+  import("./views/FreshnessView.tsx").then(({ FreshnessView }) => ({ default: FreshnessView })),
+);
+const CadenceView = lazy(() => import("./views/CadenceView.tsx").then(({ CadenceView }) => ({ default: CadenceView })));
+const EntityWorkspace = lazy(() =>
+  import("./components/EntityWorkspace.tsx").then(({ EntityWorkspace }) => ({ default: EntityWorkspace })),
+);
+const PresetsView = lazy(() => import("./views/PresetsView.tsx").then(({ PresetsView }) => ({ default: PresetsView })));
+const EntitiesView = lazy(() =>
+  import("./views/EntitiesView.tsx").then(({ EntitiesView }) => ({ default: EntitiesView })),
+);
+const SettingsView = lazy(() =>
+  import("./views/SettingsView.tsx").then(({ SettingsView }) => ({ default: SettingsView })),
+);
+const IdentityAccessView = lazy(() =>
+  import("./views/IdentityAccessView.tsx").then(({ IdentityAccessView }) => ({ default: IdentityAccessView })),
+);
+const SystemView = lazy(() => import("./views/SystemView.tsx").then(({ SystemView }) => ({ default: SystemView })));
+const DaemonObserveView = lazy(() =>
+  import("./views/DaemonObserveView.tsx").then(({ DaemonObserveView }) => ({ default: DaemonObserveView })),
+);
+const TaskDetailEntry = lazy(() =>
+  import("./views/task-detail-entry.tsx").then(({ TaskDetailEntry }) => ({ default: TaskDetailEntry })),
+);
+const CollaborationView = lazy(() =>
+  import("./views/CollaborationView.tsx").then(({ CollaborationView }) => ({ default: CollaborationView })),
+);
 import { useFleetOverview } from "./collaboration-data.ts";
 import { displayedRepoMode } from "./components/RepoModeBadge.tsx";
 import { collaborationSummaryOf } from "./model/collaboration.ts";
-import { TaskPreviewDrawer } from "./components/TaskPreviewDrawer.tsx";
+const TaskPreviewDrawer = lazy(() =>
+  import("./components/TaskPreviewDrawer.tsx").then(({ TaskPreviewDrawer }) => ({ default: TaskPreviewDrawer })),
+);
 import { AppSidebar } from "./components/AppSidebar.tsx";
 import type { LedgerStatusBarInput } from "./components/sidebar/SystemStatusPanel.tsx";
-import { CommandPalette } from "./components/CommandPalette.tsx";
+const CommandPalette = lazy(() =>
+  import("./components/CommandPalette.tsx").then(({ CommandPalette }) => ({ default: CommandPalette })),
+);
 import { useEntityNavigation } from "./navigation/useEntityNavigation.ts";
 import { workTargetOf } from "./navigation/entityRoutes.ts";
 import { isWorkContainer, workIndexOf } from "./model/work-collections.ts";
@@ -70,23 +102,39 @@ import { useSearchIndex } from "./search-index-data.ts";
 import { useFavorites } from "./model/favorites.ts";
 import { useProjectOrder } from "./project-order-preferences.ts";
 import { useAppRuntimeHealth } from "./model/use-app-runtime-health.ts";
-import { SessionsView } from "./views/SessionsView.tsx";
-import { SchedulesView } from "./views/SchedulesView.tsx";
-import { ArtifactsView } from "./views/ArtifactsView.tsx";
-import { AgentSquadView } from "./views/AgentSquadView.tsx";
+const SessionsView = lazy(() =>
+  import("./views/SessionsView.tsx").then(({ SessionsView }) => ({ default: SessionsView })),
+);
+const SchedulesView = lazy(() =>
+  import("./views/SchedulesView.tsx").then(({ SchedulesView }) => ({ default: SchedulesView })),
+);
+const ArtifactsView = lazy(() =>
+  import("./views/ArtifactsView.tsx").then(({ ArtifactsView }) => ({ default: ArtifactsView })),
+);
+const AgentSquadView = lazy(() =>
+  import("./views/AgentSquadView.tsx").then(({ AgentSquadView }) => ({ default: AgentSquadView })),
+);
 import { useRuntimeAuthTerminal } from "./useRuntimeAuthTerminal.ts";
 import { ActionError } from "./components/runtime/ActionError.tsx";
-import { ProvidersView } from "./views/ProvidersView.tsx";
-import { ResidentCeoView } from "./views/ResidentCeoView.tsx";
-import { TokenUsageView } from "./views/TokenUsageView.tsx";
+const ProvidersView = lazy(() =>
+  import("./views/ProvidersView.tsx").then(({ ProvidersView }) => ({ default: ProvidersView })),
+);
+const ResidentCeoView = lazy(() =>
+  import("./views/ResidentCeoView.tsx").then(({ ResidentCeoView }) => ({ default: ResidentCeoView })),
+);
+const TokenUsageView = lazy(() =>
+  import("./views/TokenUsageView.tsx").then(({ TokenUsageView }) => ({ default: TokenUsageView })),
+);
 import { useTaskActions } from "./task-actions.ts";
 import { useDecisionActions } from "./decision-actions.ts";
 import { selectActiveRepoId, useSystemStatusQuery } from "./system-data.ts";
 import { useCatalogSnapshot } from "./catalog-data.ts";
 import { adaptRepoProject } from "./model/project-adapter.ts";
-import { TerminalRoute } from "./views/TerminalRoute.tsx";
+const TerminalRoute = lazy(() =>
+  import("./views/TerminalRoute.tsx").then(({ TerminalRoute }) => ({ default: TerminalRoute })),
+);
 import type { TerminalLaunchTask } from "./views/TerminalView.tsx";
-import { BrowserView } from "./views/BrowserView.tsx";
+const BrowserView = lazy(() => import("./views/BrowserView.tsx").then(({ BrowserView }) => ({ default: BrowserView })));
 import { GlobalScopeBanner, NavigationHistoryBar } from "./components/NavigationHistoryBar.tsx";
 import { useAppLocation } from "./navigation/useAppLocation.ts";
 import { useProjectSwitch } from "./navigation/useProjectSwitch.ts";
@@ -94,9 +142,13 @@ import { navLabel } from "./navigation/navConfig.tsx";
 import { useWorkspaceSummaryQuery } from "./workspace-summary-data.ts";
 import { workspaceTitleIndex } from "./model/workspace-readable.ts";
 import { WorkspaceSummaryPending } from "./components/WorkspaceSummaryPending.tsx";
-import { WorkView } from "./views/WorkView.tsx";
-import { LivingDossierView } from "./views/LivingDossierView.tsx";
-import { WorkspaceView } from "./views/WorkspaceView.tsx";
+const WorkView = lazy(() => import("./views/WorkView.tsx").then(({ WorkView }) => ({ default: WorkView })));
+const LivingDossierView = lazy(() =>
+  import("./views/LivingDossierView.tsx").then(({ LivingDossierView }) => ({ default: LivingDossierView })),
+);
+const WorkspaceView = lazy(() =>
+  import("./views/WorkspaceView.tsx").then(({ WorkspaceView }) => ({ default: WorkspaceView })),
+);
 import { combineWorkspaceScopePages, useWorkspaceScopeQuery } from "./workspace-scope-data.ts";
 import { prewarmRuntimeInstanceCatalog } from "./runtime-instance-data.ts";
 import { FirstRunGuide } from "./components/FirstRunGuide.tsx";
@@ -643,33 +695,38 @@ function AppShell() {
   const renderTaskDetail = (
     task: TaskRow,
     framing: { readonly onBack: () => void; readonly fromViewLabel: string; readonly embedded?: boolean },
-  ) =>
-    taskDetailEntry(task, framing, {
-      projectId,
-      connectionId: activeRepo?.connectionId ?? null,
-      projectName: project.name,
-      tasks,
-      decisions: chromeDecisions,
-      onSelect: openTaskDetail,
-      onOpenWork: openWork,
-      onNavigateDecision: navigateToDecision,
-      onNavigateEntity: navigateToEntity,
-      onFocusGraph: focusEntityInGraph,
-      getMutationFeedback: feedbackOf,
-      onProgress: (target, input) => taskActions.appendProgress(target, input),
-      onSubmit: (target) => taskActions.submitTask(target),
-      onComplete: (target) => taskActions.completeTask(target),
-      onConsentReview: (target, reviewId) => taskActions.consentReview(target, reviewId),
-      onAttest: taskActions.attestGate,
-      onSetPin: handleSetPin,
-      onOpenTerminal: (target) => {
-        setTerminalLaunch({ requestId: crypto.randomUUID(), taskId: target.taskId, title: target.title });
-        goto("terminal");
-      },
-      focusedEntityRef,
-      recordFocus,
-      docFocus,
-    });
+  ) => (
+    <TaskDetailEntry
+      task={task}
+      framing={framing}
+      wires={{
+        projectId,
+        connectionId: activeRepo?.connectionId ?? null,
+        projectName: project.name,
+        tasks,
+        decisions: chromeDecisions,
+        onSelect: openTaskDetail,
+        onOpenWork: openWork,
+        onNavigateDecision: navigateToDecision,
+        onNavigateEntity: navigateToEntity,
+        onFocusGraph: focusEntityInGraph,
+        getMutationFeedback: feedbackOf,
+        onProgress: (target, input) => taskActions.appendProgress(target, input),
+        onSubmit: (target) => taskActions.submitTask(target),
+        onComplete: (target) => taskActions.completeTask(target),
+        onConsentReview: (target, reviewId) => taskActions.consentReview(target, reviewId),
+        onAttest: taskActions.attestGate,
+        onSetPin: handleSetPin,
+        onOpenTerminal: (target) => {
+          setTerminalLaunch({ requestId: crypto.randomUUID(), taskId: target.taskId, title: target.title });
+          goto("terminal");
+        },
+        focusedEntityRef,
+        recordFocus,
+        docFocus,
+      }}
+    />
+  );
 
   // ⌘K 命令面板(REQ-GUI-01)与关系图左栏共用统一实体索引(search-index-data):
   // 事实条目在 ⌘K 打开或左栏有搜索输入时才读,声明实体一并进搜索范围。
@@ -822,18 +879,20 @@ function AppShell() {
                 "sessions",
               ].includes(view) &&
                 focusedEntityRef)) && (
-              <TodosView
-                key={`attached:${selected?.taskId ?? location.scopeRootTaskId ?? focusedEntityRef}`}
-                repoId={projectId}
-                targetRef={
-                  selected
-                    ? `task/${selected.taskId}`
-                    : view === "workspace"
-                      ? `task/${location.scopeRootTaskId}`
-                      : focusedEntityRef!.split("/").slice(0, 2).join("/")
-                }
-                onNavigateEntity={navigateToEntity}
-              />
+              <Suspense fallback={null}>
+                <TodosView
+                  key={`attached:${selected?.taskId ?? location.scopeRootTaskId ?? focusedEntityRef}`}
+                  repoId={projectId}
+                  targetRef={
+                    selected
+                      ? `task/${selected.taskId}`
+                      : view === "workspace"
+                        ? `task/${location.scopeRootTaskId}`
+                        : focusedEntityRef!.split("/").slice(0, 2).join("/")
+                  }
+                  onNavigateEntity={navigateToEntity}
+                />
+              </Suspense>
             )}
           <PageEntryBoundary
             key={projectId}
@@ -844,562 +903,574 @@ function AppShell() {
               {/* The account recovery surface must stay reachable when a business read failed:
                   a ledger-level unavailable state elsewhere must not swallow its sign-in entry. */}
               {runtimeAuthTerminal.error && <ActionError>{runtimeAuthTerminal.error}</ActionError>}
-              {mainSurface === "account" ? (
-                <IdentityAccessView
-                  key={activeRepoId ?? "local"}
-                  repos={systemQuery.data?.repos ?? []}
-                  repoId={activeRepoId ?? undefined}
-                  rootDir={activeRepo?.canonicalRoot ?? undefined}
-                />
-              ) : mainSurface === "ledger-unavailable" ? (
-                <WorkspaceSummaryPending error={ledgerReadError} />
-              ) : selected && selectedWorkRootId === null ? (
-                renderTaskDetail(selected, {
-                  // 详情的局部返回与全局后退是同一能力:弹栈回上一位置(业主
-                  // 2026-10-11)。原地清 selectedId 会在栈里留下与上一条目相同的
-                  onBack: back,
-                  fromViewLabel: navLabel(view),
-                })
-              ) : decisionReadError ? (
-                <WorkspaceSummaryPending error={decisionReadError} />
-              ) : view === "liveFloor" ? (
-                <LiveFloorView
-                  repoId={projectId}
-                  scopePersonId={memberScope.scopePersonId}
-                  viewerPersonId={memberScope.currentPersonId}
-                  tasks={tasks}
-                  works={works}
-                  onOpenTask={openTaskDetail}
-                  onNavigateEntity={navigateToEntity}
-                />
-              ) : view === "home" ? (
-                <HomeView
-                  repos={systemQuery.data?.repos ?? []}
-                  currentRepoId={activeRepoId}
-                  pinnedRepoIds={pinnedRepoIds}
-                  onToggleProjectPin={toggleProjectPin}
-                  onOpenProject={(repoId, targetView) => {
-                    void openProject(repoId, targetView);
-                  }}
-                  onJoinCenter={edgeJoin.open}
-                />
-              ) : view === "todos" ? (
-                <TodosView
-                  key={focusedEntityRef ?? "todos"}
-                  repoId={projectId}
-                  focusedEntityRef={focusedEntityRef}
-                  onNavigateEntity={navigateToEntity}
-                  selectedPersonId={memberScope.selectedPersonId}
-                  currentPersonId={memberScope.currentPersonId}
-                  members={memberScope.lensMembers}
-                />
-              ) : view === "overview" ? (
-                workspaceSummaryQuery.data && !memberScope.identityPending ? (
-                  <OverviewView
-                    connectionId={activeRepo?.connectionId ?? null}
+              <Suspense
+                fallback={
+                  <div className="min-h-0 flex-1 p-3 ui-meta text-text-muted" role="status" aria-busy="true">
+                    {t("agentRuntime.loading")}
+                  </div>
+                }
+              >
+                {mainSurface === "account" ? (
+                  <IdentityAccessView
+                    key={activeRepoId ?? "local"}
+                    repos={systemQuery.data?.repos ?? []}
+                    repoId={activeRepoId ?? undefined}
+                    rootDir={activeRepo?.canonicalRoot ?? undefined}
+                  />
+                ) : mainSurface === "ledger-unavailable" ? (
+                  <WorkspaceSummaryPending error={ledgerReadError} />
+                ) : selected && selectedWorkRootId === null ? (
+                  renderTaskDetail(selected, {
+                    // 详情的局部返回与全局后退是同一能力:弹栈回上一位置(业主
+                    // 2026-10-11)。原地清 selectedId 会在栈里留下与上一条目相同的
+                    onBack: back,
+                    fromViewLabel: navLabel(view),
+                  })
+                ) : decisionReadError ? (
+                  <WorkspaceSummaryPending error={decisionReadError} />
+                ) : view === "liveFloor" ? (
+                  <LiveFloorView
+                    repoId={projectId}
+                    scopePersonId={memberScope.scopePersonId}
+                    viewerPersonId={memberScope.currentPersonId}
+                    tasks={tasks}
+                    works={works}
+                    onOpenTask={openTaskDetail}
+                    onNavigateEntity={navigateToEntity}
+                  />
+                ) : view === "home" ? (
+                  <HomeView
+                    repos={systemQuery.data?.repos ?? []}
+                    currentRepoId={activeRepoId}
+                    pinnedRepoIds={pinnedRepoIds}
+                    onToggleProjectPin={toggleProjectPin}
+                    onOpenProject={(repoId, targetView) => {
+                      void openProject(repoId, targetView);
+                    }}
+                    onJoinCenter={edgeJoin.open}
+                  />
+                ) : view === "todos" ? (
+                  <TodosView
+                    key={focusedEntityRef ?? "todos"}
+                    repoId={projectId}
+                    focusedEntityRef={focusedEntityRef}
+                    onNavigateEntity={navigateToEntity}
+                    selectedPersonId={memberScope.selectedPersonId}
+                    currentPersonId={memberScope.currentPersonId}
+                    members={memberScope.lensMembers}
+                  />
+                ) : view === "overview" ? (
+                  workspaceSummaryQuery.data && !memberScope.identityPending ? (
+                    <OverviewView
+                      connectionId={activeRepo?.connectionId ?? null}
+                      repoId={projectId}
+                      agenda={agendaQuery.data}
+                      works={memberScope.scopePersonId === null ? workIndexQuery.data : overviewWorkIndex.data}
+                      titles={taskTitles}
+                      workspaceSummary={workspaceSummaryQuery.data}
+                      activeTaskCount={activeTaskCount}
+                      health={runtimeHealth}
+                      tasks={poolTasks}
+                      collaboration={collaborationSummary}
+                      onNavigateEntity={navigateToEntity}
+                      onOpenTask={(taskId, docPath) => {
+                        if (docPath) setDocFocus({ taskId, docPath });
+                        openTaskDetail(taskId);
+                      }}
+                      onOpenSearch={() => setPaletteOpen(true)}
+                      onOpenSessions={() => goto("sessions")}
+                      onOpenWorks={() => goto("work")}
+                      onOpenTasks={() => goto("board")}
+                      onOpenCollaboration={() => goto("collaboration")}
+                      onOpenPool={() => goto("decisionPool")}
+                      onOpenSignoffs={(taskId) =>
+                        // 人签落点与堵点直达同一可寻址路由:总池任务收口域 + 任务焦点。
+                        navigate({
+                          view: "decisionPool",
+                          poolTab: "taskCloseout",
+                          focusedEntityRef: `task/${taskId}`,
+                          selectedId: null,
+                          previewId: null,
+                          drill: null,
+                        })
+                      }
+                      onUnpin={ownRead ? (taskId) => handleSetPin({ taskId }, false) : undefined}
+                      onUnpinEntity={ownRead ? handleUnpinEntity : undefined}
+                      scopePersonId={memberScope.scopePersonId}
+                      viewerPersonId={memberScope.currentPersonId}
+                    />
+                  ) : (
+                    <WorkspaceSummaryPending error={workspaceSummaryQuery.error} />
+                  )
+                ) : view === "agenda" ? (
+                  <AgendaView
                     repoId={projectId}
                     agenda={agendaQuery.data}
-                    works={memberScope.scopePersonId === null ? workIndexQuery.data : overviewWorkIndex.data}
-                    titles={taskTitles}
-                    workspaceSummary={workspaceSummaryQuery.data}
-                    activeTaskCount={activeTaskCount}
-                    health={runtimeHealth}
-                    tasks={poolTasks}
-                    collaboration={collaborationSummary}
+                    agendaError={agendaQuery.error instanceof Error ? agendaQuery.error.message : null}
                     onNavigateEntity={navigateToEntity}
-                    onOpenTask={(taskId, docPath) => {
-                      if (docPath) setDocFocus({ taskId, docPath });
-                      openTaskDetail(taskId);
+                    onFocusGraph={focusEntityInGraph}
+                  />
+                ) : view === "dossier" ? (
+                  <LivingDossierView
+                    repoId={projectId}
+                    works={projectTasks
+                      .filter((task) => isWorkContainer(task))
+                      .map((work) => ({
+                        workId: work.taskId,
+                        title: work.title,
+                        status: work.canonicalStatus ?? work.coordinationStatus,
+                      }))}
+                    onOpenWork={openWork}
+                  />
+                ) : view === "work" ? (
+                  <WorkView
+                    tasks={tasks}
+                    repoId={projectId}
+                    ready={tasksQuery.data?.status === "ready"}
+                    onOpenTask={openTaskDetail}
+                    onNavigateEntity={navigateToEntity}
+                    catalog={catalogQuery.data}
+                    catalogError={catalogQuery.error instanceof Error ? catalogQuery.error.message : null}
+                    daemonState={runtimeHealth.daemon.state}
+                    onRefreshLedger={refreshLedger}
+                    agenda={agendaQuery.data}
+                    scopePersonId={memberScope.scopePersonId}
+                    currentPersonId={memberScope.currentPersonId}
+                    knownMembers={memberScope.memberOptions}
+                    knownNodes={memberScope.nodeOptions}
+                    nodeOwners={memberScope.nodeOwners}
+                    peopleById={memberScope.peopleById}
+                  />
+                ) : view === "workspace" ? (
+                  workspaceScope ? (
+                    <WorkspaceView
+                      key={workspaceScope.root.taskId}
+                      scope={workspaceScope}
+                      repoId={projectId}
+                      connectionId={activeRepo?.connectionId ?? null}
+                      projectName={project.name}
+                      tasks={projectTasks}
+                      decisions={decisions}
+                      facts={facts}
+                      relations={relations}
+                      onNavigateEntity={navigateToEntity}
+                      onSetTaskPin={ownRead ? handleSetPin : undefined}
+                      onAttest={(task, gateId, mode) => {
+                        void taskActions.attestGate(task, gateId, mode);
+                      }}
+                      onConsent={(task, reviewId) => {
+                        void taskActions.consentReview(task, reviewId);
+                      }}
+                      feedback={feedbackOf}
+                      onLoadMore={() => {
+                        void workspaceScopeQuery.fetchNextPage();
+                      }}
+                      loadingMore={workspaceScopeQuery.isFetchingNextPage}
+                      onOpenTask={openTaskDetail}
+                      onPreviewTask={openTaskPreview}
+                      // 根任务详情分区(业主 2026-10-11 全局导航):下钻推栈使 selectedId
+                      // 落在工作根,后退弹栈回本页、前进重开;页签离开走原地改。
+                      rootTaskOpen={selectedId === workspaceScope.root.taskId}
+                      onOpenRootTask={() =>
+                        navigate({ selectedId: workspaceScope.root.taskId, previewId: null, focusedEntityRef: null })
+                      }
+                      onCloseRootTask={() => updateLocation({ selectedId: null })}
+                      renderRootTask={() => {
+                        const root = tasks.find(({ taskId }) => taskId === workspaceScope.root.taskId);
+                        // 根任务详情的局部返回与全局后退是同一能力:弹栈(与任务详情页同构)。
+                        return root
+                          ? renderTaskDetail(root, {
+                              onBack: back,
+                              fromViewLabel: navLabel("workspace"),
+                              embedded: true,
+                            })
+                          : null;
+                      }}
+                    />
+                  ) : (
+                    <WorkspaceSummaryPending error={workspaceScopeQuery.error} />
+                  )
+                ) : view === "board" ? (
+                  <BoardView
+                    tasks={filteredBoardTasks}
+                    allTasks={executableTasks}
+                    wipSnapshot={taskWipQuery.data}
+                    filters={boardFilters}
+                    onFiltersChange={changeBoardFilters}
+                    personFilterLocked={memberScope.scopePersonId !== null}
+                    onSelect={openTaskPreview}
+                    drill={drill}
+                    favorites={favorites}
+                    onToggleFavorite={toggleFavorite}
+                    onStartTask={taskActions.startTask}
+                    mutationFeedback={feedbackOf}
+                    onSetPin={handleSetPin}
+                    isolatedRows={tasksQuery.data?.invalidRows.length ?? 0}
+                    hydrating={(tasksQuery.data?.page?.nextCursor ?? null) !== null}
+                    currentPersonId={memberScope.currentPersonId}
+                    knownMembers={memberScope.memberOptions}
+                    knownNodes={memberScope.nodeOptions}
+                    nodeOwners={memberScope.nodeOwners}
+                    peopleById={memberScope.peopleById}
+                  />
+                ) : view === "collaboration" ? (
+                  // 协作页舰队拓扑(task_8ce646d94):节点/通道/详情/事件全部来自
+                  // repo.fleet.overview.read,daemon 侧 join,页面不再从任务列表推导。
+                  <CollaborationView
+                    repoId={projectId}
+                    mode={activeRepo?.mode ?? "local"}
+                    overview={fleetOverview.overview}
+                    overviewError={fleetOverview.error}
+                    overviewLoading={fleetOverview.loading}
+                    onOpenTask={openTaskDetail}
+                    onNavigateEntity={navigateToEntity}
+                    canManageFleetNodes={memberScope.canManageFleetNodes}
+                    actorPersonId={memberScope.currentPersonId}
+                    peopleById={memberScope.peopleById}
+                    onOpenNodeBoard={(nodeId) =>
+                      navigate({
+                        view: "board",
+                        selectedId: null,
+                        previewId: null,
+                        focusedEntityRef: null,
+                        drill: null,
+                        taskFilters: { ...DEFAULT_TASK_FILTERS, node: nodeId },
+                      })
+                    }
+                    onOpenNodeSessions={(nodeId) =>
+                      navigate({
+                        view: "sessions",
+                        selectedId: null,
+                        previewId: null,
+                        focusedEntityRef: null,
+                        drill: null,
+                        sessionNodeId: nodeId,
+                        sessionRange: "all",
+                      })
+                    }
+                    onUnregisterNode={async (input) => {
+                      const base = guiHostBridge()?.fleetAdmin;
+                      if (!base) {
+                        return { ok: false, code: "bridge_unavailable", message: "fleetAdmin bridge unavailable" };
+                      }
+                      const fleetAdmin =
+                        activeRepoId && typeof base.forRepository === "function"
+                          ? base.forRepository(activeRepoId)
+                          : base;
+                      const res = await fleetAdmin.unregisterNode(input);
+                      if (res.ok === true && input.confirm === true) {
+                        void queryClient.invalidateQueries({ queryKey: ["fleet-overview", projectId] });
+                      }
+                      return res;
                     }}
-                    onOpenSearch={() => setPaletteOpen(true)}
-                    onOpenSessions={() => goto("sessions")}
-                    onOpenWorks={() => goto("work")}
-                    onOpenTasks={() => goto("board")}
-                    onOpenCollaboration={() => goto("collaboration")}
-                    onOpenPool={() => goto("decisionPool")}
-                    onOpenSignoffs={(taskId) =>
-                      // 人签落点与堵点直达同一可寻址路由:总池任务收口域 + 任务焦点。
+                    onCenterSwitch={handleCenterSwitch}
+                    onPromoteFromEdge={handlePromoteFromEdge}
+                    onReadEdgeLocalState={handleReadEdgeLocalState}
+                    onCenterChanged={handleCenterChanged}
+                  />
+                ) : view === "graph" ? (
+                  <EntityWorkspace
+                    repoId={projectId}
+                    entityKinds={entityKinds}
+                    governedEntities={governedEntities}
+                    focusedEntityRef={focusedEntityRef}
+                    tasks={projectTasks}
+                    relations={relations}
+                    decisions={decisions}
+                    facts={facts}
+                    coverageRows={coverageRows}
+                    factAnchors={factAnchors}
+                    agents={runtimePlane.agents}
+                    schedules={runtimePlane.schedules}
+                    runtimeRelations={runtimePlane.relations}
+                    onNavigateEntity={navigateToEntity}
+                    onSetTaskPin={(task, pinned) => {
+                      void taskActions.setTaskPin(task, pinned);
+                    }}
+                    onOpenDecisionPool={openDecisionInPool}
+                    onFocusEntityChange={focusEntityInWorkspace}
+                    recentRefs={recentRefs}
+                    entries={paletteEntries}
+                    relationState={triadicQuery.relationState}
+                    onOpenPalette={() => setPaletteOpen(true)}
+                    onSearchActiveChange={onSearchActiveChange}
+                  />
+                ) : view === "decisionDetail" ? (
+                  <DecisionDetailRoute
+                    repoId={projectId}
+                    decisionId={decisionDetailLocation(focusedEntityRef)?.decisionId ?? null}
+                    reviewLocation={decisionDetailLocation(focusedEntityRef)}
+                    decisions={decisions}
+                    tasks={projectTasks}
+                    loading={triadicQuery.isPending}
+                    onBack={back}
+                    projectName={project.name}
+                    fromViewLabel={navLabel(view)}
+                    onNavigateDecision={navigateToDecision}
+                    onNavigateTask={openTaskDetail}
+                    onNavigateEntity={navigateToEntity}
+                    onFocusGraph={focusEntityInGraph}
+                    onOpenPool={openDecisionInPool}
+                    onLocate={(ref) => updateLocation({ focusedEntityRef: ref })}
+                    onJudge={decisionActions.judge}
+                    judgeFeedback={(() => {
+                      const id = decisionDetailLocation(focusedEntityRef)?.decisionId;
+                      return id ? decisionActions.feedback.get(id) : undefined;
+                    })()}
+                    onCheckReceipt={() => {
+                      const id = decisionDetailLocation(focusedEntityRef)?.decisionId;
+                      if (id) void decisionActions.checkReceipt(id);
+                    }}
+                  />
+                ) : view === "factDetail" ? (
+                  <FactDetailRoute
+                    repoId={projectId}
+                    factRef={focusedEntityRef?.startsWith("fact/") ? focusedEntityRef : null}
+                    tasks={tasks}
+                    decisions={decisions}
+                    onNavigateEntity={navigateToEntity}
+                    onNavigateDecision={navigateToDecision}
+                    onNavigateTask={openTaskDetail}
+                    onFocusGraph={focusEntityInGraph}
+                  />
+                ) : view === "decisionPool" ? (
+                  workspaceSummaryQuery.data ? (
+                    <AttestationPoolView
+                      repoId={projectId}
+                      scopeControl={
+                        <>
+                          <CollaboratorFilters options={memberScope} selection={poolFilter} />
+                          {poolTasksQuery.error ? (
+                            <p role="alert">{poolTasksQuery.error.message}</p>
+                          ) : poolTasksQuery.data?.status !== "ready" ? (
+                            <p role="status">{t("views.agenda.tasksPending")}</p>
+                          ) : null}
+                        </>
+                      }
+                      decisions={decisions}
+                      summary={
+                        poolScoped
+                          ? {
+                              ...workspaceSummaryQuery.data.decisions,
+                              inboxCount: poolDecisionBadge.data?.decisions.length ?? 0,
+                            }
+                          : workspaceSummaryQuery.data.decisions
+                      }
+                      facts={facts}
+                      relations={relations}
+                      coverageRows={coverageRows}
+                      relationState={triadicQuery.relationState}
+                      onPropose={decisionActions.propose}
+                      proposalFeedback={decisionActions.feedback.get("proposal")}
+                      onJudge={decisionActions.judge}
+                      mutationFeedback={(decisionId) => decisionActions.feedback.get(decisionId)}
+                      onCheckReceipt={(key) => {
+                        void decisionActions.checkReceipt(key);
+                      }}
+                      tasks={poolTasks}
+                      onAttest={taskActions.attestGate}
+                      taskFeedback={feedbackOf}
+                      onConsentReview={(task, reviewId) => taskActions.consentReview(task, reviewId)}
+                      onNavigateTask={openTaskDetail}
+                      poolTab={location.poolTab ?? "decisions"}
+                      onPoolTabChange={setPoolTab}
+                      focusedDecisionId={focusedDecisionId}
+                      decisionsLoading={triadicQuery.decisionsPending}
+                      decisionGroup={activeDecisionPoolGroup}
+                      onDecisionGroupChange={setDecisionPoolGroup}
+                      onFocusGraph={focusEntityInGraph}
+                      onNavigateDecision={navigateToDecision}
+                      onNavigateEntity={navigateToEntity}
+                    />
+                  ) : (
+                    <WorkspaceSummaryPending error={workspaceSummaryQuery.error} />
+                  )
+                ) : view === "freshness" ? (
+                  <FreshnessView
+                    decisions={decisions}
+                    coverageRows={coverageRows}
+                    relationState={triadicQuery.relationState}
+                    onNavigateEntity={navigateToEntity}
+                  />
+                ) : view === "cadence" ? (
+                  <CadenceView
+                    repoId={projectId}
+                    collaborator={memberScope}
+                    projectName={project.name}
+                    works={works}
+                    tasks={projectTasks}
+                    agenda={agendaQuery.data}
+                    decisions={decisionSummary.decisions}
+                    onNavigateEntity={navigateToEntity}
+                    onOpenPool={() =>
+                      // 堵点直达的总池出口:决策待裁域(与总览收件箱同一条可寻址路由)。
                       navigate({
                         view: "decisionPool",
-                        poolTab: "taskCloseout",
-                        focusedEntityRef: `task/${taskId}`,
+                        poolTab: "decisions",
+                        focusedEntityRef: null,
                         selectedId: null,
                         previewId: null,
                         drill: null,
                       })
                     }
-                    onUnpin={ownRead ? (taskId) => handleSetPin({ taskId }, false) : undefined}
-                    onUnpinEntity={ownRead ? handleUnpinEntity : undefined}
-                    scopePersonId={memberScope.scopePersonId}
-                    viewerPersonId={memberScope.currentPersonId}
                   />
-                ) : (
-                  <WorkspaceSummaryPending error={workspaceSummaryQuery.error} />
-                )
-              ) : view === "agenda" ? (
-                <AgendaView
-                  repoId={projectId}
-                  agenda={agendaQuery.data}
-                  agendaError={agendaQuery.error instanceof Error ? agendaQuery.error.message : null}
-                  onNavigateEntity={navigateToEntity}
-                  onFocusGraph={focusEntityInGraph}
-                />
-              ) : view === "dossier" ? (
-                <LivingDossierView
-                  repoId={projectId}
-                  works={projectTasks
-                    .filter((task) => isWorkContainer(task))
-                    .map((work) => ({
-                      workId: work.taskId,
-                      title: work.title,
-                      status: work.canonicalStatus ?? work.coordinationStatus,
-                    }))}
-                  onOpenWork={openWork}
-                />
-              ) : view === "work" ? (
-                <WorkView
-                  tasks={tasks}
-                  repoId={projectId}
-                  ready={tasksQuery.data?.status === "ready"}
-                  onOpenTask={openTaskDetail}
-                  onNavigateEntity={navigateToEntity}
-                  catalog={catalogQuery.data}
-                  catalogError={catalogQuery.error instanceof Error ? catalogQuery.error.message : null}
-                  daemonState={runtimeHealth.daemon.state}
-                  onRefreshLedger={refreshLedger}
-                  agenda={agendaQuery.data}
-                  scopePersonId={memberScope.scopePersonId}
-                  currentPersonId={memberScope.currentPersonId}
-                  knownMembers={memberScope.memberOptions}
-                  knownNodes={memberScope.nodeOptions}
-                  nodeOwners={memberScope.nodeOwners}
-                  peopleById={memberScope.peopleById}
-                />
-              ) : view === "workspace" ? (
-                workspaceScope ? (
-                  <WorkspaceView
-                    key={workspaceScope.root.taskId}
-                    scope={workspaceScope}
+                ) : view === "presets" ? (
+                  <PresetsView
                     repoId={projectId}
-                    connectionId={activeRepo?.connectionId ?? null}
+                    // G7:preset/<id> 深链接落目录页内详情(与 task 详情同构,推栈回撤原路返回)。
+                    focusedPresetId={
+                      focusedEntityRef?.startsWith("preset/") ? focusedEntityRef.slice("preset/".length) : null
+                    }
+                    onOpenPreset={(presetId) =>
+                      navigate({ focusedEntityRef: `preset/${presetId}`, selectedId: null, previewId: null })
+                    }
+                    onExitDetail={back}
                     projectName={project.name}
-                    tasks={projectTasks}
-                    decisions={decisions}
-                    facts={facts}
-                    relations={relations}
-                    onNavigateEntity={navigateToEntity}
-                    onSetTaskPin={ownRead ? handleSetPin : undefined}
-                    onAttest={(task, gateId, mode) => {
-                      void taskActions.attestGate(task, gateId, mode);
-                    }}
-                    onConsent={(task, reviewId) => {
-                      void taskActions.consentReview(task, reviewId);
-                    }}
-                    feedback={feedbackOf}
-                    onLoadMore={() => {
-                      void workspaceScopeQuery.fetchNextPage();
-                    }}
-                    loadingMore={workspaceScopeQuery.isFetchingNextPage}
-                    onOpenTask={openTaskDetail}
-                    onPreviewTask={openTaskPreview}
-                    // 根任务详情分区(业主 2026-10-11 全局导航):下钻推栈使 selectedId
-                    // 落在工作根,后退弹栈回本页、前进重开;页签离开走原地改。
-                    rootTaskOpen={selectedId === workspaceScope.root.taskId}
-                    onOpenRootTask={() =>
-                      navigate({ selectedId: workspaceScope.root.taskId, previewId: null, focusedEntityRef: null })
-                    }
-                    onCloseRootTask={() => updateLocation({ selectedId: null })}
-                    renderRootTask={() => {
-                      const root = tasks.find(({ taskId }) => taskId === workspaceScope.root.taskId);
-                      // 根任务详情的局部返回与全局后退是同一能力:弹栈(与任务详情页同构)。
-                      return root
-                        ? renderTaskDetail(root, { onBack: back, fromViewLabel: navLabel("workspace"), embedded: true })
-                        : null;
-                    }}
                   />
-                ) : (
-                  <WorkspaceSummaryPending error={workspaceScopeQuery.error} />
-                )
-              ) : view === "board" ? (
-                <BoardView
-                  tasks={filteredBoardTasks}
-                  allTasks={executableTasks}
-                  wipSnapshot={taskWipQuery.data}
-                  filters={boardFilters}
-                  onFiltersChange={changeBoardFilters}
-                  personFilterLocked={memberScope.scopePersonId !== null}
-                  onSelect={openTaskPreview}
-                  drill={drill}
-                  favorites={favorites}
-                  onToggleFavorite={toggleFavorite}
-                  onStartTask={taskActions.startTask}
-                  mutationFeedback={feedbackOf}
-                  onSetPin={handleSetPin}
-                  isolatedRows={tasksQuery.data?.invalidRows.length ?? 0}
-                  hydrating={(tasksQuery.data?.page?.nextCursor ?? null) !== null}
-                  currentPersonId={memberScope.currentPersonId}
-                  knownMembers={memberScope.memberOptions}
-                  knownNodes={memberScope.nodeOptions}
-                  nodeOwners={memberScope.nodeOwners}
-                  peopleById={memberScope.peopleById}
-                />
-              ) : view === "collaboration" ? (
-                // 协作页舰队拓扑(task_8ce646d94):节点/通道/详情/事件全部来自
-                // repo.fleet.overview.read,daemon 侧 join,页面不再从任务列表推导。
-                <CollaborationView
-                  repoId={projectId}
-                  mode={activeRepo?.mode ?? "local"}
-                  overview={fleetOverview.overview}
-                  overviewError={fleetOverview.error}
-                  overviewLoading={fleetOverview.loading}
-                  onOpenTask={openTaskDetail}
-                  onNavigateEntity={navigateToEntity}
-                  canManageFleetNodes={memberScope.canManageFleetNodes}
-                  actorPersonId={memberScope.currentPersonId}
-                  peopleById={memberScope.peopleById}
-                  onOpenNodeBoard={(nodeId) =>
-                    navigate({
-                      view: "board",
-                      selectedId: null,
-                      previewId: null,
-                      focusedEntityRef: null,
-                      drill: null,
-                      taskFilters: { ...DEFAULT_TASK_FILTERS, node: nodeId },
-                    })
-                  }
-                  onOpenNodeSessions={(nodeId) =>
-                    navigate({
-                      view: "sessions",
-                      selectedId: null,
-                      previewId: null,
-                      focusedEntityRef: null,
-                      drill: null,
-                      sessionNodeId: nodeId,
-                      sessionRange: "all",
-                    })
-                  }
-                  onUnregisterNode={async (input) => {
-                    const base = guiHostBridge()?.fleetAdmin;
-                    if (!base) {
-                      return { ok: false, code: "bridge_unavailable", message: "fleetAdmin bridge unavailable" };
-                    }
-                    const fleetAdmin =
-                      activeRepoId && typeof base.forRepository === "function"
-                        ? base.forRepository(activeRepoId)
-                        : base;
-                    const res = await fleetAdmin.unregisterNode(input);
-                    if (res.ok === true && input.confirm === true) {
-                      void queryClient.invalidateQueries({ queryKey: ["fleet-overview", projectId] });
-                    }
-                    return res;
-                  }}
-                  onCenterSwitch={handleCenterSwitch}
-                  onPromoteFromEdge={handlePromoteFromEdge}
-                  onReadEdgeLocalState={handleReadEdgeLocalState}
-                  onCenterChanged={handleCenterChanged}
-                />
-              ) : view === "graph" ? (
-                <EntityWorkspace
-                  repoId={projectId}
-                  entityKinds={entityKinds}
-                  governedEntities={governedEntities}
-                  focusedEntityRef={focusedEntityRef}
-                  tasks={projectTasks}
-                  relations={relations}
-                  decisions={decisions}
-                  facts={facts}
-                  coverageRows={coverageRows}
-                  factAnchors={factAnchors}
-                  agents={runtimePlane.agents}
-                  schedules={runtimePlane.schedules}
-                  runtimeRelations={runtimePlane.relations}
-                  onNavigateEntity={navigateToEntity}
-                  onSetTaskPin={(task, pinned) => {
-                    void taskActions.setTaskPin(task, pinned);
-                  }}
-                  onOpenDecisionPool={openDecisionInPool}
-                  onFocusEntityChange={focusEntityInWorkspace}
-                  recentRefs={recentRefs}
-                  entries={paletteEntries}
-                  relationState={triadicQuery.relationState}
-                  onOpenPalette={() => setPaletteOpen(true)}
-                  onSearchActiveChange={onSearchActiveChange}
-                />
-              ) : view === "decisionDetail" ? (
-                <DecisionDetailRoute
-                  repoId={projectId}
-                  decisionId={decisionDetailLocation(focusedEntityRef)?.decisionId ?? null}
-                  reviewLocation={decisionDetailLocation(focusedEntityRef)}
-                  decisions={decisions}
-                  tasks={projectTasks}
-                  loading={triadicQuery.isPending}
-                  onBack={back}
-                  projectName={project.name}
-                  fromViewLabel={navLabel(view)}
-                  onNavigateDecision={navigateToDecision}
-                  onNavigateTask={openTaskDetail}
-                  onNavigateEntity={navigateToEntity}
-                  onFocusGraph={focusEntityInGraph}
-                  onOpenPool={openDecisionInPool}
-                  onLocate={(ref) => updateLocation({ focusedEntityRef: ref })}
-                  onJudge={decisionActions.judge}
-                  judgeFeedback={(() => {
-                    const id = decisionDetailLocation(focusedEntityRef)?.decisionId;
-                    return id ? decisionActions.feedback.get(id) : undefined;
-                  })()}
-                  onCheckReceipt={() => {
-                    const id = decisionDetailLocation(focusedEntityRef)?.decisionId;
-                    if (id) void decisionActions.checkReceipt(id);
-                  }}
-                />
-              ) : view === "factDetail" ? (
-                <FactDetailRoute
-                  repoId={projectId}
-                  factRef={focusedEntityRef?.startsWith("fact/") ? focusedEntityRef : null}
-                  tasks={tasks}
-                  decisions={decisions}
-                  onNavigateEntity={navigateToEntity}
-                  onNavigateDecision={navigateToDecision}
-                  onNavigateTask={openTaskDetail}
-                  onFocusGraph={focusEntityInGraph}
-                />
-              ) : view === "decisionPool" ? (
-                workspaceSummaryQuery.data ? (
-                  <AttestationPoolView
+                ) : view === "entities" ? (
+                  <EntitiesView
                     repoId={projectId}
-                    scopeControl={
-                      <>
-                        <CollaboratorFilters options={memberScope} selection={poolFilter} />
-                        {poolTasksQuery.error ? (
-                          <p role="alert">{poolTasksQuery.error.message}</p>
-                        ) : poolTasksQuery.data?.status !== "ready" ? (
-                          <p role="status">{t("views.agenda.tasksPending")}</p>
-                        ) : null}
-                      </>
+                    collaborator={memberScope}
+                    // 实体页深链接 entitydoc/<kind>:落目录页内详情(与 preset/<id> 同构,
+                    // 推栈回撤原路返回)。声明实体的 <kind>/<id> 也落这里(见 entityRoutes)。
+                    focusedRef={focusedEntityRef}
+                    onOpenEntityDoc={(kind) =>
+                      navigate({ focusedEntityRef: `entitydoc/${kind}`, selectedId: null, previewId: null })
                     }
-                    decisions={decisions}
-                    summary={
-                      poolScoped
-                        ? {
-                            ...workspaceSummaryQuery.data.decisions,
-                            inboxCount: poolDecisionBadge.data?.decisions.length ?? 0,
-                          }
-                        : workspaceSummaryQuery.data.decisions
-                    }
-                    facts={facts}
-                    relations={relations}
-                    coverageRows={coverageRows}
-                    relationState={triadicQuery.relationState}
-                    onPropose={decisionActions.propose}
-                    proposalFeedback={decisionActions.feedback.get("proposal")}
-                    onJudge={decisionActions.judge}
-                    mutationFeedback={(decisionId) => decisionActions.feedback.get(decisionId)}
-                    onCheckReceipt={(key) => {
-                      void decisionActions.checkReceipt(key);
+                    onOpenEntityRef={(ref) => navigateToEntity(ref)}
+                    onExitDetail={back}
+                    onOpenView={goto}
+                    projectName={project.name}
+                  />
+                ) : view === "sessions" ? (
+                  <SessionsView
+                    repoId={projectId}
+                    remoteEdge={activeRepo?.mode === "remote-edge"}
+                    relations={edgeRelations}
+                    works={works}
+                    focusedEntityRef={focusedEntityRef}
+                    onSelectEntity={selectRuntimeEntity}
+                    // 窄容器返回键走全局弹栈;栈底(孤立深链条目)无处可退时原地清引用回列表。
+                    onBack={() => (canBack ? back() : updateLocation({ focusedEntityRef: null }))}
+                    // W5:「编排」段随入口撤销;session → task 的出口改指 Task 详情(派工链所在)。
+                    // 会话产出的产物行经同一落点进任务详情的文件页签(复用一次性聚焦意图,不新造读面)。
+                    onOpenTask={openTaskDetail}
+                    onOpenTaskDoc={(taskId, docPath) => {
+                      setDocFocus({ taskId, docPath });
+                      openTaskDetail(taskId);
                     }}
-                    tasks={poolTasks}
-                    onAttest={taskActions.attestGate}
-                    taskFeedback={feedbackOf}
-                    onConsentReview={(task, reviewId) => taskActions.consentReview(task, reviewId)}
-                    onNavigateTask={openTaskDetail}
-                    poolTab={location.poolTab ?? "decisions"}
-                    onPoolTabChange={setPoolTab}
-                    focusedDecisionId={focusedDecisionId}
-                    decisionsLoading={triadicQuery.decisionsPending}
-                    decisionGroup={activeDecisionPoolGroup}
-                    onDecisionGroupChange={setDecisionPoolGroup}
+                    scopePersonId={memberScope.scopePersonId}
+                    currentPersonId={memberScope.currentPersonId}
+                    nodeFilter={location.sessionNodeId ?? null}
+                    onNodeFilterChange={(nodeId) => updateLocation({ sessionNodeId: nodeId })}
+                    sessionRange={location.sessionRange ?? null}
+                    onSessionRangeChange={(range) => updateLocation({ sessionRange: range })}
+                    knownMembers={memberScope.memberOptions}
+                    knownNodes={memberScope.nodeOptions}
+                    nodeOwners={memberScope.nodeOwners}
+                    peopleById={memberScope.peopleById}
+                  />
+                ) : view === "schedules" ? (
+                  <SchedulesView
+                    repoId={projectId}
+                    collaborator={memberScope}
+                    focusedEntityRef={focusedEntityRef}
+                    onSelectEntity={selectRuntimeEntity}
+                    onFocusSchedule={(ref) => updateLocation({ focusedEntityRef: ref })}
                     onFocusGraph={focusEntityInGraph}
-                    onNavigateDecision={navigateToDecision}
+                    onBack={back}
+                  />
+                ) : view === "artifacts" ? (
+                  <ArtifactsView repoId={projectId} onNavigateTask={openTaskDetail} collaborator={memberScope} />
+                ) : view === "agentSquad" ? (
+                  <AgentSquadView
+                    repoId={projectId}
+                    tasks={projectTasks.map(({ taskId, title, activeExecutionId }) => ({
+                      taskId,
+                      title,
+                      heldLease: activeExecutionId !== undefined,
+                    }))}
+                    focusedEntityRef={focusedEntityRef}
+                    onSelectEntity={selectRuntimeEntity}
+                    onBack={() => (canBack ? back() : updateLocation({ focusedEntityRef: null }))}
+                    onFocusGraph={focusEntityInGraph}
+                  />
+                ) : view === "providers" ? (
+                  <ProvidersView
+                    repoId={projectId}
+                    focusedEntityRef={focusedEntityRef}
+                    onSelectEntity={selectRuntimeEntity}
+                    onBack={() => (canBack ? back() : updateLocation({ focusedEntityRef: null }))}
+                    onOpenAuthTerminal={(instanceId, sessionId) => {
+                      setTerminalLaunch(null);
+                      runtimeAuthTerminal.open(instanceId, sessionId);
+                      goto("terminal");
+                    }}
+                  />
+                ) : view === "residentCeo" ? (
+                  <ResidentCeoView repoId={projectId} onNavigateEntity={navigateToEntity} />
+                ) : view === "tokenUsage" ? (
+                  <TokenUsageView
+                    repoId={projectId}
+                    // tokenAgent/<id> · tokenSquad/<id>:详情推栈,前进后退原路返回(与 schedule 同构)。
+                    focusedEntityRef={focusedEntityRef}
+                    onFocusMember={(ref) => navigate({ focusedEntityRef: ref })}
+                    onSelectEntity={selectRuntimeEntity}
+                    onOpenTask={openTaskDetail}
+                    remoteEdge={activeRepo?.mode === "remote-edge"}
+                    collaborator={memberScope}
+                  />
+                ) : view === "terminal" ? (
+                  <TerminalRoute
+                    repoId={projectId}
+                    daemonGeneration={activeRepo?.generation ?? null}
+                    tasks={projectTasks}
+                    launchTask={terminalLaunch}
+                    attachSession={runtimeAuthTerminal.attachSession}
+                    onSessionExit={runtimeAuthTerminal.onSessionExit}
+                    repoRoot={activeRepo?.canonicalRoot ?? null}
+                    navigate={navigate}
+                    onNavigateEntity={navigateToEntity}
+                    onOpenDocument={openLocalDocument}
+                  />
+                ) : view === "browser" ? (
+                  <BrowserView initialUrl={location.browserUrl} />
+                ) : view === "system" ? (
+                  <SystemView
+                    activeRepoId={activeRepoId}
+                    onNavigateEntity={navigateToEntity}
+                    onOpenObserve={(repoId) =>
+                      navigate({
+                        view: "daemonObserve",
+                        focusedEntityRef: `daemonRepo/${repoId}`,
+                        selectedId: null,
+                        previewId: null,
+                      })
+                    }
+                  />
+                ) : view === "daemonObserve" ? (
+                  <DaemonObserveView
+                    repoId={
+                      focusedEntityRef?.startsWith("daemonRepo/")
+                        ? focusedEntityRef.slice("daemonRepo/".length)
+                        : activeRepoId
+                    }
+                    repos={systemQuery.data?.repos ?? []}
+                    onBack={back}
                     onNavigateEntity={navigateToEntity}
                   />
                 ) : (
-                  <WorkspaceSummaryPending error={workspaceSummaryQuery.error} />
-                )
-              ) : view === "freshness" ? (
-                <FreshnessView
-                  decisions={decisions}
-                  coverageRows={coverageRows}
-                  relationState={triadicQuery.relationState}
-                  onNavigateEntity={navigateToEntity}
-                />
-              ) : view === "cadence" ? (
-                <CadenceView
-                  repoId={projectId}
-                  collaborator={memberScope}
-                  projectName={project.name}
-                  works={works}
-                  tasks={projectTasks}
-                  agenda={agendaQuery.data}
-                  decisions={decisionSummary.decisions}
-                  onNavigateEntity={navigateToEntity}
-                  onOpenPool={() =>
-                    // 堵点直达的总池出口:决策待裁域(与总览收件箱同一条可寻址路由)。
-                    navigate({
-                      view: "decisionPool",
-                      poolTab: "decisions",
-                      focusedEntityRef: null,
-                      selectedId: null,
-                      previewId: null,
-                      drill: null,
-                    })
-                  }
-                />
-              ) : view === "presets" ? (
-                <PresetsView
-                  repoId={projectId}
-                  // G7:preset/<id> 深链接落目录页内详情(与 task 详情同构,推栈回撤原路返回)。
-                  focusedPresetId={
-                    focusedEntityRef?.startsWith("preset/") ? focusedEntityRef.slice("preset/".length) : null
-                  }
-                  onOpenPreset={(presetId) =>
-                    navigate({ focusedEntityRef: `preset/${presetId}`, selectedId: null, previewId: null })
-                  }
-                  onExitDetail={back}
-                  projectName={project.name}
-                />
-              ) : view === "entities" ? (
-                <EntitiesView
-                  repoId={projectId}
-                  collaborator={memberScope}
-                  // 实体页深链接 entitydoc/<kind>:落目录页内详情(与 preset/<id> 同构,
-                  // 推栈回撤原路返回)。声明实体的 <kind>/<id> 也落这里(见 entityRoutes)。
-                  focusedRef={focusedEntityRef}
-                  onOpenEntityDoc={(kind) =>
-                    navigate({ focusedEntityRef: `entitydoc/${kind}`, selectedId: null, previewId: null })
-                  }
-                  onOpenEntityRef={(ref) => navigateToEntity(ref)}
-                  onExitDetail={back}
-                  onOpenView={goto}
-                  projectName={project.name}
-                />
-              ) : view === "sessions" ? (
-                <SessionsView
-                  repoId={projectId}
-                  remoteEdge={activeRepo?.mode === "remote-edge"}
-                  relations={edgeRelations}
-                  works={works}
-                  focusedEntityRef={focusedEntityRef}
-                  onSelectEntity={selectRuntimeEntity}
-                  // 窄容器返回键走全局弹栈;栈底(孤立深链条目)无处可退时原地清引用回列表。
-                  onBack={() => (canBack ? back() : updateLocation({ focusedEntityRef: null }))}
-                  // W5:「编排」段随入口撤销;session → task 的出口改指 Task 详情(派工链所在)。
-                  // 会话产出的产物行经同一落点进任务详情的文件页签(复用一次性聚焦意图,不新造读面)。
-                  onOpenTask={openTaskDetail}
-                  onOpenTaskDoc={(taskId, docPath) => {
-                    setDocFocus({ taskId, docPath });
-                    openTaskDetail(taskId);
-                  }}
-                  scopePersonId={memberScope.scopePersonId}
-                  currentPersonId={memberScope.currentPersonId}
-                  nodeFilter={location.sessionNodeId ?? null}
-                  onNodeFilterChange={(nodeId) => updateLocation({ sessionNodeId: nodeId })}
-                  sessionRange={location.sessionRange ?? null}
-                  onSessionRangeChange={(range) => updateLocation({ sessionRange: range })}
-                  knownMembers={memberScope.memberOptions}
-                  knownNodes={memberScope.nodeOptions}
-                  nodeOwners={memberScope.nodeOwners}
-                  peopleById={memberScope.peopleById}
-                />
-              ) : view === "schedules" ? (
-                <SchedulesView
-                  repoId={projectId}
-                  collaborator={memberScope}
-                  focusedEntityRef={focusedEntityRef}
-                  onSelectEntity={selectRuntimeEntity}
-                  onFocusSchedule={(ref) => updateLocation({ focusedEntityRef: ref })}
-                  onFocusGraph={focusEntityInGraph}
-                  onBack={back}
-                />
-              ) : view === "artifacts" ? (
-                <ArtifactsView repoId={projectId} onNavigateTask={openTaskDetail} collaborator={memberScope} />
-              ) : view === "agentSquad" ? (
-                <AgentSquadView
-                  repoId={projectId}
-                  tasks={projectTasks.map(({ taskId, title, activeExecutionId }) => ({
-                    taskId,
-                    title,
-                    heldLease: activeExecutionId !== undefined,
-                  }))}
-                  focusedEntityRef={focusedEntityRef}
-                  onSelectEntity={selectRuntimeEntity}
-                  onBack={() => (canBack ? back() : updateLocation({ focusedEntityRef: null }))}
-                  onFocusGraph={focusEntityInGraph}
-                />
-              ) : view === "providers" ? (
-                <ProvidersView
-                  repoId={projectId}
-                  focusedEntityRef={focusedEntityRef}
-                  onSelectEntity={selectRuntimeEntity}
-                  onBack={() => (canBack ? back() : updateLocation({ focusedEntityRef: null }))}
-                  onOpenAuthTerminal={(instanceId, sessionId) => {
-                    setTerminalLaunch(null);
-                    runtimeAuthTerminal.open(instanceId, sessionId);
-                    goto("terminal");
-                  }}
-                />
-              ) : view === "residentCeo" ? (
-                <ResidentCeoView repoId={projectId} onNavigateEntity={navigateToEntity} />
-              ) : view === "tokenUsage" ? (
-                <TokenUsageView
-                  repoId={projectId}
-                  // tokenAgent/<id> · tokenSquad/<id>:详情推栈,前进后退原路返回(与 schedule 同构)。
-                  focusedEntityRef={focusedEntityRef}
-                  onFocusMember={(ref) => navigate({ focusedEntityRef: ref })}
-                  onSelectEntity={selectRuntimeEntity}
-                  onOpenTask={openTaskDetail}
-                  remoteEdge={activeRepo?.mode === "remote-edge"}
-                  collaborator={memberScope}
-                />
-              ) : view === "terminal" ? (
-                <TerminalRoute
-                  repoId={projectId}
-                  daemonGeneration={activeRepo?.generation ?? null}
-                  tasks={projectTasks}
-                  launchTask={terminalLaunch}
-                  attachSession={runtimeAuthTerminal.attachSession}
-                  onSessionExit={runtimeAuthTerminal.onSessionExit}
-                  repoRoot={activeRepo?.canonicalRoot ?? null}
-                  navigate={navigate}
-                  onNavigateEntity={navigateToEntity}
-                  onOpenDocument={openLocalDocument}
-                />
-              ) : view === "browser" ? (
-                <BrowserView initialUrl={location.browserUrl} />
-              ) : view === "system" ? (
-                <SystemView
-                  activeRepoId={activeRepoId}
-                  onNavigateEntity={navigateToEntity}
-                  onOpenObserve={(repoId) =>
-                    navigate({
-                      view: "daemonObserve",
-                      focusedEntityRef: `daemonRepo/${repoId}`,
-                      selectedId: null,
-                      previewId: null,
-                    })
-                  }
-                />
-              ) : view === "daemonObserve" ? (
-                <DaemonObserveView
-                  repoId={
-                    focusedEntityRef?.startsWith("daemonRepo/")
-                      ? focusedEntityRef.slice("daemonRepo/".length)
-                      : activeRepoId
-                  }
-                  repos={systemQuery.data?.repos ?? []}
-                  onBack={back}
-                  onNavigateEntity={navigateToEntity}
-                />
-              ) : (
-                <SettingsView
-                  repoId={activeRepoId}
-                  repos={systemQuery.data?.repos ?? []}
-                  onOpenProject={(repoId) => {
-                    void openProject(repoId);
-                  }}
-                  onJoinCenter={edgeJoin.open}
-                  initialTab={settingsInitialTab}
-                />
-              )}
+                  <SettingsView
+                    repoId={activeRepoId}
+                    repos={systemQuery.data?.repos ?? []}
+                    onOpenProject={(repoId) => {
+                      void openProject(repoId);
+                    }}
+                    onJoinCenter={edgeJoin.open}
+                    initialTab={settingsInitialTab}
+                  />
+                )}
+              </Suspense>
             </div>
           </PageEntryBoundary>
         </main>
@@ -1416,31 +1487,35 @@ function AppShell() {
           </aside>
         ) : null}
         {!previewExcluded && (
-          <TaskPreviewDrawer
-            task={previewTask}
-            tasks={previewTasks}
-            relations={edgeRelations}
-            // 抽屉单层(业主 2026-10-17):开抽屉推栈一次、层内换卡原地替换;关闭走 closePreview 一次回列表。
-            onClose={closePreview}
-            onOpenDetail={openTaskDetail}
-            onPreviewTask={openTaskPreview}
-            onSetPin={handleSetPin}
-            onOpenRecord={(taskId, recordRef) => {
-              setRecordFocus({ taskId, recordRef });
-              openTaskDetail(taskId);
-            }}
-          />
+          <Suspense fallback={null}>
+            <TaskPreviewDrawer
+              task={previewTask}
+              tasks={previewTasks}
+              relations={edgeRelations}
+              // 抽屉单层(业主 2026-10-17):开抽屉推栈一次、层内换卡原地替换;关闭走 closePreview 一次回列表。
+              onClose={closePreview}
+              onOpenDetail={openTaskDetail}
+              onPreviewTask={openTaskPreview}
+              onSetPin={handleSetPin}
+              onOpenRecord={(taskId, recordRef) => {
+                setRecordFocus({ taskId, recordRef });
+                openTaskDetail(taskId);
+              }}
+            />
+          </Suspense>
         )}
-        <CommandPalette
-          open={paletteOpen}
-          entries={paletteEntries}
-          factsIncomplete={paletteFacts.hasNextPage}
-          factsLoading={paletteFacts.isFetching}
-          factsError={paletteFacts.isError}
-          onLoadFacts={() => void paletteFacts.fetchNextPage()}
-          onSelect={navigateToEntity}
-          onClose={() => setPaletteOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            entries={paletteEntries}
+            factsIncomplete={paletteFacts.hasNextPage}
+            factsLoading={paletteFacts.isFetching}
+            factsError={paletteFacts.isError}
+            onLoadFacts={() => void paletteFacts.fetchNextPage()}
+            onSelect={navigateToEntity}
+            onClose={() => setPaletteOpen(false)}
+          />
+        </Suspense>
         {setupGuide ? (
           <FirstRunGuide
             stage={setupGuide}

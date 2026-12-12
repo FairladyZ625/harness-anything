@@ -85,3 +85,15 @@ export function taskDetailEntry(
     />
   );
 }
+
+export function TaskDetailEntry({
+  task,
+  framing,
+  wires,
+}: {
+  readonly task: TaskRow;
+  readonly framing: { readonly onBack: () => void; readonly fromViewLabel: string; readonly embedded?: boolean };
+  readonly wires: TaskDetailEntryWires;
+}) {
+  return taskDetailEntry(task, framing, wires);
+}

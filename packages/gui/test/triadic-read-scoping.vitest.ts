@@ -6,7 +6,7 @@ import { mockRpcBridge } from "./mock-rpc-bridge.ts";
 //   看板不读任何三元切面(徽章由行内 placement 派生);决策摘要/事实切面归 ⌘K
 //   (或任务详情);完整投影归渲染它的视图。台账 cut 变化只重取挂载中的查询。
 //   这里直接挂真实的 App,断言桥上真正发出的读面,而不是断言某个内部函数被调用过。
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -388,6 +388,9 @@ describe("决策读失败不能冒充空台账", () => {
       resolveDecisionRead = resolve;
     });
     const { container } = await mountApp({ view: "decisionPool", decisionResult });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("正在读取决策…");
+    });
     expect(container.textContent).toContain("正在读取决策…");
     expect(container.textContent).not.toContain("当前过滤条件下没有 decision。");
     await act(async () => {

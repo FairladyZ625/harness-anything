@@ -434,6 +434,84 @@ function unwrapGuiMemoOrVarExpr(graph, expr, seen = new Set()) {
   return u;
 }
 
+function resolveGuiLazyComponent(graph, callExpr) {
+  const callee = unwrap(callExpr.expression);
+  const lazyBinding =
+    callee && ts.isIdentifier(callee)
+      ? graph.lookup(callee.text, callee)
+      : callee &&
+          ts.isPropertyAccessExpression(callee) &&
+          callee.name.text === "lazy" &&
+          ts.isIdentifier(callee.expression)
+        ? graph.lookup(callee.expression.text, callee.expression)
+        : null;
+  if (
+    callExpr.arguments.length === 0 ||
+    lazyBinding?.kind !== "import" ||
+    lazyBinding.from !== "react" ||
+    (lazyBinding.exported !== "lazy" && lazyBinding.exported !== "*" && lazyBinding.exported !== "default")
+  )
+    return null;
+
+  const loader = unwrap(callExpr.arguments[0]);
+  if (!loader || !isFunctionNode(loader)) return null;
+  const loaderReturn = returnExpressions(loader)[0];
+  if (!loaderReturn) return null;
+  const loaded = unwrap(loaderReturn);
+  if (!loaded || !ts.isCallExpression(loaded)) return null;
+  const then = unwrap(loaded.expression);
+  if (!then || !ts.isPropertyAccessExpression(then) || then.name.text !== "then") return null;
+  const dynamicImport = unwrap(then.expression);
+  if (
+    !dynamicImport ||
+    !ts.isCallExpression(dynamicImport) ||
+    unwrap(dynamicImport.expression).kind !== ts.SyntaxKind.ImportKeyword ||
+    !dynamicImport.arguments[0] ||
+    !ts.isStringLiteralLike(dynamicImport.arguments[0])
+  )
+    return null;
+
+  const mapper = unwrap(loaded.arguments[0]);
+  if (!mapper || !isFunctionNode(mapper)) return null;
+  const mappedValue = unwrap(returnExpressions(mapper)[0]);
+  if (!mappedValue || !ts.isObjectLiteralExpression(mappedValue)) return null;
+  const defaultExport = mappedValue.properties.find(
+    (property) =>
+      ts.isPropertyAssignment(property) &&
+      (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) &&
+      property.name.text === "default",
+  );
+  if (!defaultExport || !ts.isPropertyAssignment(defaultExport)) return null;
+  const component = unwrap(defaultExport.initializer);
+  if (!component) return null;
+
+  let exportName = null;
+  if (ts.isPropertyAccessExpression(component)) {
+    const namespace = unwrap(mapper.parameters[0]?.name);
+    if (namespace && ts.isIdentifier(namespace) && component.expression.getText() === namespace.text)
+      exportName = component.name.text;
+  } else if (ts.isIdentifier(component)) {
+    const parameter = mapper.parameters[0]?.name;
+    if (parameter && ts.isObjectBindingPattern(parameter)) {
+      const element = parameter.elements.find(
+        (candidate) => ts.isIdentifier(candidate.name) && candidate.name.text === component.text,
+      );
+      if (element)
+        exportName =
+          element.propertyName && ts.isIdentifier(element.propertyName) ? element.propertyName.text : component.text;
+    }
+  }
+  if (!exportName) return null;
+
+  const target = graph.importTarget({
+    file: graph.fileOf(callExpr),
+    from: dynamicImport.arguments[0].text,
+  });
+  if (!target.file) return null;
+  const declaration = resolveGuiBindingDecl(graph, graph.exportedBinding(target.file, exportName));
+  return unwrapGuiCallable(graph, declaration);
+}
+
 function unwrapGuiObjectLiteral(graph, expr, seen = new Set()) {
   const u = unwrapGuiMemoOrVarExpr(graph, expr, seen);
   return u && ts.isObjectLiteralExpression(u) ? u : null;
@@ -478,10 +556,15 @@ function resolveGuiExprFn(graph, expr) {
   if (isFunctionNode(unwrapped)) return unwrapped;
   if (ts.isIdentifier(unwrapped)) {
     const b = graph.lookup(unwrapped.text, unwrapped);
-    if (b?.kind === "var" && b.trail?.length === 1 && b.declaration.initializer) {
+    if (b?.kind === "var" && b.declaration.initializer) {
       const init = unwrapGuiMemoOrVarExpr(graph, b.declaration.initializer);
-      if (init && ts.isObjectLiteralExpression(init)) return findGuiObjectPropertyFn(graph, init, b.trail[0]);
-      if (init && ts.isCallExpression(init)) return findGuiHookReturnFn(graph, init, b.trail[0]);
+      if (init && ts.isCallExpression(init)) {
+        const lazyComponent = resolveGuiLazyComponent(graph, init);
+        if (lazyComponent) return lazyComponent;
+        if (b.trail?.length === 1) return findGuiHookReturnFn(graph, init, b.trail[0]);
+      }
+      if (b.trail?.length === 1 && init && ts.isObjectLiteralExpression(init))
+        return findGuiObjectPropertyFn(graph, init, b.trail[0]);
     }
     return unwrapGuiCallable(graph, resolveGuiBindingDecl(graph, b));
   }
