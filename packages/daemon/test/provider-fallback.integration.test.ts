@@ -73,7 +73,7 @@ const behaviors = new Map<string, Behavior>([
   ["provider-rate-c", "success"],
   ["provider-stop-first", "worker_stop"],
   ["provider-unused-second", "success"],
-  ["provider-restart-first", "429"],
+  ["provider-restart-first", "429-reset"],
   // Restart can observe a finished process before its exit code is recorded. Keep the successor
   // free of tool activity so this case measures continuation independently of loss after tools.
   ["provider-restart-second", "worker_stop"],
@@ -114,8 +114,11 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
   git(root, "config", "user.name", "Provider Fallback Test");
   git(root, "config", "user.email", "provider-fallback@example.invalid");
   git(root, "commit", "--allow-empty", "-qm", "base");
+  let pinnedNow: number | undefined;
+  let clockOffset = 0;
   const open = () =>
     openRepoCell({
+      now: () => new Date(pinnedNow ?? Date.now() + clockOffset).toISOString(),
       repoId: workspaceId("provider-fallback"),
       rootDir: canonicalRoot(root),
       ownerId: "provider-fallback",
@@ -152,7 +155,9 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
           retryOnceLaunches += 1;
           return fakeProcess(syntheticStoppedPid(launchSequence++), retryOnceLaunches === 1 ? "429-rate" : "success");
         }
-        return fakeProcess(syntheticStoppedPid(launchSequence++), behavior);
+        const resetAt =
+          instanceId === "provider-restart-first" ? new Date(pinnedNow! + 60_000).toISOString() : undefined;
+        return fakeProcess(syntheticStoppedPid(launchSequence++), behavior, resetAt);
       },
     });
   let cell = await open();
@@ -502,6 +507,9 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
       { instance: "provider-restart-second" },
     ]);
     await startTask(cell, root, "task_provider_fallback_restart", "execution-provider-fallback-restart");
+    // Zero backoff lets the old writer launch the successor while close() is draining.
+    // Hold its clock before quota reset until ownership has passed to the reopened cell.
+    pinnedNow = Date.now();
     await cell.spawnRuntime(
       {
         agentId: "fallback-restart",
@@ -512,11 +520,16 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
       },
       binding,
     );
-    await eventually(async () => {
+    const pendingRestart = await eventually(async () => {
       const rows = (await cell.read("repo.task.dispatches", { taskId: "task_provider_fallback_restart" })).dispatches;
-      return rows.length === 1 && rows[0]?.lifecycle?.groupPhase === "waiting_backoff" ? rows : null;
+      assert.ok(rows.length <= 1, "successor started before restart");
+      return rows[0]?.lifecycle?.groupPhase === "waiting_backoff" && rows[0].resetAt ? rows : null;
     });
+    assert.equal(pendingRestart[0]?.resetAt, new Date(pinnedNow + 60_000).toISOString());
     await cell.close();
+    assert.equal(prompts.has("provider-restart-second"), false);
+    clockOffset = 60_000;
+    pinnedNow = undefined;
     cell = await open();
     const restarted = await waitForDurableValue(async () => {
       const rows = (await cell.read("repo.task.dispatches", { taskId: "task_provider_fallback_restart" })).dispatches;
@@ -527,6 +540,7 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
     });
     assert.equal(restarted.length, 2, restarted.map(({ reason }) => reason).join("\n"));
     assertAttemptChain(restarted, ["provider-restart-first", "provider-restart-second"]);
+    assert.equal(prompts.get("provider-restart-second")?.length, 1);
     const successor = restarted[1]!;
     assert.ok(successor.exitCode === null || successor.exitCode === 0, JSON.stringify(successor));
     assert.equal(successor.outcome, successor.exitCode === null ? "unknown" : "stopped", JSON.stringify(successor));
@@ -1478,7 +1492,7 @@ function definition(instanceId: string, model: string, kind: "codex" | "devin" =
   };
 }
 
-function fakeProcess(pid: number, behavior: Behavior): RuntimeProcess {
+function fakeProcess(pid: number, behavior: Behavior, resetAt = "2099-01-01T00:00:00.000Z"): RuntimeProcess {
   let output: ((chunk: string) => void) | null = null,
     errorOutput: ((chunk: string) => void) | null = null,
     exit: ((code: number | null) => void) | null = null,
@@ -1605,7 +1619,7 @@ function fakeProcess(pid: number, behavior: Behavior): RuntimeProcess {
                         http_status: 429,
                         code: "rate_limit",
                         message: "quota exhausted OPENAI_API_KEY=sk-provider-fallback-secret",
-                        ...(behavior === "429-reset" ? { resetAt: "2099-01-01T00:00:00.000Z" } : {}),
+                        ...(behavior === "429-reset" ? { resetAt } : {}),
                       },
                     },
                   ]

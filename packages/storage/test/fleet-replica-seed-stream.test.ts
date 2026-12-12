@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { Worker, type WorkerOptions } from "node:worker_threads";
+import { execFileSync } from "node:child_process";
 import { serializePersistedCanonicalEvent, type PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { DOC_CODEC_ID, DOC_POLICY_ID } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
@@ -533,35 +533,68 @@ test("checkpoint resume replays a partial batch without duplicating rows", async
 const BULK_COUNT = 20_000;
 const BULK_PAD = "q".repeat(8_000);
 const BLOB_BYTES = 48 * 1024 * 1024;
-const EXTERNAL_DELTA_LIMIT = 8 * 1024 * 1024;
-// Importing the hydrator leaves about 20MB in old space. These caps leave room for one
-// outcome batch and reject a worker that retains the whole NDJSON or the pre-existing blob.
-
-function workerExecArgv(): string[] {
-  return process.execArgv.filter(
-    (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",
+// A process-wide --max-old-space-size overrides Worker resourceLimits. Start the
+// two fixtures in a clean Node host so the runner's heap budget cannot mask an OOM.
+function runWorker(fixture: string, workerData: object, oldMb: number, youngMb: number, preload = "") {
+  const host = `
+    import { Worker } from "node:worker_threads";
+    import { once } from "node:events";
+    const [url, options] = JSON.parse(process.argv[1]);
+    const worker = new Worker(new URL(url), options);
+    try {
+      let result;
+      worker.once("message", report => { result = { report, limits: worker.resourceLimits }; });
+      const [code] = await once(worker, "exit");
+      if (code !== 0 || !result) throw new Error("seed worker exited without a result: " + code);
+      console.log(JSON.stringify(result));
+    } catch (error) {
+      if (error.code !== "ERR_WORKER_OUT_OF_MEMORY") throw error;
+      console.log(JSON.stringify({ code: error.code }));
+    }
+  `;
+  const options = {
+    execArgv: preload ? ["--import", `data:text/javascript,${encodeURIComponent(preload)}`] : [],
+    resourceLimits: { maxOldGenerationSizeMb: oldMb, maxYoungGenerationSizeMb: youngMb },
+    workerData,
+  };
+  const input = JSON.stringify([new URL(fixture, import.meta.url).href, options]);
+  return JSON.parse(
+    execFileSync(process.execPath, ["--input-type=module", "-e", host, input], {
+      env: { ...process.env, NODE_OPTIONS: undefined },
+      encoding: "utf8",
+    }),
   );
 }
 
-function runWorker(url: URL, options: WorkerOptions): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(url, options);
-    let settled = false;
-    const finish = (error: Error | null, value?: unknown) => {
-      if (settled) return;
-      settled = true;
-      if (error) reject(error);
-      else resolve(value);
+// Observe the object itself, including short-lived reads between memory samples.
+// Install before the hydrator imports fs. Only this disposable worker is patched.
+const guardExistingBlob = `
+  import fs from "node:fs";
+  import assert from "node:assert/strict";
+  import { syncBuiltinESMExports } from "node:module";
+  import { fileURLToPath } from "node:url";
+  import { resolve } from "node:path";
+  import { workerData } from "node:worker_threads";
+  let reads = 0;
+  function guard(api, name) {
+    const original = api[name];
+    api[name] = function (file, ...args) {
+      if (typeof file !== "number" && resolve(file instanceof URL ? fileURLToPath(file) : String(file)) === workerData.blobPath) {
+        reads++;
+        throw new Error("existing blob read via " + name);
+      }
+      return original.call(this, file, ...args);
     };
-    worker.once("message", (message) => finish(null, message));
-    worker.once("error", (error) => finish(error));
-    worker.once("exit", (code) => {
-      if (code !== 0) finish(new Error(`worker exited ${code}`));
-    });
-  });
-}
+  }
+  for (const name of ["open", "openSync", "readFile", "readFileSync", "createReadStream", "openAsBlob"]) guard(fs, name);
+  for (const name of ["open", "readFile"]) guard(fs.promises, name);
+  syncBuiltinESMExports();
+  const { readFileSync } = await import("node:fs");
+  assert.throws(() => readFileSync(workerData.blobPath), /existing blob read via readFileSync/);
+  process.on("beforeExit", () => assert.equal(reads, 1, "hydration attempted to read an existing blob"));
+`;
 
-test("NDJSON hydration keeps a bounded heap and does not read an existing blob", async () => {
+test("NDJSON hydration keeps a bounded heap and does not read an existing blob", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-seed-heap-"));
   const storeDir = generationDir(root);
   try {
@@ -648,29 +681,20 @@ test("NDJSON hydration keeps a bounded heap and does not read an existing blob",
     closeSync(ndjsonFd);
     const ndjsonBytes = statSync(ndjsonPath).size;
     assert.ok(ndjsonBytes > 100 * 1024 * 1024, `synthetic seed is ${ndjsonBytes} bytes`);
-    const report = (await runWorker(new URL("./fixtures/replica-seed-hydrate-worker.ts", import.meta.url), {
-      execArgv: workerExecArgv(),
-      resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 48 },
-      workerData: { rootDir: root, metadata: metadata(BULK_COUNT + 1, BULK_COUNT + 1) },
-    })) as { externalDelta: number };
-    assert.ok(
-      report.externalDelta < EXTERNAL_DELTA_LIMIT,
-      `external delta ${report.externalDelta} loaded the ${BLOB_BYTES} byte object`,
+    const hydrated = runWorker(
+      "./fixtures/replica-seed-hydrate-worker.ts",
+      { rootDir: root, metadata: metadata(BULK_COUNT + 1, BULK_COUNT + 1), blobPath: blobFile },
+      96,
+      48,
+      guardExistingBlob,
     );
+    assert.equal(hydrated.limits?.maxOldGenerationSizeMb, 96, JSON.stringify(hydrated));
+    t.diagnostic(`seed heap=96 MiB externalDelta=${hydrated.report.externalDelta} blobBytes=${BLOB_BYTES}`);
     assert.equal(statSync(blobFile).size, beforeBlob.size);
     assert.equal(statSync(blobFile).mtimeNs, beforeBlob.mtimeNs);
     assert.equal(countRows(path.join(storeDir, "ledger.sqlite"), "event"), BULK_COUNT + 1);
-    try {
-      const retained = await runWorker(new URL("./fixtures/replica-seed-buffer-control.mjs", import.meta.url), {
-        execArgv: workerExecArgv(),
-        resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8 },
-        workerData: { ndjsonPath, blobPath: blobFile },
-      });
-      assert.fail(`buffering control retained the seed: ${JSON.stringify(retained)}`);
-    } catch (error) {
-      const failure = error as NodeJS.ErrnoException;
-      assert.equal(failure.code, "ERR_WORKER_OUT_OF_MEMORY", `${failure.code ?? ""} ${failure.message}`);
-    }
+    const control = runWorker("./fixtures/replica-seed-buffer-control.mjs", { ndjsonPath, blobPath: blobFile }, 32, 8);
+    assert.equal(control.code, "ERR_WORKER_OUT_OF_MEMORY", JSON.stringify(control));
   } finally {
     removeTempRepository(root);
   }
