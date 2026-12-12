@@ -74,8 +74,8 @@ export function openPgCloudWriterRepository(options: {
             release = resolve;
           });
           await previous;
-          const current = await nativeSession();
           try {
+            const current = await nativeSession();
             await current.epoch({
               operation: "begin",
               repoId: options.repoId,
@@ -107,9 +107,8 @@ export function openPgCloudWriterRepository(options: {
           }
         },
         commit: async (bundle: CanonicalWriteBundle) => {
-          await (
-            await nativeSession()
-          ).canonical({
+          const current = await nativeSession();
+          await current.canonical({
             operation: "append",
             bundle,
             expectedRevision: bundle.preceding?.[0]?.event.workspaceRevision

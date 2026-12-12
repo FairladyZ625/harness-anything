@@ -1,10 +1,11 @@
 import { createRequire } from "node:module";
-import { extname } from "node:path";
+import { extname, join } from "node:path";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
 import type { PgEpochRequest } from "../postgres/pg-epoch-transaction.ts";
 import type { PostgresTaskEventStoreRequest, PostgresTaskEventStoreResult } from "../postgres/pg-task-event-store.ts";
-import { createPostgresPool } from "../postgres/transaction.ts";
+import { createPostgresPool, withPostgresTransaction } from "../postgres/transaction.ts";
 import type { WriterEpochLease } from "../writer-epoch-contract.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
@@ -43,6 +44,9 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
           connectionTimeoutMillis: statementTimeoutMs,
         })
       : null;
+  // An idle socket can fail between requests. pg evicts it before emitting on the pool.
+  pool.on("error", consumeKnownError);
+  authority?.on("error", consumeKnownError);
   const extension = extname(import.meta.filename),
     dialect = loadAdjacent(`../postgres/dialect${extension}`) as typeof import("../postgres/dialect.ts"),
     eventStoreModule = loadAdjacent(
@@ -51,7 +55,9 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
     epochModule = loadAdjacent(
       `../postgres/pg-epoch-transaction${extension}`,
     ) as typeof import("../postgres/pg-epoch-transaction.ts"),
-    transaction = loadAdjacent(`../postgres/transaction${extension}`) as typeof import("../postgres/transaction.ts"),
+    { normalizePostgresRuntimeError, verifyPostgresRuntimeSchema } = loadAdjacent(
+      `./pg-schema-migration${extension}`,
+    ) as typeof import("./pg-schema-migration.ts"),
     materialization = loadAdjacent(
       `./pg-query-model-materialize${extension}`,
     ) as typeof import("./pg-query-model-materialize.ts"),
@@ -68,11 +74,10 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
     readAuthoredDocument = options.authoredRoot
       ? (() => {
           const { readAuthoredNode } = loadAdjacent(
-              `../authored-node-read${extension}`,
-            ) as typeof import("../authored-node-read.ts"),
-            path = loadAdjacent("node:path") as typeof import("node:path");
+            `../authored-node-read${extension}`,
+          ) as typeof import("../authored-node-read.ts");
           return (logicalPath: string) => {
-            const node = readAuthoredNode(path.join(options.authoredRoot!, ...logicalPath.split("/")));
+            const node = readAuthoredNode(join(options.authoredRoot!, ...logicalPath.split("/")));
             return node
               ? { ...node, nodeKind: node.mode === "120000" ? ("symbolic-link" as const) : ("file" as const) }
               : null;
@@ -93,10 +98,8 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
       },
     }),
     epochs = authority ? epochModule.pgEpochTransactions(authority) : null;
-  const epochApi = epochs ?? {
-    execute: async (): Promise<WriterEpochLease | number | null> => {
-      throw new Error("PG epoch authority is unavailable without an authority connection");
-    },
+  const rethrowRuntimeError = (error: unknown): never => {
+    throw normalizePostgresRuntimeError(error);
   };
   try {
     const { dialectRuntimeRoleUnsafeQuery, ensurePoolDialectCapabilities } = dialect;
@@ -116,23 +119,20 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
           Reflect.set(error, "code", "pg_runtime_role_unsafe");
           throw error;
         }
-        const { verifyPostgresRuntimeSchema } = loadAdjacent(
-          `./pg-schema-migration${extension}`,
-        ) as typeof import("./pg-schema-migration.ts");
         await verifyPostgresRuntimeSchema(client, capabilities);
       }
     } finally {
       client.release();
     }
     for (;;) {
-      const page = await transaction.withPostgresTransaction(
+      const page = await withPostgresTransaction(
         pool,
         (client) => relationAudit.maintainPgRelationCycleAuditPage(client, scope),
         scope,
       );
       if (page.done) break;
     }
-    await transaction.withPostgresTransaction(
+    await withPostgresTransaction(
       pool,
       async (client) => {
         const metadata = await client.query<{ watermark: string }>(
@@ -150,8 +150,12 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
       scope,
     );
     return {
-      canonical: eventStore.execute,
-      epoch: epochApi.execute,
+      canonical: (request) => eventStore.execute(request).catch(rethrowRuntimeError),
+      epoch: async (request) => {
+        if (!epochs)
+          throw new Error("PG epoch authority is unavailable during a read session or without a management connection");
+        return epochs.execute(request).catch(rethrowRuntimeError);
+      },
       close: async () => {
         try {
           await epochs?.close();
@@ -166,6 +170,6 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
     };
   } catch (error) {
     await Promise.allSettled([epochs?.close(), blobStore?.close?.(), authority?.end(), pool.end()]);
-    throw error;
+    throw normalizePostgresRuntimeError(error);
   }
 }
