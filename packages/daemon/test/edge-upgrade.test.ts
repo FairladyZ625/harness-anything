@@ -31,6 +31,7 @@ import {
 } from "../src/daemon-host/edge-auto-upgrade-config.ts";
 import { decideEdgeAutoUpgrade } from "../src/daemon-host/edge-auto-upgrade.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
+import { writeDaemonStoppedMarker } from "../src/daemon-host/client/daemon-autostart.ts";
 import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
 
 const COMMIT_A = "a".repeat(40);
@@ -59,6 +60,10 @@ test("source dependency digest ignores package scripts and tracks dependency dec
 
   writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", dependencies: { "@types/node": "24.0.0" } }));
   assert.notEqual(sourceDependencyDigest(root), initial);
+
+  const dependencyChanged = sourceDependencyDigest(root);
+  writeFileSync(path.join(root, "package-lock.json"), '{"lockfileVersion":3,"name":"updated"}\n');
+  assert.notEqual(sourceDependencyDigest(root), dependencyChanged);
 });
 
 function createCheckoutFixture(t: test.TestContext): {
@@ -224,6 +229,76 @@ test("runEdgeUpgrade discovers center commit, delegates to install-source, waits
   assert.equal(saved?.previousCommit, COMMIT_A);
   assert.equal(saved?.targetCommit, COMMIT_B);
   assert.equal(saved?.outcome, "upgraded");
+});
+
+test("runEdgeUpgrade rejects an operator-stopped daemon before checkout work or installation", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  writeDaemonStoppedMarker(fixture.userRoot, "test-daemon");
+  let gitCalls = 0;
+  let installerCalled = false;
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    env: {},
+    runGit: async () => {
+      gitCalls += 1;
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async () => {
+      installerCalled = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+  });
+
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.code, "daemon_stopped_by_operator");
+  assert.match(receipt.error?.hint ?? "", /ha daemon start --service/u);
+  assert.equal(gitCalls, 0);
+  assert.equal(installerCalled, false);
+  assert.equal(readEdgeUpgradeState(fixture.userRoot), null);
+});
+
+test("runEdgeUpgrade reports active runtimes during preflight before invoking the installer", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  let installerCalled = false;
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    env: {},
+    readDiskBuildId: () => COMMIT_A,
+    runGit: async (_root, args) => {
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${COMMIT_A}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") return { stdout: `${COMMIT_B}\n`, stderr: "" };
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async () => {
+      installerCalled = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method) => {
+      if (method === "daemon.status") {
+        return {
+          ok: true,
+          pid: 1001,
+          activeRuntimeCount: 1,
+          activeDispatchStreamCount: 1,
+          build: { commit: COMMIT_A, loadedBuildId: COMMIT_A, diskBuildId: COMMIT_A, drifted: false },
+        };
+      }
+      if (method === "repo.fleet.overview.read") return { ok: true, center: { commitSha: COMMIT_B } };
+      throw new Error(`unexpected RPC ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.code, "edge_upgrade_active_work");
+  assert.match(receipt.error?.hint ?? "", /runtimes=1, streams=1/u);
+  assert.equal(installerCalled, false);
+  assert.equal(readEdgeUpgradeState(fixture.userRoot), null);
 });
 
 test("runEdgeUpgrade scopes center discovery to --repo, including unknown repositories", async (t) => {

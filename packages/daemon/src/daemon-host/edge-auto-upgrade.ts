@@ -282,7 +282,7 @@ function evaluateEdgeAutoUpgradePhase(input: EdgeAutoUpgradeDecisionInput): {
     };
   }
 
-  if (input.activity.activeRuntimeCount > 0 || input.activity.activeDispatchStreamCount > 0) {
+  if (input.activity.activeRuntimeCount > 0) {
     const { activeRuntimeCount, activeDispatchStreamCount } = input.activity;
     return {
       decision: "draining",

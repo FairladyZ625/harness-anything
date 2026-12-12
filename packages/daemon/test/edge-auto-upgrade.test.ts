@@ -236,7 +236,7 @@ test("decideEdgeAutoUpgrade covers every branch deterministically", () => {
     ...baseInput,
     activity: { activeRuntimeCount: 0, activeDispatchStreamCount: 2 },
   });
-  assert.equal(drainingStream.decision, "draining");
+  assert.equal(drainingStream.decision, "launch");
   assert.equal(drainingStream.shouldPauseAutoClaim, true);
 
   const backoff = decideEdgeAutoUpgrade({

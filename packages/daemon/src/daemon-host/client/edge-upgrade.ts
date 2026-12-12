@@ -334,6 +334,16 @@ async function runEdgeUpgradeLocked(input: {
     });
   }
 
+  const stoppedAt = readDaemonStoppedAt(userRoot, daemonId);
+  if (stoppedAt) {
+    return failureReceipt({
+      code: "daemon_stopped_by_operator",
+      hint: `Daemon was stopped by operator at ${stoppedAt}; start it with \`ha daemon start --service\` before upgrading.`,
+      installRoot,
+      repoId: options.repoId ?? null,
+    });
+  }
+
   const resolved = await resolveEdgeContext({
     userRoot,
     daemonId,
@@ -399,6 +409,20 @@ async function runEdgeUpgradeLocked(input: {
       preStatus && Array.isArray(preStatus.fleetVersionWarnings)
         ? preStatus.fleetVersionWarnings.filter((entry): entry is string => typeof entry === "string")
         : [];
+
+  if (preStatus && typeof preStatus.activeRuntimeCount === "number" && preStatus.activeRuntimeCount > 0) {
+    const activeDispatchStreamCount =
+      typeof preStatus.activeDispatchStreamCount === "number" ? preStatus.activeDispatchStreamCount : 0;
+    return failureReceipt({
+      code: "edge_upgrade_active_work",
+      hint:
+        `Upgrade preflight found active work: runtimes=${preStatus.activeRuntimeCount}, ` +
+        `streams=${activeDispatchStreamCount}. Wait for active runtimes to finish, then retry ${EDGE_UPGRADE_COMMAND}.`,
+      installRoot,
+      repoId: primaryRepoId,
+      fromCommit: previousCommit,
+    });
+  }
 
   let targetRef: string;
   if (options.rollback) {

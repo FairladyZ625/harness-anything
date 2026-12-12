@@ -22,6 +22,9 @@ export function sourceDependencyDigest(installRoot) {
   }
   const files = ["package-lock.json", ...packageFiles].sort();
   const hash = createHash("sha256");
+  hash.update(
+    `node-major:${process.versions.node.split(".", 1)[0]}\0platform:${process.platform}\0arch:${process.arch}\0`,
+  );
   for (const file of files) {
     hash.update(file);
     hash.update("\0");
