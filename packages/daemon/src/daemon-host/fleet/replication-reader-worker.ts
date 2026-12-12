@@ -1,4 +1,3 @@
-import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { parentPort } from "node:worker_threads";
 import { openSqliteEventStore, sqliteLedgerPath } from "@harness-anything/storage/sqlite";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
@@ -66,17 +65,16 @@ parentPort!.on(
     }
     if ("release" in message) return release(message.release);
     const { id, query } = message;
-    try {
-      parentPort!.postMessage({ id, value: await readReplica(query) });
-    } catch (error) {
-      consumeKnownError(error);
-      parentPort!.postMessage({
-        id,
-        failure: {
-          message: error instanceof Error ? error.message : String(error),
-          code: typeof error === "object" && error !== null && "code" in error ? error.code : undefined,
-        },
-      });
-    }
+    await readReplica(query).then(
+      (value) => parentPort!.postMessage({ id, value }),
+      (error: unknown) =>
+        parentPort!.postMessage({
+          id,
+          failure: {
+            message: error instanceof Error ? error.message : String(error),
+            code: typeof error === "object" && error !== null && "code" in error ? error.code : undefined,
+          },
+        }),
+    );
   },
 );
