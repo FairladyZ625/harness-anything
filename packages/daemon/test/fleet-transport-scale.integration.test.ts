@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import { waitForDurableValue } from "../../../tools/fixtures/event-arrival.ts";
 import { signInAt } from "./keycloak.fixtures.ts";
 import assert from "node:assert/strict";
@@ -124,7 +125,7 @@ test("production Fleet TLS entry sustains 3/10/32 Git-less edge processes across
       assert.equal(shown.evidence, client.body);
     }
     readMs.sort((a, b) => a - b);
-    assert.ok(readMs[Math.ceil(readMs.length * 0.95) - 1]! < 2_000);
+    assertPerformanceBudget(readMs[Math.ceil(readMs.length * 0.95) - 1]!, 2_000, "Fleet read p95 exceeded 2s");
   }
 });
 

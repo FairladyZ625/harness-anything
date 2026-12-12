@@ -4,6 +4,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { StatementSync } from "node:sqlite";
 import test from "node:test";
 import { fleetBaseBackupTrace } from "@harness-anything/storage";
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import { makeScheduleScheduler } from "../src/daemon-host/schedule-scheduler.ts";
 import type { RepoCell } from "../src/daemon-host/repo-cell-types.ts";
 import {
@@ -130,9 +131,11 @@ test(
       assert.equal(initialReads, 26);
       assert.equal(healthy.size, 25);
       assert.ok(started <= 27, "only the slow schedule may retry");
-      assert.ok(reads > 0 && longestRead < 30000);
-      assert.ok(lag.count > 0 && p99 < 50, "event loop lag P99 must stay below 50ms");
-      assert.ok(elapsed < 200, "slow schedule read held the sweep");
+      assert.ok(reads > 0);
+      assert.ok(lag.count > 0);
+      assertPerformanceBudget(longestRead, 30000, "interactive read exceeded the 30s performance budget");
+      assertPerformanceBudget(p99, 50, "event loop lag P99 exceeded the 50ms performance budget");
+      assertPerformanceBudget(elapsed, 200, "slow schedule read held the sweep");
       assert.equal(depth, 0, "a pinned backup still occupies the write queue");
       assert.equal(walScans, 0, "main thread fetched WAL payloads");
       assert.ok(writes > 0 && writes <= 36, "redundant live heartbeats reached the publisher");

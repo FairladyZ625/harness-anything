@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -1187,5 +1188,5 @@ test("edge-local task list reads hold a measured p95 within the stress budget", 
     maxMs: Math.round(Math.max(...samples) * 10) / 10,
   };
   t.diagnostic(`edge local read latency: ${JSON.stringify(report)}`);
-  assert.ok(report.p95Ms < 500, `p95 ${report.p95Ms}ms exceeded the 500ms stress budget`);
+  assertPerformanceBudget(report.p95Ms, 500, `p95 ${report.p95Ms}ms exceeded the 500ms stress budget`);
 });
