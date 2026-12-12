@@ -7,7 +7,7 @@ const indexes = new WeakMap();
 // binding, an argument/capture, a typed member candidate or a resolved declaration.
 // These edges include all branches and nested callables. They can prove absence.
 // A possible origin still needs the original frame-sensitive reachability check.
-export function sourceOriginFilter(graph, targets) {
+export function sourceOriginFilter(graph, targets, evaluator) {
   if (targets.length === 0) return () => false;
   let origins = indexes.get(graph);
   if (!origins) indexes.set(graph, (origins = new WeakMap()));
@@ -132,17 +132,27 @@ export function sourceOriginFilter(graph, targets) {
     return false;
   }
 
+  function valueOrigin(value) {
+    if (value.module || value.rest) return true;
+    const syntax = value.node ?? value.object ?? value.classNode;
+    return Boolean(syntax && (mayReach(syntax) || mayReachInEnv(value.env)));
+  }
+
   function boundOrigin(bound) {
-    return (
-      Boolean(bound.expression && mayReach(bound.expression)) ||
-      (bound.rest?.some(boundOrigin) ?? false) ||
-      mayReachInEnv(bound.env)
-    );
+    if (bound.rest) return bound.rest.some(boundOrigin);
+    if (!bound.expression || !(mayReach(bound.expression) || mayReachInEnv(bound.env))) return false;
+    // The argument expression itself executes in the caller. Only its value
+    // can introduce a new callable in the callee. Typed dispatch, declarations
+    // and nested syntax remain covered by the static dependencies above.
+    return !evaluator || evaluator.someValueAtAnyDepth(bound.expression, bound.env, valueOrigin);
   }
 
   function mayReachInEnv(env) {
     if (!env || env.size === 0) return false;
     if (byEnv.has(env)) return byEnv.get(env);
+    // A returned closure can capture the frame being inspected. Keep an
+    // unresolved back edge until all the values in that frame are known.
+    byEnv.set(env, true);
     const result = [...env.values()].some(boundOrigin);
     byEnv.set(env, result);
     return result;

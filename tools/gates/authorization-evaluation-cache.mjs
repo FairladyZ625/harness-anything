@@ -67,8 +67,40 @@ function getEvaluatorScope(graph, facts) {
 export function makeEvaluationCache(graph, facts) {
   const { graphScope, factScope } = getEvaluatorScope(graph, facts);
   const lexicalEnv = graph.internEnv?.lexicalEnvironment ?? lexicalEnvironment;
-  const factFlagsByArray = new WeakMap();
+  // Bucket nonempty queries by frame. Evicting a frame can now collect its entire
+  // table instead of leaving a sparse depth array in every expression's WeakMap.
+  const frameQueries = new WeakMap();
   let queryFlags = 0;
+  // For an origin query, find the next depth where any cutoff can change.
+  // Descendants, including memo hits, constrain the same remaining distance.
+  let room = Infinity;
+  let cutoff = false;
+
+  function exceedsBudget(depth, limit) {
+    if (depth > limit) {
+      cutoff = true;
+      return true;
+    }
+    room = Math.min(room, limit - depth);
+    return false;
+  }
+
+  function someValueAtAnyDepth(evaluate, expression, env, limit, predicate) {
+    for (let depth = 0; depth <= limit; ) {
+      room = limit - depth;
+      const values = evaluate(expression, env, depth);
+      depth += room + 1;
+      if (values.some(predicate)) return true;
+    }
+    return false;
+  }
+
+  function read(entry, depth) {
+    queryFlags |= entry.flags;
+    room = Math.min(room, entry.end - depth);
+    cutoff ||= entry.start !== 0;
+    return entry.result;
+  }
 
   function markDescriptorFact() {
     queryFlags |= DESCRIPTOR_FACT;
@@ -77,68 +109,67 @@ export function makeEvaluationCache(graph, facts) {
   // Like provenance, these pure queries use immutable argument frames. A shared field
   // expression is one subproblem per frame and remaining depth, not a fresh receiver walk.
   function cachedQuery(cache, expression, env, depth, calculate, pending = null, emptyCache = null) {
-    const sharedAtInput = env.size === 0 ? emptyCache?.get(expression) : undefined;
-    if (sharedAtInput?.[depth] !== undefined) return sharedAtInput[depth];
+    const shared = emptyCache?.get(expression);
+    if (env.size === 0 && shared?.[depth] !== undefined) return read(shared[depth], depth);
     let slot = cache.get(expression);
     if (!slot) {
-      slot = {
-        closed: undefined,
-        empty: undefined,
-        contexts: undefined,
-      };
+      slot = { closed: undefined, empty: undefined };
       cache.set(expression, slot);
     }
     if (env.size !== 0 && slot.closed === undefined)
       slot.closed = graph.freeParameters ? graph.freeParameters(expression).size === 0 : false;
     const resolvedEnv = slot.closed || env.size === 0 ? EMPTY_ENV : lexicalEnv(expression, env);
-    let depths;
+    // Each expression and frame usually has one stable answer across many
+    // budgets. A cutoff pins the lower end, a pending lookup pins both ends.
+    let entries;
     if (resolvedEnv.size === 0) {
-      depths = slot.empty ??= [];
+      if (shared?.[depth] !== undefined) return read(shared[depth], depth);
     } else {
-      // The interner bounds live frames. An expression cache must not keep an
-      // evicted callback's captured environments alive through a shortcut.
-      const contexts = (slot.contexts ??= new WeakMap());
-      depths = contexts.get(resolvedEnv);
-      if (!depths) {
-        depths = [];
-        contexts.set(resolvedEnv, depths);
-      }
+      entries = frameQueries.get(resolvedEnv);
+      if (!entries) frameQueries.set(resolvedEnv, (entries = new Map()));
     }
-    if (env.size !== 0 && resolvedEnv === EMPTY_ENV && emptyCache) {
-      const sharedDepths = emptyCache.get(expression);
-      if (sharedDepths?.[depth] !== undefined) return sharedDepths[depth];
+    const head = entries ? entries.get(slot) : slot.empty;
+    let entry = head;
+    while (entry && (depth < entry.start || depth > entry.end)) entry = entry.next;
+    if (!entry) {
+      entry = { result: undefined, flags: 0, start: depth, end: depth, next: head };
+      if (entries) entries.set(slot, entry);
+      else slot.empty = entry;
     }
-    const cached = depths[depth];
-    if (cached === PENDING_QUERY) {
+    if (entry.result === PENDING_QUERY) {
       queryFlags |= IN_FLIGHT;
       return pending;
     }
-    if (cached !== undefined) {
-      queryFlags |= factFlagsByArray.get(depths)?.[depth] ?? 0;
-      return cached;
-    }
-    depths[depth] = PENDING_QUERY;
-    const parentFlags = queryFlags;
+    if (entry.result !== undefined) return read(entry, depth);
+    entry.result = PENDING_QUERY;
+    const parentFlags = queryFlags,
+      parentRoom = room,
+      parentCutoff = cutoff;
+    cutoff = false;
+    room = Infinity;
     queryFlags = 0;
     let result, flags;
     try {
       result = calculate(expression, resolvedEnv, depth);
     } finally {
       flags = queryFlags;
+      if (!flags) {
+        if (!cutoff) entry.start = 0;
+        entry.end = depth + room;
+      }
+      cutoff ||= parentCutoff || Boolean(flags);
+      room = Math.min(parentRoom, entry.end - depth);
       queryFlags = parentFlags | flags;
     }
-    depths[depth] = result;
-    if (flags) {
-      let entries = factFlagsByArray.get(depths);
-      if (!entries) factFlagsByArray.set(depths, (entries = []));
-      entries[depth] = flags;
-    } else if (resolvedEnv === EMPTY_ENV && emptyCache) {
+    entry.result = result;
+    entry.flags = flags;
+    if (!flags && resolvedEnv === EMPTY_ENV && emptyCache) {
       let sharedDepths = emptyCache.get(expression);
       if (!sharedDepths) emptyCache.set(expression, (sharedDepths = []));
-      sharedDepths[depth] = result;
+      sharedDepths[depth] = entry;
     }
     return result;
   }
 
-  return { graphScope, factScope, cachedQuery, markDescriptorFact, lexicalEnv };
+  return { graphScope, factScope, cachedQuery, markDescriptorFact, lexicalEnv, exceedsBudget, someValueAtAnyDepth };
 }

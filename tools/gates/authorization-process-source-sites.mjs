@@ -23,6 +23,22 @@ export function sourceFrameKey(graph, fn, env) {
   return key;
 }
 
+function location(graph, node) {
+  let index = graphSites.get(graph);
+  if (!index) graphSites.set(graph, (index = { locations: new WeakMap(), ids: new Map() }));
+  let location = index.locations.get(node);
+  if (!location) {
+    // Keep the full site for witnesses, but serialize only its graph-local
+    // ordinal in frame keys. Equivalent syntax ranges share the same ordinal.
+    const site = sourceSite(graph, node);
+    const id = index.ids.get(site) ?? index.ids.size;
+    index.ids.set(site, id);
+    location = { site, id };
+    index.locations.set(node, location);
+  }
+  return location;
+}
+
 function frameKey(graph, fn, env) {
   const argumentSite = (argument) => {
     let bound = argument;
@@ -42,7 +58,7 @@ function frameKey(graph, fn, env) {
       : bound.rest
         ? bound.rest.map(argumentSite).join(",")
         : bound.expression
-          ? sourceSite(graph, bound.expression)
+          ? location(graph, bound.expression).id
           : "-";
   };
   // Only lexical ancestors can supply a function's captured parameters. An evaluator may carry
@@ -80,7 +96,7 @@ export function processNativeSourceSites(graph, entry, evaluator, targets) {
     const [, file, start, end] = /^(.*):(\d+):(\d+)$/u.exec(site);
     return { file, start: Number(start), end: Number(end) };
   });
-  const mayReachTarget = sourceOriginFilter(graph, ranges);
+  const mayReachTarget = sourceOriginFilter(graph, ranges, evaluator);
   const reached = new Set();
   // Each witness gets its own search order. The shared evaluator and origin
   // scope keep the expanded frames and their proofs across the searches.
@@ -131,16 +147,6 @@ export function processSourceSites(
     if (bit || !targetOnly) sites.add(site);
   }
   const seen = new Set();
-  let locations = graphSites.get(graph);
-  if (!locations) graphSites.set(graph, (locations = new WeakMap()));
-  function location(node) {
-    let site = locations.get(node);
-    if (site === undefined) {
-      site = sourceSite(graph, node);
-      locations.set(node, site);
-    }
-    return site;
-  }
   function frameFor(fn, env) {
     const key = sourceFrameKey(graph, fn, env),
       contexts = frames.get(fn) ?? new Map();
@@ -198,7 +204,7 @@ export function processSourceSites(
         for (const argument of node.arguments ?? [])
           for (const value of evaluator.evaluate(argument, env).filter((value) => value.fn)) linkFrame(value);
       if (ts.isCallExpression(node)) {
-        frame.sites.push(location(node));
+        frame.sites.push(location(graph, node).site);
         if (!mayReachTarget || mayReachTarget(node, env)) {
           const values = evaluator.evaluate(node.expression, env);
           const functions = values.filter((value) => value.fn);
@@ -270,7 +276,7 @@ export function processSourceSites(
     }
     seen.add(frame);
     // Upstream host/migration proofs target an invoked callback endpoint as well as calls.
-    const endpoint = location(frame.fn);
+    const endpoint = location(graph, frame.fn).site;
     if (requested.has(endpoint)) record(endpoint);
     if (!targetOnly || !satisfied()) {
       if (frame.edges === null) expand(frame);

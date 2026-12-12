@@ -585,3 +585,91 @@ test("a request-free call frame answers provenance without evaluating its condit
     graph.releaseQueries();
   }
 });
+
+// dec_25C40712521008951E7EBDF56B: an argument's effects run in its caller.
+// Only values that carry executable syntax can transfer the effect into relay.
+test("source filtering separates effects of argument evaluation from returned callbacks", () => {
+  const file = "packages/daemon/src/argument-values.ts";
+  const { rootDir } = makeRepo({
+    [file]: `function effect() { store.append(); }
+function data() { effect(); return 1; }
+function factory() { return effect; }
+function relay(callback) { const alias = callback; alias(); }
+function caller() { relay(data()); relay(factory()); relay(${"!".repeat(23)}true ? effect : 1); }`,
+  });
+  const graph = buildFlowGraph(rootDir);
+  const [effect, , , relay, caller] = graph.modules.get(file).sourceFile.statements;
+  const target = effect.body.statements[0].expression;
+  const site = sourceSite(graph, target);
+  const evaluator = makeEvaluator(graph, { strictMembers: true });
+  const mayReachTarget = sourceOriginFilter(graph, [{ file, start: target.getStart(), end: target.end }], evaluator);
+  const query = { evaluator, targets: [site], targetOnly: true };
+  // The last argument folds to a number at depth zero. At the alias use,
+  // folding exhausts its budget and both branches (including effect) survive.
+  const conditional = caller.body.statements[2].expression.arguments[0];
+  assert.equal(
+    evaluator.evaluate(conditional, EMPTY_ENV).some((v) => v.fn),
+    false,
+  );
+  for (const [index, expected] of [false, true, true].entries()) {
+    const args = caller.body.statements[index].expression.arguments;
+    const env = bindArguments({ node: relay, env: EMPTY_ENV }, args, EMPTY_ENV);
+    assert.equal(processSourceSites(graph, relay, { ...query, env }).has(site), expected);
+    assert.equal(mayReachTarget(relay, env), expected);
+    assert.equal(processSourceSites(graph, relay, { ...query, env, mayReachTarget }).has(site), expected);
+  }
+  assert.equal(processSourceSites(graph, caller, { ...query, mayReachTarget }).has(site), true);
+  graph.releaseQueries();
+});
+
+// dec_25C40712521008951E7EBDF56B: the same argument site can occur in many different caller frames.
+test("source frame keys reuse argument locations without merging distinct callers", () => {
+  const file = "packages/daemon/src/frame-keys.ts";
+  const { rootDir } = makeRepo({
+    [file]: "function invoke(fn, data) { fn(data); } function record() {} const first = 1, second = 2;",
+  });
+  const original = buildFlowGraph(rootDir);
+  const [invoke, record, values] = original.modules.get(file).sourceFile.statements;
+  let reads = 0;
+  const graph = {
+    ...original,
+    fileOf(node) {
+      if (node === record.name) reads++;
+      return original.fileOf(node);
+    },
+  };
+  const keys = values.declarationList.declarations.map(({ initializer }) => {
+    const frame = bindArguments({ node: invoke, env: EMPTY_ENV }, [record.name, initializer], EMPTY_ENV);
+    return sourceFrameKey(graph, invoke, frame);
+  });
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(reads, 1, "one location lookup per argument syntax node");
+  graph.releaseQueries();
+});
+
+// dec_25C40712521008951E7EBDF56B: the alias needs one additional evaluation step.
+test("value cache reuse stops at the first depth cutoff in either query order", () => {
+  const file = "packages/daemon/src/depth.ts";
+  const { rootDir } = makeRepo({ [file]: "function effect() {} const alias = effect; alias();" });
+  const original = buildFlowGraph(rootDir);
+  const [effect, , call] = original.modules.get(file).sourceFile.statements;
+  const alias = call.expression.expression;
+  for (const depths of [
+    [0, 11, 12],
+    [12, 11, 0],
+  ]) {
+    let reads = 0;
+    const graph = {
+      ...original,
+      lookup(name, node) {
+        if (node === alias) reads++;
+        return original.lookup(name, node);
+      },
+    };
+    const evaluator = makeEvaluator(graph, { strictMembers: true });
+    for (const depth of depths)
+      assert.equal(evaluator.evaluate(alias, EMPTY_ENV, depth)[0].node, depth === 12 ? undefined : effect);
+    assert.equal(reads, 2, "two depth intervals for an immutable alias");
+  }
+  original.releaseQueries();
+});

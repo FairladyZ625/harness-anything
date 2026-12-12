@@ -844,7 +844,8 @@ export function buildFlowGraph(
 
 export function makeEvaluator(graph, facts) {
   const bindFrame = (fn, args, env) => bindArguments(fn, args, env, fn.env, graph.internEnv);
-  const { graphScope, factScope, cachedQuery, markDescriptorFact, lexicalEnv } = makeEvaluationCache(graph, facts);
+  const { graphScope, factScope, cachedQuery, markDescriptorFact, lexicalEnv, exceedsBudget, someValueAtAnyDepth } =
+    makeEvaluationCache(graph, facts);
   const { typedMemberCandidates, canonicalSignatures, expressionIds, returnExpressionCache, spreadArguments } =
     graphScope;
   const { memberCache, emptyValueQueries, emptyFoldQueries } = factScope;
@@ -1071,7 +1072,7 @@ export function makeEvaluator(graph, facts) {
   }
 
   function evaluate(expression, env, depth = 0) {
-    if (depth > maxEvaluationDepth) return [unknown];
+    if (exceedsBudget(depth, maxEvaluationDepth)) return [unknown];
     const node = unwrap(expression);
     if (!node || literal(node) || ts.isRegularExpressionLiteral(node)) return [unknown];
     // The remaining nesting budget is an input: a deep unknown cannot answer a shallow query.
@@ -1290,7 +1291,7 @@ export function makeEvaluator(graph, facts) {
    * A plain sub-field of the request, such as a repository id, carries neither kind nor action.
    */
   function provenance(expression, env, depth = 0) {
-    if (depth > maxProvenanceDepth) return null;
+    if (exceedsBudget(depth, maxProvenanceDepth)) return null;
     const node = unwrap(expression);
     if (!node || literal(node) || ts.isRegularExpressionLiteral(node)) return null;
     if (!mayCarryRequest(env)) return null;
@@ -1385,7 +1386,7 @@ export function makeEvaluator(graph, facts) {
   // no writes; unknown or reassigned inputs must retain both coalescing alternatives.
   function definitelyTruthyReference(expression, env, depth) {
     const node = unwrap(expression);
-    if (!node || depth > maxEvaluationDepth) return false;
+    if (!node || exceedsBudget(depth, maxEvaluationDepth)) return false;
     if (
       ts.isObjectLiteralExpression(node) ||
       ts.isArrayLiteralExpression(node) ||
@@ -1477,7 +1478,7 @@ export function makeEvaluator(graph, facts) {
 
   function objectLiteralsOf(expression, env, depth = 0) {
     const node = unwrap(expression);
-    if (!node || depth > maxEvaluationDepth * 2) return null;
+    if (!node || exceedsBudget(depth, maxEvaluationDepth * 2)) return null;
     const kind = node.kind;
     if (
       kind !== SK_IDENTIFIER &&
@@ -1804,7 +1805,7 @@ export function makeEvaluator(graph, facts) {
 
   /** Three-valued: `{ value }` when the branch is decided, null when both branches remain live. */
   function fold(expression, env, depth = 0) {
-    if (depth > maxEvaluationDepth * 2) return null;
+    if (exceedsBudget(depth, maxEvaluationDepth * 2)) return null;
     const node = unwrap(expression);
     if (!node) return null;
     const constant = literal(node);
@@ -1911,6 +1912,8 @@ export function makeEvaluator(graph, facts) {
 
   return {
     evaluate,
+    someValueAtAnyDepth: (expression, env, predicate) =>
+      someValueAtAnyDepth(evaluate, expression, env, maxEvaluationDepth, predicate),
     fold: externalFold,
     returnValues,
     fromRequest,
