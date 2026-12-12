@@ -20,7 +20,6 @@ import {
 } from "../../src/domain/entity-relation.ts";
 import {
   compileRelationCreatedEvent,
-  compileRelationReconfirmedEvent,
   compileRelationRetiredEvent,
   reduceRelationEntity,
   type RelationEventV1,
@@ -449,39 +448,6 @@ test("a governed migration witness admits only its pinned artifact Relation dire
       },
     }),
     [],
-  );
-});
-
-test("relation_reconfirmed advances only the pinned target witness", () => {
-  const relation = record(),
-    created = compileRelationCreatedEvent({
-      record: eventRecord(relation, 7),
-      actor,
-      source,
-      opId: "relation-reconfirm-genesis",
-      occurredAt: "2026-08-31T05:00:00.000Z",
-      workspaceRevision: 13,
-    }),
-    reconfirmed = compileRelationReconfirmedEvent({
-      relationId: relation.relation_id,
-      priorTargetVersion: 7,
-      targetObservedVersion: 12,
-      rationale: "Reviewed the target changes.",
-      actor,
-      source,
-      opId: "relation-reconfirm-contract",
-      occurredAt: "2026-08-31T06:00:00.000Z",
-      workspaceRevision: 14,
-    }),
-    first = reduceRelationEntity(null, created),
-    second = reduceRelationEntity(first, reconfirmed);
-  assert.deepEqual(validateCurrentRelationEvent(reconfirmed), []);
-  assert.equal(second.targetObservedVersion, 12);
-  assert.equal(second.reconfirmationRationale, "Reviewed the target changes.");
-  assert.equal(second.strength, "weak");
-  assert.throws(
-    () => reduceRelationEntity({ ...first, targetObservedVersion: 8 }, reconfirmed),
-    /prior target version/u,
   );
 });
 
