@@ -68,26 +68,53 @@ export function runtimeInstanceAccountCutMatches(
   );
 }
 
-/** Authored dispatch choices and observed account entitlements have separate owners. */
-export function runtimeInstanceDispatchModels(instance: {
+interface RuntimeModelCatalog {
+  readonly kindId?: string;
   readonly models: readonly string[];
   readonly availableModels?: readonly string[];
   readonly credentialSource?: "operator" | "instance";
-}): readonly string[] {
-  if (instance.availableModels === undefined) return instance.credentialSource === "instance" ? [] : instance.models;
-  const available = new Set(instance.availableModels.map((model) => model.toLowerCase()));
+}
+
+function observedModels(instance: RuntimeModelCatalog): readonly string[] {
+  const available = new Set(instance.availableModels?.map((model) => model.toLowerCase()));
   return instance.models.filter((model) => available.has(model.toLowerCase()));
+}
+
+/** Codex model/list may lag exec. Only authored choices can be dispatched. */
+export function runtimeInstanceDispatchModels(instance: RuntimeModelCatalog): readonly string[] {
+  if (instance.availableModels === undefined) return instance.credentialSource === "instance" ? [] : instance.models;
+  if (instance.kindId === "codex") return instance.models;
+  const observed = observedModels(instance);
+  return observed.length === 0 && instance.credentialSource !== "instance" ? instance.models : observed;
+}
+
+export function runtimeInstanceModelCatalogWarning(
+  instance: RuntimeModelCatalog & { readonly instanceId: string },
+): string {
+  if (instance.availableModels === undefined) return "";
+  const observed = observedModels(instance);
+  if (observed.length === instance.models.length) return "";
+  const missing = instance.models.filter((model) => !observed.includes(model));
+  return (
+    `Warning: ${instance.instanceId} configured models=${JSON.stringify(instance.models)}, ` +
+    `probed availableModels=${JSON.stringify(instance.availableModels)}. ` +
+    (observed.length === 0 ? "Empty intersection. " : `Missing ${JSON.stringify(missing)}. `) +
+    (instance.kindId === "codex"
+      ? "Check for a stale model_catalog_json override or catalog lag. "
+      : "Check account access or catalog lag. ") +
+    `Refresh with ha runtime instance show ${instance.instanceId} --probe.`
+  );
 }
 
 export const runtimeInstanceAccountJudgments = [
   {
     id: "runtime-instance-account-model-eligibility",
     symbol: "packages/kernel/src/domain/runtime-instance-contract.ts#runtimeInstanceDispatchModels",
-    inputs: ["RuntimeInstance authored models, observed availableModels and credentialSource"],
+    inputs: ["RuntimeInstance kindId, authored models, observed availableModels and credentialSource"],
     output: "readonly string[]",
     failureCodes: ["invalid_runtime_model"],
     explain:
-      "dec_DA1602487428A58E8B446ECE38/CH2: dispatch uses the authored/observed model intersection. Independent accounts without an observation admit no models. Refresh never authors model choices. Empty independent accounts may be created disabled, signed in and probed before models are selected and enablement is requested.",
+      "dec_DA1602487428A58E8B446ECE38/CH2: Refresh never authors choices. Independent accounts require a probe. Codex model/list is advisory because it can lag exec. Other accounts use the intersection except that an empty intersection keeps operator-login choices. Warn on missing configured models.",
     consumers: [
       "packages/daemon/src/daemon-host/agent-runtime-instance-store.ts",
       "packages/daemon/src/daemon-host/runtime-instance-selection.ts",
@@ -140,7 +167,7 @@ const runtimeInstanceSchedulingPolicy = {
   ownerRef: "runtime-instance",
   unit: "priority tier, same-tier strategy and node-local activity",
   bounds:
-    "Account model admission intersects authored choices with observed entitlements; unobserved independent accounts admit none. Empty authored choices are allowed only for disabled independent subscription bootstrap; observed catalogs stay non-empty. Tier is an integer 1..9 (default 1), lower first after local model and health admission. Agent selectionStrategy overrides repository selectionStrategy (default sticky). Sticky prefers the first idle instance; lru minimizes this node's starting, active and unproven-stop attempt count across all repository/Fleet runtime owners, then O(1) node-local dispatch sequence. Selection never queries repository lifecycle or dispatch history for load. Recovery seeds existing bounded, owner-fenced local candidates before session/auth I/O. Activity is removed only for proven_stopped or explicit no-process start rejection; settlement alone does not prove a process stopped. Explicit pins and resumed sessions retain instance affinity. Model catalog exact/case-insensitive spelling resolves launch compatibility within an admitted pool.",
+    "Model eligibility follows runtime-instance-account-model-eligibility. Independent accounts require a probe. Empty authored choices are allowed only for disabled independent subscription bootstrap; observed catalogs stay non-empty. Tier is an integer 1..9 (default 1), lower first after local model and health admission. Agent selectionStrategy overrides repository selectionStrategy (default sticky). Sticky prefers the first idle instance; lru minimizes this node's starting, active and unproven-stop attempt count across all repository/Fleet runtime owners, then O(1) node-local dispatch sequence. Selection never queries repository lifecycle or dispatch history for load. Recovery seeds existing bounded, owner-fenced local candidates before session/auth I/O. Activity is removed only for proven_stopped or explicit no-process start rejection; settlement alone does not prove a process stopped. Explicit pins and resumed sessions retain instance affinity. Model catalog exact/case-insensitive spelling resolves launch compatibility within an admitted pool.",
   defaultValue: { tier: 1, selectionStrategy: "sticky" },
   version: 2,
   scope: "RuntimeInstance, Agent scheduling configuration and dispatch receipts",

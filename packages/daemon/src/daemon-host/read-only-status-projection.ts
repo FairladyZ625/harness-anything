@@ -1,3 +1,4 @@
+import { runtimeInstanceModelCatalogWarning } from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
 import { projectRuntimeProviderHealth } from "@harness-anything/kernel";
 import { scrubSecretText } from "../runtime-engine/secret-scrub.ts";
 import type { FleetFieldState, FleetOverviewResult } from "./fleet/fleet-overview-read.ts";
@@ -47,11 +48,7 @@ function projectReadOnlyConfiguration(raw: unknown): Readonly<Record<string, unk
   return projected;
 }
 
-function projectReadOnlyRuntimeInstance(
-  row: Record<string, unknown>,
-  nodeId: string,
-  now: string,
-): Record<string, unknown> {
+function projectReadOnlyRuntimeInstance(row: Record<string, unknown>, nodeId: string, now: string) {
   const rawReadiness =
       row.authReadiness !== null && typeof row.authReadiness === "object" && !Array.isArray(row.authReadiness)
         ? (row.authReadiness as Record<string, unknown>)
@@ -161,7 +158,8 @@ export function projectReadOnlyRuntimeInstanceList(input: {
   readonly nodeId: string;
   readonly now: string;
 }): JsonObject {
-  const instances = input.instances.map((row) => projectReadOnlyRuntimeInstance(row, input.nodeId, input.now));
+  const instances = input.instances.map((row) => projectReadOnlyRuntimeInstance(row, input.nodeId, input.now)),
+    modelCatalogWarnings = instances.map(runtimeInstanceModelCatalogWarning).filter(Boolean).map(sanitizeReadOnlyText);
   return {
     schema: "command-receipt/v2",
     ok: true,
@@ -171,7 +169,8 @@ export function projectReadOnlyRuntimeInstanceList(input: {
     nodeId: input.nodeId,
     instances,
     evidence: JSON.stringify({ nodeId: input.nodeId, instances }),
-    summary: formatReadOnlyRuntimeInstanceListSummary(instances, input.now),
+    modelCatalogWarnings,
+    summary: [formatReadOnlyRuntimeInstanceListSummary(instances, input.now), ...modelCatalogWarnings].join("\n"),
   } as JsonObject;
 }
 

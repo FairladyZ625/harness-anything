@@ -1,5 +1,8 @@
-import { runtimeInstanceDispatchModels } from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
-import { createRuntimeInstanceDispatchState } from "./runtime-instance-selection.ts";
+import {
+  runtimeInstanceDispatchModels,
+  runtimeInstanceModelCatalogWarning,
+} from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
+import { createRuntimeInstanceDispatchState, selectLaunchModel } from "./runtime-instance-selection.ts";
 import {
   commandInterceptionNeedsFiles,
   compileCommandInterceptionFiles,
@@ -973,7 +976,7 @@ export function openRuntimeInstanceStore(input: {
         "runtime_instance_disabled",
         `Runtime instance ${instanceId} is disabled; run ha runtime instance update ${instanceId} --enable.`,
       );
-    const model = selectRuntimeModel(config, request.model),
+    const model = selectLaunchModel(config, request.model),
       effort = selectRuntimeEffort(config, request.effort),
       fast = selectRuntimeFast(config, request.fast),
       permissionMode = runtimePermissionMode(request.permissionMode ?? config.permissionMode, config.kindId),
@@ -1124,15 +1127,11 @@ export function openRuntimeInstanceStore(input: {
       if (readiness.code !== null) throw runtimeInstanceError(readiness.code, readiness.hint!);
       // Authentication keeps its own refusal code. Before returning any launch, admit the
       // model against the current authored choices and the freshest account observation.
-      selectRuntimeModel(
-        {
-          ...config,
-          models: runtimeInstanceDispatchModels({
-            ...currentAccountForCut(launchCut),
-            ...(probe.availableModels === undefined ? {} : { availableModels: probe.availableModels }),
-          }),
-        },
+      const account = currentAccountForCut(launchCut);
+      selectLaunchModel(
+        probe.availableModels ? { ...account, availableModels: probe.availableModels } : account,
         model,
+        true,
       );
       return finishLaunch({
         definition,
@@ -1376,9 +1375,11 @@ export function openRuntimeInstanceStore(input: {
         configs = read(recorded ?? live ?? []).filter((config) => all || config.enabled),
         installations = recorded ?? (live ?? []).map(withoutHostPaths);
       const listed = (instances: readonly RuntimeInstanceSummary[]) => {
-        const summary = formatRuntimeInstanceListSummary(instances, installations);
+        const modelCatalogWarnings = instances.map(runtimeInstanceModelCatalogWarning).filter(Boolean),
+          summary = [formatRuntimeInstanceListSummary(instances, installations), ...modelCatalogWarnings].join("\n");
         return {
           ...base,
+          modelCatalogWarnings,
           instances,
           installations,
           subscriptionIsolationKinds: runtimeKindIds.filter((kindId) =>
@@ -1556,7 +1557,7 @@ export function openRuntimeInstanceStore(input: {
       if (models.length > 0 && !models.includes(defaultModel))
         throw runtimeInstanceError(
           "invalid_runtime_model",
-          `Default model ${defaultModel} is not in the instance model set. Supported models: ${models.join(", ")}.`,
+          `Default model ${defaultModel} is not in the instance model set. Supported models: ${models.join(", ")}. ${runtimeInstanceModelCatalogWarning({ ...current, models })}`.trimEnd(),
         );
       const isolationState = hasIsolation
         ? action.isolationState
@@ -1590,9 +1591,8 @@ export function openRuntimeInstanceStore(input: {
         platform,
       );
       const accountChanged = accountIdentityChanged(current, updated),
-        dispatchModels = runtimeInstanceDispatchModels(
-          accountChanged ? { ...updated, availableModels: undefined } : updated,
-        );
+        account = accountChanged ? { ...updated, availableModels: undefined } : updated,
+        dispatchModels = runtimeInstanceDispatchModels(account);
       if (
         hasEnabled &&
         enabled &&
@@ -1600,7 +1600,7 @@ export function openRuntimeInstanceStore(input: {
       )
         throw runtimeInstanceError(
           "invalid_runtime_model",
-          "Select models observed for this account before enabling it.",
+          `Select models observed for this account before enabling it. ${runtimeInstanceModelCatalogWarning(account)}`.trimEnd(),
         );
       ensureOperatorInstanceSlot(
         updated,
@@ -1643,26 +1643,24 @@ export function openRuntimeInstanceStore(input: {
         config = readOne(instanceId, witnessed);
       if (!config)
         throw runtimeInstanceError("runtime_instance_not_found", `Runtime instance ${instanceId} does not exist.`);
-      if (action.probe === true) {
-        const cut = accountCut(config);
-        return refreshAccount(instanceId, { witnessed: witnessed!, config }).then((result) => {
-          const instance = publicConfig(currentAccountForCut(cut), result.readiness);
-          return {
-            ...base,
-            instance,
-            modelCatalogReadiness: result.modelCatalogReadiness,
-            evidence: JSON.stringify({ ...instance, modelCatalogReadiness: result.modelCatalogReadiness }),
-            summary: formatRuntimeInstanceShowSummary(instanceId, instance, result.modelCatalogReadiness),
-          };
-        });
-      }
-      const instance = publicConfig(config, readiness.get(config.instanceId));
-      return {
-        ...base,
-        instance,
-        evidence: JSON.stringify(instance),
-        summary: formatRuntimeInstanceShowSummary(instanceId, instance),
+      const show = (instance: RuntimeInstanceSummary, modelCatalogReadiness?: RuntimeAuthReadiness) => {
+        const warning = runtimeInstanceModelCatalogWarning(instance);
+        return {
+          ...base,
+          instance,
+          ...(modelCatalogReadiness ? { modelCatalogReadiness } : {}),
+          ...(warning ? { modelCatalogWarnings: [warning] } : {}),
+          evidence: JSON.stringify(action.probe ? { ...instance, modelCatalogReadiness } : instance),
+          summary: [formatRuntimeInstanceShowSummary(instanceId, instance, modelCatalogReadiness), warning]
+            .filter(Boolean)
+            .join("\n"),
+        };
       };
+      if (action.probe !== true) return show(publicConfig(config, readiness.get(config.instanceId)));
+      const cut = accountCut(config);
+      return refreshAccount(instanceId, { witnessed: witnessed!, config }).then((result) =>
+        show(publicConfig(currentAccountForCut(cut), result.readiness), result.modelCatalogReadiness),
+      );
     }
     if (kind === "runtime-instance-delete") {
       remove(instanceId);

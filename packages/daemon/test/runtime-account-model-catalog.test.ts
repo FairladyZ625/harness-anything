@@ -1,6 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -525,6 +525,47 @@ test("OpenCode probe succeeds when standalone auth list creates or mutates SQLit
     const authed = await store.command({ kind: "runtime-instance-show", instanceId: "opencode-iso", probe: true });
     assert.equal((authed.instance as { authReadiness: { status: string } }).authReadiness.status, "ready");
     assert.deepEqual(store.read("opencode-iso")?.availableModels, ["google-ai-plan/gemini-4-neon"]);
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test("Codex model/list keeps the selected login but cannot load its model_catalog_json", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-codex-config-"));
+  try {
+    const executablePath = writeProviderExecutable(
+      path.join(root, "codex"),
+      `
+      const fs = require("node:fs"), path = require("node:path");
+      const home = process.env.CODEX_HOME || path.join(process.env.HOME, ".codex");
+      if (process.argv[2] !== "app-server") process.exit(94);
+      const account = fs.readFileSync(path.join(home, "auth.json"), "utf8");
+      const config = path.join(home, "config.toml");
+      const poisoned = fs.existsSync(config) && fs.readFileSync(config, "utf8").includes("model_catalog_json");
+      fs.writeFileSync(path.join(process.env.HOME,"probe-path"),home);
+      require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+        const m=JSON.parse(line); if(m.method==="initialized") return;
+        const result=m.method==="initialize"?{}:{data:[{model:poisoned?"stale":account}],nextCursor:null};
+        console.log(JSON.stringify({id:m.id,result}));
+      });
+    `,
+    );
+    for (const name of [".codex", "independent"]) {
+      const home = path.join(root, name),
+        config = path.join(home, "config.toml");
+      mkdirSync(home);
+      writeFileSync(config, 'model_catalog_json = "cockpit-model-catalog.json"');
+      writeFileSync(path.join(home, "auth.json"), name);
+      const env = { HOME: root, USERPROFILE: root, ...(name === ".codex" ? {} : { CODEX_HOME: home }) };
+      const result = await createRuntimeInstanceAccountProbe(process.platform).probeModels({
+        kindId: "codex",
+        executablePath,
+        env,
+      });
+      assert.deepEqual(result?.models, [name]);
+      assert.equal(readFileSync(config, "utf8"), 'model_catalog_json = "cockpit-model-catalog.json"');
+      assert.equal(existsSync(readFileSync(path.join(root, "probe-path"), "utf8")), false);
+    }
   } finally {
     removeTempRepository(root);
   }

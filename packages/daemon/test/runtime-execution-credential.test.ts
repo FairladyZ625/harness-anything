@@ -1380,6 +1380,8 @@ test("read-only projections strip secrets, headers, credentialRefs, baseUrls, ho
   assert.doesNotThrow(() => parseClientRpcResponse("daemon.runtimeInstance.list", runtimeReceipt));
   const serializedRuntime = JSON.stringify(runtimeReceipt);
   const projectedInstance = (runtimeReceipt.instances as Record<string, unknown>[])[0]!;
+  assert.match(String(runtimeReceipt.summary), /Missing \["gpt-6-mini"\].*model_catalog_json/u);
+  assert.doesNotMatch(String(runtimeReceipt.summary), /empty intersection/iu);
   assert.equal(projectedInstance.instanceId, "codex-prod");
   assert.equal(projectedInstance.kindId, "codex");
   assert.equal(projectedInstance.providerId, "openai");

@@ -1,3 +1,6 @@
+import path from "node:path";
+import { ensureSharedAuthFile, providerAuthFile, sharedProviderDirectory } from "./agent-runtime-instance-storage.ts";
+import { createHostScratchDirectory } from "./host-environment-io.ts";
 import { runtimeInstanceError } from "./agent-runtime-instance-config.ts";
 import { runExecutable } from "./agent-runtime-installation-discovery.ts";
 import type { RuntimeInstanceKind } from "./agent-runtime-instance-types.ts";
@@ -42,6 +45,16 @@ export async function probeSessionModelCatalog(
       return catalog(rows(data.models).map((row) => row.value));
     }
     throw invalidCatalog();
+  }
+  // app-server 0.177.3 rejects exec's --ignore-user-config. Scope the
+  // login-only home to this process, including setup failures and aborts.
+  using scratch = kind === "codex-app-server" ? codexProbeHome() : undefined;
+  if (scratch) {
+    const home = sharedProviderDirectory(input.env, input.kindId, platform),
+      auth = providerAuthFile(input.kindId);
+    if (home && auth) ensureSharedAuthFile(path.join(home, auth), path.join(scratch.directory, auth));
+    options.cwd = scratch.directory;
+    options.env = { ...input.env, CODEX_HOME: scratch.directory };
   }
   let result: RuntimeAccountModelCatalog | null = null;
   let acpSession: ReturnType<typeof runAcpProviderSession> | undefined;
@@ -111,6 +124,11 @@ export async function probeSessionModelCatalog(
     throw failure ?? error;
   });
   return result;
+}
+
+function codexProbeHome() {
+  const { directory, close } = createHostScratchDirectory("providerProbeHome");
+  return { directory, [Symbol.dispose]: close };
 }
 
 function acpCatalogFailure(session: ReturnType<typeof runAcpProviderSession>): Error | null {
