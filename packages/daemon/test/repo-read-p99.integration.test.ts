@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget, performanceBudgetsEnabled } from "../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
 import { registerDaemonRepo } from "@harness-anything/storage";
 import { once } from "node:events";
@@ -48,16 +49,17 @@ test(
       t.diagnostic(
         `paired-read-p99=${JSON.stringify({ samples: frozenRoot ? 5 : 20, slowReadMs, before, after, negativeControl: "responsiveness assertion rejected entry-thread reads" })}`,
       );
-      const responsive = (metrics: Record<string, number>) => {
-        assert.ok(metrics.status! < 500, JSON.stringify(metrics));
-        assert.ok(metrics.hello! < 500, JSON.stringify(metrics));
-      };
-      // Same responsiveness assertion is red with the read restored to the entry thread.
-      assert.throws(() => responsive(before), { code: "ERR_ASSERTION" });
-      responsive(after);
+      if (performanceBudgetsEnabled()) {
+        const responsive = (metrics: Record<string, number>) => {
+          assertPerformanceBudget(metrics.status!, 500, JSON.stringify(metrics));
+          assertPerformanceBudget(metrics.hello!, 500, JSON.stringify(metrics));
+        };
+        assert.throws(() => responsive(before), { code: "ERR_ASSERTION" });
+        responsive(after);
+        assert.ok(after.write! < before.write!, JSON.stringify({ before, after }));
+      }
       assert.equal(before.readTimeouts, frozenRoot ? 5 : 20);
       assert.equal(after.readTimeouts, 0, "all probes, including writes, must finish before releasing the slow read");
-      assert.ok(after.write! < before.write!, JSON.stringify({ before, after }));
     } finally {
       if (frozenRoot) removeTempRepository(frozenRoot);
     }

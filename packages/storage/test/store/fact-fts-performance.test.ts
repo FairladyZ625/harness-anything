@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget } from "../../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
@@ -88,7 +89,7 @@ test("100k Fact FTS exact searches stay indexed with p95 below 10ms", (context) 
     samples.sort((left, right) => left - right);
     const p95 = samples[Math.ceil(samples.length * 0.95) - 1]!;
     context.diagnostic(`fact-fts rows=100000 samples=200 p95=${p95.toFixed(3)}ms`);
-    assert.ok(p95 < 10, `100k Fact FTS p95 ${p95.toFixed(3)}ms exceeded 10ms`);
+    assertPerformanceBudget(p95, 10, `100k Fact FTS p95 ${p95.toFixed(3)}ms exceeded 10ms`);
     assert.equal(
       readFactGraphRows(db).facts.length,
       100_000,
@@ -159,7 +160,7 @@ test("10k Decision FTS searches stay indexed after refresh with p95 below 10ms",
     samples.sort((left, right) => left - right);
     const p95 = samples[Math.ceil(samples.length * 0.95) - 1]!;
     context.diagnostic(`decision-fts rows=10000 samples=200 p95=${p95.toFixed(3)}ms`);
-    assert.ok(p95 < 10, `10k Decision FTS p95 ${p95.toFixed(3)}ms exceeded 10ms`);
+    assertPerformanceBudget(p95, 10, `10k Decision FTS p95 ${p95.toFixed(3)}ms exceeded 10ms`);
   } finally {
     db.close();
   }

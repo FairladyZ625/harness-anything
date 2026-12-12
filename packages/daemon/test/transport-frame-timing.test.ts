@@ -6,7 +6,7 @@ import { serveJsonRpcStream } from "../src/daemon-host/transport/json-rpc-stream
 import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
 
 function timingFor(adjustFrameArrival: ((observedAtMs: number) => number) | undefined, line: string) {
-  return new Promise<{ frameReceivedAt: number; observedAt: number; frameBytes: number | undefined }>(
+  return new Promise<{ frameReceivedAt: number; stallMs: number; frameBytes: number | undefined }>(
     (resolve, reject) => {
       const input = Readable.from([line]),
         output = new Writable({
@@ -27,7 +27,7 @@ function timingFor(adjustFrameArrival: ((observedAtMs: number) => number) | unde
           handle: async (_request, timing) => {
             resolve({
               frameReceivedAt: timing?.frameReceivedAt ?? 0,
-              observedAt: Date.now(),
+              stallMs: timing?.eventLoopStallMs ?? 0,
               frameBytes: timing?.frameBytes,
             });
             return { jsonrpc: "2.0", id: 1, result: { ok: true } };
@@ -46,8 +46,9 @@ test("a frame read after a main-thread stall is dated earlier so its queue wait 
   const line = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.status", params: {} })}\n`,
     normal = await timingFor(undefined, line),
     stalled = await timingFor((observedAtMs) => observedAtMs - 250, line);
-  assert.ok(normal.observedAt - normal.frameReceivedAt < 100);
-  assert.ok(stalled.observedAt - stalled.frameReceivedAt >= 240, JSON.stringify(stalled));
+  assert.ok(normal.frameReceivedAt > 0);
+  assert.equal(normal.stallMs, 0);
+  assert.equal(stalled.stallMs, 250);
   assert.equal(stalled.frameBytes, Buffer.byteLength(line));
 });
 

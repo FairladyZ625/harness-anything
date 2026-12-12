@@ -46,7 +46,7 @@ const comparisons = new Set(["<", "<=", ">", ">="]);
 const pollHelperModule = /(?:^|\/)wait-for-condition(?:\.[cm]?[jt]s)?$/u;
 const pollHelperName = /^eventually/u;
 const deadlineOption = /^(?:timeoutMs|timeout|intervalMs)$/u;
-const elapsedName = /(?:duration|elapsed|latency)Ms$/iu;
+const elapsedName = /(?:(?:duration|elapsed|latency|cpu|write|read|exit|wall)Ms|p\d\d(?:Ms)?|cpuPercent)$/iu;
 
 // Follow writes in the same lexical variable, including assignments after a literal fixture
 // initializer. References come from ESLint's existing scope graph; no program-wide data-flow pass.
@@ -72,6 +72,8 @@ function numericLimit(node, sourceCode, seen = new Set()) {
   seen.add(node);
   if (node.type === "UnaryExpression" && ["+", "-"].includes(node.operator))
     return numericLimit(node.argument, sourceCode, seen);
+  if (node.type === "ConditionalExpression")
+    return numericLimit(node.consequent, sourceCode, new Set(seen)) && numericLimit(node.alternate, sourceCode, seen);
   if (node.type === "BinaryExpression" && ["+", "-", "*", "/", "%", "**"].includes(node.operator))
     return numericLimit(node.left, sourceCode, new Set(seen)) && numericLimit(node.right, sourceCode, seen);
   if (node.type === "Literal") return typeof node.value === "number";
@@ -89,9 +91,17 @@ function clockInstant(node, sourceCode, seen = new Set()) {
 function measuredElapsed(node, sourceCode, seen = new Set()) {
   if (!node || seen.has(node)) return false;
   seen.add(node);
+  if (node.type === "TSNonNullExpression" || node.type === "TSAsExpression")
+    return measuredElapsed(node.expression, sourceCode, seen);
+  if (node.type === "CallExpression" && ["round", "ceil", "floor"].includes(node.callee.property?.name))
+    return measuredElapsed(node.arguments[0], sourceCode, seen);
   if (node.type === "BinaryExpression" && node.operator === "-")
     return (
       containsNow(node, sourceCode.visitorKeys) ||
+      (node.left.type === "MemberExpression" &&
+        /AtMs$/u.test(node.left.property.name ?? "") &&
+        node.right.type === "MemberExpression" &&
+        /AtMs$/u.test(node.right.property.name ?? "")) ||
       (clockInstant(node.left, sourceCode) && clockInstant(node.right, sourceCode))
     );
   if (node.type === "Identifier") {
@@ -104,6 +114,7 @@ function measuredElapsed(node, sourceCode, seen = new Set()) {
   }
   if (node.type === "MemberExpression") {
     const name = node.computed ? node.property.value : node.property.name;
+    if (node.computed && node.object.type === "Identifier" && elapsedName.test(node.object.name)) return true;
     const objects = node.object.type === "ObjectExpression" ? [node.object] : assignedValues(node.object, sourceCode);
     const values = objects.flatMap((object) =>
       object.type === "ObjectExpression"
@@ -297,7 +308,7 @@ export default {
     ],
     messages: {
       forbidden:
-        "Wall-clock correctness wait requires an exact allowlist entry naming the event that cannot be awaited. Baseline key: {{key}}",
+        "Use events or counts for correctness and move CPU/latency limits to assertPerformanceBudget. Baseline key: {{key}}",
     },
   },
   create(context) {
