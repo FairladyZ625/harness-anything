@@ -39,7 +39,7 @@ import {
   shardWorkerCount,
 } from "../ontology-durable-action-authorization.mjs";
 import { exitCodeFor } from "../ontology-gate-lib.mjs";
-import { baselineFlowGraph, mutatedFlowGraph } from "./authorization-baseline.mjs";
+import { baselineAuthorizationInputs, baselineFlowGraph, mutatedFlowGraph } from "./authorization-baseline.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 test("authorization admission is bounded by the runner CPU and memory budgets", () => {
@@ -477,7 +477,7 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
     "task.submit",
     "task.unpin",
   ];
-  const inputs = await loadAuthorizationInputs(repoRoot);
+  const inputs = await baselineAuthorizationInputs();
   const today = new Date().toISOString().slice(0, 10);
   const options = { only, today };
   const changedFiles = [file];
