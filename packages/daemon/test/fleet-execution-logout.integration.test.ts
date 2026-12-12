@@ -30,10 +30,22 @@ import { waitForLocalIdentityRetirement } from "./fixtures/fleet-settled-identit
 
 // Real provider process, child CLI, edge socket, Fleet TLS, center writer and isolated realm.
 // The edge has neither a center admin config nor a center secret.
-test(
-  "edge execution requires a device session after logout without center configuration",
-  { timeout: process.platform === "win32" ? 240_000 : 120_000 },
-  async (t) => {
+test("edge execution requires a device session after logout without center configuration", async (t) => {
+  // Each phase drives real CLI processes. Bound a stalled phase independently of
+  // the time already spent on earlier phases, retaining the same live dispatches.
+  const scenario = exerciseLogout();
+  for (const phase of ["worker submission", "superseded review", "identity retirement"] as const) {
+    let completed = false;
+    await t.test(phase, { timeout: process.platform === "win32" ? 240_000 : 120_000 }, async () => {
+      const step = await scenario.next();
+      assert.equal(step.value, phase);
+      assert.equal(step.done, phase === "identity retirement");
+      completed = true;
+    });
+    if (!completed) return;
+  }
+
+  async function* exerciseLogout() {
     let cleanup = async () => {};
     t.after(() => cleanup());
     const live = new Set<string>();
@@ -487,6 +499,7 @@ test(
     assert.equal(unchanged.outcome, "no_changes", JSON.stringify(unchanged));
     const submitted = await cli(["task", "submit", taskId]);
     assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+    yield "worker submission";
     signInAt(path.join(f.root, "user"), "person-owner");
     await catchUpReplica({
       ...peer,
@@ -848,24 +861,27 @@ test(
       JSON.stringify({ ...ownerSession, accessToken: "owner-return-node-slow", loginTarget: reviewRoot }),
     );
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
-    const staleSettled = await waitForArrival(
-      async () => {
-        const result = await f.host.read(
-          repoId,
-          "repo.agentRuntime.sessions.read",
-          { runtimeSessionId: reviewRuntime },
-          centerAuth(),
-        );
-        return result.session.activity.outcome ? result.session : null;
-      },
-      watchDirectoryArrival(path.join(f.repo, ".harness")),
-    );
+    const waitForSettlement = async (runtimeSessionId: string) => {
+      await f.host.awaitRuntimeSessions(
+        repoId,
+        { runtimeSessionIds: [runtimeSessionId] },
+        { ...centerAuth(), connectionSignal: t.signal },
+      );
+      const result = await f.host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, centerAuth());
+      return result.session;
+    };
+    const waitForTerminalStream = (dispatchId: string) =>
+      waitForArrival(
+        () => {
+          const stream = readDispatchStream(reviewRoot, dispatchId);
+          return stream?.terminalOutcome ? stream : null;
+        },
+        watchDirectoryArrival(path.join(reviewRoot, ".harness/runtime")),
+      );
+    const staleSettled = await waitForSettlement(reviewRuntime);
     assert.equal(staleSettled.activity.outcome, "failed", JSON.stringify(f.runtimeArchiveReceipts));
     assert.equal(staleSettled.liveness, "exited");
-    const staleStream = await waitForArrival(
-      () => readDispatchStream(reviewRoot, reviewDispatch),
-      watchDirectoryArrival(path.join(reviewRoot, ".harness/runtime")),
-    );
+    const staleStream = await waitForTerminalStream(reviewDispatch);
     assert.equal(staleStream?.terminalOutcome?.payload.reasonCode, "runtime_archive_failed");
     assert.match(staleStream?.terminalOutcome?.body ?? "", /execution_credential_rejected/u);
     reviewLive.delete(reviewRuntime);
@@ -876,24 +892,11 @@ test(
     assert.equal(cancelled.outcome, "applied", JSON.stringify(cancelled));
     // Cancellation acknowledgement can race the provider exit callback. Observe the
     // canonical exit as well as cancellation before inspecting completed settlement.
-    const cancelSettled = await waitForArrival(
-      async () => {
-        const result = await f.host.read(
-          repoId,
-          "repo.agentRuntime.sessions.read",
-          { runtimeSessionId: cancelRuntime },
-          centerAuth(),
-        );
-        return result.session.liveness === "exited" && result.session.activity.resultRef ? result.session : null;
-      },
-      watchDirectoryArrival(path.join(f.repo, ".harness")),
-    );
+    const cancelSettled = await waitForSettlement(cancelRuntime);
+    assert.ok(cancelSettled.activity.resultRef);
     assert.equal(cancelSettled.liveness, "exited");
     assert.equal(cancelSettled.activity.outcome, "cancelled");
-    const cancelledStream = await waitForArrival(
-      () => readDispatchStream(reviewRoot, cancelDispatch),
-      watchDirectoryArrival(path.join(reviewRoot, ".harness/runtime")),
-    );
+    const cancelledStream = await waitForTerminalStream(cancelDispatch);
     assert.equal(cancelledStream.terminalOutcome?.payload.outcome, "cancelled", JSON.stringify(cancelledStream));
     reviewLive.delete(cancelRuntime);
     assert.deepEqual((await show()).reviews, s1.reviews, "neither stale settlement may register a review");
@@ -905,6 +908,7 @@ test(
     t.diagnostic(
       "Stale S1 natural exit and owner cancel reached canonical failed/cancelled terminals without reviews.",
     );
+    yield "superseded review";
     await catchUpReplica({
       ...peer,
       nodeId: "node-slow",
@@ -961,36 +965,14 @@ test(
     const consent = await reviewCli(["task", "complete", taskId, "--consent"]);
     assert.equal(consent.code, "execution_credential_rejected", JSON.stringify(consent));
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
-    const reviewSettled = await waitForArrival(
-      async () => {
-        const result = await f.host.read(
-          repoId,
-          "repo.agentRuntime.sessions.read",
-          { runtimeSessionId: reviewRuntime },
-          centerAuth(),
-        );
-        return result.session.activity.outcome ? result.session : null;
-      },
-      watchDirectoryArrival(path.join(f.repo, ".harness")),
-    );
+    const reviewSettled = await waitForSettlement(reviewRuntime);
     // The edge settles without a local projection, so its reviewer settlement cannot witness the
     // registered review; the receipt stays honestly stopped instead of restating success from the
     // exit/result pair. The registered review itself is asserted through `show()` below.
     assert.equal(reviewSettled.activity.outcome, "stopped", JSON.stringify(f.runtimeArchiveReceipts));
     reviewLive.delete(reviewRuntime);
     writeFileSync(path.join(f.root, `${runtimeId}.finish`), "finish");
-    const settled = await waitForArrival(
-      async () => {
-        const result = await f.host.read(
-          repoId,
-          "repo.agentRuntime.sessions.read",
-          { runtimeSessionId: runtimeId },
-          centerAuth(),
-        );
-        return result.session.activity.outcome ? result.session : null;
-      },
-      watchDirectoryArrival(path.join(f.repo, ".harness")),
-    );
+    const settled = await waitForSettlement(runtimeId);
     assert.equal(settled.liveness, "exited");
     // Same edge honesty: no local delivery witness, so the session reports its settled stopped.
     assert.equal(settled.activity.outcome, "stopped", JSON.stringify(f.runtimeArchiveReceipts));
@@ -1031,5 +1013,6 @@ test(
     );
     const directReceipt = JSON.parse(directAfter.stdout) as JsonObject;
     assert.equal(directReceipt.code, "authorization_denied", JSON.stringify(directReceipt));
-  },
-);
+    return "identity retirement";
+  }
+});

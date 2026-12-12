@@ -187,14 +187,21 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
         authority: { url: fixture.owners.url, realm: "harness" },
       }),
     );
-    await createIdentitySession(edgeUserRoot, {
+    // status() starts a background renewal loop. Retire this bootstrap owner before
+    // the daemon takes over, or it can renew through the still-online fixture.
+    const bootstrap = createIdentitySession(edgeUserRoot, {
       fetch: fixture.owners.keycloak.fetch,
       loginAuthority: async () => ({
         url: fixture.owners.url,
         realm: "harness",
         clientId: `harness-node-${fixture.subject.nodeId}`,
       }),
-    }).status(edgeRoot);
+    });
+    try {
+      assert.equal((await bootstrap.status(edgeRoot)).authenticated, true);
+    } finally {
+      await bootstrap.close?.();
+    }
     let finish: (() => void) | undefined,
       cancel: (() => void) | undefined,
       terminateCalls = 0;
@@ -393,10 +400,9 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
           session = JSON.parse(sessionStore.read()!);
         // The offline grant has no locally known deadline. Expire only the access token so an
         // unreachable Keycloak yields the persisted replica identity for this read.
-        sessionStore.write(
-          JSON.stringify({ ...session, expiresAt: Date.now() - 1, sessionExpiresAt: Date.now() + 3_600_000 }),
-        );
         edgeKeycloakAvailable = false;
+        const offlineSession = JSON.stringify({ ...session, expiresAt: Date.now() - 1, sessionExpiresAt: null });
+        sessionStore.write(offlineSession);
         interactiveSessionAvailable = false;
         const activeAwaitRouteCount = edgeAwaitRouteCount + 1;
         const sessionPrincipalCallCount = sessionPrincipalMethods.length;
@@ -445,13 +451,21 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
           "offline read identity must not append a runtime steer",
         );
         assert.equal(awaitRequests, 0, "offline cancellation must not reach the center");
-        sessionStore.write(JSON.stringify(session));
-        edgeKeycloakAvailable = true;
+        await sessionStore.withLock(async () => {
+          assert.ok(sessionStore.read() === offlineSession, "offline wait must retain the original device grant");
+          sessionStore.write(JSON.stringify(session));
+          edgeKeycloakAvailable = true;
+        });
         interactiveSessionAvailable = true;
         finish!();
       } else {
         waiting = invoke(["runtime", "status", receipt.runtimeSessionId, "--wait", "--no-stream"]);
-        await waitStarted.promise;
+        await Promise.race([
+          waitStarted.promise,
+          waiting.then((early) => {
+            throw new Error(`--wait exited before reaching the center: ${JSON.stringify(early)}`);
+          }),
+        ]);
         assert.equal(awaitRequests, 1);
       }
       if (scenario === "reconnect") {
