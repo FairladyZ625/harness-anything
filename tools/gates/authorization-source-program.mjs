@@ -35,7 +35,6 @@ function workspaceSourcePaths(sourceRoot, anchorRoot = sourceRoot) {
 
 export function createSourceProgram(rootDir, { anchorRoot, files, sourceFiles, sourceOverrides, oldProgram }) {
   const workspacePaths = workspaceSourcePaths(rootDir, anchorRoot),
-    overrides = new Map([...sourceOverrides].map(([file, text]) => [path.resolve(rootDir, file), text])),
     options = {
       noEmit: true,
       allowJs: sourceFiles.some((file) => /\.[cm]?js$/u.test(file)),
@@ -50,12 +49,28 @@ export function createSourceProgram(rootDir, { anchorRoot, files, sourceFiles, s
       types: [],
       ...(Object.keys(workspacePaths).length > 0 ? { baseUrl: rootDir, paths: workspacePaths } : {}),
     },
-    host = ts.createCompilerHost(options),
-    readSource = host.getSourceFile;
-  host.readFile = (file) => overrides.get(path.resolve(file)) ?? ts.sys.readFile(file);
-  host.fileExists = (file) => overrides.has(path.resolve(file)) || ts.sys.fileExists(file);
-  host.getSourceFile = (file, languageVersion, onError, shouldCreateNewSourceFile) =>
-    (!overrides.has(path.resolve(file)) && oldProgram?.getSourceFile(file)) ||
-    readSource(file, languageVersion, onError, shouldCreateNewSourceFile);
-  return ts.createProgram({ rootNames: files.map((file) => path.join(rootDir, file)), options, host, oldProgram });
+    host = ts.createCompilerHost(options);
+  if (sourceOverrides.size > 0 || oldProgram) {
+    const overrides = new Map([...sourceOverrides].map(([file, text]) => [path.resolve(rootDir, file), text])),
+      virtualDirectories = new Set(),
+      { getSourceFile, readFile, fileExists, directoryExists } = host;
+    for (const file of overrides.keys()) {
+      for (let dir = path.dirname(file); !directoryExists(dir); dir = path.dirname(dir)) virtualDirectories.add(dir);
+    }
+    host.readFile = (file) => overrides.get(path.resolve(file)) ?? readFile(file);
+    host.fileExists = (file) => overrides.has(path.resolve(file)) || fileExists(file);
+    host.directoryExists = (dir) => virtualDirectories.has(path.resolve(dir)) || directoryExists(dir);
+    // The old Program represents the immutable disk baseline. Its typed answers are
+    // never reused, and an overridden file is always parsed from the current text.
+    host.getSourceFile = (file, languageVersion, onError, shouldCreateNewSourceFile) =>
+      (!shouldCreateNewSourceFile && !overrides.has(path.resolve(file)) && oldProgram?.getSourceFile(file)) ||
+      getSourceFile(file, languageVersion, onError, shouldCreateNewSourceFile);
+  }
+  const program = ts.createProgram({
+    rootNames: files.map((file) => path.join(rootDir, file)),
+    options,
+    host,
+    oldProgram,
+  });
+  return { program, resolutionHost: sourceOverrides.size > 0 ? host : ts.sys };
 }

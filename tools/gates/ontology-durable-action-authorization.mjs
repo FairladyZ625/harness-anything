@@ -930,6 +930,7 @@ export async function auditAuthorizationPart(rootDir, inputs, changedFiles, opti
     today = options.today ?? new Date().toISOString().slice(0, 10);
   const { graph, scope, witnesses } = auditAuthorization(rootDir, inputs, {
     sourceRoot,
+    graph: options.graph && freshEvaluationGraph(options.graph),
     only,
     changedFiles,
     prepareOnly: true,
@@ -1015,7 +1016,8 @@ function finishAuthorizationAudit(rootDir, inputs, { rows, sourceProofs }) {
 }
 
 export function collectAuthorizationAudit(rootDir, inputs, run, options = {}) {
-  const inventory = auditAuthorization(rootDir, inputs, { ...options, inventoryOnly: true });
+  const graph = options.graph && freshEvaluationGraph(options.graph);
+  const inventory = auditAuthorization(rootDir, inputs, { ...options, graph, inventoryOnly: true });
   return finishAuthorizationAudit(rootDir, inputs, readAuthorizationShards(run, inventory));
 }
 

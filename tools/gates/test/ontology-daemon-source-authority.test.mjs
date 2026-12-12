@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { auditDurableActionAuthorization } from "../ontology-durable-action-authorization.mjs";
-import { auditWithBaseline, baselineAuthorizationInputs } from "./authorization-baseline.mjs";
+import { auditWithBaseline, baselineAuthorizationInputs, mutatedFlowGraph } from "./authorization-baseline.mjs";
 import { replaceSourceOnce, runGit } from "./helpers.mjs";
 import { scanOntologyText } from "../ontology-closure-scan.mjs";
 import { buildFlowGraph } from "../authorization-flow-graph.mjs";
@@ -44,6 +44,12 @@ function audit(sourceRoot = repoRoot) {
   return auditWithBaseline(repoRoot, inputs, { sourceRoot, only: ["todo-add"] });
 }
 
+function virtualAudit(file, from, to, only = ["todo-add"]) {
+  const text = readFileSync(path.join(repoRoot, file), "utf8"),
+    graph = mutatedFlowGraph(new Map([[file, replaceSourceOnce(text, from, to, file)]]));
+  return auditWithBaseline(repoRoot, inputs, { graph, only });
+}
+
 const todoSource = inputs.constants.actionDeclarations
   .find((action) => action.kind === "todo-add")
   .ontology.sources.find((source) => source.role === "effect").candidateId;
@@ -56,14 +62,10 @@ test("todo-add authorization reaches its registered catalog runtime source", () 
   assert.equal(result.sourceRows.find((source) => source.id === todoSource)?.ok, true);
 });
 
-test("removing the todo catalog callback leaves its registered effect unproven", (t) => {
-  const dir = sourceCopy(t),
-    file = "packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts",
-    pathName = path.join(dir, file),
-    text = readFileSync(pathName, "utf8"),
+test("removing the todo catalog callback leaves its registered effect unproven", () => {
+  const file = "packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts",
     callback = "{ entity: { todo: (_contract, intent, actor, opId) => runTodoAction(cell, intent, actor, opId) } },";
-  writeFileSync(pathName, replaceSourceOnce(text, callback, "{}", file));
-  const result = audit(dir);
+  const result = virtualAudit(file, callback, "{}");
   assert.equal(result.rows.find((row) => row.id === "todo-add")?.ok, true);
   assert.equal(result.sourceRows.find((source) => source.id === todoSource)?.ok, false);
   assert.ok(result.findings.some((finding) => finding.includes(todoSource)));
@@ -118,21 +120,9 @@ second();
 });
 
 // CH1: a detached owner route cannot borrow its implementation's reachable source.
-test("a missing queued owner decision leaves its declared effect unproven", (t) => {
-  const dir = sourceCopy(t),
-    file = "packages/daemon/src/daemon-host/repo-cell-command-run.ts",
-    target = path.join(dir, file),
-    original = readFileSync(target, "utf8");
-  writeFileSync(
-    target,
-    replaceSourceOnce(
-      original,
-      "queuedDecision = await authorizeAtCurrentCut()!;",
-      "queuedDecision = undefined!;",
-      file,
-    ),
-  );
-  const result = audit(dir);
+test("a missing queued owner decision leaves its declared effect unproven", () => {
+  const file = "packages/daemon/src/daemon-host/repo-cell-command-run.ts",
+    result = virtualAudit(file, "queuedDecision = await authorizeAtCurrentCut()!;", "queuedDecision = undefined!;");
   assert.equal(result.rows.find((row) => row.id === "todo-add")?.ok, false);
   assert.equal(result.sourceRows.find((row) => row.id === todoSource)?.ok, false);
   assert.ok(result.findings.some((finding) => finding.includes(todoSource)));
@@ -402,21 +392,14 @@ test("the witness collector supplied port preserves its registered queued author
   assert.deepEqual(result.findings, [], JSON.stringify(result.sourceRows));
   assert.equal(result.sourceRows.find((source) => source.id === witnessSource)?.ok, true);
 });
-test("a detached witness catalog callback cannot borrow the collector publisher", (t) => {
-  const dir = sourceCopy(t),
-    file = "packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts";
-  const target = path.join(dir, file),
-    text = readFileSync(target, "utf8");
-  writeFileSync(
-    target,
-    replaceSourceOnce(
-      text,
+test("a detached witness catalog callback cannot borrow the collector publisher", () => {
+  const file = "packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts",
+    result = virtualAudit(
+      file,
       "return runTaskWitnessAction(cell, catalogAction, catalogBinding);",
       'return {outcome: "no_changes", opId: "detached-witness"};',
-      file,
-    ),
-  );
-  const result = auditWithBaseline(repoRoot, inputs, { sourceRoot: dir, only: ["task-witness-rerun"] });
+      ["task-witness-rerun"],
+    );
   assert.equal(result.rows.find((row) => row.id === "task-witness-rerun")?.ok, true);
   assert.equal(result.sourceRows.find((source) => source.id === witnessSource)?.ok, false);
   assert.ok(result.findings.some((finding) => finding.includes(witnessSource)));
