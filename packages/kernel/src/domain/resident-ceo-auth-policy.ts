@@ -319,7 +319,7 @@ export function aggregateResidentCeoLeaseOwnership(
   return "none";
 }
 
-export type ResidentCeoHaCommandChannel = "human-chat" | "peer-request" | "heartbeat";
+export type ResidentCeoHaCommandChannel = "human-chat" | "peer-request" | "heartbeat" | "delegation";
 export type ResidentCeoHaCommandGateMode = "off" | "secondary-guard" | "auto-promote";
 
 export type ResidentCeoHaCommandAuthorization =

@@ -116,6 +116,7 @@ import { taskThreadStatuses } from "./task-thread.ts";
 import {
   residentCeoActionAuditOutcomes,
   residentCeoPeerReplyOutcomes,
+  residentCeoDelegationStatuses,
   residentCeoProfileStatuses,
   residentCeoProposalStatuses,
   residentCeoWakeStatuses,
@@ -137,6 +138,14 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     anchor: "kbDocumentStatuses",
     words: kbDocumentStatuses,
     ownerStore: "document.kb-events",
+  },
+  {
+    id: "resident-ceo.delegation-status",
+    entity: "RuntimeSession",
+    field: "resident CEO delegation status",
+    module: "packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts",
+    anchor: "residentCeoDelegationStatuses",
+    words: residentCeoDelegationStatuses,
   },
   {
     id: "resident-ceo.profile-status",
@@ -204,6 +213,15 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     anchor: "residentCeoWatcherStates",
     words: residentCeoWatcherStates,
     note: "Live in-memory inbox watcher health reported alongside persisted resident CEO status.",
+  },
+  {
+    id: "daemon.resident-ceo.delegation-status",
+    entity: "DaemonWire",
+    field: "resident CEO delegation status",
+    module: "packages/daemon/src/daemon-host/protocol/daemon-protocol-vocabulary.ts",
+    anchor: "residentCeoDelegationStatusWords",
+    words: residentCeoDelegationStatuses,
+    mirrorOf: "resident-ceo.delegation-status",
   },
   {
     id: "daemon.resident-ceo.proposal-status",

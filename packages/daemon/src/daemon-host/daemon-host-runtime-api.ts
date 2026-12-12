@@ -19,7 +19,11 @@ import {
 } from "./fleet/center-switchover-transport.ts";
 import { centerMovedError, throwIfCenterMigrating, throwIfCenterRelocated } from "@harness-anything/storage";
 import { annotateHostingCredentialNotice } from "./hosting-credential-readiness.ts";
-import { parseReadOnlyRuntimeInstanceListPayload, requireExecutionActionScope } from "./runtime-execution-scope.ts";
+import {
+  isResidentCeoDelegationRead,
+  parseReadOnlyRuntimeInstanceListPayload,
+  requireExecutionActionScope,
+} from "./runtime-execution-scope.ts";
 import {
   executionCredentialRejected,
   triggerExpiredRuntimeExecutionClientSweep,
@@ -61,7 +65,11 @@ import {
 } from "./fleet-center-admission.ts";
 import { probeTlsAddress, validateCertificateNames } from "./tls-listener-admission.ts";
 import type { FleetEdgeRuntimeRequest } from "./fleet-edge-runtime.ts";
-import { canonicalRoot, commandDescriptorForAction } from "./protocol/daemon-protocol.contract.ts";
+import {
+  canonicalRoot,
+  commandDescriptorForAction,
+  commandIdForDaemonMethod,
+} from "./protocol/daemon-protocol.contract.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { runReplicaConfirmedRound } from "./runtime-recovery-watch.ts";
@@ -203,13 +211,20 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
     closeResidentCeos: residentCeoRuntime.closeResidentCeos,
     residentCeo: async (repoId, operation, payload, auth): Promise<JsonObject> => {
       context.localOnly(auth);
-      context.requireHostMode(repoId, commandDescriptorForAction(`ceo-${operation}`), auth);
+      const method = `repo.residentCeo.${operation}`;
+      const delegationRead = isResidentCeoDelegationRead(method);
+      const execution = auth.executionPrincipal;
+      if (execution && (!delegationRead || execution.repoId !== repoId)) throw executionCredentialRejected();
+      context.requireHostMode(repoId, commandDescriptorForAction(commandIdForDaemonMethod(method) ?? ""), auth);
       await context.attemptHostRecovery(repoId);
-      guardCenterRelocation(repoId, operation !== "status" && operation !== "proposals" && operation !== "history");
+      guardCenterRelocation(
+        repoId,
+        !delegationRead && operation !== "status" && operation !== "proposals" && operation !== "history",
+      );
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
       const session = await context.oidc.requireSession(cell.status().rootDir),
         principalPersonId = session.personId;
-      if (auth.executionPrincipal || auth.oidcPrincipal?.personId !== principalPersonId)
+      if ((execution ?? auth.oidcPrincipal)?.personId !== principalPersonId)
         throw context.hostCodedError("authorization_denied", "Resident CEO requires a signed-in person principal.");
       await context.binding(cell.status().rootDir, auth);
       const profiles = residentCeoRuntime.profiles(repoId, auth);
@@ -251,7 +266,47 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       }
       if (saved?.repoId !== undefined && saved.repoId !== repoId)
         throw context.hostCodedError("invalid_field", "Open the repository configured for this resident CEO.");
-      const service = residentCeoRuntime.service(repoId, auth);
+      const service = residentCeoRuntime.service(
+        repoId,
+        operation === "chat" || operation === "delegate" ? { ...auth, connectionSignal: context.closeSignal } : auth,
+      );
+      if (operation === "delegations.list") {
+        const result = await service.listDelegations(
+          principalPersonId,
+          { status: payload.status, limit: payload.limit },
+          repoId,
+        );
+        return {
+          ...receipt(execution ? null : result.profile, `${result.delegations.length} delegations.`),
+          delegations: result.delegations as unknown as JsonObject[],
+        };
+      }
+      if (
+        operation === "delegation.read" ||
+        operation === "delegation.cancel" ||
+        (operation === "stop" && payload.delegationId !== undefined)
+      ) {
+        const id = payload.delegationId;
+        if (typeof id !== "string" || !id.trim())
+          throw context.hostCodedError("invalid_field", "delegationId is required.");
+        if (operation === "delegation.read") {
+          const { profile, ...details } = await service.getDelegation(principalPersonId, id, repoId);
+          return {
+            ...receipt(execution ? null : profile, `${id} ${details.delegation.status}`),
+            ...(details as unknown as JsonObject),
+          };
+        }
+        const { profile, ...proof } = await service.cancelDelegation(
+          principalPersonId,
+          id,
+          typeof payload.reason === "string" ? payload.reason : undefined,
+          repoId,
+        );
+        return {
+          ...receipt(profile, `${id} cancelled. Quiescent: ${proof.quiescent}.`),
+          ...(proof as unknown as JsonObject),
+        };
+      }
       if (operation === "history") {
         const cause = payload.cause;
         if (cause !== undefined && !isResidentCeoHistoryCauseFilter(cause))
@@ -499,22 +554,24 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       }
       const message = String(payload.message ?? "").trim();
       if (!message) throw context.hostCodedError("invalid_field", "A chat message is required.");
-      if (saved?.status === "running" && saved.lastWake?.status === "running")
+      const external = operation === "delegate" || payload.callerId !== undefined || payload.callerKind !== undefined;
+      if (!external && saved?.status === "running" && saved.lastWake?.status === "running")
         await residentCeoRuntime.reconcileRunningWake(repoId, principalPersonId, saved, auth, {
           waitForSettlement: false,
         });
-      const chatPrompt = saved ? buildResidentCeoHumanChatPrompt(saved, message) : message;
-      const result = await residentCeoRuntime.runTrackedWake(repoId, principalPersonId, () =>
-        service.wake(principalPersonId, "human-chat", chatPrompt, undefined, repoId, { requestText: message }),
+      const { profile, ...result } = await service.submitDelegation(
+        principalPersonId,
+        {
+          external,
+          callerId: payload.callerId,
+          callerKind: payload.callerKind,
+          idempotencyKey: payload.idempotencyKey,
+          message,
+          prompt: saved ? buildResidentCeoHumanChatPrompt(saved, message, external) : message,
+        },
+        repoId,
       );
-      const actionReceipts = "actionReceipts" in result ? result.actionReceipts : undefined;
-      return {
-        ...receipt(result.profile, result.response ?? ""),
-        response: result.response,
-        ...(actionReceipts && actionReceipts.length > 0
-          ? { actionReceipts: actionReceipts as unknown as JsonObject[] }
-          : {}),
-      };
+      return { ...receipt(profile, result.response ?? result.delegation.status), ...(result as unknown as JsonObject) };
     },
     attach: async (repoId, runtimeSessionId, afterCursor, auth) => {
       context.requireHostMode(repoId, repoReadCommandTopology, auth);

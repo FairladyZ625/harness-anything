@@ -1,3 +1,5 @@
+import type { ResidentCeoDelegationBinding } from "./resident-ceo-delegation-lifecycle.ts";
+
 export const RESIDENT_CEO_MAX_HISTORY = 100;
 export const RESIDENT_CEO_DEFAULT_HISTORY_PAGE_LIMIT = 50;
 export const RESIDENT_CEO_MAX_HEARTBEAT_HISTORY = 100;
@@ -5,9 +7,9 @@ export const RESIDENT_CEO_MAX_HISTORY_REQUEST_CHARS = 4_000;
 export const RESIDENT_CEO_MAX_HISTORY_RESPONSE_CHARS = 16_000;
 export const RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS = 2_000;
 
-export const residentCeoWakeCauses = ["heartbeat", "peer-request", "human-chat"] as const;
+export const residentCeoWakeCauses = ["heartbeat", "peer-request", "human-chat", "delegation"] as const;
 export const residentCeoWakeStatuses = ["running", "succeeded", "failed"] as const;
-export const residentCeoHistoryCauseFilters = ["human-chat", "peer-request", "heartbeat", "all"] as const;
+export const residentCeoHistoryCauseFilters = ["human-chat", "peer-request", "heartbeat", "delegation", "all"] as const;
 
 export type ResidentCeoWakeCause = (typeof residentCeoWakeCauses)[number];
 export type ResidentCeoWakeStatus = (typeof residentCeoWakeStatuses)[number];
@@ -28,7 +30,7 @@ export interface ResidentCeoHistoryExecutionSummary {
   readonly sessionTurnCount?: number;
 }
 
-export interface ResidentCeoHistoryEntry {
+export interface ResidentCeoHistoryEntry extends ResidentCeoDelegationBinding {
   readonly wakeId: string;
   readonly cause: ResidentCeoWakeCause;
   readonly requestedAt: string;
@@ -79,7 +81,7 @@ export function isResidentCeoHistoryCauseFilter(value: unknown): value is Reside
 }
 
 export function isResidentCeoConversationCause(cause: ResidentCeoWakeCause): boolean {
-  return cause === "human-chat" || cause === "peer-request";
+  return cause !== "heartbeat";
 }
 
 export function matchesResidentCeoHistoryCause(
@@ -186,6 +188,9 @@ export function boundHistoryText(value: string | null | undefined, maxChars: num
 
 export function normalizeResidentCeoHistoryEntry(entry: ResidentCeoHistoryEntry): ResidentCeoHistoryEntry {
   return {
+    ...(entry.delegationId === undefined ? {} : { delegationId: entry.delegationId }),
+    ...(entry.rootDelegationVersion === undefined ? {} : { rootDelegationVersion: entry.rootDelegationVersion }),
+    ...(entry.caller === undefined ? {} : { caller: entry.caller }),
     wakeId: entry.wakeId,
     cause: entry.cause,
     requestedAt: entry.requestedAt,

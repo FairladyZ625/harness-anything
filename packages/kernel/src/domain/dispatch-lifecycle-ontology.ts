@@ -376,9 +376,24 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO history RPC enforces a positive integer limit when provided.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#daemonActionRoutes.params.payload.limit:01756949446e0e6666f8f2734b5d34fc",
+    "policy:packages/application:packages/application/src/resident-ceo-delegation-lifecycle.ts#makeResidentCeoDelegationLifecycle.listDelegations:a757d6d715c73d817f14bdfb8bb92f95",
+    "residentCeoDelegation",
+    "The delegation query accepts positive integer limits only.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-actions.ts#evaluateResidentCeoTier0Access:131927704414b2a8c04caffacd17068d",
+    "residentCeoTieredActions",
+    "External Tier 0 requests require explicit sender trust.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#daemonActionRoutes.params.payload.limit:01756949446e0e6666f8f2734b5d34fc:2",
     "residentCeoHistory",
     "Resident CEO history RPC declares an optional numeric limit parameter.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#daemonActionRoutes.params.payload.limit:01756949446e0e6666f8f2734b5d34fc",
+    "residentCeoDelegation",
+    "Resident CEO delegation RPC declares an optional numeric limit parameter.",
   ],
   [
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:7d58a8aae3b613cceececf6795dbff1a",
@@ -481,12 +496,12 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO enforces the per-turn Tier 0 action cap on human-chat turns.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:782b5de21488e2cd114b9d05e727d105",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:509423279c0dbac4307ee236e6950933",
     "residentCeoTieredActions",
     "Resident CEO fail-closed rejects Tier 2 actions even on owner human-chat turns.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:f863e0fe5c19205977c33d6117a277fd",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:5d7fc8a885c14bbe0796b8026083ccec",
     "residentCeoTieredActions",
     "Resident CEO records denied audit entries for invalid structured actions on human-chat turns.",
   ],
@@ -496,7 +511,7 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO tags invalid action denials with their tier on human-chat turns.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:e58b94d39ff84b0874d0e9a612f92456",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:1f962524bb23087cf4c7f145f6cca5e5",
     "residentCeoTieredActions",
     "Resident CEO routes Tier 0 actions through the per-turn cap and owner-direct executor on human-chat.",
   ],
@@ -826,7 +841,7 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO HA command proposal settlement tags receipts with ha_command tier.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:43351e5055360bc879ac9b62f52c0770",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:44bc62a04acf4e7c4ef961b4e9bc0b7a",
     "residentCeoTieredActions",
     "Resident CEO dispatches structured ha_command actions through the brokered authorization flow on human-chat turns.",
   ],
@@ -1078,6 +1093,22 @@ export const daemonResidentCeoPolicySources = [
 ] as const;
 
 export const residentCeoJudgments = [
+  {
+    id: "resident-ceo-wake-active",
+    symbol: "packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#assertResidentCeoWakeActive",
+    inputs: ["ResidentCeoProfile", "wakeId"],
+    output: "ResidentCeoDelegationRecord or undefined",
+    failureCodes: ["resident_ceo_delegation_cancelled"],
+    explain: "Cancellation fences late runtime effects before execution and proposal publication.",
+    consumers: ["packages/application/src/resident-ceo.ts", "packages/daemon/src/daemon-host/resident-ceo-runtime.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#assertResidentCeoWakeActive:60b198284d4f9940753b504a599ab84e",
+        route: "assertResidentCeoWakeActive",
+      },
+    ],
+  },
   {
     id: "resident-ceo-principal",
     symbol: "packages/kernel/src/domain/resident-ceo.ts#assertResidentCeoPrincipal",

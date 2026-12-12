@@ -67,6 +67,10 @@ export function parseReadOnlyRuntimeInstanceListPayload(payload: unknown): { rea
   return { all: payload.all === true };
 }
 
+export function isResidentCeoDelegationRead(method: string): boolean {
+  return method === "repo.residentCeo.delegation.read" || method === "repo.residentCeo.delegations.list";
+}
+
 /** Narrow authentication before any host method can act, including local socket-owner controls. */
 export function requireExecutionRequestScope(
   principal: RuntimeExecutionPrincipal,
@@ -85,6 +89,16 @@ export function requireExecutionRequestScope(
       (params.personId !== undefined && params.personId !== principal.personId)
     )
       throw executionCredentialRejected();
+    return;
+  }
+  if (method.startsWith("repo.residentCeo.")) {
+    if (
+      !isResidentCeoDelegationRead(method) ||
+      !isJsonObject(params.repo) ||
+      params.repo.repoId !== principal.repoId ||
+      !isJsonObject(params.payload)
+    )
+      throw executionCredentialRejected(principal.role === "read-only" ? "read-only-allowlist" : undefined);
     return;
   }
   if (principal.role === "read-only") {
@@ -118,7 +132,7 @@ export function requireExecutionRequestScope(
       return;
     }
     if (isJsonObject(params.repo) && params.repo.repoId !== principal.repoId) throw executionCredentialRejected();
-    if (method.startsWith("repo.residentCeo.") || !isJsonObject(params.repo) || !isJsonObject(params.payload))
+    if (!isJsonObject(params.repo) || !isJsonObject(params.payload))
       throw executionCredentialRejected("read-only-allowlist");
   }
   if (!isJsonObject(params.repo) || params.repo.repoId !== principal.repoId || !isJsonObject(params.payload))

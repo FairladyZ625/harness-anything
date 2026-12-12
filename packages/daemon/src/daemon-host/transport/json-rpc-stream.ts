@@ -234,6 +234,7 @@ function parseError(error: Error): Error {
 
 const concurrentLongRunningMethods: ReadonlySet<string> = new Set([
   "repo.residentCeo.chat",
+  "repo.residentCeo.delegate",
   "repo.agentRuntime.sessions.await",
   "repo.events.read",
 ]);

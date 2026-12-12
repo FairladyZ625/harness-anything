@@ -8,13 +8,19 @@
         "order": 1
       }
     ],
+    "ceo-cancel": [
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo-delegation-lifecycle.ts#makeResidentCeoDelegationLifecycle.cancelDelegation.stop:c20d9e083071f6db654d92dd1fd29097",
+        "route": "ceo-cancel"
+      }
+    ],
     "ceo-chat": [
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:8aaf64f6766a60c14179be3f1e11b6e4",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.run:8aaf64f6766a60c14179be3f1e11b6e4",
         "route": "ceo-chat"
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:be9f162aed34472ebee2749b1105f07d",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:21df208ad79d05fd4f9b209f45a030f2",
         "route": "ceo-chat"
       }
     ],
@@ -48,32 +54,22 @@
         "route": "ceo-config"
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.reconcileWake:85b07bd246b659fa9f8b67ff139e06cb",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.reconcileWake:1c64e9b109ce9cce8351539b42bad7b2",
         "route": "ceo-config"
       },
       {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.update:0485e7675edfe724c3e72033805d3505",
         "route": "ceo-config"
+      }
+    ],
+    "ceo-delegate": [
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo-delegation-lifecycle.ts#invalid:b52c09437e1988d52bedf9e24aa699f7",
+        "route": "ceo-delegate"
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.saved:f1afbc5b25626aab2da6e8afeba06f5c",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.saved:f1afbc5b25626aab2da6e8afeba06f5c:2",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:21df208ad79d05fd4f9b209f45a030f2",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:21df208ad79d05fd4f9b209f45a030f2:2",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:57750f1230d8a50817065395165b8353",
-        "route": "ceo-config"
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo-delegation-lifecycle.ts#makeResidentCeoDelegationLifecycle.submitDelegation.result:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "ceo-delegate"
       }
     ],
     "channel-deliver": [

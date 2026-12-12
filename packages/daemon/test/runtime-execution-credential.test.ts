@@ -1162,8 +1162,14 @@ test("every repo-read protocol command resolves through the execution request pr
           ? { action: { kind } }
           : {},
       };
-    // CH2 (dec_CF96A3C910B31D2D7498F32DDD): a task-bound worker keeps every repository read.
-    assert.doesNotThrow(() => requireExecutionRequestScope(worker, command.method, params), command.method);
+    // The resident's private profile, history and proposal inbox stay owner-only.
+    if (["repo.residentCeo.status", "repo.residentCeo.history", "repo.residentCeo.proposals"].includes(command.method))
+      assert.throws(
+        () => requireExecutionRequestScope(worker, command.method, params),
+        { code: "execution_credential_rejected" },
+        command.method,
+      );
+    else assert.doesNotThrow(() => requireExecutionRequestScope(worker, command.method, params), command.method);
     // The read-only dispatch narrows reads to its allowlist, but descriptor absence must never be
     // the rejection: unsupported_command here is the exact regression class this gate guards.
     try {
@@ -1748,5 +1754,45 @@ test("decision reviewer credentials enforce strict single-decision and carried a
     );
   } finally {
     removeTempRepository(rootDir);
+  }
+});
+
+test("execution credentials have exactly two same-repository resident CEO reads", () => {
+  for (const p of [
+    readOnlyPrincipal(),
+    { ...readOnlyPrincipal(), role: "implementation" as const, taskId: "t", executionId: "e" },
+  ]) {
+    const params = { repo: { repoId: p.repoId }, payload: { delegationId: "d" } };
+    for (const method of ["repo.residentCeo.delegation.read", "repo.residentCeo.delegations.list"] as const) {
+      const request = method.endsWith(".list") ? { ...params, payload: {} } : params;
+      requireExecutionRequestScope(p, method, request);
+      assert.throws(() => requireExecutionRequestScope(p, method, { ...request, repo: { repoId: "other" } }), {
+        code: "execution_credential_rejected",
+      });
+    }
+    for (const verb of [
+      "chat",
+      "delegate",
+      "delegation.cancel",
+      "stop",
+      "approve",
+      "reject",
+      "config",
+      "start",
+      "reset-session",
+      "status",
+      "proposals",
+      "history",
+    ])
+      assert.throws(
+        () =>
+          requireExecutionRequestScope(
+            p,
+            ("repo.residentCeo." + verb) as Parameters<typeof requireExecutionRequestScope>[1],
+            params,
+          ),
+        { code: "execution_credential_rejected" },
+        verb,
+      );
   }
 });

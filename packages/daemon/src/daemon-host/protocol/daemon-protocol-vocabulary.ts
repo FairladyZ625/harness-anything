@@ -19,6 +19,8 @@ import type {
 } from "@harness-anything/kernel";
 import type { CanonicalMaterializationState } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import type {
+  ResidentCeoCaller,
+  ResidentCeoDelegationStatus,
   ResidentCeoApprovalGateMode,
   ResidentCeoExecutionPolicy,
   ResidentCeoHistoryCauseFilter,
@@ -158,16 +160,33 @@ export const residentCeoProposalStatusWords = Object.freeze([
   "failed",
 ] as const satisfies readonly ResidentCeoProposalStatus[]);
 
+export const residentCeoCallerKindWords = Object.freeze([
+  "external",
+  "service",
+  "agent",
+  "human",
+] as const satisfies readonly ResidentCeoCaller["kind"][]);
+
+export const residentCeoDelegationStatusWords = Object.freeze([
+  "accepted",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+] as const satisfies readonly ResidentCeoDelegationStatus[]);
+
 export const residentCeoWakeCauseWords = Object.freeze([
   "heartbeat",
   "peer-request",
   "human-chat",
+  "delegation",
 ] as const satisfies readonly ResidentCeoWakeCause[]);
 
 export const residentCeoHistoryCauseFilterWords = Object.freeze([
   "human-chat",
   "peer-request",
   "heartbeat",
+  "delegation",
   "all",
 ] as const satisfies readonly ResidentCeoHistoryCauseFilter[]);
 

@@ -413,3 +413,52 @@ test("resident CEO CLI parses --mode preset, --clear-senders, rejects invalid mo
   assert.ok(help.includes("--auto-approve-sender"), help);
   assert.ok(help.includes("--clear-senders"), help);
 });
+
+test("single delegation commands project identity, filters and scoped cancellation", () => {
+  for (const verb of ["delegate", "chat"]) {
+    const parsed = parseThinCommand([
+      "ceo",
+      verb,
+      "--message",
+      "run",
+      "--idempotency-key",
+      "k",
+      "--caller-id",
+      "sender",
+      "--caller-kind",
+      "service",
+    ]);
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    assert.equal(parsed.command.method, "repo.residentCeo." + verb);
+    assert.deepEqual(parsed.command.action, {
+      kind: "ceo-" + verb,
+      message: "run",
+      idempotencyKey: "k",
+      callerId: "sender",
+      callerKind: "service",
+    });
+  }
+  for (const [args, method, fields] of [
+    [["delegation", "show", "d"], "delegation.read", { delegationId: "d" }],
+    [["delegations", "--status", "running", "--limit", "2"], "delegations.list", { status: "running", limit: 2 }],
+    [
+      ["cancel", "--delegation-id", "d", "--reason", "done"],
+      "delegation.cancel",
+      { delegationId: "d", reason: "done" },
+    ],
+    [["stop", "--delegation-id", "d"], "stop", { delegationId: "d" }],
+    [["stop"], "stop", {}],
+  ] as const) {
+    const parsed = parseThinCommand(["ceo", ...args]);
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    assert.equal(parsed.command.method, "repo.residentCeo." + method);
+    assert.deepEqual(parsed.command.action, { kind: parsed.command.action.kind, ...fields });
+  }
+  for (const args of [
+    ["cancel"],
+    ["delegations", "--status", "stale"],
+    ["delegations", "--limit", "0"],
+    ["delegate", "--message", "ping", "--caller-kind", "owner"],
+  ])
+    assert.equal(parseThinCommand(["ceo", ...args]).ok, false);
+});

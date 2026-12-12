@@ -1252,6 +1252,10 @@
         },
         {
           "reads": [
+            "command:ceo-delegation-show",
+            "method:repo.residentCeo.delegation.read",
+            "command:ceo-delegations",
+            "method:repo.residentCeo.delegations.list",
             "command:ceo-status",
             "method:repo.residentCeo.status",
             "command:ceo-history",

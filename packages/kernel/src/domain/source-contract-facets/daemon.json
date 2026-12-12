@@ -1570,7 +1570,7 @@
         "explain": "N/N-1 wire-response structural validator for Resident CEO profile payloads across Phase 1 and Phase 2/3 daemons; domain invariants remain kernel-owned.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:3ab4ff005ebc68c7b4cd5f0abde36d03",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:6861f0c530132cbeebec54d3de71d20a",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue"
           }
         ]
@@ -1592,7 +1592,7 @@
         "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses (including additive status/proposal diagnostics) do not fall through to command-receipt/v2 validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:3291b316d051fab9096e4f862ed98090",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:5db6a3cdc8d8cb6eee14a15957d87bb5",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult"
           }
         ]
