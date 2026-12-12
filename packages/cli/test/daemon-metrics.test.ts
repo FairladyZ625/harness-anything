@@ -151,16 +151,23 @@ test("history terminates on done even with a cursor; each retained page counts o
 test("metrics history stops after the first page containing records older than the window", async () => {
   let calls = 0;
   const sinceMs = Date.parse("2026-10-03T11:00:00Z");
-  const result = await readMetricsHistory(async () => {
-    calls += 1;
-    return page({
-      items: [row(1, { at: "2026-10-03T10:59:59Z" }), row(2, { at: "2026-10-03T11:59:00Z" })],
-      done: false,
-      historyCursor: { kind: "repo-log", fileId: "retained", offset: 64 },
-    });
-  }, sinceMs, until);
+  const result = await readMetricsHistory(
+    async () => {
+      calls += 1;
+      return page({
+        items: [row(1, { at: "2026-10-03T10:59:59Z" }), row(2, { at: "2026-10-03T11:59:00Z" })],
+        done: false,
+        historyCursor: { kind: "repo-log", fileId: "retained", offset: 64 },
+      });
+    },
+    sinceMs,
+    until,
+  );
   assert.equal(calls, 1);
-  assert.deepEqual(result.records.map((record) => record.durationMs), [2]);
+  assert.deepEqual(
+    result.records.map((record) => record.durationMs),
+    [2],
+  );
   assert.equal(result.history.retainedHistoryExhausted, false);
   assert.equal(result.history.windowCutoffReached, true);
 });

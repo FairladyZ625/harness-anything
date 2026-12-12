@@ -81,7 +81,6 @@
     "tsdown": "^0.22.14"
   },
   "dependencies": {
-    "@harness-anything/daemon": "0.1.0",
     "@harness-anything/kernel": "0.1.0"
   }
 }

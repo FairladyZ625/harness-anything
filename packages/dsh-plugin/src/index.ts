@@ -1,11 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis";
-import {
-  daemonIdFromEnv,
-  daemonUserRoot,
-  localUserDaemonEndpoint,
-  requestDaemonJsonRpcAt,
-} from "@harness-anything/daemon/client";
 import path from "node:path";
+import { probeLocalDaemonStatus } from "./daemon-status-probe.ts";
 import {
   BROKER_ROUTE,
   chooseWorkspace,
@@ -67,15 +62,7 @@ export function apply(ctx: HostContext, config: Config = {}, platform: NodeJS.Pl
         : chooseWorkspace({
             requested,
             workspaces: ctx.workspaceRegistry.list().map((workspace) => workspace.path),
-            repos: await readRegisteredRepos(() =>
-              requestDaemonJsonRpcAt(
-                localUserDaemonEndpoint(daemonUserRoot(process.env), daemonIdFromEnv(process.env)),
-                "daemon.status",
-                {},
-                75,
-                1_000,
-              ),
-            ),
+            repos: await readRegisteredRepos(() => probeLocalDaemonStatus(process.env, 1_000)),
             separator: path.sep,
             fallback: process.cwd(),
           }),

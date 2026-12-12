@@ -29,13 +29,18 @@ export { resolveCliVersion } from "./cli-meta.ts";
 
 const loadControl = () => import("./daemon/control.ts");
 let cachedRenderCliReceipt:
-  | ((receipt: Record<string, unknown>, explainRefs?: readonly string[]) => { stream: "stdout" | "stderr"; text: string })
+  | ((
+      receipt: Record<string, unknown>,
+      explainRefs?: readonly string[],
+    ) => { stream: "stdout" | "stderr"; text: string })
   | undefined;
 
 function getRenderCliReceipt() {
   if (!cachedRenderCliReceipt) {
     const req = createRequire(import.meta.url);
-    const mod = req(import.meta.url.endsWith(".ts") ? "./cli/receipt-render-registry.ts" : "./cli/receipt-render-registry.js") as {
+    const mod = req(
+      import.meta.url.endsWith(".ts") ? "./cli/receipt-render-registry.ts" : "./cli/receipt-render-registry.js",
+    ) as {
       renderCliReceipt: NonNullable<typeof cachedRenderCliReceipt>;
     };
     cachedRenderCliReceipt = mod.renderCliReceipt;
@@ -221,18 +226,16 @@ async function runWorkWatchCommand(typedCommand: ThinCommand): Promise<number> {
   }
 }
 
-const rareActionKinds = new Set([
-  "agent-rollback",
-  "kb-import",
-  "ledger-audit-export",
-  "task-delivery-certificate",
-]);
-
 async function dispatchThinCommand(typedCommand: ThinCommand): Promise<Record<string, unknown>> {
   const runDaemon = (requested: ThinCommand) =>
     runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json), undefined, daemonRequestTimer);
   const kind = String(typedCommand.action.kind);
-  if (rareActionKinds.has(kind)) {
+  if (
+    kind === "agent-rollback" ||
+    kind === "kb-import" ||
+    kind === "ledger-audit-export" ||
+    kind === "task-delivery-certificate"
+  ) {
     const base = { rootDir: typedCommand.rootDir, ...(typedCommand.repoId ? { repoId: typedCommand.repoId } : {}) };
     const rare = await (await loadControl()).dispatchRareCommand(typedCommand, runDaemon, base);
     if (rare !== undefined) return rare;

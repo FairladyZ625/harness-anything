@@ -169,12 +169,7 @@ export function validateCompletionPredicateValue(
   return issues;
 }
 
-function validateNode(
-  schema: Readonly<Record<string, unknown>>,
-  value: unknown,
-  path: string,
-  issues: string[],
-): void {
+function validateNode(schema: Readonly<Record<string, unknown>>, value: unknown, path: string, issues: string[]): void {
   if ("type" in schema) {
     const types = Array.isArray(schema.type) ? (schema.type as readonly string[]) : [schema.type as string];
     if (!types.some((type) => matchesType(type, value))) {

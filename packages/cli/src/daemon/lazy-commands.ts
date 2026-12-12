@@ -40,16 +40,11 @@ export async function runCittyControlDomain(
   return exitCode;
 }
 
-export async function runOfflineCommandLazy(
-  argv: readonly string[],
-  emit: ControlReceiptEmitter,
-): Promise<number> {
+export async function runOfflineCommandLazy(argv: readonly string[], emit: ControlReceiptEmitter): Promise<number> {
   return (await import("./offline-command.ts")).runOfflineCommandThroughDaemonBin(argv, emit);
 }
 
-export async function dispatchRuntimeFacadeLazy(
-  command: ThinCommand,
-): Promise<Record<string, unknown> | undefined> {
+export async function dispatchRuntimeFacadeLazy(command: ThinCommand): Promise<Record<string, unknown> | undefined> {
   const mod = await import("../cli-runtime-command.ts");
   return mod.isRuntimeFacadeCommand(command) ? mod.runRuntimeFacadeCommand(command) : undefined;
 }
