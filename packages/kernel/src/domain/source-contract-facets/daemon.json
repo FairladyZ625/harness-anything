@@ -1035,7 +1035,7 @@
         "explain": "Wire-response validator for `command-receipt/v2` GUI mutation receipts across entity commands, checking cut fidelity and optional boolean steerSupported only on runtime-spawn, and delegating committed acceptance intervals to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:609aa4f630946b8e2cf437651030c885",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:d5006629b11136164b5bb635fbac7fb3",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt"
           }
         ],
@@ -1047,7 +1047,7 @@
         "explain": "JSON-RPC protocol error-data wire shape validator checking structured error codes, hints and authorization denial payloads.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonProtocolError:0c35b5a316fefd1d34a5034b8bc3dda3",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonProtocolError:dd1619cf2efbdc200351c32135609cf6",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonProtocolError"
           }
         ],

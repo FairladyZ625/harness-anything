@@ -10,9 +10,9 @@ import type {
 import { parseClientRpcResponse } from "@harness-anything/daemon/client";
 import { guiDaemonReadOnly, guiDaemonUserRoot, guiGlobalDaemonTarget } from "./gui-daemon-target.ts";
 import { interactiveRpcDescriptor } from "@harness-anything/daemon/protocol";
-import { streamDaemonFacetAt } from "@harness-anything/daemon/client";
+import { closePooledDaemonStreams, streamDaemonFacetAt } from "@harness-anything/daemon/client";
 import type { FirstRunBootstrapInput } from "../api/first-run-contract.ts";
-import { defaultRegistryReader, resolveRepoScopedTarget } from "./repo-scoped-target.ts";
+import { closeRepoScopedTargetWatchers, defaultRegistryReader, resolveRepoScopedTarget } from "./repo-scoped-target.ts";
 import { DEFAULT_GUI_CONNECT_TIMEOUT_MS, guiRequestTimeouts, type GuiRequestTimeouts } from "./gui-local-settings.ts";
 type JsonObject = { readonly [key: string]: JsonValue };
 type JsonValue = string | number | boolean | null | JsonObject | ReadonlyArray<JsonValue>;
@@ -28,12 +28,18 @@ interface DaemonClient {
     readonly daemonId: string;
   };
   readonly requestLocalDaemonJsonRpcForTarget: (
-    target: { readonly socketPath: string },
+    target: {
+      readonly socketPath: string;
+      readonly repoId?: string;
+      readonly remoteEdge?: boolean;
+      readonly reuseConnection?: boolean;
+    },
     method: string,
     params: JsonObject,
     timeoutMs?: number,
     responseTimeoutMs?: number,
   ) => Promise<JsonObject>;
+  readonly closePooledDaemonJsonRpcClients: () => Promise<void>;
 }
 let client: Promise<DaemonClient> | undefined;
 // 没有 layout 覆写入口:GUI 的每一次读写都走 daemon JSON-RPC,authored root 由 daemon 按
@@ -75,6 +81,7 @@ export function createLocalGuiServiceBridge(): GuiServiceBridge {
         method,
         payload: params.payload,
         signal,
+        reuseConnection: true,
         onValue: emit,
         onClosed: (failure) =>
           emit({
@@ -93,7 +100,7 @@ export async function bootstrapLocalRepository(input: FirstRunBootstrapInput): P
     const daemon = await loadClient();
     const invoke = () =>
       daemon.requestLocalDaemonJsonRpcForTarget(
-        target,
+        { ...target, reuseConnection: true },
         "daemon.repo.bootstrap",
         input as unknown as JsonObject,
         guiRequestTimeouts(input.rootDir).connectTimeoutMs,
@@ -126,7 +133,7 @@ async function request(route: InteractiveRpcDescriptor, params: JsonObject): Pro
     const timeouts = guiRequestTimeouts(scopedTarget?.canonicalRoot ?? null),
       invoke = () =>
         daemon.requestLocalDaemonJsonRpcForTarget(
-          target,
+          { ...target, reuseConnection: true },
           route.method,
           params,
           timeouts.connectTimeoutMs,
@@ -309,7 +316,7 @@ async function daemonRpc(
   const daemon = await loadClient();
   try {
     return await daemon.requestLocalDaemonJsonRpcForTarget(
-      target,
+      { ...target, reuseConnection: true },
       method,
       params,
       DEFAULT_GUI_CONNECT_TIMEOUT_MS,
@@ -322,6 +329,15 @@ async function daemonRpc(
 async function loadClient(): Promise<DaemonClient> {
   client ??= import("@harness-anything/daemon/client") as Promise<DaemonClient>;
   return client;
+}
+
+export async function closeLocalGuiRpcConnections(): Promise<void> {
+  if (client) {
+    const daemon = await client.catch(() => undefined);
+    await daemon?.closePooledDaemonJsonRpcClients();
+  }
+  await closePooledDaemonStreams();
+  closeRepoScopedTargetWatchers();
 }
 
 function readOnlyFailure(method: string): JsonObject {

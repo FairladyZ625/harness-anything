@@ -150,6 +150,7 @@ export function createJsonRpcProtocolServer(options: {
       ? AbortSignal.any([options.authContext.connectionSignal, readClosing.signal])
       : readClosing.signal;
   let executionCredential: string | undefined;
+  let receiptDataEnabled = false;
   // The CLI dedicates one connection per invocation and names the command in hello; GUI and fleet
   // connections declare none, so their traffic stays keyed by action kind or transport method.
   let invokingCommand: string | null = null;
@@ -162,7 +163,7 @@ export function createJsonRpcProtocolServer(options: {
     readonly detach: () => void;
   };
   const subscriptions = new Set<Subscription>();
-  let openingStream = false;
+  let activeStreamEventMethods: string[] = [];
   let streamServerClosed = false;
   // Abandonment hooks for parked waits: called when this server closes, so a parked reply never
   // holds the shutdown drain window open.
@@ -207,7 +208,8 @@ export function createJsonRpcProtocolServer(options: {
     ): JsonRpcResponse | undefined => {
       markDaemonOperationPhase("serialization");
       if (!lifecycleReadsEnabled) result = previousDispatchLifecycleReadResult(method, result);
-      const response = request.id === undefined ? undefined : { jsonrpc: "2.0" as const, id, result },
+      const wireResult = receiptDataEnabled ? addStructuredReceiptData(result) : result,
+        response = request.id === undefined ? undefined : { jsonrpc: "2.0" as const, id, result: wireResult },
         replyBytes = response === undefined ? 0 : encodeAndAttach(response);
       // The reply stage starts after serialization and includes the transport's socket write; the
       // service/duration sample therefore never ends before the bytes were handed to the socket.
@@ -250,6 +252,7 @@ export function createJsonRpcProtocolServer(options: {
     if (request.method === "protocol.hello") {
       handshaken = false;
       recoverableStreamsEnabled = false;
+      receiptDataEnabled = false;
       lifecycleReadsEnabled = false;
     }
     if (handshaken && !recoverableStreamsEnabled && daemonStreamFacetByMethod.has(request.method)) {
@@ -288,11 +291,16 @@ export function createJsonRpcProtocolServer(options: {
       Reflect.deleteProperty(options.authContext, "executionCredential");
       const warning = staleBuildNotice(true);
       recoverableStreamsEnabled = supportsRecoverableStreams(params.protocolVersion);
+      const clientExtensions = Array.isArray(params.extensions)
+        ? params.extensions.filter((entry): entry is string => typeof entry === "string")
+        : [];
+      receiptDataEnabled = clientExtensions.includes("receipt.data/v1") && recoverableStreamsEnabled;
       handshaken = true;
       return reply(method, {
         ok: true,
         protocolVersion: params.protocolVersion,
         methods: jsonRpcMethodContracts.map((entry) => entry.method),
+        ...(Array.isArray(params.extensions) ? { extensions: receiptDataEnabled ? ["receipt.data/v1"] : [] } : {}),
         build: { ...options.build },
         ...(warning ? { warning } : {}),
       });
@@ -754,13 +762,36 @@ export function createJsonRpcProtocolServer(options: {
         markDaemonOperationPhase("projection-read");
         // host.read is the single exit validator for repo GUI reads; re-validating its return
         // here would walk every result a second time in the same process.
-        return reply(
-          method,
-          await options.host.read(repo, method, (params.payload as JsonObject | undefined) ?? {}, {
-            ...options.authContext,
-            connectionSignal: readSignal,
-          }),
-        );
+        const payload = (params.payload as JsonObject | undefined) ?? {},
+          cursor = method === "repo.events.read" ? payload.cursor : undefined;
+        if (cursor !== undefined) {
+          if (
+            !isJsonObject(cursor) ||
+            cursor.workspaceRevision !== payload.afterRevision ||
+            cursor.eventSequence !== cursor.workspaceRevision ||
+            typeof cursor.workspaceRevision !== "number" ||
+            !Number.isSafeInteger(cursor.workspaceRevision) ||
+            cursor.workspaceRevision < 0 ||
+            typeof cursor.generation !== "number" ||
+            !Number.isSafeInteger(cursor.generation) ||
+            cursor.generation < 0
+          )
+            return reply(method, daemonProtocolError(method, "invalid_cursor", "Invalid event cursor."));
+          if (cursor.repoId !== repo)
+            return reply(method, daemonProtocolError(method, "repository_changed", "Reload the repository snapshot."));
+        }
+        const page = await options.host.read(repo, method, payload, {
+          ...options.authContext,
+          connectionSignal: readSignal,
+        });
+        if (
+          isJsonObject(cursor) &&
+          isJsonObject(page) &&
+          isJsonObject(page.cursor) &&
+          page.cursor.generation !== cursor.generation
+        )
+          return reply(method, daemonProtocolError(method, "generation_changed", "Reload the repository snapshot."));
+        return reply(method, page);
       } catch (error) {
         return reply(method, protocolFailure(method, error));
       }
@@ -921,9 +952,10 @@ export function createJsonRpcProtocolServer(options: {
       method: DaemonStreamMethod,
       open: () => Promise<Subscription>,
     ): Promise<JsonRpcResponse | undefined> {
-      if (openingStream || subscriptions.size > 0)
+      const eventMethod = daemonStreamFacetByMethod.get(method)!.eventMethod;
+      if (activeStreamEventMethods.includes(eventMethod))
         return reply(method, daemonProtocolError(method, "stream_already_open", "Use one connection per stream."));
-      openingStream = true;
+      activeStreamEventMethods = [...activeStreamEventMethods, eventMethod];
       let subscription: Subscription | undefined;
       let handedOff = false;
       try {
@@ -932,13 +964,15 @@ export function createJsonRpcProtocolServer(options: {
         if (initial.ok && !streamServerClosed && !options.authContext.connectionSignal?.aborted) {
           const active = subscription;
           subscriptions.add(active);
-          setImmediate(() => void pump(active, daemonStreamFacetByMethod.get(method)!.eventMethod));
+          setImmediate(() => void pump(active, eventMethod));
           handedOff = true;
         }
         return reply(method, initial);
       } finally {
-        openingStream = false;
-        if (!handedOff) subscription?.detach();
+        if (!handedOff) {
+          activeStreamEventMethods = activeStreamEventMethods.filter((entry) => entry !== eventMethod);
+          subscription?.detach();
+        }
       }
     }
   };
@@ -1047,6 +1081,7 @@ export function createJsonRpcProtocolServer(options: {
       releaseHello();
       for (const subscription of subscriptions) subscription.detach();
       subscriptions.clear();
+      activeStreamEventMethods = [];
       // Parked waits hold no work, so teardown owes them no drain window: settle them now, in
       // silence, instead of parking each one through the shutdown drain deadline.
       const abandoned = [...parkedWaitAborts];
@@ -1070,6 +1105,7 @@ export function createJsonRpcProtocolServer(options: {
         await options.emit(eventMethod, next.event);
       }
     } finally {
+      activeStreamEventMethods = activeStreamEventMethods.filter((entry) => entry !== eventMethod);
       subscription.detach();
       subscriptions.delete(subscription);
     }
@@ -1281,6 +1317,23 @@ function raceParkedWait<T>(
       },
     );
   });
+}
+
+export function addStructuredReceiptData(result: unknown): unknown {
+  if (!isJsonObject(result) || typeof result.evidence !== "string" || Object.hasOwn(result, "data")) return result;
+  const trimmed = result.evidence.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return { ...result, data: { schema: "receipt-data/v1", format: "text", value: result.evidence } };
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    const data: JsonObject = isJsonObject(parsed)
+      ? { schema: "receipt-data/v1", format: "json", value: parsed }
+      : { schema: "receipt-data/v1", format: "text", value: result.evidence };
+    return { ...result, data };
+  } catch {
+    return { ...result, data: { schema: "receipt-data/v1", format: "text", value: result.evidence } };
+  }
 }
 
 function isContractedDaemonRpcMethod(method: string): method is DaemonRpcMethod {

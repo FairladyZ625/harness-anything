@@ -300,8 +300,20 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         afterWatermark: payload.afterWatermark,
         bootstrap: payload.bootstrap,
       }),
-    "repo.events.read": (payload: Readonly<Record<string, unknown>>) =>
-      readCanonicalEventPage(context.store, context.input.repoId, canonicalEventReadRequest(payload)),
+    "repo.events.read": (payload: Readonly<Record<string, unknown>>) => {
+      const page = readCanonicalEventPage(context.store, context.input.repoId, canonicalEventReadRequest(payload));
+      const generation = context.store.ledgerMetadata().generation;
+      return {
+        ...page,
+        cursor: {
+          repoId: context.input.repoId,
+          generation,
+          workspaceRevision: page.nextAfterRevision,
+          eventSequence: page.nextAfterRevision,
+        },
+        snapshotHighWatermark: page.headRevision,
+      };
+    },
     "repo.reckoning.signals.read": (payload: Readonly<Record<string, unknown>>) => ({
       ok: true as const,
       ...readReckoningSignals(

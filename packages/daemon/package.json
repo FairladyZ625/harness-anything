@@ -9,8 +9,11 @@
     "./cloud-writer-shard": "./src/writer-cell/cloud-writer-shard.ts",
     "./cloud-writer-pg-repository": "./src/writer-cell/cloud-writer-pg-repository.ts",
     "./client": {
-      "default": "./src/daemon-host/client/index.ts"
+      "browser": "./src/daemon-host/client/client-sdk.ts",
+      "node": "./src/daemon-host/client/index.ts",
+      "default": "./src/daemon-host/client/client-sdk.ts"
     },
+    "./client/sdk": "./src/daemon-host/client/client-sdk.ts",
     "./protocol": {
       "default": "./src/daemon-host/protocol/index.ts"
     },
@@ -94,7 +97,12 @@
       "./cloud-query-host": "./dist/daemon/src/fleet-sync/cloud-query-host.js",
       "./cloud-writer-shard": "./dist/daemon/src/writer-cell/cloud-writer-shard.js",
       "./cloud-writer-pg-repository": "./dist/daemon/src/writer-cell/cloud-writer-pg-repository.js",
-      "./client": "./dist/daemon/src/daemon-host/client/index.js",
+      "./client": {
+        "browser": "./dist/daemon/src/daemon-host/client/client-sdk.js",
+        "node": "./dist/daemon/src/daemon-host/client/index.js",
+        "default": "./dist/daemon/src/daemon-host/client/client-sdk.js"
+      },
+      "./client/sdk": "./dist/daemon/src/daemon-host/client/client-sdk.js",
       "./protocol": "./dist/daemon/src/daemon-host/protocol/index.js",
       "./protocol/validation": "./dist/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.js",
       "./internal/agent-runtime-contract": "./dist/daemon/src/daemon-host/agent-runtime-contract.js",

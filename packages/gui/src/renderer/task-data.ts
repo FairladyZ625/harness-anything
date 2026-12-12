@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, type QueryClient, type UseQueryResult } from 
 import type { WorkIndexRead, WorkTopologyRead } from "../api/renderer-dto.ts";
 import { harnessClient, type TaskListSuccess, type TaskQueryFacets } from "./api-client.ts";
 import { agendaQueryKeys } from "./agenda-data.ts";
+import { observeTailRequest, recordOf, stringOf } from "./daemon-observe-model.ts";
 import { eventsQueryKeys } from "./overview-data.ts";
 import { runtimeQueryKeys } from "./agent-runtime-client.ts";
 import { LEDGER_PROBE_FOCUS_REFETCH, QUERY_PACING_MS } from "./query-pacing.ts";
@@ -333,14 +334,225 @@ export function useCollaboratorTaskList(
   });
 }
 
+export type LedgerInvalidationTopic =
+  | "tasks"
+  | "works"
+  | "triadic"
+  | "agenda"
+  | "workspace"
+  | "runtime"
+  | "events"
+  | "todos"
+  | "artifacts"
+  | "dossier"
+  | "full_resync";
+
+export interface LedgerInvalidationScope {
+  readonly topics?: readonly (LedgerInvalidationTopic | string)[];
+  readonly taskId?: string;
+  readonly workRootTaskId?: string;
+  readonly fullResync?: boolean;
+}
+
+export interface LedgerCutCursor {
+  readonly watermark: number;
+  readonly sourceRevision: number;
+}
+
+async function readChangedEventTypes(repoId: string, afterRevision: number): Promise<readonly string[] | null> {
+  const page = await harnessClient.tailObservability(observeTailRequest(repoId, "events", "history", null)).then(
+    (value) => value,
+    () => null,
+  );
+  if (!page || page.status === "unavailable" || page.items.length === 0) return null;
+  const parsed: { readonly type: string; readonly revision: number }[] = [];
+  for (const item of page.items) {
+    const source = recordOf(item),
+      type = stringOf(source?.type),
+      revision = source?.workspaceRevision;
+    if (type !== null && typeof revision === "number" && Number.isSafeInteger(revision)) {
+      parsed.push({ type, revision });
+    }
+  }
+  if (parsed.length === 0) return null;
+  const earliestRevision = Math.min(...parsed.map((entry) => entry.revision));
+  if (page.historyCursor !== null && earliestRevision > afterRevision + 1) return null;
+  const changed = parsed.filter((entry) => entry.revision > afterRevision).map((entry) => entry.type);
+  return changed.length > 0 ? changed : null;
+}
+
+/**
+ * 生产台账切面推进入口：常规前向切面推进时，从事件通道读取 `(previousCut.sourceRevision, nextCut]`
+ * 的真实 canonical 事件类型，经 `invalidationTopicsForEventType` 映射后只失效受影响查询族；
+ * 仅在切仓、回退/重建、历史窗口截断、事件读不可用或出现未知事件类型时回退到 `{ fullResync: true }`。
+ */
+export async function invalidateLedgerDependentsForCutChange(
+  queryClient: QueryClient,
+  repoId: string,
+  previousCut: LedgerCutCursor | null,
+  nextCut: LedgerCutCursor,
+  readEvents: (repoId: string, afterRevision: number) => Promise<readonly string[] | null> = readChangedEventTypes,
+): Promise<void> {
+  if (
+    previousCut === null ||
+    nextCut.sourceRevision <= previousCut.sourceRevision ||
+    nextCut.watermark < previousCut.watermark
+  ) {
+    await invalidateLedgerDependents(queryClient, repoId, { fullResync: true });
+    return;
+  }
+  const eventTypes = await readEvents(repoId, previousCut.sourceRevision);
+  if (!eventTypes || eventTypes.length === 0) {
+    await invalidateLedgerDependents(queryClient, repoId, { fullResync: true });
+    return;
+  }
+  const topics = [...new Set(eventTypes.flatMap((eventType) => invalidationTopicsForEventType(eventType)))];
+  if (topics.length === 0 || topics.includes("full_resync")) {
+    await invalidateLedgerDependents(queryClient, repoId, { fullResync: true });
+    return;
+  }
+  await invalidateLedgerDependents(queryClient, repoId, { topics });
+}
+
+const KNOWN_INVALIDATION_TOPICS = new Set<string>([
+  "tasks",
+  "works",
+  "triadic",
+  "agenda",
+  "workspace",
+  "runtime",
+  "events",
+  "todos",
+  "artifacts",
+  "dossier",
+]);
+
+/**
+ * 将 canonical 事件类型或通知主题映射到受影响的精细失效主题集合；
+ * 未知事件或全量重同步一律回退到 `["full_resync"]`，确保不漏刷新。
+ */
+export function invalidationTopicsForEventType(eventType: string): readonly LedgerInvalidationTopic[] {
+  const normalized = eventType.trim().toLowerCase();
+  if (normalized === "" || normalized === "full_resync" || normalized === "resync") return ["full_resync"];
+  if (normalized.startsWith("task_") || normalized.startsWith("task."))
+    return ["tasks", "agenda", "workspace", "events"];
+  if (normalized.startsWith("work_") || normalized.startsWith("work.")) return ["works", "workspace"];
+  if (
+    normalized.startsWith("runtime_") ||
+    normalized.startsWith("runtime.") ||
+    normalized.startsWith("dispatch_") ||
+    normalized.startsWith("squad_") ||
+    normalized.startsWith("session_")
+  )
+    return ["runtime", "events"];
+  if (normalized.startsWith("artifact_") || normalized.startsWith("artifact.")) return ["artifacts"];
+  if (
+    normalized.startsWith("decision_") ||
+    normalized.startsWith("fact_") ||
+    normalized.startsWith("relation_") ||
+    normalized.startsWith("triadic")
+  )
+    return ["triadic", "workspace"];
+  if (normalized.startsWith("todo_") || normalized.startsWith("todo.")) return ["todos"];
+  if (normalized.startsWith("dossier_") || normalized.startsWith("dossier.")) return ["dossier"];
+  if (normalized.startsWith("agenda_") || normalized.startsWith("agenda.")) return ["agenda"];
+  if (normalized.startsWith("event_") || normalized === "events") return ["events"];
+  if (KNOWN_INVALIDATION_TOPICS.has(normalized)) return [normalized as LedgerInvalidationTopic];
+  return ["full_resync"];
+}
+
+function invalidationsForTopic(
+  queryClient: QueryClient,
+  repoId: string,
+  topic: Exclude<LedgerInvalidationTopic, "full_resync">,
+  scope?: LedgerInvalidationScope,
+): Promise<void>[] {
+  switch (topic) {
+    case "tasks":
+      if (scope?.taskId) {
+        return [
+          queryClient.invalidateQueries({ queryKey: ["tasks", repoId, scope.taskId], refetchType: "active" }),
+          queryClient.invalidateQueries({ queryKey: taskQueryKeys.wip(repoId), refetchType: "active" }),
+          queryClient.invalidateQueries({ queryKey: taskQueryKeys.activeSlice(repoId), refetchType: "active" }),
+          queryClient.invalidateQueries({ queryKey: taskQueryKeys.briefs(repoId), refetchType: "active" }),
+        ];
+      }
+      return [
+        queryClient.invalidateQueries({
+          queryKey: taskQueryKeys.all(repoId),
+          predicate: (query) => query.queryKey[2] !== "list",
+          refetchType: "active",
+        }),
+      ];
+    case "works":
+      return [
+        queryClient.invalidateQueries({ queryKey: taskQueryKeys.works(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: taskQueryKeys.briefs(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({
+          queryKey: scope?.workRootTaskId
+            ? taskQueryKeys.topology(repoId, scope.workRootTaskId)
+            : ["tasks", repoId, "topology"],
+          refetchType: "active",
+        }),
+      ];
+    case "triadic":
+      return [queryClient.invalidateQueries({ queryKey: ["triadic", repoId], refetchType: "active" })];
+    case "agenda":
+      return [queryClient.invalidateQueries({ queryKey: agendaQueryKeys.read(repoId), refetchType: "active" })];
+    case "workspace":
+      return [
+        queryClient.invalidateQueries({ queryKey: workspaceSummaryQueryKeys.read(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: ["workspace-scope", repoId], refetchType: "active" }),
+      ];
+    case "runtime":
+      return [
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.dispatchesAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.overviewAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.sessionAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.eventsAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.sessionGroupsAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.squadRunsAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({ queryKey: runtimeQueryKeys.squadRunDetailAll(repoId), refetchType: "active" }),
+        queryClient.invalidateQueries({
+          queryKey: runtimeQueryKeys.relatedDispatchesAll(repoId),
+          refetchType: "active",
+        }),
+      ];
+    case "events":
+      return [queryClient.invalidateQueries({ queryKey: eventsQueryKeys.recent(repoId), refetchType: "active" })];
+    case "todos":
+      return [queryClient.invalidateQueries({ queryKey: ["todos", repoId], refetchType: "active" })];
+    case "artifacts":
+      return [queryClient.invalidateQueries({ queryKey: ["artifacts", repoId], refetchType: "active" })];
+    case "dossier":
+      return [queryClient.invalidateQueries({ queryKey: ["dossier", repoId], refetchType: "active" })];
+  }
+}
+
 /**
  * 台账切面变化时只重取「当前挂载的视图正在观察」的查询(task_9d53606292)。
  *
  * `refetchType: "active"` 是 react-query v5 的默认值,这里写死是把它钉成契约:
  * 无观察者的查询只标记为 stale,下次真正挂载时才读,绝不在后台替没人看的视图
- * 掏一次全量投影。哪个查询该读由挂载点决定,不由这里的失效面决定。
+ * 掏一次全量投影。传入 `scope.topics` 时按主题精细失效，仅在全量重同步或未知主题时
+ * 回退到全部依赖查询族。
  */
-export async function invalidateLedgerDependents(queryClient: QueryClient, repoId: string): Promise<void> {
+export async function invalidateLedgerDependents(
+  queryClient: QueryClient,
+  repoId: string,
+  scope?: LedgerInvalidationScope,
+): Promise<void> {
+  const requested = scope?.topics;
+  if (
+    scope?.fullResync !== true &&
+    requested &&
+    requested.length > 0 &&
+    requested.every((topic) => topic !== "full_resync" && KNOWN_INVALIDATION_TOPICS.has(topic))
+  ) {
+    const uniqueTopics = [...new Set(requested)] as Exclude<LedgerInvalidationTopic, "full_resync">[];
+    await Promise.all(uniqueTopics.flatMap((topic) => invalidationsForTopic(queryClient, repoId, topic, scope)));
+    return;
+  }
   await Promise.all([
     queryClient.invalidateQueries({
       queryKey: taskQueryKeys.all(repoId),

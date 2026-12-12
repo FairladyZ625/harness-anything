@@ -127,6 +127,13 @@
         "order": 510
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/client/local-json-rpc-stream.ts#MultiplexedDaemonStreamConnection.sendFrame:c12fae408ae73b43f0420d0f98e51ada",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1325
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/client/local-json-rpc-stream.ts#readDaemonStreamAt.send:4cf2d249ce36f040d6553436c1a4e4db",
         "route": "daemon-local-state",
         "role": "technical-port",

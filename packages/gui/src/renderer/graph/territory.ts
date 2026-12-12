@@ -1,6 +1,5 @@
 import type { TaskRow, DecisionRow, FactRef, RelationEdge } from "../model/types";
 import type { FactAnchorRow, RelationCoverageRow } from "../../api/renderer-dto";
-import { incomingRelations } from "../model/relation-direction.ts";
 import { buildGenealogyEdges, decisionIdOf } from "./genealogy";
 import { clusterTasksByWork, NO_WORK, NO_WORK_TITLE, type ZoneProgress } from "./territoryProgress";
 import type { EntityKind } from "./endpoint";
@@ -172,6 +171,18 @@ export function partitionDecisions(
 /** Fact 异常分类(REQ-GUI-03 fact territory + REQ-GUI-07 信号同源)。 */
 export type FactAnomaly = "contradictory" | "orphan" | "low-confidence" | "superseded" | "normal";
 
+type IncomingRelationIndex = ReadonlyMap<string, ReadonlySet<RelationEdge["kind"]>>;
+
+function indexIncomingRelations(relations: ReadonlyArray<RelationEdge>): IncomingRelationIndex {
+  const index = new Map<string, Set<RelationEdge["kind"]>>();
+  for (const relation of relations) {
+    const kinds = index.get(relation.to) ?? new Set<RelationEdge["kind"]>();
+    kinds.add(relation.kind);
+    index.set(relation.to, kinds);
+  }
+  return index;
+}
+
 export const ANOMALY_LABEL: Record<FactAnomaly, string> = {
   contradictory: "矛盾 / 已失效",
   orphan: "悬空(无宿主且无引用)",
@@ -190,18 +201,28 @@ export function classifyFactAnomaly(
   relations: ReadonlyArray<RelationEdge>,
   coveredRefs: ReadonlySet<string>,
 ): FactAnomaly {
+  return classifyFactAnomalyWithIndex(factRef, fact, indexIncomingRelations(relations), coveredRefs);
+}
+
+function classifyFactAnomalyWithIndex(
+  factRef: string,
+  fact: FactRef | undefined,
+  incoming: IncomingRelationIndex,
+  coveredRefs: ReadonlySet<string>,
+): FactAnomaly {
   // contradictory: fact.invalidated 标记,或作为 active decision --refuted-by--> fact
   // 的 target(规范方向反查; retired/deleted 边是审计历史)。
   if (fact?.invalidated) return "contradictory";
-  if (incomingRelations(factRef, "refuted-by", relations).length > 0) return "contradictory";
+  if (incoming.get(factRef)?.has("refuted-by")) return "contradictory";
   // superseded:被 state=active 的 supersedes-fact 指向(是 target;判据照抄 kernel
   // fact-liveness,retired/deleted 边是审计历史,不算取代)。
-  if (incomingRelations(factRef, "supersedes-fact", relations).length > 0) return "superseded";
+  if (incoming.get(factRef)?.has("supersedes-fact")) return "superseded";
   // low-confidence。
   if (fact?.confidence === "low") return "low-confidence";
   // orphan:无宿主 produces 边且无 decision 引用(不在 coveredRefs 且无 evidenced-by 边指向它)。
-  const hasHostTask = incomingRelations(factRef, "produces", relations).length > 0;
-  const hasEvidence = incomingRelations(factRef, "evidenced-by", relations).length > 0;
+  const kinds = incoming.get(factRef);
+  const hasHostTask = kinds?.has("produces") ?? false;
+  const hasEvidence = kinds?.has("evidenced-by") ?? false;
   if (!hasHostTask && !coveredRefs.has(factRef) && !hasEvidence) return "orphan";
   return "normal";
 }
@@ -354,10 +375,11 @@ export function partitionFactsByAnomaly(
   for (const a of factAnchors) allRefs.add(a.factRef);
 
   const byAnomaly = new Map<FactAnomaly, { ref: string; fact?: FactRef; taskId?: string; label: string }[]>();
+  const incoming = indexIncomingRelations(relations);
   for (const ref of allRefs) {
     const fact = factByRef.get(ref);
     const taskId = fact?.taskId ?? "";
-    const anomaly = classifyFactAnomaly(ref, fact, relations, coveredRefs);
+    const anomaly = classifyFactAnomalyWithIndex(ref, fact, incoming, coveredRefs);
     const arr = byAnomaly.get(anomaly) ?? [];
     arr.push({ ref, fact, taskId, label: fact?.text ?? ref.split("/").pop() ?? ref });
     byAnomaly.set(anomaly, arr);

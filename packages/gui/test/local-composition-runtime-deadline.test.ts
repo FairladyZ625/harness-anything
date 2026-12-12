@@ -10,7 +10,7 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { localUserDaemonEndpoint } from "@harness-anything/daemon/client";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
-import { createLocalGuiServiceBridge } from "../src/main/local-composition-root.ts";
+import { closeLocalGuiRpcConnections, createLocalGuiServiceBridge } from "../src/main/local-composition-root.ts";
 import {
   DEFAULT_GUI_CONNECT_TIMEOUT_MS,
   DEFAULT_GUI_REQUEST_TIMEOUT_MS,
@@ -65,7 +65,11 @@ for (const scenario of cases) {
     const parent = mkdtempSync(path.join(tmpdir(), "ha-gui-runtime-deadline-")),
       daemonId = "runtime-deadline",
       socketPath = localUserDaemonEndpoint(parent, daemonId),
-      previous = { root: process.env.HARNESS_DAEMON_USER_ROOT, id: process.env.HARNESS_DAEMON_ID },
+      previous = {
+        root: process.env.HARNESS_DAEMON_USER_ROOT,
+        id: process.env.HARNESS_DAEMON_ID,
+        endpoint: process.env.HARNESS_DAEMON_ENDPOINT,
+      },
       seen: string[] = [];
     let reply!: (value: Record<string, unknown>) => void;
     const arrived = new Promise<void>((resolve) => {
@@ -85,11 +89,14 @@ for (const scenario of cases) {
         });
       });
       t.after(async () => {
+        await closeLocalGuiRpcConnections();
         await new Promise<void>((done) => server.close(() => done()));
         if (previous.root === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
         else process.env.HARNESS_DAEMON_USER_ROOT = previous.root;
         if (previous.id === undefined) delete process.env.HARNESS_DAEMON_ID;
         else process.env.HARNESS_DAEMON_ID = previous.id;
+        if (previous.endpoint === undefined) delete process.env.HARNESS_DAEMON_ENDPOINT;
+        else process.env.HARNESS_DAEMON_ENDPOINT = previous.endpoint;
         removeTempRepository(parent);
       });
       mkdirSync(path.dirname(socketPath), { recursive: true });
@@ -97,6 +104,7 @@ for (const scenario of cases) {
     });
     process.env.HARNESS_DAEMON_USER_ROOT = parent;
     process.env.HARNESS_DAEMON_ID = daemonId;
+    delete process.env.HARNESS_DAEMON_ENDPOINT;
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const params = scopedRpcParams(scenario.method, scenario.payload);
     const pending = createLocalGuiServiceBridge().invoke(scenario.method, params);
@@ -137,7 +145,11 @@ test("a raised local gui.requestTimeoutMs governs the default read deadline, not
   const parent = mkdtempSync(path.join(tmpdir(), "ha-gui-deadline-setting-")),
     daemonId = "gui-deadline-setting",
     socketPath = localUserDaemonEndpoint(parent, daemonId),
-    previous = { root: process.env.HARNESS_DAEMON_USER_ROOT, id: process.env.HARNESS_DAEMON_ID };
+    previous = {
+      root: process.env.HARNESS_DAEMON_USER_ROOT,
+      id: process.env.HARNESS_DAEMON_ID,
+      endpoint: process.env.HARNESS_DAEMON_ENDPOINT,
+    };
   const arrived = new Promise<void>((resolve) => {
     const server = net.createServer((socket) => {
       const lines = createInterface({ input: socket });
@@ -151,11 +163,14 @@ test("a raised local gui.requestTimeoutMs governs the default read deadline, not
       });
     });
     t.after(async () => {
+      await closeLocalGuiRpcConnections();
       await new Promise<void>((done) => server.close(() => done()));
       if (previous.root === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
       else process.env.HARNESS_DAEMON_USER_ROOT = previous.root;
       if (previous.id === undefined) delete process.env.HARNESS_DAEMON_ID;
       else process.env.HARNESS_DAEMON_ID = previous.id;
+      if (previous.endpoint === undefined) delete process.env.HARNESS_DAEMON_ENDPOINT;
+      else process.env.HARNESS_DAEMON_ENDPOINT = previous.endpoint;
       removeTempRepository(parent);
     });
     mkdirSync(path.dirname(socketPath), { recursive: true });
@@ -178,6 +193,7 @@ test("a raised local gui.requestTimeoutMs governs the default read deadline, not
   });
   process.env.HARNESS_DAEMON_USER_ROOT = parent;
   process.env.HARNESS_DAEMON_ID = daemonId;
+  delete process.env.HARNESS_DAEMON_ENDPOINT;
   t.mock.timers.enable({ apis: ["setTimeout"] });
   // Repository-scoped reads use the selected repo's settings file, so the deadline is read
   // from the repository the request names rather than from a process-startup root.
@@ -232,7 +248,11 @@ test("runtime bridge rejects malformed quota without echoing untrusted secret st
   const parent = mkdtempSync(path.join(tmpdir(), "ha-gui-quota-scrub-")),
     daemonId = "gui-quota-scrub",
     socketPath = localUserDaemonEndpoint(parent, daemonId),
-    previous = { root: process.env.HARNESS_DAEMON_USER_ROOT, id: process.env.HARNESS_DAEMON_ID },
+    previous = {
+      root: process.env.HARNESS_DAEMON_USER_ROOT,
+      id: process.env.HARNESS_DAEMON_ID,
+      endpoint: process.env.HARNESS_DAEMON_ENDPOINT,
+    },
     syntheticSecret = "sk-ant-oat01-must-not-echo-in-gui-hint-999";
   const server = net.createServer((socket) => {
     const lines = createInterface({ input: socket });
@@ -266,17 +286,21 @@ test("runtime bridge rejects malformed quota without echoing untrusted secret st
     });
   });
   t.after(async () => {
+    await closeLocalGuiRpcConnections();
     await new Promise<void>((done) => server.close(() => done()));
     if (previous.root === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
     else process.env.HARNESS_DAEMON_USER_ROOT = previous.root;
     if (previous.id === undefined) delete process.env.HARNESS_DAEMON_ID;
     else process.env.HARNESS_DAEMON_ID = previous.id;
+    if (previous.endpoint === undefined) delete process.env.HARNESS_DAEMON_ENDPOINT;
+    else process.env.HARNESS_DAEMON_ENDPOINT = previous.endpoint;
     removeTempRepository(parent);
   });
   mkdirSync(path.dirname(socketPath), { recursive: true });
   await new Promise<void>((resolve) => server.listen(socketPath, resolve));
   process.env.HARNESS_DAEMON_USER_ROOT = parent;
   process.env.HARNESS_DAEMON_ID = daemonId;
+  delete process.env.HARNESS_DAEMON_ENDPOINT;
   const receipt = (await createLocalGuiServiceBridge().invoke(
     "daemon.runtimeInstance.show",
     scopedRpcParams("daemon.runtimeInstance.show", { instanceId: "claude-main" }),

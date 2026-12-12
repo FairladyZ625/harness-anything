@@ -1,5 +1,17 @@
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
+import { daemonRegistryPaths } from "@harness-anything/kernel/daemon-registry";
 import { readDaemonRegistry, type DaemonRegistry } from "@harness-anything/kernel";
 import { guiDaemonUserRoot } from "./gui-daemon-target.ts";
+
+interface CachedRegistryEntry {
+  readonly userRoot: string;
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly registry: DaemonRegistry;
+}
+
+let cachedRegistries: CachedRegistryEntry[] = [];
 
 /**
  * PLT-EdgeGUI-W3:repo 作用域请求的 daemon target 解析。
@@ -49,6 +61,24 @@ export function resolveRepoScopedTarget(
 }
 
 /** electron-main 用的缺省装配:registry 读 kernel 的唯一事实源,userRoot 来自环境。 */
-export function defaultRegistryReader(): DaemonRegistry {
-  return readDaemonRegistry({ userRoot: guiDaemonUserRoot() });
+export function defaultRegistryReader(root = guiDaemonUserRoot()): DaemonRegistry {
+  const userRoot = path.resolve(root),
+    registryPath = daemonRegistryPaths({ userRoot }).registryPath;
+  if (!existsSync(registryPath)) {
+    cachedRegistries = cachedRegistries.filter((entry) => entry.userRoot !== userRoot);
+    return readDaemonRegistry({ userRoot });
+  }
+  const stat = statSync(registryPath),
+    cached = cachedRegistries.find((entry) => entry.userRoot === userRoot);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.registry;
+  const registry = readDaemonRegistry({ userRoot });
+  cachedRegistries = [
+    ...cachedRegistries.filter((entry) => entry.userRoot !== userRoot),
+    { userRoot, mtimeMs: stat.mtimeMs, size: stat.size, registry },
+  ];
+  return registry;
+}
+
+export function closeRepoScopedTargetWatchers(): void {
+  cachedRegistries = [];
 }

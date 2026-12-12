@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { readDaemonRegistry, type DaemonRepoMode } from "@harness-anything/kernel";
+import type { DaemonRepoMode } from "@harness-anything/kernel";
 import type { JsonObject } from "@harness-anything/daemon";
 import { daemonIdFromEnv } from "@harness-anything/daemon/client";
 import { readFleetEdgeLocalState, relocateFleetCenter } from "@harness-anything/daemon/internal/fleet/center";
 import type { CenterSwitchInput, PromoteFromEdgeInput } from "../api/center-settings-contract.ts";
+import { defaultRegistryReader } from "./repo-scoped-target.ts";
 
 export interface CenterSwitchPortOptions {
   readonly userRoot: () => string;
@@ -31,7 +32,7 @@ export function createCenterSwitchPort(options: CenterSwitchPortOptions) {
     repoId: string,
   ): { readonly canonicalRoot: string; readonly userRoot: string; readonly mode: DaemonRepoMode } | null => {
     const userRoot = path.resolve(options.userRoot());
-    const repo = readDaemonRegistry({ userRoot }).repos.find(
+    const repo = defaultRegistryReader(userRoot).repos.find(
       (entry) => entry.repoId === repoId && entry.mode !== "remote-proxy" && entry.canonicalRoot !== null,
     );
     if (!repo || repo.canonicalRoot === null) return null;

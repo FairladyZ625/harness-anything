@@ -78,6 +78,8 @@ import { adaptProjectionRows } from "./task-adapter.ts";
 import { deriveAttestationLanes, type AttestationPoolTabId } from "./model/attestation-pool.ts";
 import {
   invalidateLedgerDependents,
+  invalidateLedgerDependentsForCutChange,
+  invalidationTopicsForEventType,
   mergeTaskRows,
   useActiveTasksQuery,
   useRecentTerminalTasksQuery,
@@ -266,7 +268,11 @@ function AppShell() {
     void tasksQuery.refetch();
     void workspaceSummaryQuery.refetch();
   }, [tasksQuery, workspaceSummaryQuery]);
-  const lastLedgerCut = useRef<string | null>(null);
+  const lastLedgerCut = useRef<{
+    readonly repoId: string;
+    readonly watermark: number;
+    readonly sourceRevision: number;
+  } | null>(null);
   const lastRecoveredCut = useRef<string | null>(null);
   const catalogQuery = useCatalogSnapshot(activeRepoId);
   const taskActions = useTaskActions(projectId);
@@ -307,9 +313,20 @@ function AppShell() {
   // 记日志不吞——置顶区没有逐行反馈位可挂。
   const handleUnpinEntity = useCallback(
     (entityRef: string) => {
+      const eventType = entityRef.startsWith("task/")
+        ? "task_unpinned"
+        : entityRef.startsWith("decision/") || entityRef.startsWith("fact/")
+          ? "decision_unpinned"
+          : "agenda_unpinned";
+      const taskId = entityRef.startsWith("task/") ? entityRef.slice("task/".length) : undefined;
       harnessClient
         .unpinEntity({ repoId: projectId, entityRef })
-        .then(() => invalidateLedgerDependents(queryClient, projectId))
+        .then(() =>
+          invalidateLedgerDependents(queryClient, projectId, {
+            topics: [...invalidationTopicsForEventType(eventType), "agenda", "workspace"],
+            ...(taskId ? { taskId } : {}),
+          }),
+        )
         .catch((error: unknown) => console.error(`[unpinEntity] ${entityRef} failed:`, error));
     },
     [projectId, queryClient],
@@ -538,14 +555,28 @@ function AppShell() {
   useEffect(() => {
     if (!activeRepoId || !tasksQuery.data) return;
     const cut = `${activeRepoId}:${tasksQuery.data.watermark}:${tasksQuery.data.sourceRevision}`;
-    if (lastLedgerCut.current !== null && !lastLedgerCut.current.startsWith(`${activeRepoId}:`)) {
+    const nextCut = {
+      repoId: activeRepoId,
+      watermark: tasksQuery.data.watermark,
+      sourceRevision: tasksQuery.data.sourceRevision,
+    };
+    const previous = lastLedgerCut.current;
+    if (previous !== null && previous.repoId !== activeRepoId) {
       lastRecoveredCut.current = null;
     }
-    if (lastLedgerCut.current === null) {
-      lastLedgerCut.current = cut;
-    } else if (lastLedgerCut.current !== cut) {
-      lastLedgerCut.current = cut;
-      void invalidateLedgerDependents(queryClient, activeRepoId);
+    if (previous === null) {
+      lastLedgerCut.current = nextCut;
+    } else if (
+      previous.repoId !== nextCut.repoId ||
+      previous.watermark !== nextCut.watermark ||
+      previous.sourceRevision !== nextCut.sourceRevision
+    ) {
+      lastLedgerCut.current = nextCut;
+      if (previous.repoId !== activeRepoId) {
+        void invalidateLedgerDependents(queryClient, activeRepoId, { fullResync: true });
+      } else {
+        void invalidateLedgerDependentsForCutChange(queryClient, activeRepoId, previous, nextCut);
+      }
     }
     // 等在途请求落定后再判恢复:TanStack Query 对无缓存数据的在途 fetch 调用 invalidateQueries
     // 会复用旧 retryer promise,必须等发布前的滞后 replica_syncing 回执落定后再补拉一次真实读。
@@ -554,7 +585,7 @@ function AppShell() {
       isLedgerUnavailableError(workspaceSummaryQuery.error) || isLedgerUnavailableError(agendaQuery.error);
     if (needsRecovery && lastRecoveredCut.current !== cut) {
       lastRecoveredCut.current = cut;
-      void invalidateLedgerDependents(queryClient, activeRepoId);
+      void invalidateLedgerDependents(queryClient, activeRepoId, { fullResync: true });
     }
   }, [
     activeRepoId,
