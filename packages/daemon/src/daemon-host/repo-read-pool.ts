@@ -140,12 +140,12 @@ function retainPgProjectionPool(connectionString: string): {
     pgProjectionPools.set(connectionString, entry);
   }
   entry.owners++;
-  let released = false;
+  let leaseClosed = false;
   return {
     pool: entry.pool,
     release: async () => {
-      if (released) return;
-      released = true;
+      if (leaseClosed) return;
+      leaseClosed = true;
       entry!.owners--;
       if (entry!.owners !== 0) return;
       pgProjectionPools.delete(connectionString);
@@ -191,7 +191,9 @@ export function openRepoReadClient(
           method === "read" &&
           (args[0] === "repo.workspace.summary.read" || args[0] === "repo.work.topology.read") &&
           input.mode !== "remote-edge" &&
-          input.storage?.backend === "postgres"
+          supportsPooledReadRuntimeCache(input.storage) &&
+          input.storage !== undefined &&
+          "connectionString" in input.storage
         ) {
           const deadlineAt = Date.now() + storageReadPolicy.defaultValue.deadlines.query,
             readSignal = signal
