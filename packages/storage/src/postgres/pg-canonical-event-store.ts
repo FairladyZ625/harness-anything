@@ -83,7 +83,8 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       if (options.mutable === false) throw new TaskEventStoreError("invalid_write_plan", "event reader is read-only");
     },
     fence = () => options.writerFence?.() ?? { repoId: options.repoId, holderId: "direct-store", epoch: 1 };
-  const acceptedRetired = new Map<string, string>();
+  let acceptedRetired = new Map<string, string>();
+
   const tree = options.attachWorktreeMaterializer?.({
     options,
     rootInput,
@@ -93,9 +94,13 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
     readContentBlob,
     writable,
     acceptedRetired: () => acceptedRetired,
-    retainRetiredPaths: (paths) => {
-      if (paths) for (const path of paths) acceptedRetired.delete(path);
-      else acceptedRetired.clear();
+    retainRetiredPaths: (settledPaths) => {
+      if (!settledPaths) {
+        acceptedRetired = new Map();
+        return;
+      }
+      const settled = new Set(settledPaths);
+      acceptedRetired = new Map([...acceptedRetired].filter(([logical]) => !settled.has(logical)));
     },
   });
 
