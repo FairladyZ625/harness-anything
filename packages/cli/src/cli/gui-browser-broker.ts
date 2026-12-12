@@ -323,8 +323,10 @@ async function handleFdeApi(
 
 async function loadFdeStudioRuntime(guiPackageRoot: string): Promise<FdeStudioRuntimeModule> {
   const built = path.join(guiPackageRoot, "dist-electron", "fde-studio-runtime.js");
-  const source = path.join(guiPackageRoot, "src", "fde-studio", "runtime.ts");
-  const target = existsSync(built) ? built : source;
+  const target =
+    import.meta.url.endsWith(".ts") && !existsSync(built)
+      ? path.join(guiPackageRoot, "src", "fde-studio", "runtime.ts")
+      : built;
   if (!existsSync(target)) throw new Error(`FDE studio runtime is missing at ${target}.`);
   return import(pathToFileURL(target).href) as Promise<FdeStudioRuntimeModule>;
 }

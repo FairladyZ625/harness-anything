@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "composite": false,
+    "noEmit": true,
     "declaration": false,
     "emitDeclarationOnly": false,
     "module": "NodeNext",
@@ -18,6 +19,10 @@
     "src/**/*.ts",
     "../kernel/src/**/*.ts",
     "../application/src/**/*.ts",
-    "../daemon/src/**/*.ts"
-  ]
+    "../daemon/src/**/*.ts",
+    "../preset/src/**/*.ts",
+    "../storage/src/**/*.ts",
+    "../authorization/src/**/*.ts"
+  ],
+  "exclude": ["../authorization/src/*gui/**"]
 }
