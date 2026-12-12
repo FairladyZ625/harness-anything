@@ -22,7 +22,8 @@ type Reply = { id: number; value: Reads[keyof Reads] } | { id: number; failure: 
 /** One lazy reader per listener. Streams share prepared statements but never cursors or results. */
 export function createReplicationReader() {
   let worker: Worker | undefined,
-    serial = 0;
+    serial = 0,
+    closed = false;
   const pending = new Map<number, { resolve: (value: Reads[keyof Reads]) => void; reject: (error: Error) => void }>();
   function start() {
     const current = new Worker(
@@ -52,6 +53,7 @@ export function createReplicationReader() {
   }
   return {
     async read<T extends ReplicationRead>(query: T): Promise<Reads[T["kind"]]> {
+      if (closed) throw new Error("Replication reader is closed.");
       const current = (worker ??= start()),
         id = ++serial;
       const result = Promise.withResolvers<Reads[keyof Reads]>();
@@ -63,6 +65,7 @@ export function createReplicationReader() {
       worker?.postMessage({ release: repoId });
     },
     async close() {
+      closed = true;
       if (!worker) return;
       const exited = Promise.withResolvers<void>();
       worker.once("exit", () => exited.resolve());

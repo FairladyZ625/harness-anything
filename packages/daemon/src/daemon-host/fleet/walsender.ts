@@ -495,6 +495,7 @@ export async function runWalSender(input: {
     assertOwner();
     input.onActivity?.("authorizing");
     await source.authorize?.();
+    assertOwner();
     if (idleKeepalive) {
       idleKeepalive = false;
       await peer.send({ type: "replica.progress", head: position! });
