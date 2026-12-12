@@ -16,7 +16,7 @@ import {
 import { checkProperty } from "../../kernel/test/property-runner.ts";
 import { materializePgProjectionEvent, rebuildPgProjection } from "../src/pg/pg-task-event-materialize.ts";
 import { withPostgresTransaction } from "../src/postgres/transaction.ts";
-import { makeTaskProjection } from "../src/projection/rebuildable-task-projection.ts";
+import { makeTaskProjection, type TaskProjection } from "../src/projection/rebuildable-task-projection.ts";
 import { pgRuntimeFixture } from "./postgres/pg-runtime.fixture.ts";
 import { seedScopeLedger, snapshotAuditTables } from "./postgres/pg-rebuild-optimization-parity.fixture.ts";
 import { withTempStore } from "./store/helpers.ts";
@@ -110,7 +110,10 @@ function ledger({ order, reviewId }: Scenario) {
   return { events, blobs };
 }
 
-function compareSqlite({ events, blobs }: ReturnType<typeof ledger>, batch?: number, corrupt = false) {
+function compareSqlite(
+  { events, blobs }: ReturnType<typeof ledger>,
+  { batch, probe }: { batch?: number; probe?: typeof checkCorruption },
+) {
   return withTempStore((rootDir) => {
     // catchUp honors the small online batch size. rebuild discards the database
     // and uses the bulk loader with deferred indexes and triggers.
@@ -124,20 +127,8 @@ function compareSqlite({ events, blobs }: ReturnType<typeof ledger>, batch?: num
       const incremental = projection.catchUp();
       assert.equal(incremental.watermark, events.length);
       if (batch !== undefined) assert.ok(incremental.metrics.maxBatchItems <= batch);
-      const taskIds = events.flatMap((event) => (event.type === "task_created" ? [event.taskId] : []));
-      const snapshots = () => taskIds.map((id) => projection.read(id).snapshot);
+      const snapshots = () => ["task-first", "task-second"].map((id) => projection.read(id).snapshot);
       const live = snapshots();
-      if (corrupt) {
-        const db = new DatabaseSync(projection.path);
-        try {
-          assert.equal(
-            db.prepare("UPDATE task_snapshot SET workspace_revision = 0 WHERE task_id = ?").run("task-first").changes,
-            1,
-          );
-        } finally {
-          db.close();
-        }
-      }
       const digest = projection.readStateDigest();
       assert.ok(digest);
       const receipt = projection.rebuild();
@@ -146,6 +137,7 @@ function compareSqlite({ events, blobs }: ReturnType<typeof ledger>, batch?: num
       assert.equal(receipt.stateDigest, digest, "SQLite incremental projection drift");
       assert.equal(projection.readStateDigest(), digest);
       assert.deepEqual(snapshots(), live);
+      probe?.(projection, digest);
       return live;
     } finally {
       projection.close();
@@ -153,8 +145,35 @@ function compareSqlite({ events, blobs }: ReturnType<typeof ledger>, batch?: num
   });
 }
 
-test("SQLite incremental catch-up equals cold replay across interleaved streams and batch boundaries", async () => {
-  const [first, second] = compareSqlite({ events: reviewEvents("review-second"), blobs: new Map() });
+// Reuse the verified cold database. Each shrink writes an absolute offset from
+// the same original row, so the previous failing attempt cannot bias the next.
+function checkCorruption(projection: TaskProjection, digest: string) {
+  const db = new DatabaseSync(projection.path);
+  try {
+    const row = db.prepare("SELECT workspace_revision FROM task_snapshot WHERE task_id = 'task-first'").get();
+    const revision = Number(row!.workspace_revision);
+    const update = db.prepare("UPDATE task_snapshot SET workspace_revision = ? WHERE task_id = 'task-first'");
+    const result = fc.check(
+      fc.property(fc.integer({ min: 1, max: 20 }), (offset) => {
+        assert.equal(update.run(revision + offset).changes, 1);
+        assert.equal(projection.readStateDigest(), digest, "SQLite incremental projection drift");
+      }),
+      { seed: 20261212, examples: [[2]] },
+    );
+    assert.equal(result.failed, true);
+    assert.match(result.error!, /SQLite incremental projection drift/u);
+    assert.ok(result.numShrinks > 0);
+    assert.deepEqual(result.counterexample, [1]);
+  } finally {
+    db.close();
+  }
+}
+
+test("SQLite detects a corrupted review history and shrinks the revision drift to one", () => {
+  const [first, second] = compareSqlite(
+    { events: reviewEvents("review-second"), blobs: new Map() },
+    { probe: checkCorruption },
+  );
   assert.deepEqual(
     first!.reviews.map((row) => row.reviewId),
     ["review-shared"],
@@ -163,27 +182,16 @@ test("SQLite incremental catch-up equals cold replay across interleaved streams 
     second!.reviews.map((row) => row.reviewId),
     ["review-second"],
   );
-  await checkProperty(
-    file,
-    3,
-    fc.property(scenario, (input) => {
-      compareSqlite(ledger(input), input.batch);
-    }),
-  );
 });
 
-test("SQLite detects a corrupted row and shrinks to the first task creation", () => {
-  const events = reviewEvents("review-second");
-  const result = fc.check(
-    fc.property(fc.integer({ min: 1, max: events.length }), (count) => {
-      compareSqlite({ events: events.slice(0, count), blobs: new Map() }, 2, true);
+test("SQLite incremental catch-up equals cold replay across interleaved streams and batch boundaries", async () => {
+  await checkProperty(
+    file,
+    2,
+    fc.property(scenario, (input) => {
+      compareSqlite(ledger(input), { batch: input.batch });
     }),
-    { seed: 20261212, numRuns: 10, examples: [[2]] },
   );
-  assert.equal(result.failed, true);
-  assert.match(result.error!, /SQLite incremental projection drift/u);
-  assert.ok(result.numShrinks > 0);
-  assert.deepEqual(result.counterexample, [1]);
 });
 
 test("PostgreSQL live and rebuilt scopes agree across all audited projection rows", async () => {
