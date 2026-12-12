@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
@@ -153,7 +154,8 @@ test(
         assert.equal(Atomics.load(barrier, 2), 0, "all probes completed before releasing the readers");
       }
       const metrics = { statusP99: p99(status), helloP99: p99(hello), writeP99: p99(writes) };
-      assert.ok(metrics.statusP99 < 1000 && metrics.helloP99 < 1000, JSON.stringify(metrics));
+      assertPerformanceBudget(metrics.statusP99, 1000, JSON.stringify(metrics));
+      assertPerformanceBudget(metrics.helloP99, 1000, JSON.stringify(metrics));
       t.diagnostic(JSON.stringify(metrics));
       await t.test("a disconnect cancels doctor health's queued settings read after its initial result", async () => {
         const issued = Promise.withResolvers<void>();

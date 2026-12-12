@@ -307,6 +307,14 @@ test("G3 all test tiers reject measured elapsed upper bounds without judging fix
     lint(noPollSpin, source, { tests: true }, filename).map((message) => /#([a-z-]+)$/u.exec(message.message)?.[1]);
   for (const source of [
     "assert.ok(result.durationMs < 1500);",
+    "const report = { withinBudget: observed.cpuPercent < 2 };",
+    "assert.ok(600 > cpuMs);",
+    "assert.ok(metrics.statusP99 <= 1000);",
+    "assert.ok(report.p95Ms < 500);",
+    "assert.ok(p95 < 10);",
+    "assert.ok(readMs[Math.ceil(readMs.length * 0.95) - 1] < 2000);",
+    "assert.ok(span.endedAtMs - span.startedAtMs < 20);",
+    "const budget = windows ? 30000 : 3000; assert.ok(writeMs < budget);",
     "assert.ok(result.analysisDurationMs <= 1500);",
     "const result = { durationMs: measure() }; assert.ok(result.durationMs < 1500);",
     "assert.ok(1500 > result['durationMs']);",
@@ -328,6 +336,8 @@ test("G3 all test tiers reject measured elapsed upper bounds without judging fix
   }
   for (const source of [
     "assert.ok(result.moduleCount < 1500);",
+    "const input = { cpuPercent: 1 }; assert.ok(input.cpuPercent < 2);",
+    "assert.ok(p95 >= 0);",
     "assert.ok(result.durationMs >= 0);",
     "const elapsedMs = 1200; assert.ok(elapsedMs < 1500);",
     "let elapsedMs = 0; elapsedMs = 1200; assert.ok(elapsedMs < 1500);",
