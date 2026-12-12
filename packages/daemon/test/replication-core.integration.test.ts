@@ -479,3 +479,23 @@ test("receiver reports an apply failure to the sender before closing the stream"
   assert.match(observed[0]!.message, /"size":\d+/u);
   assert.match(observed[0]!.message, /"sequence":0/u);
 });
+
+test("a late stream cannot start a replication worker after listener shutdown", async () => {
+  const { createReplicationReader } = await import("../src/daemon-host/fleet/replication-reader.ts");
+  const reader = createReplicationReader();
+  await reader.close();
+  try {
+    await assert.rejects(
+      reader.read({
+        kind: "page",
+        repoId: "closing",
+        rootDir: "closed-reader",
+        after: { history: "closed", sequence: 1, revision: 0 },
+        limit: 1,
+      }),
+      /replication reader is closed/iu,
+    );
+  } finally {
+    await reader.close();
+  }
+});
