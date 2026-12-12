@@ -602,7 +602,7 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
   const sharedLeadIndex = batchShared ? sharedIndices[0] : -1;
   const sharedTailIndices = batchShared ? sharedIndices.slice(1) : [];
   const sharedSet = batchShared ? new Set(sharedIndices) : null;
-  const scheduledOrdinaryIndices = batchShared
+  const ordinaryCandidates = batchShared
     ? ordinaryIndices.filter((index) => !sharedSet.has(index) || index === sharedLeadIndex)
     : ordinaryIndices;
   const results = new Array(plan.length);
@@ -645,8 +645,8 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
   }
 
   const run = execute ?? ((entry) => runManifestGateAsync(entry, githubGroups));
-  const order = [...scheduledOrdinaryIndices, ...authorizationIndices];
-  const workerCount = Math.min(Math.max(1, concurrency), scheduledOrdinaryIndices.length);
+  let order;
+  const workerCount = Math.min(Math.max(1, concurrency), ordinaryCandidates.length);
   let nextIndex = 0;
 
   async function worker(endIndex) {
@@ -666,6 +666,16 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
     }
   }
 
+  const estimatedDurationMs = (index) => {
+    if (index === sharedLeadIndex) return Number.POSITIVE_INFINITY;
+    const estimate = plan[index].estimatedDurationMs;
+    return Number.isFinite(estimate) && estimate >= 0 ? estimate : (observedGateDurationMs.get(plan[index].id) ?? 0);
+  };
+  const scheduledOrdinaryIndices = [...ordinaryCandidates].sort(
+    (left, right) => estimatedDurationMs(right) - estimatedDurationMs(left) || left - right,
+  );
+  order = [...scheduledOrdinaryIndices, ...authorizationIndices];
+
   await Promise.all(Array.from({ length: workerCount }, () => worker(scheduledOrdinaryIndices.length)));
   await worker(order.length);
   const completed = results.filter(Boolean);
@@ -674,6 +684,15 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
     failedGateIds: completed.filter((result) => !result.ok).map((result) => result.id),
   };
 }
+
+// Quick-gate durations measured in green rewrite-ci run 48984538248.
+const observedGateDurationMs = new Map([
+  ["check-format", 127_800],
+  ["lint", 134_100],
+  ["check-supply-chain", 61_500],
+  ["cost-budget", 55_400],
+  ["check-sync-subprocess", 41_400],
+]);
 
 async function runSequentialPlanWithSharedScan(plan, sharedScan, { stopOnFailure = false, githubGroups = false } = {}) {
   const results = [];
