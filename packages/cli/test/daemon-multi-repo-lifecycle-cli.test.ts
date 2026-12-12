@@ -809,7 +809,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       /如果这个 task 落实一项方向性裁决（改方案、定预算、定模型、定入口），先立 decision 再关联；评审意见拆出的后续任务可以不关联。/u,
     );
     assert.doesNotMatch(help, /Active works \(/u);
-    assert.match(help, /ha task create --work <id>/u);
+    assert.match(help, /ha task create --work <work>/u);
     assert.match(help, /ha work create --title <name> --decision <id>/u);
   } finally {
     resident.release(fixture.root);
