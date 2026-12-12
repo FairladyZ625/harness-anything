@@ -6,6 +6,7 @@ import { runtimeQueryKeys } from "../src/renderer/agent-runtime-client.ts";
 import { eventsQueryKeys } from "../src/renderer/overview-data.ts";
 import {
   invalidateLedgerDependents,
+  invalidateLedgerDependentsForCutChange,
   invalidationTopicsForEventType,
   taskQueryKeys,
 } from "../src/renderer/task-data.ts";
@@ -172,5 +173,77 @@ describe("fine-grained topic-based ledger invalidation", () => {
     expect(invalidationTopicsForEventType("artifact_registered")).toEqual(["artifacts"]);
     expect(invalidationTopicsForEventType("decision_adopted")).toEqual(["triadic"]);
     expect(invalidationTopicsForEventType("mystery_event")).toEqual(["full_resync"]);
+  });
+
+  it("routes normal cut advances through invalidationTopicsForEventType and falls back to fullResync on recovery/unknown", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const counts = { runtimeSessions: 0, artifacts: 0, tasksWip: 0, triadic: 0, events: 0 };
+    const unsubs = [
+      mountQuery(client, runtimeQueryKeys.sessionAll("repo-a"), () => {
+        counts.runtimeSessions += 1;
+      }),
+      mountQuery(client, ["artifacts", "repo-a"], () => {
+        counts.artifacts += 1;
+      }),
+      mountQuery(client, taskQueryKeys.wip("repo-a"), () => {
+        counts.tasksWip += 1;
+      }),
+      mountQuery(client, ["triadic", "repo-a"], () => {
+        counts.triadic += 1;
+      }),
+      mountQuery(client, eventsQueryKeys.recent("repo-a"), () => {
+        counts.events += 1;
+      }),
+    ];
+    try {
+      await client.refetchQueries();
+      const base1 = { ...counts };
+
+      // 1) Normal forward cut advance with a runtime event -> only runtime & events invalidate
+      await invalidateLedgerDependentsForCutChange(
+        client,
+        "repo-a",
+        { watermark: 10, sourceRevision: 10 },
+        { watermark: 11, sourceRevision: 11 },
+        async () => ["runtime_session_started"],
+      );
+      expect(counts.runtimeSessions).toBe(base1.runtimeSessions + 1);
+      expect(counts.events).toBe(base1.events + 1);
+      expect(counts.artifacts).toBe(base1.artifacts);
+      expect(counts.tasksWip).toBe(base1.tasksWip);
+      expect(counts.triadic).toBe(base1.triadic);
+
+      // 2) Normal forward cut advance with an artifact event -> only artifacts invalidate
+      const base2 = { ...counts };
+      await invalidateLedgerDependentsForCutChange(
+        client,
+        "repo-a",
+        { watermark: 11, sourceRevision: 11 },
+        { watermark: 12, sourceRevision: 12 },
+        async () => ["artifact_registered"],
+      );
+      expect(counts.artifacts).toBe(base2.artifacts + 1);
+      expect(counts.runtimeSessions).toBe(base2.runtimeSessions);
+      expect(counts.tasksWip).toBe(base2.tasksWip);
+      expect(counts.triadic).toBe(base2.triadic);
+
+      // 3) Rollback / unknown event / unavailable event feed -> broad fullResync fallback
+      const base3 = { ...counts };
+      await invalidateLedgerDependentsForCutChange(
+        client,
+        "repo-a",
+        { watermark: 12, sourceRevision: 12 },
+        { watermark: 12, sourceRevision: 12 },
+        async () => ["artifact_registered"],
+      );
+      expect(counts.runtimeSessions).toBe(base3.runtimeSessions + 1);
+      expect(counts.artifacts).toBe(base3.artifacts + 1);
+      expect(counts.tasksWip).toBe(base3.tasksWip + 1);
+      expect(counts.triadic).toBe(base3.triadic + 1);
+      expect(counts.events).toBe(base3.events + 1);
+    } finally {
+      for (const unsub of unsubs) unsub();
+      client.clear();
+    }
   });
 });

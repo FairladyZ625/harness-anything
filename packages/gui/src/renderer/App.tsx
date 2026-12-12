@@ -78,6 +78,7 @@ import { adaptProjectionRows } from "./task-adapter.ts";
 import { deriveAttestationLanes, type AttestationPoolTabId } from "./model/attestation-pool.ts";
 import {
   invalidateLedgerDependents,
+  invalidateLedgerDependentsForCutChange,
   invalidationTopicsForEventType,
   mergeTaskRows,
   useActiveTasksQuery,
@@ -267,7 +268,11 @@ function AppShell() {
     void tasksQuery.refetch();
     void workspaceSummaryQuery.refetch();
   }, [tasksQuery, workspaceSummaryQuery]);
-  const lastLedgerCut = useRef<string | null>(null);
+  const lastLedgerCut = useRef<{
+    readonly repoId: string;
+    readonly watermark: number;
+    readonly sourceRevision: number;
+  } | null>(null);
   const lastRecoveredCut = useRef<string | null>(null);
   const catalogQuery = useCatalogSnapshot(activeRepoId);
   const taskActions = useTaskActions(projectId);
@@ -550,19 +555,28 @@ function AppShell() {
   useEffect(() => {
     if (!activeRepoId || !tasksQuery.data) return;
     const cut = `${activeRepoId}:${tasksQuery.data.watermark}:${tasksQuery.data.sourceRevision}`;
-    if (lastLedgerCut.current !== null && !lastLedgerCut.current.startsWith(`${activeRepoId}:`)) {
+    const nextCut = {
+      repoId: activeRepoId,
+      watermark: tasksQuery.data.watermark,
+      sourceRevision: tasksQuery.data.sourceRevision,
+    };
+    const previous = lastLedgerCut.current;
+    if (previous !== null && previous.repoId !== activeRepoId) {
       lastRecoveredCut.current = null;
     }
-    if (lastLedgerCut.current === null) {
-      lastLedgerCut.current = cut;
-    } else if (lastLedgerCut.current !== cut) {
-      const sameRepo = lastLedgerCut.current.startsWith(`${activeRepoId}:`);
-      lastLedgerCut.current = cut;
-      void invalidateLedgerDependents(
-        queryClient,
-        activeRepoId,
-        sameRepo ? { topics: invalidationTopicsForEventType("full_resync"), fullResync: true } : { fullResync: true },
-      );
+    if (previous === null) {
+      lastLedgerCut.current = nextCut;
+    } else if (
+      previous.repoId !== nextCut.repoId ||
+      previous.watermark !== nextCut.watermark ||
+      previous.sourceRevision !== nextCut.sourceRevision
+    ) {
+      lastLedgerCut.current = nextCut;
+      if (previous.repoId !== activeRepoId) {
+        void invalidateLedgerDependents(queryClient, activeRepoId, { fullResync: true });
+      } else {
+        void invalidateLedgerDependentsForCutChange(queryClient, activeRepoId, previous, nextCut);
+      }
     }
     // 等在途请求落定后再判恢复:TanStack Query 对无缓存数据的在途 fetch 调用 invalidateQueries
     // 会复用旧 retryer promise,必须等发布前的滞后 replica_syncing 回执落定后再补拉一次真实读。

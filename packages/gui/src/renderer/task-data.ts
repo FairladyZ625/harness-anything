@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, type QueryClient, type UseQueryResult } from 
 import type { WorkIndexRead, WorkTopologyRead } from "../api/renderer-dto.ts";
 import { harnessClient, type TaskListSuccess, type TaskQueryFacets } from "./api-client.ts";
 import { agendaQueryKeys } from "./agenda-data.ts";
+import { observeTailRequest, recordOf, stringOf } from "./daemon-observe-model.ts";
 import { eventsQueryKeys } from "./overview-data.ts";
 import { runtimeQueryKeys } from "./agent-runtime-client.ts";
 import { LEDGER_PROBE_FOCUS_REFETCH, QUERY_PACING_MS } from "./query-pacing.ts";
@@ -351,6 +352,66 @@ export interface LedgerInvalidationScope {
   readonly taskId?: string;
   readonly workRootTaskId?: string;
   readonly fullResync?: boolean;
+}
+
+export interface LedgerCutCursor {
+  readonly watermark: number;
+  readonly sourceRevision: number;
+}
+
+async function readChangedEventTypes(repoId: string, afterRevision: number): Promise<readonly string[] | null> {
+  const page = await harnessClient.tailObservability(observeTailRequest(repoId, "events", "history", null)).then(
+    (value) => value,
+    () => null,
+  );
+  if (!page || page.status === "unavailable" || page.items.length === 0) return null;
+  const parsed: { readonly type: string; readonly revision: number }[] = [];
+  for (const item of page.items) {
+    const source = recordOf(item),
+      type = stringOf(source?.type),
+      revision = source?.workspaceRevision;
+    if (type !== null && typeof revision === "number" && Number.isSafeInteger(revision)) {
+      parsed.push({ type, revision });
+    }
+  }
+  if (parsed.length === 0) return null;
+  const earliestRevision = Math.min(...parsed.map((entry) => entry.revision));
+  if (page.historyCursor !== null && earliestRevision > afterRevision + 1) return null;
+  const changed = parsed.filter((entry) => entry.revision > afterRevision).map((entry) => entry.type);
+  return changed.length > 0 ? changed : null;
+}
+
+/**
+ * 生产台账切面推进入口：常规前向切面推进时，从事件通道读取 `(previousCut.sourceRevision, nextCut]`
+ * 的真实 canonical 事件类型，经 `invalidationTopicsForEventType` 映射后只失效受影响查询族；
+ * 仅在切仓、回退/重建、历史窗口截断、事件读不可用或出现未知事件类型时回退到 `{ fullResync: true }`。
+ */
+export async function invalidateLedgerDependentsForCutChange(
+  queryClient: QueryClient,
+  repoId: string,
+  previousCut: LedgerCutCursor | null,
+  nextCut: LedgerCutCursor,
+  readEvents: (repoId: string, afterRevision: number) => Promise<readonly string[] | null> = readChangedEventTypes,
+): Promise<void> {
+  if (
+    previousCut === null ||
+    nextCut.sourceRevision <= previousCut.sourceRevision ||
+    nextCut.watermark < previousCut.watermark
+  ) {
+    await invalidateLedgerDependents(queryClient, repoId, { fullResync: true });
+    return;
+  }
+  const eventTypes = await readEvents(repoId, previousCut.sourceRevision);
+  if (!eventTypes || eventTypes.length === 0) {
+    await invalidateLedgerDependents(queryClient, repoId, { fullResync: true });
+    return;
+  }
+  const topics = [...new Set(eventTypes.flatMap((eventType) => invalidationTopicsForEventType(eventType)))];
+  if (topics.length === 0 || topics.includes("full_resync")) {
+    await invalidateLedgerDependents(queryClient, repoId, { fullResync: true });
+    return;
+  }
+  await invalidateLedgerDependents(queryClient, repoId, { topics });
 }
 
 const KNOWN_INVALIDATION_TOPICS = new Set<string>([
