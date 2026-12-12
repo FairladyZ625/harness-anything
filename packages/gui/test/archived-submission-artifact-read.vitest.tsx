@@ -6,6 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TaskDetailView } from "../src/renderer/views/TaskDetailView.tsx";
+import { TaskFilesTab } from "../src/renderer/components/taskDetail/TaskFilesTab.tsx";
+import { taskQueryKeys } from "../src/renderer/task-data.ts";
 import type { TaskRow } from "../src/renderer/model/types.ts";
 import { projectedTaskFields } from "./task-projection-fields.ts";
 import { setActiveLocale } from "../src/renderer/i18n/core.ts";
@@ -41,7 +43,67 @@ const task: TaskRow = {
   ...projectedTaskFields("done", { archived: true }),
 };
 
+async function preview(archived: boolean, name: string, truncated = false) {
+  const path = `artifacts/${name}`;
+  const binary = /\.(png|bin)$/u.test(name);
+  const body = binary ? "AA==" : "report";
+  const client = new QueryClient();
+  const { projectId, taskId } = task;
+  if (archived) {
+    client.setQueryData(taskQueryKeys.submissionArtifacts(projectId, taskId), {
+      artifacts: [{ path, body, size: binary ? 1 : 6, encoding: binary ? "base64" : "utf8", truncated }],
+    });
+  } else {
+    client.setQueryData(taskQueryKeys.document(projectId, taskId, path), {
+      status: "ready",
+      body,
+      blobSha256: "abc",
+      worktreeBody: null,
+      uncommitted: false,
+      contentKind: binary ? "binary" : "text",
+      bytes: binary ? body : null,
+      mediaType: binary ? "image/png" : null,
+    });
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  mounted.push(root);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <TaskFilesTab task={{ ...task, visibility: { ...task.visibility, archived } }} activeDoc={path} />
+      </QueryClientProvider>,
+    ),
+  );
+  return host;
+}
+
+describe.each([false, true])("TaskFilesTab archived=%s", (archived) => {
+  it.each(["report.html", "report.htm"])("%s → HtmlArtifactPreview", async (name) => {
+    const host = await preview(archived, name);
+    expect(host.querySelector('[data-testid="html-artifact-preview"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="doc-reader"]')).toBeNull();
+  });
+  it("PNG → BinaryDocumentPreview", async () => {
+    const host = await preview(archived, "shot.png");
+    expect(host.querySelector('[data-testid="document-binary-image"] img')?.getAttribute("src")).toBe(
+      "data:image/png;base64,AA==",
+    );
+  });
+  it("Markdown → DocReader", async () => {
+    const host = await preview(archived, "report.md");
+    expect(host.querySelector('[data-testid="doc-reader"]')?.textContent).toContain("report");
+    expect(host.querySelector("webview")).toBeNull();
+  });
+});
+
 describe("已归档任务打开冻结的提交产物", () => {
+  it.each(["shot.png", "report.html", "unknown.bin"])("%s 截断或不支持时提示导出", async (name) => {
+    const host = await preview(true, name, name !== "unknown.bin");
+    expect(host.textContent).toContain("ha task artifact read --out");
+    expect(host.querySelector("img, webview, [data-testid=doc-reader]")).toBeNull();
+    expect(host.textContent).toContain(name === "unknown.bin" ? "不支持" : "截断");
+  });
   it("文件树和正文来自 submission blob，而不是空的工作副本", async () => {
     const container = document.createElement("div");
     document.body.append(container);
