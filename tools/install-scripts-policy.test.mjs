@@ -54,6 +54,31 @@ test("source install runs Electron's own installer before building the GUI", () 
   );
 });
 
+test("source installers share a platform-aware dependency cache with a force-reinstall path", () => {
+  const shellInstaller = readFileSync(path.join(repoRoot, "scripts/install-source.sh"), "utf8");
+  const powershellInstaller = readFileSync(path.join(repoRoot, "scripts/install-source.ps1"), "utf8");
+  const digest = readFileSync(path.join(repoRoot, "scripts/install-source-dependency-digest.mjs"), "utf8");
+
+  for (const [name, body] of [
+    ["scripts/install-source.sh", shellInstaller],
+    ["scripts/install-source.ps1", powershellInstaller],
+  ]) {
+    assert.match(body, /--force-deps/u, `${name} must expose forced dependency installation`);
+    assert.match(
+      body,
+      /HARNESS_INSTALL_FORCE_DEPS/u,
+      `${name} must support forced dependency installation by environment`,
+    );
+    assert.match(body, /\.package-lock\.json/u, `${name} must reject an incomplete node_modules tree`);
+    assert.match(body, /typescript[\\/]bin[\\/]tsc/u, `${name} must verify a required dependency exists`);
+    assert.match(body, /electron[\\/]install\.js/u, `${name} must verify Electron is installed`);
+    assert.match(body, /harness-install-deps\.sha256/u, `${name} must check the successful-install stamp`);
+  }
+  assert.match(digest, /process\.versions\.node\.split/u);
+  assert.match(digest, /process\.platform/u);
+  assert.match(digest, /process\.arch/u);
+});
+
 test("root postinstall installs Electron when present and stays safe under skip or omit=dev", () => {
   const rootPackage = readJson("package.json");
   const postinstall = rootPackage.scripts?.postinstall;

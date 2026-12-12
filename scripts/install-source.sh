@@ -6,15 +6,17 @@ install_root=${HARNESS_INSTALL_ROOT:-"$HOME/.local/share/harness-anything"}
 npm_prefix=${HARNESS_NPM_PREFIX:-"$HOME/.local/share/harness-anything-npm"}
 pull_mode=pull
 expected_ref=
+force_deps=${HARNESS_INSTALL_FORCE_DEPS:-0}
 
 usage() {
   cat <<'EOF'
-Usage: install-source.sh [--offline|--no-pull] [--ref <commit>]
+Usage: install-source.sh [--offline|--no-pull] [--ref <commit>] [--force-deps]
 
   --offline, --no-pull  Build the existing checkout without contacting the remote.
                         Fails when the checkout does not exist yet.
   --ref <commit>        Install exactly this commit. With network access, fetch it
                         and detach HEAD if needed and the checkout is clean.
+  --force-deps          Reinstall dependencies even when the cache key matches.
   -h, --help            Show this help.
 EOF
 }
@@ -55,6 +57,7 @@ electron_download() {
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --offline | --no-pull) pull_mode=off ;;
+    --force-deps) force_deps=1 ;;
     --ref)
       if [ "$#" -lt 2 ]; then
         printf '%s\n' '--ref requires a commit' >&2
@@ -138,7 +141,7 @@ dependency_digest() {
 }
 
 deps_digest=$(dependency_digest)
-if [ -d node_modules ] && [ -f "$deps_stamp" ] && [ "$(cat "$deps_stamp")" = "$deps_digest" ]; then
+if [ "$force_deps" != 1 ] && [ -f node_modules/.package-lock.json ] && [ -f node_modules/typescript/bin/tsc ] && [ -f node_modules/electron/install.js ] && [ -f "$deps_stamp" ] && [ "$(cat "$deps_stamp")" = "$deps_digest" ]; then
   printf 'Dependencies unchanged (%s); skipping npm ci.\n' "${deps_digest:0:12}"
 else
   printf '%s\n' 'Installing dependencies. The Electron runtime downloads separately and a first run can take several minutes; later runs reuse the caches.'

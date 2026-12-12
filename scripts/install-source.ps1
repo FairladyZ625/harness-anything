@@ -8,15 +8,17 @@ $installRoot = if ($env:HARNESS_INSTALL_ROOT) { $env:HARNESS_INSTALL_ROOT } else
 $npmPrefix = if ($env:HARNESS_NPM_PREFIX) { $env:HARNESS_NPM_PREFIX } else { Join-Path $HOME '.local\share\harness-anything-npm' }
 $pullMode = 'pull'
 $expectedRef = ''
+$forceDeps = $env:HARNESS_INSTALL_FORCE_DEPS -eq '1'
 
 function Show-Usage {
   @'
-Usage: install-source.ps1 [--offline|--no-pull|-Offline|-NoPull] [--ref <commit>|-Ref <commit>]
+Usage: install-source.ps1 [--offline|--no-pull|-Offline|-NoPull] [--ref <commit>|-Ref <commit>] [--force-deps]
 
   --offline, --no-pull  Build the existing checkout without contacting the remote.
                         Fails when the checkout does not exist yet.
   --ref <commit>        Install exactly this commit. With network access, fetch it
                         and detach HEAD if needed and the checkout is clean.
+  --force-deps          Reinstall dependencies even when the cache key matches.
   -h, --help, -Help     Show this help.
 '@ | Write-Output
 }
@@ -25,6 +27,7 @@ for ($i = 0; $i -lt $args.Count; $i++) {
   $arg = [string]$args[$i]
   switch -Regex ($arg) {
     '^(--offline|--no-pull|-Offline|-NoPull)$' { $pullMode = 'off' }
+    '^--force-deps$' { $forceDeps = $true }
     '^(--ref|-Ref)$' {
       if ($i + 1 -ge $args.Count) {
         [Console]::Error.WriteLine('--ref requires a commit')
@@ -234,7 +237,7 @@ try {
   $depsDigest = $depsDigest.Trim()
   $depsStamp = Join-Path $installRoot 'node_modules\.harness-install-deps.sha256'
 
-  if ((Test-Path (Join-Path $installRoot 'node_modules')) -and (Test-Path $depsStamp) -and ((Get-Content $depsStamp -Raw).Trim() -eq $depsDigest)) {
+  if (-not $forceDeps -and (Test-Path (Join-Path $installRoot 'node_modules\.package-lock.json')) -and (Test-Path (Join-Path $installRoot 'node_modules\typescript\bin\tsc')) -and (Test-Path (Join-Path $installRoot 'node_modules\electron\install.js')) -and (Test-Path $depsStamp) -and ((Get-Content $depsStamp -Raw).Trim() -eq $depsDigest)) {
     Write-Output ("Dependencies unchanged ({0}); skipping npm ci." -f $depsDigest.Substring(0, [Math]::Min(12, $depsDigest.Length)))
   } else {
     $electronBinary = Join-Path $installRoot 'node_modules\electron\dist\electron.exe'
