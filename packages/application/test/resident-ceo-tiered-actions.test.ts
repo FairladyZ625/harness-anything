@@ -220,6 +220,10 @@ test("Tier 0 actions, Tier 1 owner-direct fastpath, active-lease rejection, and 
   });
   assert.equal(t2.outcome, "denied");
   assert.equal(t2.errorCode, "resident_ceo_tier2_forbidden");
+  assert.match(t2.detail, /rejected by policy/);
+  assert.match(t2.detail, /Do not wait for approval/);
+  assert.match(t2.detail, /report the blocked action to the task owner/);
+  assert.doesNotMatch(t2.detail, /human review\/execution is required/i);
 
   await assert.rejects(
     service.recordProposal("person_owner", {

@@ -1172,7 +1172,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       },
       repoId?: string,
     ): Promise<ResidentCeoActionReceipt> => {
-      const detail = `Tier 2 forbidden action "${rejection.rawAction}" was fail-closed rejected; explicit human review/execution is required.`;
+      const detail = `Tier 2 action "${rejection.rawAction}" was rejected by policy. Do not wait for approval in this execution; report the blocked action to the task owner.`;
       const audit = buildAuditEntry({
         wakeId: rejection.wakeId,
         channel: rejection.channel,

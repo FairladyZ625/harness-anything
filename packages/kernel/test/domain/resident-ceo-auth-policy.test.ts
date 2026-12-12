@@ -552,3 +552,59 @@ test("unified mode presets, conflict checks, smart trust linkage, and effective 
   assert.equal(effectiveResidentCeoSenderTrust(cleared, "person_ops"), "untrusted");
   assert.equal(effectiveResidentCeoSenderTrust(cleared, "person_zeyu"), "ha-full-trusted");
 });
+
+test("forbidden and unclassified host commands give non-blocking, narrowly scoped remedies", () => {
+  const profile = createResidentCeoProfile(
+    {
+      principalPersonId: "person_owner",
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      mode: "autonomous",
+    },
+    NOW,
+  );
+  const proposal = {
+    proposalId: "prop_host_command",
+    fromPersonId: "person_owner",
+    actionKind: "ha_command" as const,
+    sourceChannel: "peer-request" as const,
+    proposedWorkId: null,
+    targetTaskId: null,
+    planContent: null,
+    gateVerdict: null,
+  };
+
+  const forbidden = explainResidentCeoProposalBlock(profile, {
+    ...proposal,
+    haCommand: {
+      command: "daemon-stop",
+      args: {},
+      riskTier: "host_admin_forbidden" as const,
+      senderTrust: "ha-full-trusted" as const,
+      targetRef: null,
+      triggerPeerRequestId: "peer_1",
+    },
+  });
+  assert.equal(forbidden.code, "resident_ceo_ha_command_forbidden");
+  assert.match(forbidden.summary, /host-admin forbidden/);
+  assert.match(forbidden.remedy, /Report the blocked command/);
+  assert.doesNotMatch(forbidden.remedy, /human|approval|another interface/i);
+
+  const unclassified = explainResidentCeoProposalBlock(profile, {
+    ...proposal,
+    haCommand: {
+      command: "unknown-command",
+      args: {},
+      riskTier: null,
+      senderTrust: "ha-full-trusted" as const,
+      targetRef: null,
+      triggerPeerRequestId: "peer_2",
+    },
+  });
+  assert.equal(unclassified.code, "resident_ceo_ha_command_unclassified");
+  assert.match(unclassified.summary, /no declared risk tier/);
+  assert.match(unclassified.remedy, /cannot be delegated by Resident CEO/);
+  assert.doesNotMatch(unclassified.remedy, /human|approval/i);
+});
