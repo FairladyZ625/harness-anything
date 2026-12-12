@@ -164,6 +164,21 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
   );
 });
 
+test("Pi repeated pwd does not advance watchdog progress on start or completion", () => {
+  const tracker = createDispatchProgressTracker("pi");
+  function runPwd(toolCallId: string, second: number) {
+    const tool = { toolCallId, toolName: "bash" };
+    const start = { ...tool, type: "tool_execution_start", args: { command: "pwd" } };
+    const end = { ...tool, type: "tool_execution_end", isError: false };
+    return [
+      tracker.observeProviderEvent(start, `2026-12-09T00:00:0${second}Z`).substantive,
+      tracker.observeProviderEvent(end, `2026-12-09T00:00:0${second + 1}Z`).substantive,
+    ];
+  }
+  assert.deepEqual(runPwd("first", 0), [true, true]);
+  assert.deepEqual(runPwd("repeat", 2), [false, false]);
+});
+
 test("Pi JSON events report message and tool progress while session metadata stays quiet", () => {
   const tracker = createDispatchProgressTracker("pi");
   assert.equal(
