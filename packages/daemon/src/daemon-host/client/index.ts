@@ -18,7 +18,11 @@ export {
   resolveLocalDaemonTargetFromRepos,
 } from "./local-daemon-target.ts";
 export { requestDaemonJsonRpcAt, requestLocalDaemonJsonRpcForTarget } from "./local-json-rpc-client.ts";
-export { openDaemonJsonRpcClientAt, JsonRpcLineClient } from "./local-json-rpc-client.ts";
+export {
+  closePooledDaemonJsonRpcClients,
+  openDaemonJsonRpcClientAt,
+  JsonRpcLineClient,
+} from "./local-json-rpc-client.ts";
 export { streamAgentRuntimeAt, streamDaemonFacetAt } from "./local-json-rpc-stream.ts";
 export { createJsonRpcProtocolServer } from "../protocol/json-rpc-server.ts";
 export { createUnixSocketTransportServer } from "../transport/unix-socket.ts";

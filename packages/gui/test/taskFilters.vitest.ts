@@ -948,19 +948,28 @@ describe("swimlane default order (W8)", () => {
   });
 
   it("pages large drilldowns at 50 task cards", async () => {
-    const tasks = Array.from({length: 101}, (_, index) => makeTask({
-      taskId: `drawer-${index + 1}`,
-      title: `Drawer task ${index + 1}`,
-      coordinationStatus: "done",
-      workId: "drawer-work",
-      workTitle: "Large lane",
-      lastKnownAt: daysAgo(index),
-    }));
-    const board = await mountLive(createElement(SwimlaneBoard, {
-      columns: BOARD_COLUMNS, tasks, groupBy: "root", onSelect: noop,
-      drill: {lane: "drawer-work", status: "done", groupBy: "root"},
-      favorites: new Set<string>(), onToggleFavorite: noop, onSetPin: noop,
-    }));
+    const tasks = Array.from({ length: 101 }, (_, index) =>
+      makeTask({
+        taskId: `drawer-${index + 1}`,
+        title: `Drawer task ${index + 1}`,
+        coordinationStatus: "done",
+        workId: "drawer-work",
+        workTitle: "Large lane",
+        lastKnownAt: daysAgo(index),
+      }),
+    );
+    const board = await mountLive(
+      createElement(SwimlaneBoard, {
+        columns: BOARD_COLUMNS,
+        tasks,
+        groupBy: "root",
+        onSelect: noop,
+        drill: { lane: "drawer-work", status: "done", groupBy: "root" },
+        favorites: new Set<string>(),
+        onToggleFavorite: noop,
+        onSetPin: noop,
+      }),
+    );
     try {
       const container = board.container.querySelector('[data-testid="swimlane-drilldown"]')!;
       expect(container.querySelectorAll('[data-testid^="swimlane-pin-toggle-"]')).toHaveLength(50);

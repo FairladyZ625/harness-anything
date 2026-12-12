@@ -600,9 +600,7 @@ export async function startGuiApp(): Promise<void> {
           throw new Error(`Repository ${repoId} is not registered and enabled.`);
         return repo.canonicalRoot;
       },
-      repoModeOf: (repoId) =>
-        defaultRegistryReader().repos.find((repo) => repo.repoId === repoId)?.mode ??
-        null,
+      repoModeOf: (repoId) => defaultRegistryReader().repos.find((repo) => repo.repoId === repoId)?.mode ?? null,
       readDocument: async (repoId, taskId, artifactPath) => {
         const result = await requestRepoScopedRpc(repoId, "repo.tasks.document.read", {
           repo: { repoId },

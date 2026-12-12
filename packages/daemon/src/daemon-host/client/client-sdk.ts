@@ -37,13 +37,15 @@ export type DaemonEventPageReader<TEvent extends { readonly workspaceRevision: n
   limit: number,
 ) => Promise<DaemonEventReadPage<TEvent>>;
 
-
 export type DaemonEventFollowResult =
   | { readonly kind: "stopped"; readonly cursor: DaemonEventCursor }
   | { readonly kind: "resync"; readonly reason: "repository_changed" | "generation_changed" | "gap_unavailable" };
 
+const firstIndex = 1;
+
 export function daemonReconnectDelayMs(attempt: number): number {
-  if (!Number.isSafeInteger(attempt) || attempt < 1) throw new RangeError("attempt must be a positive safe integer");
+  if (!Number.isSafeInteger(attempt) || attempt < firstIndex)
+    throw new RangeError("attempt must be a positive safe integer");
   return Math.min(100 * 2 ** Math.min(attempt - 1, 10), 5_000);
 }
 
@@ -67,10 +69,8 @@ export function resumeDaemonEvents<TEvent extends { readonly cursor: DaemonEvent
   previous: DaemonEventCursor,
   snapshot: DaemonEventSnapshot<TEvent>,
 ): DaemonEventResumeResult<TEvent> {
-  if (previous.repoId !== snapshot.cursor.repoId)
-    return { kind: "resync", reason: "repository_changed" };
-  if (previous.generation !== snapshot.cursor.generation)
-    return { kind: "resync", reason: "generation_changed" };
+  if (previous.repoId !== snapshot.cursor.repoId) return { kind: "resync", reason: "repository_changed" };
+  if (previous.generation !== snapshot.cursor.generation) return { kind: "resync", reason: "generation_changed" };
   let cursor = previous;
   const events: TEvent[] = [];
   for (const event of snapshot.events) {
@@ -87,8 +87,7 @@ export function resumeDaemonEvents<TEvent extends { readonly cursor: DaemonEvent
     events.push(event);
     cursor = next;
   }
-  if (cursor.eventSequence !== snapshot.snapshotHighWatermark)
-    return { kind: "resync", reason: "gap_unavailable" };
+  if (cursor.eventSequence !== snapshot.snapshotHighWatermark) return { kind: "resync", reason: "gap_unavailable" };
   return { kind: "replay", events, cursor };
 }
 
@@ -104,10 +103,8 @@ export async function replayDaemonEventGap<TEvent extends { readonly workspaceRe
     highWatermark: number | undefined;
   for (;;) {
     const page = await input.readPage(cursor.workspaceRevision, input.pageSize);
-    if (page.cursor.repoId !== input.cursor.repoId)
-      return { kind: "resync", reason: "repository_changed" };
-    if (page.cursor.generation !== input.cursor.generation)
-      return { kind: "resync", reason: "generation_changed" };
+    if (page.cursor.repoId !== input.cursor.repoId) return { kind: "resync", reason: "repository_changed" };
+    if (page.cursor.generation !== input.cursor.generation) return { kind: "resync", reason: "generation_changed" };
     if (!Number.isSafeInteger(page.snapshotHighWatermark) || page.snapshotHighWatermark < 0)
       return { kind: "resync", reason: "gap_unavailable" };
     highWatermark ??= page.snapshotHighWatermark;
@@ -115,12 +112,10 @@ export async function replayDaemonEventGap<TEvent extends { readonly workspaceRe
     let advanced = false;
     for (const event of page.events) {
       const revision = event.workspaceRevision;
-      if (!Number.isSafeInteger(revision) || revision < 0)
-        return { kind: "resync", reason: "gap_unavailable" };
+      if (!Number.isSafeInteger(revision) || revision < 0) return { kind: "resync", reason: "gap_unavailable" };
       if (revision <= cursor.eventSequence) continue;
       if (revision > highWatermark) break;
-      if (revision !== cursor.eventSequence + 1)
-        return { kind: "resync", reason: "gap_unavailable" };
+      if (revision !== cursor.eventSequence + 1) return { kind: "resync", reason: "gap_unavailable" };
       cursor = { ...cursor, workspaceRevision: revision, eventSequence: revision };
       advanced = true;
       await input.onEvent(event, cursor);
@@ -131,10 +126,19 @@ export async function replayDaemonEventGap<TEvent extends { readonly workspaceRe
 }
 
 export interface DaemonEventClient {
-  request(method: "repo.events.read", params: {
-    repo: { repoId: string };
-    payload: { afterRevision: number; limit: number; waitMs: number; cursor: { repoId: string; generation: number; workspaceRevision: number; eventSequence: number } };
-  }, timeout: number): Promise<unknown>;
+  request(
+    method: "repo.events.read",
+    params: {
+      repo: { repoId: string };
+      payload: {
+        afterRevision: number;
+        limit: number;
+        waitMs: number;
+        cursor: { repoId: string; generation: number; workspaceRevision: number; eventSequence: number };
+      };
+    },
+    timeout: number,
+  ): Promise<unknown>;
   close(): void;
 }
 
@@ -146,6 +150,14 @@ export interface DaemonReceipt {
   );
 }
 
+class DaemonEventClientError extends Error {
+  readonly code: string | undefined;
+  constructor(code: string | undefined) {
+    super(code ?? "daemon_error");
+    this.code = code;
+  }
+}
+
 export async function followDaemonEvents<TEvent extends { readonly workspaceRevision: number }>(input: {
   readonly cursor: DaemonEventCursor;
   readonly signal: AbortSignal;
@@ -153,60 +165,89 @@ export async function followDaemonEvents<TEvent extends { readonly workspaceRevi
   readonly pageSize?: number;
   readonly onEvent: (event: TEvent, cursor: DaemonEventCursor) => void | Promise<void>;
 }): Promise<DaemonEventFollowResult> {
-  let cursor = input.cursor, retries = 0;
+  let cursor = input.cursor,
+    retries = 0;
   const signal = input.signal;
   while (!signal.aborted) {
-    let client: DaemonEventClient | undefined, live = false, delivering = false;
+    let client: DaemonEventClient | undefined,
+      live = false,
+      delivering = false;
     const close = () => {
       client?.close();
       client = undefined;
     };
-    try {
-      client = await input.connect();
-      signal.addEventListener("abort", close, { once: true });
-      while (!signal.aborted) {
-        const result = await replayDaemonEventGap<TEvent>({
-          cursor, pageSize: input.pageSize ?? 64,
-          readPage: async (afterRevision, limit) => {
-            signal.throwIfAborted();
-            const response = await client!.request("repo.events.read", {
-              repo: { repoId: cursor.repoId }, payload: { afterRevision, limit, waitMs: live ? 25000 : 0, cursor: { ...cursor } },
-            }, 30000) as DaemonEventReadPage<TEvent> & { ok: boolean; code?: string };
-            if (!response.ok) throw Object.assign(new Error(response.code), { code: response.code });
-            if (!response.cursor || !Array.isArray(response.events)) throw new Error("Missing cursor page");
-            live = false;
-            retries = 0;
-            return response;
-          },
-          onEvent: async (event, next) => {
-            signal.throwIfAborted();
-            delivering = true;
-            await input.onEvent(event, next);
-            cursor = next;
-            delivering = false;
-          },
-        });
-        if (result.kind === "resync") return result;
-        live = true;
+    const runSession = async (): Promise<DaemonEventFollowResult | undefined> => {
+      try {
+        client = await input.connect();
+        signal.addEventListener("abort", close, { once: true });
+        while (!signal.aborted) {
+          const result = await replayDaemonEventGap<TEvent>({
+            cursor,
+            pageSize: input.pageSize ?? 64,
+            readPage: async (afterRevision, limit) => {
+              signal.throwIfAborted();
+              const response = (await client!.request(
+                "repo.events.read",
+                {
+                  repo: { repoId: cursor.repoId },
+                  payload: { afterRevision, limit, waitMs: live ? 25000 : 0, cursor: { ...cursor } },
+                },
+                30000,
+              )) as DaemonEventReadPage<TEvent> & { ok: boolean; code?: string };
+              if (!response.ok) throw new DaemonEventClientError(response.code);
+              if (!response.cursor || !Array.isArray(response.events)) throw new Error("Missing cursor page");
+              live = false;
+              retries = 0;
+              return response;
+            },
+            onEvent: async (event, next) => {
+              signal.throwIfAborted();
+              delivering = true;
+              await input.onEvent(event, next);
+              cursor = next;
+              delivering = false;
+            },
+          });
+          if (result.kind === "resync") return result;
+          live = true;
+        }
+        return undefined;
+      } finally {
+        signal.removeEventListener("abort", close);
+        close();
       }
-    } catch (error) {
+    };
+    const outcome = await runSession().then(
+      (result) => ({ ok: true as const, result }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    if (outcome.ok) {
+      if (outcome.result !== undefined) return outcome.result;
+    } else {
+      const error = outcome.error;
       if (delivering) throw error;
       if (signal.aborted) break;
       if ((error as { name?: string })?.name === "AbortError") break;
       const code = (error as { code?: string })?.code;
       if (code === "generation_changed" || code === "repository_changed") return { kind: "resync", reason: code };
-      if (code === "invalid_cursor" || code === "stream_resync_required") return { kind: "resync", reason: "gap_unavailable" };
-      if (!code || !["daemon_closed", "daemon_unavailable", "daemon_response_timeout", "ECONNREFUSED", "ECONNRESET", "ENOENT", "EPIPE", "ETIMEDOUT"].includes(code)) throw error;
-      consumeKnownError(error);
-    } finally {
-      signal.removeEventListener("abort", close);
-      close();
+      if (code === "invalid_cursor" || code === "stream_resync_required")
+        return { kind: "resync", reason: "gap_unavailable" };
+      if (
+        !code ||
+        ![
+          "daemon_closed",
+          "daemon_unavailable",
+          "daemon_response_timeout",
+          "ECONNREFUSED",
+          "ECONNRESET",
+          "ENOENT",
+          "EPIPE",
+          "ETIMEDOUT",
+        ].includes(code)
+      )
+        throw error;
     }
     await waitForDaemonReconnect(++retries, signal);
   }
   return { kind: "stopped", cursor };
-}
-
-function consumeKnownError(error: unknown): void {
-  if (error instanceof Error) void error.message;
 }

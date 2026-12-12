@@ -820,12 +820,12 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
 }
 
 function isReceiptData(value: unknown): boolean {
-  if (!isJsonObject(value) || value.schema !== "receipt-data/v1") return false;
-  return value.format === "json"
-    ? exactRecord(value, ["schema", "format", "value"]) && isJsonObject(value.value)
-    : value.format === "text" &&
-        exactRecord(value, ["schema", "format", "value"]) &&
-        typeof value.value === "string";
+  return (
+    exactRecord(value, ["schema", "format", "value"]) &&
+    value.schema === "receipt-data/v1" &&
+    ((value.format === "json" && isJsonObject(value.value)) ||
+      (value.format === "text" && typeof value.value === "string"))
+  );
 }
 
 export function serializeSchema(value: unknown, validate: (value: unknown) => readonly string[]): string {

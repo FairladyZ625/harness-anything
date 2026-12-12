@@ -85,6 +85,155 @@ function isRepoWarming(result: JsonObject): boolean {
   return result.code === "repo_warming" || (jsonRpcRecord(result.error) && result.error.code === "repo_warming");
 }
 
+interface PooledClientEntry {
+  readonly socketPath: string;
+  readonly pending: Promise<JsonRpcLineClient>;
+  inFlight: number;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const maxPooledRpcClients = 2;
+let pooledRpcClients: PooledClientEntry[] = [];
+
+function clearEntryIdleTimer(entry: PooledClientEntry): void {
+  if (entry.idleTimer !== undefined) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+}
+
+function armEntryIdleTimer(entry: PooledClientEntry, client: JsonRpcLineClient, idleMs: number): void {
+  clearEntryIdleTimer(entry);
+  if (entry.inFlight > 0 || client.isClosed()) return;
+  const timer = setTimeout(() => {
+    entry.idleTimer = undefined;
+    if (entry.inFlight > 0) return;
+    evictPooledRpcClient(entry.socketPath, entry.pending);
+    client.close();
+  }, idleMs);
+  timer.unref();
+  entry.idleTimer = timer;
+}
+
+function evictPooledRpcClient(socketPath: string, pending?: Promise<JsonRpcLineClient>): void {
+  for (const entry of pooledRpcClients) {
+    if (entry.socketPath === socketPath && (pending === undefined || entry.pending === pending)) {
+      clearEntryIdleTimer(entry);
+    }
+  }
+  pooledRpcClients = pooledRpcClients.filter(
+    (entry) => entry.socketPath !== socketPath || (pending !== undefined && entry.pending !== pending),
+  );
+}
+
+async function acquirePooledRpcClient(
+  socketPath: string,
+  timeoutMs: number,
+  responseTimeoutMs?: number,
+  sessionEnvironment?: DaemonSessionEnvironment,
+  invokingCommand?: string,
+): Promise<{ readonly entry: PooledClientEntry; readonly client: JsonRpcLineClient; readonly reused: boolean }> {
+  const existing = pooledRpcClients.find((entry) => entry.socketPath === socketPath);
+  if (existing) {
+    const client = await existing.pending.then(
+      (value) => value,
+      () => undefined,
+    );
+    if (client && !client.isClosed()) {
+      clearEntryIdleTimer(existing);
+      return { entry: existing, client, reused: true };
+    }
+    evictPooledRpcClient(socketPath, existing.pending);
+    client?.close();
+  }
+  while (pooledRpcClients.length >= maxPooledRpcClients) {
+    const oldest = pooledRpcClients.shift();
+    if (oldest) {
+      clearEntryIdleTimer(oldest);
+      void oldest.pending.then(
+        (client) => client.close(),
+        () => undefined,
+      );
+    }
+  }
+  const pending = openDaemonJsonRpcClientAt(
+    socketPath,
+    timeoutMs,
+    responseTimeoutMs,
+    sessionEnvironment,
+    invokingCommand,
+  );
+  const entry: PooledClientEntry = { socketPath, pending, inFlight: 0, idleTimer: undefined };
+  pooledRpcClients = [...pooledRpcClients, entry];
+  void pending.then(
+    (client) => {
+      client.onClose(() => evictPooledRpcClient(socketPath, pending));
+      client.unref();
+    },
+    () => evictPooledRpcClient(socketPath, pending),
+  );
+  return { entry, client: await pending, reused: false };
+}
+
+export async function closePooledDaemonJsonRpcClients(): Promise<void> {
+  const entries = pooledRpcClients;
+  pooledRpcClients = [];
+  for (const entry of entries) {
+    clearEntryIdleTimer(entry);
+    await entry.pending.then(
+      (client) => client.close(),
+      () => undefined,
+    );
+  }
+}
+
+async function requestPooledDaemonJsonRpcAt(
+  socketPath: string,
+  method: string,
+  params: JsonObject,
+  timeoutMs: number,
+  responseTimeoutMs?: number,
+  sessionEnvironment?: DaemonSessionEnvironment,
+  invokingCommand?: string,
+): Promise<JsonObject> {
+  let reusedConnection = false;
+  const invokeOnce = async () => {
+    const { entry, client, reused } = await acquirePooledRpcClient(
+      socketPath,
+      timeoutMs,
+      responseTimeoutMs,
+      sessionEnvironment,
+      invokingCommand,
+    );
+    reusedConnection = reused;
+    entry.inFlight += 1;
+    clearEntryIdleTimer(entry);
+    client.ref();
+    try {
+      return await client.request(method, params, responseTimeoutMs);
+    } catch (error) {
+      evictPooledRpcClient(socketPath, entry.pending);
+      client.close();
+      throw error;
+    } finally {
+      entry.inFlight = Math.max(0, entry.inFlight - 1);
+      if (!client.isClosed()) {
+        client.unref();
+        armEntryIdleTimer(entry, client, timeoutMs);
+      }
+    }
+  };
+  const first = await invokeOnce().then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
+  if (first.ok) return first.value;
+  const code =
+    first.error !== null && typeof first.error === "object" ? (first.error as { code?: string }).code : undefined;
+  if (reusedConnection && (code === "daemon_closed" || code === "daemon_unavailable")) return invokeOnce();
+  throw first.error;
+}
+
 export async function requestLocalDaemonJsonRpcForTarget(
   target: LocalRpcRoute & {
     readonly socketPath: string;
@@ -94,6 +243,7 @@ export async function requestLocalDaemonJsonRpcForTarget(
     readonly daemonId?: string;
     readonly sessionEnvironment?: DaemonSessionEnvironment;
     readonly invokingCommand?: string;
+    readonly reuseConnection?: boolean;
   },
   method: string,
   params: JsonObject,
@@ -101,16 +251,26 @@ export async function requestLocalDaemonJsonRpcForTarget(
   responseTimeoutMs?: number,
 ): Promise<JsonObject> {
   const request = () =>
-    requestDaemonJsonRpcAt(
-      target.socketPath,
-      method,
-      params,
-      timeoutMs,
-      responseTimeoutMs,
-      target.sessionEnvironment,
-      target.reportStaleBuild === true,
-      target.invokingCommand,
-    );
+    target.reuseConnection === true
+      ? requestPooledDaemonJsonRpcAt(
+          target.socketPath,
+          method,
+          params,
+          timeoutMs,
+          responseTimeoutMs,
+          target.sessionEnvironment,
+          target.invokingCommand,
+        )
+      : requestDaemonJsonRpcAt(
+          target.socketPath,
+          method,
+          params,
+          timeoutMs,
+          responseTimeoutMs,
+          target.sessionEnvironment,
+          target.reportStaleBuild === true,
+          target.invokingCommand,
+        );
   if (!(await usesLocalWriteRetry(target, method, params))) return request();
   const { retryLocalDaemonWrite } = await import("./local-json-rpc-retry.ts");
   return retryLocalDaemonWrite(request);
@@ -143,7 +303,7 @@ export async function openDaemonJsonRpcClientAt(
   responseTimeoutMs?: number,
   sessionEnvironment?: DaemonSessionEnvironment,
   invokingCommand?: string,
-  capabilities?: readonly string[],
+  extensions?: readonly string[],
 ): Promise<JsonRpcLineClient> {
   const socket = await connectSocket(socketPath, timeoutMs),
     client = new JsonRpcLineClient(socket, socket);
@@ -156,7 +316,7 @@ export async function openDaemonJsonRpcClientAt(
           ? { sessionEnvironment: sessionEnvironment as JsonObject }
           : {}),
         ...(invokingCommand ? { invokingCommand } : {}),
-        ...(capabilities === undefined ? {} : { capabilities }),
+        ...(extensions === undefined ? {} : { extensions }),
       },
       responseTimeoutMs,
     );
@@ -214,6 +374,7 @@ export class JsonRpcLineClient {
   private readonly output: Writable;
   private readonly lines: ReadlineInterface;
   private readonly waiters: ResponseWaiter[] = [];
+  private readonly closeListeners: Array<() => void> = [];
   private closed = false;
   private failure: Error | null = null;
   // Whether the daemon ever answered on this connection. A long parked wait writes its request and
@@ -253,11 +414,11 @@ export class JsonRpcLineClient {
     if (!jsonRpcRecord(response.result)) throw new Error(`daemon returned non-object result for ${method}`);
     if (
       method === "protocol.hello" &&
-      Object.hasOwn(params, "capabilities") &&
+      Object.hasOwn(params, "extensions") &&
       response.result.ok === false &&
       response.result.code === "unknown_field"
     ) {
-      const { capabilities: _capabilities, protocolVersion: _protocolVersion, ...legacyParams } = params;
+      const { extensions: _extensions, protocolVersion: _protocolVersion, ...legacyParams } = params;
       return this.request("protocol.hello", legacyParams, responseTimeoutMs);
     }
     if (method === "protocol.hello") {
@@ -270,7 +431,22 @@ export class JsonRpcLineClient {
     }
     return response.result;
   }
+  isClosed(): boolean {
+    return this.closed;
+  }
+  onClose(listener: () => void): void {
+    if (this.closed) listener();
+    else this.closeListeners.push(listener);
+  }
+  ref(): void {
+    if (this.output instanceof net.Socket) this.output.ref();
+  }
+  unref(): void {
+    if (this.output instanceof net.Socket) this.output.unref();
+  }
   close(): void {
+    this.closed = true;
+    this.notifyCloseListeners();
     this.lines.close();
     // On Windows named pipes, half-closing (`end()`) while pausing the reader (`lines.close()`)
     // leaves the client socket handle open with a pending ShutdownWrap until the peer closes its
@@ -306,16 +482,21 @@ export class JsonRpcLineClient {
   }
   private onClosed(): void {
     this.closed = true;
+    this.notifyCloseListeners();
     for (const waiter of this.waiters.splice(0)) waiter.reject(daemonClosedError(waiter.id, this.answered));
   }
   private onOutputError(error: Error): void {
     this.closed = true;
+    this.notifyCloseListeners();
     const unavailable = Object.assign(new Error(`daemon connection failed: ${error.message}`), {
       code: "daemon_unavailable",
       cause: error,
     });
     this.failure = unavailable;
     for (const waiter of this.waiters.splice(0)) waiter.reject(unavailable);
+  }
+  private notifyCloseListeners(): void {
+    for (const listener of this.closeListeners.splice(0)) listener();
   }
 }
 

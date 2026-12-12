@@ -61,21 +61,18 @@ test("receipt data capability is opt-in and unavailable to the previous-version 
   try {
     const current = await call(1, {
         protocolVersion: currentDaemonProtocolVersion,
-        capabilities: ["receipt.data/v1", "unsupported/v1"],
+        extensions: ["receipt.data/v1", "unsupported/v1"],
       }),
-      previous = await call(2, { protocolVersion: { major: 1, minor: 0 }, capabilities: ["receipt.data/v1"] });
-    assert.deepEqual(current.capabilities, ["receipt.data/v1"]);
-    assert.deepEqual(previous.capabilities, []);
+      previous = await call(2, { protocolVersion: { major: 1, minor: 0 }, extensions: ["receipt.data/v1"] });
+    assert.deepEqual(current.extensions, ["receipt.data/v1"]);
+    assert.deepEqual(previous.extensions, []);
   } finally {
     server.close();
   }
-  assert.deepEqual(
-    addStructuredReceiptData({ evidence: '{"schema":"task-receipt/v1","count":2}' }),
-    {
-      evidence: '{"schema":"task-receipt/v1","count":2}',
-      data: { schema: "receipt-data/v1", format: "json", value: { schema: "task-receipt/v1", count: 2 } },
-    },
-  );
+  assert.deepEqual(addStructuredReceiptData({ evidence: '{"schema":"task-receipt/v1","count":2}' }), {
+    evidence: '{"schema":"task-receipt/v1","count":2}',
+    data: { schema: "receipt-data/v1", format: "json", value: { schema: "task-receipt/v1", count: 2 } },
+  });
   assert.deepEqual(addStructuredReceiptData({ evidence: "opaque:receipt" }), {
     evidence: "opaque:receipt",
     data: { schema: "receipt-data/v1", format: "text", value: "opaque:receipt" },
@@ -97,7 +94,7 @@ test("a capability hello retries with the legacy schema when an N-1 peer rejects
         `${JSON.stringify({
           jsonrpc: "2.0",
           id: request.id,
-          result: Object.hasOwn(request.params, "capabilities")
+          result: Object.hasOwn(request.params, "extensions")
             ? { ok: false, code: "unknown_field" }
             : { ok: true, protocolVersion: { major: 1, minor: 0 } },
         })}\n`,
@@ -107,11 +104,11 @@ test("a capability hello retries with the legacy schema when an N-1 peer rejects
   });
   const client = new JsonRpcLineClient(input, output);
   try {
-    const hello = await client.request("protocol.hello", { capabilities: ["receipt.data/v1"] });
+    const hello = await client.request("protocol.hello", { extensions: ["receipt.data/v1"] });
     assert.equal(hello.ok, true);
     assert.equal(sent.length, 2);
     assert.equal(sent[0]?.protocolVersion && (sent[0].protocolVersion as JsonObject).minor, 1);
-    assert.equal(Object.hasOwn(sent[1]!, "capabilities"), false);
+    assert.equal(Object.hasOwn(sent[1]!, "extensions"), false);
     assert.deepEqual(sent[1]?.protocolVersion, { major: 1, minor: 0 });
   } finally {
     client.close();

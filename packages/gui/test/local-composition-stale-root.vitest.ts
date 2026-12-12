@@ -188,11 +188,12 @@ describe("repo-scoped GUI reads after the startup root disappears", () => {
   });
 
   it("shares one handshake across simultaneous reads", async () => {
-    const bridge = createLocalGuiServiceBridge(), started = performance.now();
+    const bridge = createLocalGuiServiceBridge(),
+      started = performance.now();
     do {
-      const results = await Promise.all(METHODS.map((method) =>
-        bridge.invoke(method, scopedRpcParams(method, { repoId: "new-repo" })),
-      ));
+      const results = await Promise.all(
+        METHODS.map((method) => bridge.invoke(method, scopedRpcParams(method, { repoId: "new-repo" }))),
+      );
       for (const result of results) expect(result).toMatchObject({ ok: true });
       if (process.env.GUI_SOCKET_SOAK !== "1") break;
       await new Promise((resolve) => setTimeout(resolve, 400));

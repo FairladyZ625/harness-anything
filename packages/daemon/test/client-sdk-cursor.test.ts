@@ -18,10 +18,7 @@ const cursor = (eventSequence: number, generation = 2): DaemonEventCursor => ({
 });
 
 test("reconnect retry delay grows exponentially to a bounded five-second cap", () => {
-  assert.deepEqual(
-    [1, 2, 3, 4, 5, 6, 7].map(daemonReconnectDelayMs),
-    [100, 200, 400, 800, 1600, 3200, 5000],
-  );
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map(daemonReconnectDelayMs), [100, 200, 400, 800, 1600, 3200, 5000]);
 });
 
 test("resumes a bounded event gap without duplicates and rejects a generation switch", () => {
@@ -90,25 +87,39 @@ test("paginates a reconnect gap to the first page's pinned high watermark", asyn
   });
   assert.equal(result.kind, "replay");
   assert.equal(calls, 5);
-  assert.deepEqual(delivered, Array.from({ length: 50 }, (_, index) => index + 11));
+  assert.deepEqual(
+    delivered,
+    Array.from({ length: 50 }, (_, index) => index + 11),
+  );
   if (result.kind === "replay") assert.equal(result.cursor.eventSequence, 60);
 });
 
 test("reconnects after a failed page and resumes from the last delivered revision", async () => {
-  const controller = new AbortController(), delivered: number[] = [];
-  let connects = 0, closes = 0;
+  const controller = new AbortController(),
+    delivered: number[] = [];
+  let connects = 0,
+    closes = 0;
   const result = await followDaemonEvents({
-    cursor: cursor(0), signal: controller.signal,
+    cursor: cursor(0),
+    signal: controller.signal,
     connect: async () => {
       connects++;
       return {
-        request: async (_method, {payload}) => {
+        request: async (_method, { payload }) => {
           assert.deepEqual(payload.cursor, cursor(delivered.length));
-          if (connects === 1 && delivered.length) throw Object.assign(new Error(), {code: "daemon_closed"});
+          if (connects === 1 && delivered.length) throw Object.assign(new Error(), { code: "daemon_closed" });
           const next = delivered.length + 1;
-          return { ok: true, cursor: cursor(next), events: [{ workspaceRevision: next }], snapshotHighWatermark: 3, hasMore: next < 3 };
+          return {
+            ok: true,
+            cursor: cursor(next),
+            events: [{ workspaceRevision: next }],
+            snapshotHighWatermark: 3,
+            hasMore: next < 3,
+          };
         },
-        close: () => { closes++; },
+        close: () => {
+          closes++;
+        },
       };
     },
     onEvent: (event) => {

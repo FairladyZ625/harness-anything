@@ -57,7 +57,7 @@ export interface JsonRpcStreamOptions {
 // stream is torn down: long enough for a normal write to finish, short enough
 // that one stuck request cannot hold shutdown open.
 const shutdownDrainMs = 5_000;
-const defaultMaxBufferedOutputBytes = JSON_LINE_FRAME_MAX_BYTES * 2;
+const defaultMaxBufferedOutputBytes = JSON_LINE_FRAME_MAX_BYTES * 8;
 const resyncOutputReserveBytes = 256;
 const maxPendingFrames = 128;
 
@@ -81,7 +81,7 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
   let pendingHead: { encoded: string; bytes: number; repoId: string } | undefined;
   let drain: Promise<void> | undefined;
   let queue = Promise.resolve();
-  const concurrentFrames = new Set<Promise<void>>();
+  let concurrentFrames: Promise<void>[] = [];
   let pendingFrames = 0;
   const drainAll = (): Promise<unknown> => Promise.allSettled([queue, ...concurrentFrames]);
 
@@ -150,9 +150,9 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
         })
         .finally(() => {
           pendingFrames--;
-          concurrentFrames.delete(task);
+          concurrentFrames = concurrentFrames.filter((entry) => entry !== task);
         });
-      if (concurrent) concurrentFrames.add(task);
+      if (concurrent) concurrentFrames = [...concurrentFrames, task];
       else queue = task;
     }
   }
@@ -206,22 +206,33 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     options.output.end();
   }
 
+  function writeFrameWithBackpressure(frame: unknown): { readonly bytes: number; readonly writable: boolean } {
+    if (disconnected.signal.aborted || !options.output.writable) return { bytes: 0, writable: true };
+    const encoded = typeof frame === "string" ? frame : encodeJsonLineFrame(frame);
+    return { bytes: Buffer.byteLength(encoded, "utf8"), writable: options.output.write(encoded) };
+  }
   function resync(headCursor?: unknown): void {
     const notice = encodeJsonLineFrame({
       jsonrpc: "2.0",
       method: "stream_resync_required",
       params: { reason: "slow_consumer", ...(headCursor === undefined ? {} : { headCursor }) },
     });
+    const fitsBudget = options.output.writableLength + Buffer.byteLength(notice) <= outputLimit;
+    if (fitsBudget) writeFrameWithBackpressure(notice);
     disconnect();
     options.input.pause();
     server?.close();
-    if (options.output.writableLength + Buffer.byteLength(notice) <= outputLimit) options.output.write(notice);
     options.output.end();
   }
   function writeFrame(frame: unknown): number {
     if (disconnected.signal.aborted || !options.output.writable) return 0;
-    const encoded = encodeJsonLineFrame(frame), bytes = Buffer.byteLength(encoded);
-    if (options.output.writableLength + bytes + (pendingHead?.bytes ?? 0) > outputLimit - resyncOutputReserveBytes) {
+    const encoded = encodeJsonLineFrame(frame),
+      bytes = Buffer.byteLength(encoded),
+      pendingBytes = pendingHead ? pendingHead.bytes : 0,
+      reservedLimit = outputLimit - resyncOutputReserveBytes,
+      projectedBytes = options.output.writableLength + bytes + pendingBytes,
+      budgetEnforced = options.maxBufferedOutputBytes !== undefined || options.output.writableLength > 0;
+    if (budgetEnforced && projectedBytes > reservedLimit) {
       resync();
       return 0;
     }
@@ -229,7 +240,7 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     return bytes;
   }
   function send(encoded: string): void {
-    if (options.output.write(encoded) || drain) return;
+    if (writeFrameWithBackpressure(encoded).writable || drain) return;
     options.input.pause();
     drain = writableReady(options.output).then(() => {
       drain = undefined;
@@ -246,9 +257,13 @@ export function serveJsonRpcStream(options: JsonRpcStreamOptions): DaemonTranspo
     if (headCursor && typeof headCursor === "object" && "repoId" in headCursor) {
       if (drain) {
         const encoded = encodeJsonLineFrame({ jsonrpc: "2.0", method, params: { headCursor } }),
-          bytes = Buffer.byteLength(encoded), repoId = String(headCursor.repoId);
-        if ((pendingHead && pendingHead.repoId !== repoId) ||
-            options.output.writableLength + bytes > outputLimit - resyncOutputReserveBytes) return resync(headCursor);
+          bytes = Buffer.byteLength(encoded),
+          repoId = String(headCursor.repoId);
+        if (
+          (pendingHead && pendingHead.repoId !== repoId) ||
+          options.output.writableLength + bytes > outputLimit - resyncOutputReserveBytes
+        )
+          return resync(headCursor);
         pendingHead = { encoded, bytes, repoId };
       } else writeFrame({ jsonrpc: "2.0", method, params });
       return;
@@ -279,7 +294,9 @@ function parseError(error: Error): Error {
 }
 
 const concurrentMethods: ReadonlySet<string> = new Set([
-  ...allDaemonProtocolMethods.filter((route) => "commandClass" in route && route.commandClass === "repo-read").map((route) => route.method),
+  ...allDaemonProtocolMethods
+    .filter((route) => "commandClass" in route && route.commandClass === "repo-read")
+    .map((route) => route.method),
   "repo.residentCeo.chat",
   "repo.agentRuntime.sessions.await",
   "repo.events.read",

@@ -405,11 +405,17 @@ function DrilldownDrawer({
   nodeOwners?: ReadonlyMap<string, string>;
   peopleById?: ReadonlyMap<string, string>;
 }) {
-  const sorted = useMemo(() => sortByRecentThenPinAndFavoritesFirst(tasks, favorites).sort(
-    (left, right) => Number(isTerminal(left)) - Number(isTerminal(right)),
-  ), [tasks, favorites]);
-  const [page, setPage] = useState(0), pageSize = 50,
-    pages = Math.ceil(sorted.length / pageSize), current = Math.max(0, Math.min(page, pages - 1));
+  const sorted = useMemo(
+    () =>
+      sortByRecentThenPinAndFavoritesFirst(tasks, favorites).sort(
+        (left, right) => Number(isTerminal(left)) - Number(isTerminal(right)),
+      ),
+    [tasks, favorites],
+  );
+  const [page, setPage] = useState(0),
+    pageSize = 50,
+    pages = Math.ceil(sorted.length / pageSize),
+    current = Math.max(0, Math.min(page, pages - 1));
   return (
     <Drawer open onClose={onClose} ariaLabel={`${laneLabel} · ${STATUS_META[active.status].label}`}>
       <div className="flex flex-col gap-3" data-testid="swimlane-drilldown">
@@ -422,9 +428,15 @@ function DrilldownDrawer({
         </div>
         {pages > 1 && (
           <div className="flex items-center justify-between">
-            <button type="button" disabled={current === 0} onClick={() => setPage(current - 1)}>上一页</button>
-            <span>{current + 1} / {pages}</span>
-            <button type="button" disabled={current + 1 === pages} onClick={() => setPage(current + 1)}>下一页</button>
+            <button type="button" disabled={current === 0} onClick={() => setPage(current - 1)}>
+              上一页
+            </button>
+            <span>
+              {current + 1} / {pages}
+            </span>
+            <button type="button" disabled={current + 1 === pages} onClick={() => setPage(current + 1)}>
+              下一页
+            </button>
           </div>
         )}
         {sorted.slice(current * pageSize, (current + 1) * pageSize).map((task) => (

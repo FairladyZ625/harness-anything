@@ -12,13 +12,21 @@ const authContext: DaemonAuthenticationContext = {
 
 test("view notifications coalesce to one head behind a blocked socket", async () => {
   let emit!: (method: string, params: Record<string, unknown>) => Promise<void>;
-  const chunks: string[] = [], callbacks: Array<() => void> = [];
-  const output = new Writable({ highWaterMark: 1, write(chunk, _encoding, callback) {
-    chunks.push(String(chunk));
-    callbacks.push(callback);
-  } });
+  const chunks: string[] = [],
+    callbacks: Array<() => void> = [];
+  const output = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, callback) {
+      chunks.push(String(chunk));
+      callbacks.push(callback);
+    },
+  });
   const connection = serveJsonRpcStream({
-    input: new Readable({read() {}}), output, authContext, transportKind: "unix-socket", maxBufferedOutputBytes: 1024,
+    input: new Readable({ read() {} }),
+    output,
+    authContext,
+    transportKind: "unix-socket",
+    maxBufferedOutputBytes: 1024,
     createProtocolServer: (_auth, nextEmit) => {
       emit = nextEmit;
       return { handle: async () => undefined, close: () => undefined };
@@ -26,13 +34,18 @@ test("view notifications coalesce to one head behind a blocked socket", async ()
   });
   try {
     for (let revision = 1; revision <= 10000; revision++) {
-      await emit("repo.views.changed", {headCursor: { repoId: "sample", generation: 2, workspaceRevision: revision, eventSequence: revision }});
+      await emit("repo.views.changed", {
+        headCursor: { repoId: "sample", generation: 2, workspaceRevision: revision, eventSequence: revision },
+      });
       assert.ok(output.writableLength <= 1024);
     }
     assert.equal(chunks.length, 1);
     callbacks.shift()!();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(chunks.map((chunk) => JSON.parse(chunk).params.headCursor.workspaceRevision), [1, 10000]);
+    assert.deepEqual(
+      chunks.map((chunk) => JSON.parse(chunk).params.headCursor.workspaceRevision),
+      [1, 10000],
+    );
     callbacks.shift()!();
   } finally {
     output.destroy();
@@ -41,14 +54,22 @@ test("view notifications coalesce to one head behind a blocked socket", async ()
 });
 
 test("ordinary reads interleave by id while writes retain their order", async () => {
-  const input = new Readable({read() {}}), ids: number[] = [], starts: number[] = [];
-  const releaseRead = Promise.withResolvers<void>(), releaseWrite = Promise.withResolvers<void>();
-  const output = new Writable({ write(chunk, _encoding, callback) {
-    ids.push(JSON.parse(String(chunk)).id);
-    callback();
-  } });
+  const input = new Readable({ read() {} }),
+    ids: number[] = [],
+    starts: number[] = [];
+  const releaseRead = Promise.withResolvers<void>(),
+    releaseWrite = Promise.withResolvers<void>();
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      ids.push(JSON.parse(String(chunk)).id);
+      callback();
+    },
+  });
   const connection = serveJsonRpcStream({
-    input, output, authContext, transportKind: "unix-socket",
+    input,
+    output,
+    authContext,
+    transportKind: "unix-socket",
     createProtocolServer: () => ({
       handle: async (request) => {
         assert.ok(!Array.isArray(request));
@@ -56,24 +77,29 @@ test("ordinary reads interleave by id while writes retain their order", async ()
         starts.push(id);
         if (id === 2) await releaseRead.promise;
         if (id === 4) await releaseWrite.promise;
-        return { jsonrpc: "2.0" as const, id, result: {ok: true} };
-      }, close: () => undefined,
+        return { jsonrpc: "2.0" as const, id, result: { ok: true } };
+      },
+      close: () => undefined,
     }),
   });
   try {
-    input.push(["protocol.hello", "repo.tasks.list", "repo.tasks.wip", "repo.task.create", "repo.task.create"].map((method, index) => JSON.stringify({jsonrpc: "2.0", method, id: index + 1}) + "\n").join(""));
+    input.push(
+      ["protocol.hello", "repo.tasks.list", "repo.tasks.wip", "repo.task.create", "repo.task.create"]
+        .map((method, index) => JSON.stringify({ jsonrpc: "2.0", method, id: index + 1 }) + "\n")
+        .join(""),
+    );
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(starts, [1,2,3,4]);
-    assert.deepEqual(ids, [1,3]);
+    assert.deepEqual(starts, [1, 2, 3, 4]);
+    assert.deepEqual(ids, [1, 3]);
     releaseWrite.resolve();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(ids, [1,3,4,5]);
+    assert.deepEqual(ids, [1, 3, 4, 5]);
   } finally {
     releaseWrite.resolve();
     releaseRead.resolve();
     await connection.close();
   }
-  assert.deepEqual(ids, [1,3,4,5,2]);
+  assert.deepEqual(ids, [1, 3, 4, 5, 2]);
 });
 
 test("a notification waits for drain when the output socket is full", async () => {
@@ -156,23 +182,31 @@ test("a slow notification consumer receives a bounded resync signal", async () =
 });
 
 test("a response that exceeds the connection budget closes with a resync frame", async () => {
-  const input = new Readable({read() {}}), chunks: string[] = [];
-  const output = new Writable({highWaterMark: 1, write(chunk, _encoding, callback) {
-    chunks.push(String(chunk));
-    callback();
-  }});
+  const input = new Readable({ read() {} }),
+    chunks: string[] = [];
+  const output = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, callback) {
+      chunks.push(String(chunk));
+      callback();
+    },
+  });
   const connection = serveJsonRpcStream({
-    input, output, authContext, transportKind: "unix-socket", maxBufferedOutputBytes: 512,
+    input,
+    output,
+    authContext,
+    transportKind: "unix-socket",
+    maxBufferedOutputBytes: 512,
     createProtocolServer: () => ({
       handle: async (request) => {
         assert.ok(!Array.isArray(request));
-        return {jsonrpc: "2.0" as const, id: request.id!, result: {value: "x".repeat(400)}};
+        return { jsonrpc: "2.0" as const, id: request.id!, result: { value: "x".repeat(400) } };
       },
       close: () => undefined,
     }),
   });
   try {
-    input.push(`${JSON.stringify({jsonrpc: "2.0", id: 1, method: "repo.tasks.list"})}\n`);
+    input.push(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "repo.tasks.list" })}\n`);
     await new Promise((resolve) => setImmediate(resolve));
     assert.ok(output.writableLength <= 512);
     assert.equal(output.writableEnded, true);

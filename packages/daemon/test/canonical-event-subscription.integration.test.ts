@@ -60,25 +60,39 @@ test(
       const previous = initial.cursor;
       rpc.close();
       rpc = undefined;
-      const expected: string[] = [], delivered: string[] = [], controller = new AbortController();
+      const expected: string[] = [],
+        delivered: string[] = [],
+        controller = new AbortController();
       const transport = createUnixSocketTransportServer({
         daemonId: repoId,
         socketPath: localUserDaemonEndpoint(userRoot, repoId),
-        createProtocolServer: (authContext, emit, connectionId, connectionSignal) => createJsonRpcProtocolServer({
-          host: host!, build: {commit: null}, authContext: { ...authContext, connectionSignal }, emit, connectionId,
-        }),
+        createProtocolServer: (authContext, emit, connectionId, connectionSignal) =>
+          createJsonRpcProtocolServer({
+            host: host!,
+            build: { commit: null },
+            authContext: { ...authContext, connectionSignal },
+            emit,
+            connectionId,
+          }),
       });
       await transport.start();
       try {
-        let connections = 0, current: Awaited<ReturnType<typeof openDaemonJsonRpcClientAt>>;
+        let connections = 0,
+          current: Awaited<ReturnType<typeof openDaemonJsonRpcClientAt>>;
         const append = async (index: number) => {
-          const receipt = await host!.run(repoId, { kind: "task-create", taskId: "gap-" + index, title: "Gap " + index }, auth);
+          const receipt = await host!.run(
+            repoId,
+            { kind: "task-create", taskId: "gap-" + index, title: "Gap " + index },
+            auth,
+          );
           assert.equal(receipt.outcome, "applied");
           expected.push(receipt.opId);
         };
         await append(0);
         const result = await followDaemonEvents<CanonicalEventV1>({
-          cursor: previous, signal: controller.signal, pageSize: 7,
+          cursor: previous,
+          signal: controller.signal,
+          pageSize: 7,
           connect: async () => {
             connections++;
             if (connections === 2) {
@@ -101,17 +115,18 @@ test(
         const receiptClient = await openUnauthenticatedLocalTestClient(transport.endpoint, ["receipt.data/v1"]);
         try {
           const receipt = await receiptClient.request("repo.task.create", {
-            repo: {repoId}, payload: {title: "Structured receipt proof", presetId: "standard-task"},
+            repo: { repoId },
+            payload: { title: "Structured receipt proof", presetId: "standard-task" },
           });
           assert.equal(receipt.ok, true, JSON.stringify(receipt));
           assert.equal(typeof receipt.evidence, "string");
-          assert.equal((receipt.data as {schema?: string} | undefined)?.schema, "receipt-data/v1");
+          assert.equal((receipt.data as { schema?: string } | undefined)?.schema, "receipt-data/v1");
           const mismatch = await receiptClient.request("repo.events.read", {
-            repo: {repoId},
+            repo: { repoId },
             payload: {
               afterRevision: previous.workspaceRevision,
               limit: 1,
-              cursor: {...previous, generation: previous.generation + 1},
+              cursor: { ...previous, generation: previous.generation + 1 },
             },
           });
           assert.equal(mismatch.code, "generation_changed", JSON.stringify(mismatch));
@@ -266,11 +281,11 @@ async function connect(host: Awaited<ReturnType<typeof openDaemonHost>>, repoId:
   };
 }
 
-async function openUnauthenticatedLocalTestClient(endpoint: string, capabilities: readonly string[]) {
+async function openUnauthenticatedLocalTestClient(endpoint: string, extensions: readonly string[]) {
   const executionCredential = process.env.HARNESS_EXECUTION_CREDENTIAL;
   delete process.env.HARNESS_EXECUTION_CREDENTIAL;
   try {
-    return await openDaemonJsonRpcClientAt(endpoint, 5000, 10000, undefined, undefined, capabilities);
+    return await openDaemonJsonRpcClientAt(endpoint, 5000, 10000, undefined, undefined, extensions);
   } finally {
     if (executionCredential !== undefined) process.env.HARNESS_EXECUTION_CREDENTIAL = executionCredential;
   }

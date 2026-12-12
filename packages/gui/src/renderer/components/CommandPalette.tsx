@@ -150,7 +150,9 @@ export function CommandPalette({
                     </span>
                     <span className="min-w-0 flex-1 truncate ui-meta text-text">{entry.label}</span>
                     {entry.sub && <span className="shrink-0 font-mono ui-micro text-text-faint">{entry.sub}</span>}
-                    {item.index === activeIdx && <ArrowRight weight="bold" className="shrink-0 ui-micro text-text-faint" />}
+                    {item.index === activeIdx && (
+                      <ArrowRight weight="bold" className="shrink-0 ui-micro text-text-faint" />
+                    )}
                   </button>
                 );
               })}
