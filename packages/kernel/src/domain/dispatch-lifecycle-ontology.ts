@@ -386,12 +386,12 @@ export const daemonResidentCeoPolicySources = [
     "External Tier 0 requests require explicit sender trust.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#daemonActionRoutes.params.payload.limit:01756949446e0e6666f8f2734b5d34fc:2",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#daemonActionRoutes.params.payload.limit:01756949446e0e6666f8f2734b5d34fc",
     "residentCeoHistory",
     "Resident CEO history RPC declares an optional numeric limit parameter.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#daemonActionRoutes.params.payload.limit:01756949446e0e6666f8f2734b5d34fc",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-action-routes.ts#residentCeoDelegationMethods.params.payload.limit:01756949446e0e6666f8f2734b5d34fc",
     "residentCeoDelegation",
     "Resident CEO delegation RPC declares an optional numeric limit parameter.",
   ],

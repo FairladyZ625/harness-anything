@@ -951,7 +951,7 @@
         "explain": "Top-level JSON-RPC 2.0 request envelope validator enforcing registered method names, secret-key hygiene and per-method parameter schemas.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts#validateDaemonRpcCall:2dd554a5cb90c3a5f197d515fe5a1231",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts#validateDaemonRpcCall:59751981e8f3c6f62076c40728f84ac7",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts#validateDaemonRpcCall"
           }
         ],
@@ -963,7 +963,7 @@
         "explain": "Closed parameter validation for named RPC actions, including separate runtime-cancel reason and ruling inputs.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts#validateNamedActionPayload:5a40bf0f2d25213550ed08398824ed78",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts#validateNamedActionPayload:75a57b86ebc5987506c6dd5d38800e89",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts#validateNamedActionPayload"
           }
         ],

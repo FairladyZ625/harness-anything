@@ -565,10 +565,6 @@ test("parseClientRpcResponse validates repo.residentCeo.* methods without comman
     "repo.residentCeo.stop",
     "repo.residentCeo.status",
     "repo.residentCeo.chat",
-    "repo.residentCeo.delegate",
-    "repo.residentCeo.delegation.cancel",
-    "repo.residentCeo.delegation.read",
-    "repo.residentCeo.delegations.list",
     "repo.residentCeo.reset-session",
     "repo.residentCeo.history",
     "repo.residentCeo.proposals",
@@ -578,6 +574,16 @@ test("parseClientRpcResponse validates repo.residentCeo.* methods without comman
 
   for (const method of methods) {
     assert.ok(interactiveRpcDescriptor(method), `${method} must be exposed on interactiveRpcDescriptor for GUI`);
+  }
+
+  for (const method of [
+    "repo.residentCeo.delegate",
+    "repo.residentCeo.delegation.cancel",
+    "repo.residentCeo.delegation.read",
+    "repo.residentCeo.delegations.list",
+  ]) {
+    assert.equal(interactiveRpcDescriptor(method), undefined, method);
+    assert.throws(() => parseClientRpcResponse(method, { ok: true, profile: null }), { code: "invalid_result" });
   }
 
   const phase1Profile = {

@@ -80,7 +80,10 @@ test("retired People mutations are absent from the durable authorization invento
   // task_bf961d768b4b3113b588f24b2f retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (200 -> 199).
   // task_734306f7d3c266e1a88aa81388 adds controlled PR hosting actions task-pr-rerun-failed, task-pr-update-branch, and task-land (199 -> 202).
   // dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1): retires migrate-import (202 -> 201).
-  assert.equal(durablePolicyActions.length, 201);
+  // Resident CEO adds ceo-delegate and ceo-cancel (201 -> 203).
+  assert.equal(durablePolicyActions.length, 203);
+  assert.ok(durablePolicyActions.includes("ceo-delegate"));
+  assert.ok(durablePolicyActions.includes("ceo-cancel"));
   assert.equal(durablePolicyActions.includes("agent-run"), false);
   assert.equal(durablePolicyActions.includes("squad-run"), false);
   assert.equal(durablePolicyActions.includes("squad-cancel"), false);

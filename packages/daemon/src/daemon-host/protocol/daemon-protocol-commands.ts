@@ -33,6 +33,7 @@ import { peopleProtocolCommands } from "./daemon-protocol-commands-people.ts";
 import { relationProtocolCommands } from "./daemon-protocol-commands-relation.ts";
 import {
   daemonActionRoutes,
+  residentCeoDelegationMethods,
   interactiveRpcMethods,
   daemonStreamFacets,
   providerMethods,
@@ -1798,6 +1799,7 @@ export const fleetProtocolMethods = Object.freeze([
 
 export const daemonOwnedRpcMethods = Object.freeze([
   ...daemonProtocolMethods,
+  ...residentCeoDelegationMethods,
   ...runtimeInstanceMethods,
   ...providerMethods,
   ...runtimeInstanceAuthMethods,
