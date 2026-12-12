@@ -108,3 +108,6 @@ export {
   compileFdeStudioDraft,
 } from "./fde-studio-compiler.ts";
 export type { CompiledFdeStudioPlan, FdeDossierValidation, FdeMaterializedFile } from "./fde-studio-compiler.ts";
+
+export { assertProofArtifacts, renderProofHtml, scanProofPrivacy } from "./proof-render.ts";
+export type { ProofArtifact, ProofManifest, ProofPrivacyIssue } from "./proof-render.ts";

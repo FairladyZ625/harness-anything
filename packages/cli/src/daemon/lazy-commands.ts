@@ -1,6 +1,10 @@
 import { cliFailure } from "../cli-meta.ts";
 import type { ThinCommand } from "../cli/thin-command-types.ts";
 
+export async function runProofCommand(argv: readonly string[]): Promise<number> {
+  return (await import("../cli/proof-command.ts")).runProofCommand(argv);
+}
+
 export async function runDoctorCommand(
   argv: readonly string[],
   emit: (receipt: Record<string, unknown>, json: boolean) => void,

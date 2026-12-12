@@ -32,6 +32,21 @@ export const clientLocalCommands = [
   writerEpochMigrationCommand,
   pgSchemaMigrationCommand,
   {
+    id: "proof-render",
+    path: ["proof", "render"],
+    usage: "ha proof render [--manifest <path>] [--output <path>] [--root <path>] [--json]",
+    summary: "Compile live-proof-manifest/v1 and verified screenshots into a deterministic offline HTML proof.",
+    help: "    Screenshots are embedded; generated HTML has no external resources.",
+  },
+  {
+    id: "proof-selfcheck",
+    path: ["proof", "selfcheck"],
+    usage: "ha proof selfcheck [--manifest <path>] [--html <path>] [--write-back] [--root <path>] [--json]",
+    summary:
+      "Load proof HTML in a headless browser and measure browser errors, broken images, external requests and leaks.",
+    help: "    Requires playwright-core in cwd and Chromium (CHROME_PATH). --write-back updates manifest.selfcheck.",
+  },
+  {
     id: "edge-upgrade",
     path: ["edge", "upgrade"],
     usage:
