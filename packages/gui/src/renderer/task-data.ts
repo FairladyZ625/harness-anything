@@ -434,7 +434,8 @@ const KNOWN_INVALIDATION_TOPICS = new Set<string>([
 export function invalidationTopicsForEventType(eventType: string): readonly LedgerInvalidationTopic[] {
   const normalized = eventType.trim().toLowerCase();
   if (normalized === "" || normalized === "full_resync" || normalized === "resync") return ["full_resync"];
-  if (normalized.startsWith("task_") || normalized.startsWith("task.")) return ["tasks", "agenda", "workspace"];
+  if (normalized.startsWith("task_") || normalized.startsWith("task."))
+    return ["tasks", "agenda", "workspace", "events"];
   if (normalized.startsWith("work_") || normalized.startsWith("work.")) return ["works", "workspace"];
   if (
     normalized.startsWith("runtime_") ||
@@ -451,7 +452,7 @@ export function invalidationTopicsForEventType(eventType: string): readonly Ledg
     normalized.startsWith("relation_") ||
     normalized.startsWith("triadic")
   )
-    return ["triadic"];
+    return ["triadic", "workspace"];
   if (normalized.startsWith("todo_") || normalized.startsWith("todo.")) return ["todos"];
   if (normalized.startsWith("dossier_") || normalized.startsWith("dossier.")) return ["dossier"];
   if (normalized.startsWith("agenda_") || normalized.startsWith("agenda.")) return ["agenda"];
