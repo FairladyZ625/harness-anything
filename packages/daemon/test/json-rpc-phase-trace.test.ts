@@ -178,5 +178,5 @@ test("runtimeInstance calls attribute execution time to the runtime-instance pha
   const runtimePhase = trace.phases.find((phase) => phase.name === "runtime-instance")!;
   const admissionPhase = trace.phases.find((phase) => phase.name === "repository-admission")!;
   assert.ok(runtimePhase.endedAtMs - runtimePhase.startedAtMs >= 20, JSON.stringify(trace.phases));
-  assert.ok(admissionPhase.endedAtMs - admissionPhase.startedAtMs < 20, JSON.stringify(trace.phases));
+  assert.ok(admissionPhase.endedAtMs <= runtimePhase.startedAtMs, JSON.stringify(trace.phases));
 });

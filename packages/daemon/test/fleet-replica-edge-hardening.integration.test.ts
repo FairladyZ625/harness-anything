@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 // dec_9284BD6119D453EEECEED62450 real-machine hardening of the resident edge stream (runFleetReplicaSync):
 // edge-runtime confirmations never run inside the receiver's ACK path; an edge upgraded in place over
 // the retired cut/pull layout starts a fresh replica instead of failing on the old pointer; content
@@ -465,7 +466,7 @@ test("an idle connected edge costs the center no busy event loop", { timeout: 12
   await new Promise((resolve) => setTimeout(resolve, 2_000));
   const used = process.cpuUsage(before),
     cpuMs = (used.user + used.system) / 1000;
-  assert.ok(cpuMs < 600, `idle replication used ${cpuMs.toFixed(0)} ms CPU in 2 s`);
+  assertPerformanceBudget(cpuMs, 600, `idle replication used ${cpuMs.toFixed(0)} ms CPU in 2 s`);
 });
 
 /** A TCP relay whose center-to-edge direction can go silent without closing: a half-open link. */

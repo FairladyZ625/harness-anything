@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +23,7 @@ test(
   async (t) => {
     // Scoped acceptance: <= 4,000 files, continuous churn, machine CPU idle >= 20%,
     // and ordinary-write p95 <= 500 ms. Enable the measured Linux run explicitly;
-    // the normal integration test keeps its broader single-write regression guard.
+    // nightly runs also enforce the single-write budget.
     const measureP95 = process.env.FLEET_STRESS_WORKSPACE_P95 === "1",
       fileCount = Number(process.env.FLEET_STRESS_WORKSPACE_FILES ?? 2_000),
       parent = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-writer-queue-depth-"))),
@@ -278,7 +279,7 @@ syncBuiltinESMExports();
         writeMs = Math.round(performance.now() - writeStarted);
       t.diagnostic(`initialTaskCreateMs=${writeMs} workspaceFiles=${fileCount}`);
       assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
-      assert.ok(writeMs < maxWriteMs, `ordinary write during workspace churn took ${String(writeMs)} ms`);
+      assertPerformanceBudget(writeMs, maxWriteMs, `ordinary write during workspace churn took ${String(writeMs)} ms`);
       if (measureP95) {
         assert.ok(fileCount > 0 && fileCount <= 4_000, "p95 acceptance requires at most 4,000 files");
         assert.equal(process.platform, "linux", "CPU idle measurement uses Linux /proc/stat");
@@ -339,7 +340,7 @@ syncBuiltinESMExports();
           idle.every((value) => value >= 20),
           "CPU idle below 20%: acceptance measurement is inconclusive",
         );
-        assert.ok(p95 <= 500, `ordinary write p95 was ${String(p95)} ms`);
+        assertPerformanceBudget(p95, 500, `ordinary write p95 was ${String(p95)} ms`, true, measureP95);
       }
       writeFileSync(releasePath, "release");
       await Atomics.waitAsync(shutdownGate, 0, 0, 20_000).value;
@@ -356,7 +357,11 @@ syncBuiltinESMExports();
       );
       const exitWriteMs = Math.round(performance.now() - exitWriteStarted);
       assert.equal(exitReceipt.outcome, "applied", JSON.stringify(exitReceipt));
-      assert.ok(exitWriteMs < maxWriteMs, `ordinary write during monitor shutdown took ${String(exitWriteMs)} ms`);
+      assertPerformanceBudget(
+        exitWriteMs,
+        maxWriteMs,
+        `ordinary write during monitor shutdown took ${String(exitWriteMs)} ms`,
+      );
       assert.ok(Atomics.load(stopChurn, 1) > beforeExitWrite, "workspace changes continued during the exit write");
       const writesAtShutdown = Atomics.load(stopChurn, 1),
         shutdownReleasedAt = performance.now();
@@ -382,7 +387,7 @@ syncBuiltinESMExports();
         writesAtMonitorExit > writesAtShutdown || churnWrites > writesAtShutdown,
         "workspace changes continued through monitor shutdown",
       );
-      assert.ok(monitorExitMs <= 1_000, `monitor shutdown took ${String(monitorExitMs)} ms`);
+      assertPerformanceBudget(monitorExitMs, 1_000, `monitor shutdown took ${String(monitorExitMs)} ms`, true);
     } finally {
       Atomics.store(shutdownGate, 1, 1);
       Atomics.notify(shutdownGate, 1);

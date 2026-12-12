@@ -1,5 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
+import { assertPerformanceBudget } from "../../../../tools/fixtures/performance-budget.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -284,7 +285,7 @@ test("Decision readiness projects 800 decisions and 60,000 history paths in unde
   t.diagnostic(
     `readiness calculation: ${cpuMs.toFixed(2)} ms CPU, ${(performance.now() - wallStart).toFixed(2)} ms wall`,
   );
-  assert.ok(cpuMs < 100, `readiness calculation used ${cpuMs.toFixed(2)} ms CPU (budget: 100 ms)`);
+  assertPerformanceBudget(cpuMs, 100, `readiness calculation used ${cpuMs.toFixed(2)} ms CPU (budget: 100 ms)`);
   assert.equal(readiness.length, 800);
   assert.ok(
     readiness.every(({ appliesToDrift }) => appliesToDrift.state === "drift" && appliesToDrift.paths.length === 200),

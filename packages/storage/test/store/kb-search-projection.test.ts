@@ -1,4 +1,5 @@
 // harness-test-tier: contract
+import { assertPerformanceBudget } from "../../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -321,7 +322,7 @@ test("SQLite kb_fts 1,000-document scale benchmark achieves p95 < 100ms and incr
       t.diagnostic(
         `kb_fts 1000-doc search latency: p50=${p50.toFixed(2)}ms p95=${p95.toFixed(2)}ms max=${durationsMs.at(-1)!.toFixed(2)}ms`,
       );
-      assert.ok(p95 < 100, `Expected 1,000-doc kb search p95 < 100ms, got ${p95.toFixed(2)}ms`);
+      assertPerformanceBudget(p95, 100, `Expected 1,000-doc kb search p95 < 100ms, got ${p95.toFixed(2)}ms`);
     } finally {
       projection.close();
       await store.drain();
