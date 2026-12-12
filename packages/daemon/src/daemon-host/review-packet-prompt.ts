@@ -120,6 +120,8 @@ export function reviewDispatchPrompt(input: {
       "or its Decision ref when it has no chosen clauses. Use status satisfied, or not_applicable with a rationale. " +
       'Use { ref: "decision/<id>/CH1", status: "satisfied" } or ' +
       '{ ref: "decision/<id>/CH1", status: "not_applicable", rationale: "..." }. ' +
+      "Also verify any <standing-policy> redlines injected in <task-context> against the submitted changes " +
+      "(only derives-linked decisions belong in decisionChecks). " +
       "Record approved or changes_requested through RecordReview; never infer approval from provider success.",
     `Write this execution's review report to ${reportFile} and review input to ${packetFile}. ` +
       "These dispatch-specific paths replace any shared report path in your declaration.",

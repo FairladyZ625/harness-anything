@@ -6,6 +6,7 @@ export { daemonRuntimePolicy } from "./cli-operational-policy/daemon-runtime-pol
 export { daemonRuntimeContractPolicy } from "./cli-operational-policy/daemon-runtime-policy.ts";
 export { daemonOntologyPolicies } from "./cli-operational-policy/daemon-ontology-policy.ts";
 export { hostKernelPolicies } from "./cli-operational-policy/daemon-ontology-policy.ts";
+export { STANDING_POLICY_MAX_BYTES } from "./cli-operational-policy/daemon-ontology-policy.ts";
 export { daemonProtocolFleetPolicy } from "./cli-operational-policy/daemon-protocol-policy.ts";
 export { daemonProtocolShapeContractPolicy } from "./cli-operational-policy/daemon-protocol-policy.ts";
 export { daemonCliPresentationContractPolicy } from "./cli-operational-policy/daemon-protocol-policy.ts";

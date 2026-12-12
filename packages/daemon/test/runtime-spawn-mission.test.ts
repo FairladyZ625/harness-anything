@@ -25,6 +25,8 @@ import {
   taskQueryGuidance,
   workerRootPathToken,
 } from "../src/daemon-host/runtime-spawn-mission.ts";
+import { reviewDispatchPrompt } from "../src/daemon-host/review-packet-prompt.ts";
+import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-context.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const daemonRoute = { userRoot: "/tmp/ha/user", daemonId: "default", endpoint: "/tmp/ha/user/daemon.sock" };
@@ -762,4 +764,155 @@ test("a reviewer's self-iteration proposal lands in the report it may already wr
     selfIterationCloseoutSection("task_x", ["self-iteration"], "delivery")!,
     /artifacts\/reflections\/__HARNESS_DISPATCH_ID__\.md/u,
   );
+});
+
+test("worker and reviewer receive the identical standing-policy slice at the same projection cut", async () => {
+  const cut = { status: "ready" as const, watermark: 11, sourceRevision: 11 },
+    planBody = "# Connector Task\n\n## Execution Surface\n\n新增 packages/connectors/new.ts，严禁修改 packages/gui\n",
+    contractBody = JSON.stringify({
+      documents: [
+        {
+          slot: "task.plan",
+          path: "task_plan.md",
+          readiness: { "Execution Surface": ["placeholder"] },
+          readinessKnownSections: ["Execution Surface"],
+        },
+      ],
+    }),
+    unrelatedGuiRow = {
+      decisionId: "dec_GUI_ONLY",
+      title: "GUI 冻结红线",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      question: "GUI?",
+      appliesTo: { modules: ["packages/gui"], productLines: [] },
+      chosen: [{ id: "CH1", text: "GUI 禁止改" }],
+      rejected: [],
+      claims: [],
+    },
+    standingRow = {
+      decisionId: "dec_CONNECTOR_POLICY",
+      title: "外部系统 Connector 复用先于自造准则",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      question: "Reuse?",
+      appliesTo: { modules: ["packages/*", "connectors/*"], productLines: ["harness-anything"] },
+      chosen: [{ id: "CH1", text: "复用优先铁律：优先使用官方 CLI/MCP 或成熟开源组件。" }],
+      rejected: [{ id: "RJ1", text: "手搓底层客户端", whyNot: "造成维护债" }],
+      claims: [],
+    },
+    supersededRow = {
+      ...standingRow,
+      decisionId: "dec_SUPERSEDED_POLICY",
+      state: "superseded",
+      chosen: [{ id: "CH1", text: "过期政策不得出现" }],
+    },
+    projection = {
+      readCut: () => cut,
+      getEntity: () => null,
+      readEventWitness: () => null,
+      readTaskIndex: () => ({
+        ...cut,
+        rows: [
+          {
+            taskId: "task_sym",
+            title: "Connector",
+            taskClass: "standard",
+            parentTaskId: null,
+            packagePath: "tasks/task_sym",
+          },
+        ],
+      }),
+      readTaskRelationsByTargets: () => ({ ...cut, rows: [] }),
+      readDecisions: () => ({ ...cut, decisions: [] }),
+      readRelationQuery: () => ({ ...cut, rows: [] }),
+      searchFacts: () => ({ ...cut, facts: [] }),
+      read: () => ({
+        ...cut,
+        packagePath: "tasks/task_sym",
+        snapshot: {
+          task: {
+            taskId: "task_sym",
+            title: "Connector",
+            taskClass: "standard",
+            metadata: { riskTier: "medium", profileId: "baseline", surfaces: [] },
+          },
+          executions: [],
+        },
+      }),
+      readDocumentMetadata: () => ({ ...cut, document: { path: "tasks/task_sym/task_plan.md", workspaceRevision: 1 } }),
+      readDocuments: () => ({ ...cut, documents: [] }),
+      readDocument: (documentPath: string) => {
+        const body = documentPath.endsWith("task-contract.json") ? contractBody : planBody;
+        return {
+          ...cut,
+          document: { body, workspaceRevision: 1, blobSha256: "a".repeat(64), size: body.length },
+        };
+      },
+      listDecisions: ({ cursor }: { readonly cursor?: string }) =>
+        cursor === undefined
+          ? {
+              ...cut,
+              decisions: [unrelatedGuiRow, supersededRow],
+              page: { limit: 200, cursor: null, nextCursor: "sym-page-2" },
+            }
+          : {
+              ...cut,
+              decisions: [standingRow],
+              page: { limit: 200, cursor: "sym-page-2", nextCursor: null },
+            },
+      readPresetSnapshot: () => ({ snapshot: { profile: { outputShape: "repository-diff" } } }),
+    } as never;
+
+  const workerResolved = await resolveRuntimeMission({
+      rootDir: process.cwd(),
+      cwd: process.cwd(),
+      taskId: "task_sym",
+      projection,
+      remoteTask: null,
+      taskSnapshot: null,
+      missionName: undefined,
+      explicitMission: undefined,
+      reviewerBinding: false,
+      continuationSnapshotProvided: true,
+    }),
+    reviewPrompt = reviewDispatchPrompt({
+      taskId: "task_sym",
+      packagePath: "tasks/task_sym",
+      dispatchId: "dispatch_sym00000000000001",
+      execution: {
+        executionId: "exe_sym",
+        iteration: 1,
+        submission: {
+          completionContract: { gates: [] },
+        },
+      } as never,
+      gates: [],
+    }),
+    reviewerResolved = await resolveRuntimeMission({
+      rootDir: process.cwd(),
+      cwd: process.cwd(),
+      taskId: "task_sym",
+      projection,
+      remoteTask: null,
+      taskSnapshot: null,
+      missionName: undefined,
+      explicitMission: reviewPrompt,
+      reviewerBinding: true,
+      continuationSnapshotProvided: true,
+    });
+
+  const extractStandingLines = (mission: string) =>
+    mission.split("\n").filter((line) => line.startsWith("<standing-policy "));
+  const expected = assembleTaskCausalContext({ projection, taskId: "task_sym", gitHistory: null });
+  assert.ok(expected !== null);
+  assert.deepEqual(extractStandingLines(workerResolved.mission), extractStandingLines(expected));
+  assert.deepEqual(extractStandingLines(reviewerResolved.mission), extractStandingLines(workerResolved.mission));
+  assert.equal(extractStandingLines(workerResolved.mission).length, 1);
+  assert.match(workerResolved.mission, /dec_CONNECTOR_POLICY/u);
+  assert.doesNotMatch(workerResolved.mission, /dec_GUI_ONLY/u);
+  assert.doesNotMatch(reviewerResolved.mission, /dec_GUI_ONLY/u);
+  assert.doesNotMatch(workerResolved.mission, /dec_SUPERSEDED_POLICY/u);
+  assert.doesNotMatch(reviewerResolved.mission, /dec_SUPERSEDED_POLICY/u);
+  assert.match(reviewerResolved.mission, /verify any <standing-policy> redlines injected in <task-context>/iu);
 });
