@@ -7,7 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { openRuntimeInstanceStore } from "../src/daemon-host/agent-runtime-instance-store.ts";
 import { resolveRuntimeInstanceCandidates } from "../src/daemon-host/runtime-spawn-mission.ts";
-import { compatibleRuntimeInstances, runtimeInstanceModel } from "../src/daemon-host/runtime-instance-selection.ts";
+import {
+  compatibleRuntimeInstances,
+  runtimeInstanceModel,
+  selectedRuntimeInstance,
+} from "../src/daemon-host/runtime-instance-selection.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import type { RuntimeInstanceSummary } from "../src/daemon-host/agent-runtime-instance-types.ts";
 import { runtimeInstanceDispatchModels } from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
@@ -280,6 +284,80 @@ test("empty Codex bootstrap refreshes native account models without inventing a 
       calls.some((args) => args.includes("exec")),
       false,
     );
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test("a stale Codex catalog warns on show, selection and errors while the authored model launches", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-stale-codex-")),
+    model = "gpt-6.3-astra",
+    instanceId = "test-codex-sol";
+  try {
+    const executablePath = writeProviderExecutable(
+        path.join(root, "codex"),
+        `
+      require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+        const m=JSON.parse(line); if(m.method==="initialized") return;
+        const result=m.method==="initialize"?{}:{data:[{model:"gpt-6.2-sol"}],nextCursor:null};
+        console.log(JSON.stringify({id:m.id,result}));
+      });
+    `,
+      ),
+      store = openRuntimeInstanceStore({
+        userRoot: root,
+        platform: "darwin",
+        env: { HOME: root },
+        subscriptionReady: () => ({ status: "ready", code: null, hint: null }),
+        discover: () => [
+          {
+            kindId: "codex",
+            installationId: "codex",
+            executablePath,
+            version: "9999.1.0",
+            observedAt: "2026-12-12T00:00:00Z",
+          },
+        ],
+      });
+    await store.command({
+      kind: "runtime-instance-create",
+      instanceId,
+      name: "Sol",
+      kindId: "codex",
+      installationId: "codex",
+      providerId: "openai",
+      authMode: "subscription",
+      models: [model],
+    });
+    const show = await store.command({ kind: "runtime-instance-show", instanceId, probe: true }),
+      input = { agent: null, instances: store.listPublic(), sessions: [], model };
+    assert.deepEqual(resolveRuntimeInstanceCandidates(input), [instanceId]);
+    assert.deepEqual(
+      compatibleRuntimeInstances({
+        agent: { runtimes: [{ type: "codex", model }] },
+        runtimeInstances: input.instances,
+      }),
+      [instanceId],
+    );
+    assert.ok((await store.prepareLaunch(instanceId, { cwd: root, prompt: "test", model })).args.includes(model));
+    const warning =
+      /configured models=.*gpt-6\.3-astra.*probed availableModels=.*gpt-6\.2-sol.*empty intersection.*model_catalog_json.*catalog lag/iu;
+    assert.match(String(show.summary), warning);
+    const list = await store.command({ kind: "runtime-instance-list" });
+    assert.deepEqual(list.modelCatalogWarnings, show.modelCatalogWarnings);
+    assert.match(String(list.summary), warning);
+    await assert.rejects(store.prepareLaunch(instanceId, { cwd: root, prompt: "test", model: "gpt-6.2-sol" }), {
+      code: "invalid_runtime_model",
+      message: warning,
+    });
+    assert.match(String((await store.command({ kind: "runtime-instance-show", instanceId })).summary), warning);
+    assert.match(selectedRuntimeInstance({ ...input, selected: instanceId }).reason, warning);
+    for (const requested of [undefined, instanceId]) {
+      assert.throws(() => resolveRuntimeInstanceCandidates({ ...input, requested, model: "gpt-6.2-sol" }), {
+        code: requested ? "invalid_runtime_model" : "agent_model_unavailable",
+        message: warning,
+      });
+    }
   } finally {
     removeTempRepository(root);
   }

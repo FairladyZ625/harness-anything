@@ -1,4 +1,7 @@
-import { runtimeInstanceDispatchModels } from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
+import {
+  runtimeInstanceDispatchModels,
+  runtimeInstanceModelCatalogWarning,
+} from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
 import type {
   RuntimeInstanceDispatchState,
   RuntimeSelectionStrategy,
@@ -262,10 +265,6 @@ export function resolveRuntimeInstanceCandidates(input: {
   readonly chainMembershipOnly?: boolean;
   readonly now?: string;
 }): string[] {
-  input = {
-    ...input,
-    instances: input.instances.map((instance) => ({ ...instance, models: runtimeInstanceDispatchModels(instance) })),
-  };
   const configured = input.allowedInstanceIds !== undefined,
     allowed = input.allowedInstanceIds ?? input.instances.map((instance) => instance.instanceId),
     allowedNames = allowed.length ? allowed.join(", ") : "none",
@@ -323,17 +322,19 @@ export function resolveRuntimeInstanceCandidates(input: {
         (pinned === undefined
           ? undefined
           : agentRuntimeTargetForKind(input.agent?.runtimes ?? [], pinned.kindId)?.model),
-      served = pinned?.enabled === true && agentRuntimeModelMatches(pinned.models, pinnedModel ?? pinned.defaultModel);
+      supported = pinned ? runtimeInstanceDispatchModels(pinned) : [],
+      served = pinned?.enabled === true && agentRuntimeModelMatches(supported, pinnedModel ?? pinned.defaultModel);
     if (
       pinned?.enabled === true &&
-      !agentRuntimeModelMatches(pinned.models, pinnedModel ?? pinned.defaultModel) &&
+      !served &&
       (input.explicitlyRequested === true || input.agent?.instance !== input.requested)
     )
       throw runtimeSpawnError(
         "invalid_runtime_model",
         `Model ${pinnedModel ?? pinned.defaultModel} is not available on runtime instance ${input.requested}. ` +
-          `Supported models: ${pinned.models.join(", ")}. ` +
-          "Use --model <supported-model> or run ha runtime instance list, then retry with --instance <instance-id>.",
+          `Supported models: ${supported.join(", ")}. ` +
+          "Use --model <supported-model> or run ha runtime instance list, then retry with --instance <instance-id>." +
+          ` ${runtimeInstanceModelCatalogWarning(pinned)}`.trimEnd(),
       );
     if (input.explicitlyRequested || input.agent?.instance !== input.requested || served) return [input.requested];
     unusableDeclaredPin = input.requested;
@@ -386,12 +387,15 @@ export function resolveRuntimeInstanceCandidates(input: {
           ? `runtime_provider_unavailable (${projectedHealth.reason ?? "cooldown"}; recover at ${healthUntil})`
           : modelQuotaBlocked
             ? `runtime_provider_unavailable (quota_exhausted:${modelQuotaBlocked.window.id}; recover at ${modelQuotaBlocked.resetAt})`
-            : !agentRuntimeModelMatches(instance.models, explicitModel ?? instance.defaultModel)
+            : !agentRuntimeModelMatches(runtimeInstanceDispatchModels(instance), explicitModel ?? instance.defaultModel)
               ? `agent_model_unavailable (${explicitModel})`
               : instance.authReadiness.status !== "ready" && instance.authReadiness.code !== "runtime_auth_not_checked"
                 ? `${instance.authReadiness.code}: ${instance.authReadiness.hint}`
                 : undefined;
-    if (reason) unavailable.push(`${instance.kindId}/${instance.instanceId}: ${reason}`);
+    if (reason)
+      unavailable.push(
+        `${instance.kindId}/${instance.instanceId}: ${reason} ${runtimeInstanceModelCatalogWarning(instance)}`.trimEnd(),
+      );
   }
   const detail = unavailable.length ? ` Candidates: ${unavailable.join("; ")}` : "";
   const typed = instances.filter(
@@ -402,10 +406,13 @@ export function resolveRuntimeInstanceCandidates(input: {
   );
   // One resolver admits exact or case-insensitive models and ranks exact spellings first.
   const declared = declaredModel
-    ? typed.filter((instance) => agentRuntimeModelMatches(instance.models, declaredModel))
+    ? typed.filter((instance) => agentRuntimeModelMatches(runtimeInstanceDispatchModels(instance), declaredModel))
     : typed.filter((instance) => {
         const target = declaredTargets?.find((row) => row.type === instance.kindId);
-        return agentRuntimeModelMatches(instance.models, target?.model ?? instance.defaultModel);
+        return agentRuntimeModelMatches(
+          runtimeInstanceDispatchModels(instance),
+          target?.model ?? instance.defaultModel,
+        );
       });
   const targetSummary =
     declaredTargets === undefined ? (declaredType ?? "any") : agentRuntimeTargetSummary(declaredTargets);

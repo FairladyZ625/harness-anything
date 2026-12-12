@@ -331,3 +331,16 @@ test("ha doctor storage measures localRoot breakdown in text and JSON without wr
     removeTempRepository(root);
   }
 });
+
+test("doctor reports catalog warnings in text and JSON without changing the health exit code", async () => {
+  const receipt = { outcome: "applied", ok: true, checks: [] },
+    warning = "Empty intersection. Check model_catalog_json or catalog lag.";
+  for (const json of [false, true]) {
+    const render = (modelCatalogWarnings: string[]) =>
+      captureConsole(() => renderDoctorHealth(receipt, json, emit, { ok: true, modelCatalogWarnings }));
+    const result = await render([warning]);
+    assert.equal(result.exit, 0);
+    assert.match(result.lines.join("\n"), /runtime-model-catalog.*Empty intersection.*model_catalog_json/u);
+    assert.doesNotMatch((await render([])).lines.join("\n"), /runtime-model-catalog/u);
+  }
+});

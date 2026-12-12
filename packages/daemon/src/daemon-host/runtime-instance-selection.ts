@@ -1,4 +1,7 @@
-import { runtimeInstanceDispatchModels } from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
+import {
+  runtimeInstanceDispatchModels,
+  runtimeInstanceModelCatalogWarning,
+} from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
 import type {
   RuntimeInstanceDispatchState,
   RuntimeSelectionStrategy,
@@ -33,6 +36,8 @@ import {
   agentRuntimeModelTier,
   agentRuntimeTargetForKind,
 } from "./agent-runtime-contract.ts";
+import { selectRuntimeModel } from "./agent-runtime-instance-config.ts";
+import type { RuntimeInstanceConfig } from "./agent-runtime-instance-types.ts";
 import type { RuntimeAgent } from "./runtime-spawn-types.ts";
 
 /** After model/health admission, tier precedes runtime row. Within a tier, sticky retains
@@ -75,6 +80,18 @@ export interface RuntimeInstanceRankInput {
   /** The dispatch-level `--model` override; the per-kind declared model applies when this is absent. */
   readonly model?: string;
   readonly instances: readonly RuntimeInstanceSummary[];
+}
+
+/** Preserve the authored and probed lists in launch failures, even after admission filters models. */
+export function selectLaunchModel(config: RuntimeInstanceConfig, model?: string, probed = false): string {
+  try {
+    return selectRuntimeModel(probed ? { ...config, models: runtimeInstanceDispatchModels(config) } : config, model);
+  } catch (error) {
+    const warning = runtimeInstanceModelCatalogWarning(config);
+    if (warning && error instanceof Error && "code" in error && error.code === "invalid_runtime_model")
+      error.message += ` ${warning}`;
+    throw error;
+  }
 }
 
 /** The model one instance must be asked for, using the shared declaration-to-catalog resolver. */
@@ -165,7 +182,8 @@ export function selectedRuntimeInstance(input: {
       basis,
       tier: instance?.tier ?? 1,
       selectionStrategy: input.agent?.selectionStrategy ?? input.selectionStrategy ?? "sticky",
-      reason: `${reason} Selected tier ${instance?.tier ?? 1}, strategy ${input.agent?.selectionStrategy ?? input.selectionStrategy ?? "sticky"}.`,
+      reason:
+        `${reason} Selected tier ${instance?.tier ?? 1}, strategy ${input.agent?.selectionStrategy ?? input.selectionStrategy ?? "sticky"}. ${instance ? runtimeInstanceModelCatalogWarning(instance) : ""}`.trimEnd(),
       model: launchModel,
     });
   if (input.explicitlyRequested) {
