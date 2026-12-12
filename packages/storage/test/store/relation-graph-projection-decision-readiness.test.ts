@@ -258,6 +258,31 @@ test("Decision readiness preserves scope, sorted paths and Git log order with no
   assert.equal(result[4]?.conflictMarker.summary, "Unresolved canonical applies_to module(s): missing.");
 });
 
+test("A newer clock after a complete path block still updates drift without changing the first observation", () => {
+  const first = "2026-08-02T00:00:00Z",
+    since = "2026-08-03T00:00:00Z";
+  const [row] = projectDecisionReadiness(
+    {
+      rootDir: "/fixture",
+      commitSha: "a".repeat(40),
+      decisions: [{ decisionId: "d", proposedAt: since, appliesTo: { modules: ["src"], productLines: [] } }],
+    },
+    {
+      run: (_, [cmd]) => ({
+        ok: true,
+        stdout:
+          cmd === "ls-tree"
+            ? "src/file"
+            : cmd === "log"
+              ? `\x1e${first}\nsrc/file\n\x1e2026-08-01T00:00:00Z\nsrc/file\n\x1e${since}\nsrc/file`
+              : "",
+      }),
+    },
+  );
+  assert.deepEqual(row?.appliesToDrift.paths, ["src/file"]);
+  assert.equal(row?.appliesToDrift.lastCommitAt, first);
+});
+
 test("Decision readiness projects 800 decisions and 60,000 history paths in under 100 ms CPU time", (t) => {
   const moduleName = (index: number) => `packages/module-${index}`;
   const files = Array.from({ length: 5_000 }, (_, index) => `${moduleName(index % 50)}/file-${index}.ts`);

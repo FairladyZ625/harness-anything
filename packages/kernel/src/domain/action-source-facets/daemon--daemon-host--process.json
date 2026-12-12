@@ -23,6 +23,13 @@
         "order": 725
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#runGitLines.child:01f4d38c31df2ad026224cc43fc68de4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 20003
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#startDetachedProcess.child:8caa9f79ede7a93fbbed2b9c653a491c",
         "route": "daemon-local-state",
         "role": "technical-port",
