@@ -4,6 +4,10 @@ import {
   runtimeDispatchPageTimeKey,
 } from "@harness-anything/kernel/internal/domain/runtime-public-query.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import {
+  resolveTokenUsageOutcome,
+  type TokenUsageOutcomeEvidence,
+} from "@harness-anything/kernel/internal/domain/token-usage-outcome.ts";
 import type { TaskProjection } from "@harness-anything/kernel";
 import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
@@ -18,7 +22,6 @@ import {
   isValidTokenUsageDetailCursor,
   planTokenUsageWindow,
   readTokenUsageDetailPage,
-  resolveTokenUsageOutcome,
   tokenUsageBucketIndexOf,
   tokenUsageOutcomeEvidenceFromRow,
   type AgentRuntimeTokenUsageBucket,
@@ -33,7 +36,6 @@ import {
   type AgentRuntimeTokenUsageSessionRow,
   type AgentRuntimeTokenUsageTotals,
   type TokenUsageDetailProjection,
-  type TokenUsageOutcomeEvidence,
 } from "@harness-anything/application/internal/queries/token-usage-detail-read.ts";
 import { coded } from "./agent-runtime-contract.ts";
 import { isValidDispatchStreamId, readDispatchStreamSummary } from "./dispatch-stream.ts";
