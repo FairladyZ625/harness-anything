@@ -128,6 +128,7 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
       observeLiveness!(live);
       await drain();
     },
+    progress: () => runtime.recordProviderProgress!(true),
     emitOutput: async () => {
       observeOutput!("provider output");
       await drain();
@@ -242,4 +243,44 @@ test("a process exit observation publishes immediately without waiting for the c
     fixture.events.map(({ payload }) => payload.liveness),
     ["unknown"],
   );
+});
+
+test("live checkpoints coalesce across output and cloud while stable process flips remain durable", async (t) => {
+  const fixture = livenessFixture(t);
+  for (let minute = 1; minute <= 15; minute++) {
+    t.mock.timers.tick(60_000 - debounceMs);
+    await fixture.observe(true);
+    t.mock.timers.tick(debounceMs);
+    await fixture.drain();
+    await fixture.progress();
+    await fixture.emitOutput();
+  }
+  assert.deepEqual(
+    fixture.events.map(({ payload }) => payload.liveness),
+    ["live", "live", "live"],
+  );
+  for (const live of [false, true]) {
+    await fixture.observe(live);
+    t.mock.timers.tick(debounceMs);
+    await fixture.drain();
+  }
+  assert.deepEqual(
+    fixture.events.slice(3).map(({ payload }) => payload.liveness),
+    ["unknown", "live"],
+  );
+});
+
+test("new progress after a confirmed unknown process is durable within the same heartbeat bucket", async (t) => {
+  const fixture = livenessFixture(t);
+  t.mock.timers.tick(heartbeatMs);
+  await fixture.progress();
+  await fixture.observe(false);
+  t.mock.timers.tick(debounceMs);
+  await fixture.drain();
+  await fixture.progress();
+  assert.deepEqual(
+    fixture.events.map(({ payload }) => payload.liveness),
+    ["live", "unknown", "live"],
+  );
+  assert.equal(new Set(fixture.events.map(({ opId }) => opId)).size, 3);
 });

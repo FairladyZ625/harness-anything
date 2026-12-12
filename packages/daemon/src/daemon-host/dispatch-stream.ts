@@ -1230,6 +1230,7 @@ function latestDispatchProgressAt(header: DispatchStreamHeader, records: readonl
 }
 
 export interface DispatchProgressRead {
+  readonly lastObservedAt: string;
   readonly startedAt: string;
   readonly lastWorkspaceActivityAt: string | null;
   readonly recentCommands: readonly RecentCommandSummary[];
@@ -1245,11 +1246,12 @@ export function readDispatchProgressInfo(rootDir: string, dispatchId: string): D
   if (target === null) return null;
   const descriptor = openDispatchStreamForRead(target);
   if (descriptor === null) return null;
-  let size: number;
+  let size: number, modifiedAtMs: number;
   try {
     const stat = fstatSync(descriptor);
     if (!stat.isFile()) return null;
     size = stat.size;
+    modifiedAtMs = stat.mtimeMs;
   } finally {
     /* @gate-identity state-store/execution.dispatch-stream */ closeSync(descriptor);
   }
@@ -1259,7 +1261,8 @@ export function readDispatchProgressInfo(rootDir: string, dispatchId: string): D
     tailStart = Math.max(headerEnd, size - progressTailBytes),
     tailLength = Math.max(0, size - tailStart);
   const progressTracker = createDispatchProgressTracker(header.kindId);
-  let lastWorkspaceActivityAt: string | null = null,
+  let lastObservedAt = dispatchLastObservedAt(header, [], modifiedAtMs),
+    lastWorkspaceActivityAt: string | null = null,
     processState: DispatchProcessState | null = null;
   const readWindow = (offset: number, length: number): string => {
     if (length <= 0) return "";
@@ -1298,6 +1301,8 @@ export function readDispatchProgressInfo(rootDir: string, dispatchId: string): D
       kind = lineKind(line.value),
       record = kind === null ? null : parseRecord(line.value);
     if (!record) continue;
+    if (typeof record.occurredAt === "string" && Date.parse(record.occurredAt) > Date.parse(lastObservedAt))
+      lastObservedAt = record.occurredAt;
     if (record.kind === "process_started" && Number.isInteger(record.pid) && Number(record.pid) > 0)
       processState = { pid: Number(record.pid), exitCode: null, signal: null, exited: false };
     else if (record.kind === "process_exit" && processState)
@@ -1343,6 +1348,7 @@ export function readDispatchProgressInfo(rootDir: string, dispatchId: string): D
   }
   return {
     startedAt: header.startedAt,
+    lastObservedAt,
     lastWorkspaceActivityAt,
     recentCommands: progressTracker.recentCommands(),
     process: processState,

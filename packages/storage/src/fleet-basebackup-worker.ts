@@ -1,3 +1,6 @@
+import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import { setTimeout as delay } from "node:timers/promises";
 import { parentPort, workerData } from "node:worker_threads";
 import { backup, DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
@@ -21,7 +24,8 @@ import type {
 import { createHotSetTracker } from "./fleet-basebackup-hotset.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "./fleet-basebackup-layout.ts";
 import { DEFAULT_REPLICA_LOG_WINDOW_COMMITS, openReplicaStore } from "./store/replica-store.ts";
-import { sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
+import { readGenerationThreeActivationAtPath } from "./store/generation-three-selection.ts";
+import { SQLITE_LEDGER_GENERATION, sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
 
 const input = workerData as BaseBackupInput;
 const sqlBackup = async () => {
@@ -112,21 +116,38 @@ async function prepareSqliteBackup(
   input: SqliteBaseBackupInput,
   format: BaseBackupFormat,
 ): Promise<BaseBackupMetadata> {
+  if (input.expectedRepoId !== undefined) readGenerationThreeActivationAtPath(input.ledgerPath, input.expectedRepoId);
   const ledger = new DatabaseSync(sqliteDatabasePath(input.ledgerPath), { readOnly: true });
   const projection = new DatabaseSync(sqliteDatabasePath(input.projectionPath), { readOnly: true });
   try {
-    ledger.exec("BEGIN");
-    projection.exec("BEGIN");
-    const state = ledger
-      .prepare(
-        "SELECT repo_id,generation,revision,history,sequence FROM ledger_meta JOIN replication_state USING(singleton)",
-      )
-      .get()!;
-    const projected = projection
-      .prepare("SELECT watermark,schema_version FROM projection_meta WHERE singleton=1")
-      .get()!;
-    if (state.revision !== projected.watermark)
-      throw new Error("base backup requires the projection at the accepted ledger revision");
+    const head = ledger.prepare(
+      "SELECT repo_id,generation,revision,history,sequence FROM ledger_meta JOIN replication_state USING(singleton)",
+    );
+    const watermark = projection.prepare("SELECT watermark,schema_version FROM projection_meta WHERE singleton=1");
+    // WAL read transactions stay pinned through both copies. A commit between the two
+    // first reads can only produce a mismatched pair. Release both before retrying.
+    const pin = async () => {
+      const { deadlines, backoff } = storageReadPolicy.defaultValue;
+      const until = Date.now() + deadlines.openBusy;
+      for (;;) {
+        ledger.exec("BEGIN");
+        projection.exec("BEGIN");
+        const state = head.get()!,
+          projected = watermark.get()!;
+        if (
+          input.expectedRepoId !== undefined &&
+          (state.repo_id !== input.expectedRepoId || state.generation !== SQLITE_LEDGER_GENERATION)
+        )
+          throw new TaskEventStoreError("repo_mismatch", "SQLite ledger belongs to another repository or generation");
+        if (state.revision === projected.watermark) return { state, projected };
+        if (Date.now() + backoff.openBusy >= until)
+          throw new Error("base backup requires the projection at the accepted ledger revision");
+        projection.exec("ROLLBACK");
+        ledger.exec("ROLLBACK");
+        await delay(backoff.openBusy);
+      }
+    };
+    const { state, projected } = await pin();
     const metadata: BaseBackupMetadata = {
       schema: format === "v4" ? "fleet-basebackup/v4" : "fleet-basebackup/v3",
       repoId: String(state.repo_id),
