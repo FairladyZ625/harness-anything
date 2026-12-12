@@ -470,6 +470,7 @@ export function createDispatchProgressTracker(kindId?: string) {
         continue;
       }
       const normalized = normalizeCommandText(cmd.command);
+      if (POLLING_COMMAND_PATTERN.test(normalized) && suspectedPollingLoop()) continue;
       if (lastCommand !== null && normalized === lastCommand) {
         if (cmd.invocationKey !== null) addBoundedKey(duplicateKeys, cmd.invocationKey);
         continue;

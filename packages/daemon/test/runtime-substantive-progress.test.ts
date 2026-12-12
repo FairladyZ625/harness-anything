@@ -133,6 +133,35 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
     },
   ]);
   assert.equal(tracker.suspectedPollingLoop(), false);
+  const alternatingPollTracker = createDispatchProgressTracker("codex");
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p1", type: "command_execution", command: "Get-ChildItem ." },
+    }).substantive,
+    true,
+  );
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p2", type: "command_execution", command: "pwd" },
+    }).substantive,
+    true,
+  );
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p3", type: "command_execution", command: "Get-ChildItem ." },
+    }).substantive,
+    false,
+  );
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p4", type: "command_execution", command: "pwd" },
+    }).substantive,
+    false,
+  );
 });
 
 test("Pi JSON events report message and tool progress while session metadata stays quiet", () => {
