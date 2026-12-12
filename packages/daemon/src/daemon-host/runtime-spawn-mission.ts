@@ -790,6 +790,24 @@ export function selfIterationCloseoutSection(
  */
 const workerWorktreeBoundary = "# 写入边界\n只写自己的 worktree，不改主分支；主分支现有环境可读，可用于对比。";
 
+const workerTimeContract = [
+  "# 时间与节奏契约",
+  "时间是一等约束：独立的检索与读写优先并行；内循环用秒级快校验，重验证留到提交前集中跑一次。参考时间只作建议，不得因此跳过必要验证或提前结束。",
+].join("\n");
+
+export function historicalTaskBudgetSeconds(
+  executions: readonly { readonly claimedAt: string; readonly closedAt: string | null }[],
+): number | null {
+  const durations = executions
+    .filter((execution) => execution.closedAt !== null)
+    .map(({ claimedAt, closedAt }) => (Date.parse(closedAt!) - Date.parse(claimedAt)) / 1_000)
+    .filter((duration) => Number.isFinite(duration) && duration >= 0)
+    .sort((left, right) => left - right);
+  if (durations.length < 5) return null;
+  const p75 = durations[Math.ceil(durations.length * 0.75) - 1]!;
+  return Math.ceil(p75 * 1.5);
+}
+
 /** Dynamic sections follow the dispatch action: review, delivery, or rework.
  * reviewerBinding is the spawner's existing review judgment; workers owe the delivery contracts. */
 export function taskMissionSections(
@@ -803,6 +821,7 @@ export function taskMissionSections(
   riskTierFlowVersion?: number | null,
   reviewerNote: string | null = null,
   outputShape?: string | null,
+  referenceBudgetSeconds: number | null = null,
 ): string[] {
   const living = reviewerBinding
     ? null
@@ -810,6 +829,10 @@ export function taskMissionSections(
   return [
     taskQueryGuidance(taskId),
     reviewerBinding ? unattendedReviewContract : unattendedRulingContract,
+    ...(reviewerBinding ? [] : [workerTimeContract]),
+    ...(!reviewerBinding && referenceBudgetSeconds !== null
+      ? [`# 参考时间预算\n同类历史任务 P75 × 1.5：约 ${referenceBudgetSeconds} 秒（仅供规划，不是超时或停止条件）。`]
+      : []),
     ...(reviewerBinding || outputShape === "task-package-artifact" ? [] : [workerWorktreeBoundary]),
     ...(reviewerBinding || reviewerNote === null ? [] : [reviewerNote]),
     ...(living === null ? [] : [living]),
@@ -840,6 +863,7 @@ export function explicitPromptMission(
   riskTierFlowVersion?: number | null,
   reviewerNote: string | null = null,
   outputShape?: string | null,
+  referenceBudgetSeconds: number | null = null,
 ): string {
   return [
     ...(planBody === null ? [] : [taskPlanSection(planBody)]),
@@ -858,6 +882,7 @@ export function explicitPromptMission(
           riskTierFlowVersion,
           reviewerNote,
           outputShape,
+          referenceBudgetSeconds,
         )),
     prompt,
   ].join("\n\n");
@@ -920,6 +945,7 @@ export function deriveTaskMission(
         snapshot.task?.metadata?.riskTierFlowVersion,
         reviewerBinding ? null : taskReviewerNote(projection, snapshot),
         outputShape,
+        historicalTaskBudgetSeconds(snapshot.executions),
       ),
       ...(missionDocument ? [`# Mission: ${missionName}\n\n${missionDocument.trim()}`] : []),
     ].join("\n\n");
@@ -1175,6 +1201,7 @@ export async function resolveRuntimeMission(input: {
         ? null
         : (remoteTask?.reviewerNote ??
           (projection ? taskReviewerNote(projection, taskSnapshot ?? projection.read(taskId).snapshot) : null)),
+    referenceBudgetSeconds = taskSnapshot ? historicalTaskBudgetSeconds(taskSnapshot.executions) : null,
     baseMission =
       explicitMission === undefined
         ? (() => {
@@ -1196,6 +1223,7 @@ export async function resolveRuntimeMission(input: {
             remoteTask?.riskTierFlowVersion ?? taskSnapshot?.task?.metadata?.riskTierFlowVersion,
             reviewerNote,
             outputShape,
+            referenceBudgetSeconds,
           ),
     mission = renderWorkerRootPaths(baseMission, cwd);
   return {

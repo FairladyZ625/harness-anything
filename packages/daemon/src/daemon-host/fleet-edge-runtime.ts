@@ -111,7 +111,12 @@ import { runFleetEdgeWrite as peerRunFleetEdgeWrite, transientFleetReceipt } fro
 import { readScheduleAction, dispatchClaimedSchedule } from "./schedule-action-runtime.ts";
 import { orchestrateRuntimeSessionsAwait } from "./runtime-orchestration.ts";
 import { prepareScheduleOccurrenceWorkspace, scheduleSettlementDetail } from "./schedule-occurrence-workspace.ts";
-import { taskMissionSections, taskPlanSection, runtimeMissionName } from "./runtime-spawn-mission.ts";
+import {
+  historicalTaskBudgetSeconds,
+  taskMissionSections,
+  taskPlanSection,
+  runtimeMissionName,
+} from "./runtime-spawn-mission.ts";
 import { presetSnapshotReader, taskOutputShape } from "./task-worktree.ts";
 import { readRuntimeDispatchOwnerEvidence } from "./runtime-dispatch-owner-evidence.ts";
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
@@ -809,6 +814,7 @@ export function openFleetEdgeRuntime(input: {
               riskTierFlowVersion,
               review !== undefined ? null : reviewerNote,
               outputShape,
+              historicalTaskBudgetSeconds(current.executions),
             ),
             ...(mission ? [`# Mission: ${missionName}\n\n${mission.trim()}`] : []),
           ];

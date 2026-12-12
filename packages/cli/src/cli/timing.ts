@@ -100,6 +100,10 @@ export function finishCliTiming(argv: readonly string[], exitCode: number): void
       schema: "ha-cli-timing/v2",
       command: cliCommandLabel(argv),
       totalMs: round(totalMs),
+      wallClock: {
+        stepSeconds: Math.floor(totalMs / 1_000),
+        taskElapsedSeconds: Math.floor((Date.now() - startedAtEpochMs) / 1_000),
+      },
       phases: {
         spawn: round(phases.spawn),
         parse: round(phases.parse),

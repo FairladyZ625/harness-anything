@@ -16,10 +16,12 @@ import {
   assembleUnboundPrompt,
   dispatchMissionForPermission,
   explicitPromptMission,
+  historicalTaskBudgetSeconds,
   livingDeliverableProtocol,
   renderWorkerRootPaths,
   resolveRuntimeMission,
   selfIterationCloseoutSection,
+  taskMissionSections,
   taskPlanSection,
   taskPrPublicationNote,
   taskQueryGuidance,
@@ -30,6 +32,42 @@ import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-co
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const daemonRoute = { userRoot: "/tmp/ha/user", daemonId: "default", endpoint: "/tmp/ha/user/daemon.sock" };
+
+test("worker task missions carry a compact time contract while reviewer missions do not", () => {
+  const worker = taskMissionSections("task_x", null, null, "standard", null, false).join("\n"),
+    reviewer = taskMissionSections("task_x", null, null, "standard", null, true).join("\n");
+  assert.match(worker, /# 时间与节奏契约/u);
+  assert.match(worker, /时间是一等约束/u);
+  const contractStart = worker.indexOf("# 时间与节奏契约"),
+    contractEnd = worker.indexOf("\n# ", contractStart);
+  assert.ok(Buffer.byteLength(worker.slice(contractStart, contractEnd), "utf8") < 500);
+  assert.doesNotMatch(reviewer, /# 时间与节奏契约/u);
+});
+
+test("historical budget needs five closed executions and uses the P75 duration with 1.5x margin", () => {
+  const executions = [1, 2, 3, 4, 5].map((seconds, index) => ({
+    claimedAt: new Date(index * 10_000).toISOString(),
+    closedAt: new Date(index * 10_000 + seconds * 1_000).toISOString(),
+  }));
+  assert.equal(historicalTaskBudgetSeconds(executions.slice(0, 4)), null);
+  assert.equal(historicalTaskBudgetSeconds([...executions, { claimedAt: "invalid", closedAt: null }]), 6);
+  const cold = taskMissionSections("task_x", null, null, "standard", null, false).join("\n");
+  const informed = taskMissionSections(
+    "task_x",
+    null,
+    null,
+    "standard",
+    null,
+    false,
+    undefined,
+    undefined,
+    null,
+    undefined,
+    6,
+  ).join("\n");
+  assert.doesNotMatch(cold, /P75/u);
+  assert.match(informed, /P75 × 1\.5：约 6 秒/u);
+});
 
 test("task-bound checkout paths render against the resolved dispatch cwd", () => {
   const cwd = path.join(process.cwd(), ".worktrees", ".review", "task_x", "a".repeat(40)),
