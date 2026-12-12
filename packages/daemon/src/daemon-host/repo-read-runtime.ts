@@ -661,6 +661,9 @@ export function makeRepoReadRuntime(
           while (true) {
             const page = projection.list({
               status,
+              activePackagesOnly: true,
+              presentationStatus: false,
+              decisionRelationsOnly: true,
               limit: storageReadPolicy.defaultValue.pageSizes.standard,
               ...(cursor ? { cursor } : {}),
             });
