@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { renderProofHtml, scanProofPrivacy, type ProofManifest } from "@harness-anything/preset";
 import { clientLocalCommands } from "./thin-command-help.ts";
+import { globalOption, stripGlobals } from "./thin-command-flags.ts";
 import { writeOperatorCopy } from "./submission-artifact-export.ts";
 
 async function measure(html: string, manifest: ProofManifest) {
@@ -64,19 +65,17 @@ function confined(root: string, file: string) {
 }
 
 export async function runProofCommand(argv: readonly string[]): Promise<number> {
-  const { values, positionals } = parseArgs({
-    args: [...argv],
-    allowPositionals: true,
+  const args = stripGlobals(argv);
+  const route = clientLocalCommands.find((entry) => entry.path.every((token, index) => args[index] === token));
+  const { values } = parseArgs({
+    args: args.slice(route?.path.length),
     options: {
-      root: { type: "string" },
       manifest: { type: "string" },
       output: { type: "string" },
       html: { type: "string" },
       "write-back": { type: "boolean" },
-      json: { type: "boolean" },
     },
   });
-  const route = clientLocalCommands.find((entry) => entry.path.join(" ") === positionals.join(" "));
   const render = route?.id === "proof-render";
   if (
     render
@@ -84,7 +83,7 @@ export async function runProofCommand(argv: readonly string[]): Promise<number> 
       : route?.id !== "proof-selfcheck" || values.output !== undefined
   )
     throw new TypeError("See ha proof --help for supported options.");
-  const root = path.resolve(values.root ?? ".");
+  const root = path.resolve(globalOption(argv, "--root") ?? ".");
   const file = path.resolve(root, values.manifest ?? "artifacts/live-proof-manifest.json");
   const directory = path.dirname(file);
   const artifacts = path.basename(directory) === "artifacts" ? directory : path.join(directory, "artifacts");
@@ -108,7 +107,7 @@ export async function runProofCommand(argv: readonly string[]): Promise<number> 
   const expected = renderProofHtml(manifest, captures);
   if (render) {
     await writeOperatorCopy(output, Buffer.from(expected));
-    console.log(values.json ? JSON.stringify({ ok: true, output }) : output);
+    console.log(argv.includes("--json") ? JSON.stringify({ ok: true, output }) : output);
     return 0;
   }
   const html = await readFile(output, "utf8");

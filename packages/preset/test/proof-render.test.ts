@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { assertProofArtifacts, renderProofHtml, scanProofPrivacy } from "../src/proof-render.ts";
+import { renderProofHtml, scanProofPrivacy } from "../src/proof-render.ts";
 
 const sample = JSON.parse(
   readFileSync(
@@ -40,7 +40,7 @@ test("rejects missing captures and reports image digest mismatch", () => {
       ),
     },
   };
-  assert.throws(() => assertProofArtifacts(altered, artifacts), /digest mismatch/u);
+  assert.throws(() => renderProofHtml(altered, artifacts), /digest mismatch/u);
   assert.equal(
     createHash("sha256").update(artifacts[manifest.outcomeWalkthrough!.steps![0]!.screenshot!]!).digest("hex"),
     manifest.outcomeWalkthrough!.steps![0]!.screenshotSha256,

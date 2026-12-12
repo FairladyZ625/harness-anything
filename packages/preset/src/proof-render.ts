@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 
 export type ProofArtifact = string | Uint8Array;
 
@@ -101,13 +101,25 @@ function artifactDataUrl(file: string, artifact: ProofArtifact): string {
 
 export function renderProofHtml(manifest: ProofManifest, artifacts: Readonly<Record<string, ProofArtifact>>): string {
   if (manifest.schema !== "live-proof-manifest/v1") throw new TypeError("Expected live-proof-manifest/v1.");
-  assertProofArtifacts(manifest, artifacts);
+  const seen = new Set<string>();
   if (scanProofPrivacy(manifest).length) throw new TypeError("Manifest contains a privacy leak.");
   const steps = manifest.outcomeWalkthrough?.steps;
   if (!Array.isArray(steps) || steps.length === 0)
     throw new TypeError("Proof walkthrough must contain at least one step.");
   const chapters = new Map<string, string[]>();
   const frames = steps.map((step, index) => {
+    if (
+      step.screenshot !== undefined ||
+      step.screenshotSha256 !== undefined ||
+      (step.surface ?? manifest.runtimeTarget?.surface) !== "cli"
+    ) {
+      const bytes = step.screenshot && artifacts[step.screenshot];
+      if (!bytes?.length) throw new TypeError("Missing screenshot artifact.");
+      const digest = hash("sha256", bytes);
+      if (digest !== step.screenshotSha256) throw new TypeError("Screenshot digest mismatch.");
+      if (seen.has(digest)) throw new TypeError("Duplicate screenshot digest.");
+      seen.add(digest);
+    }
     const chapter = step.chapter ?? manifest.outcomeWalkthrough?.title ?? "Walkthrough";
     const links = chapters.get(chapter) ?? [];
     links.push(`<li><button data-goto="${index}">${index + 1}. ${escapeHtml(step.title)}</button></li>`);
@@ -142,7 +154,7 @@ pre{white-space:pre-wrap;max-height:45vh;overflow:auto}section{border-top:1px so
 @media(max-width:850px){main{display:block}nav,aside{margin:1rem 0}}
 </style></head><body><h1>${title}</h1><main><nav>${tree.join("")}</nav><div class="viewer">
 <button id="play">Play</button> <button id="spotlight" aria-pressed="false">Spotlight</button>
-<label>Speed <select id="speed">${[0.5, 1, 1.5, 2, 3].map((rate) => `<option value="${rate}" ${rate === 1 ? "selected" : ""}>${rate}x</option>`).join("")}</select></label>
+<label>Speed <select id="speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="1.5">1.5x</option><option value="2">2x</option><option value="3">3x</option></select></label>
 <output></output>${frames.join("")}</div><aside><h3>Terminal / HTTP record</h3>${records.join("")}</aside></main>
 <script>
 const steps=document.querySelectorAll('article'),links=document.querySelectorAll('[data-goto]');
@@ -166,25 +178,4 @@ speed.onchange=()=>playback(Boolean(timer));
 zoom.onclick=()=>zoom.setAttribute('aria-pressed',String(document.querySelector('.viewer').classList.toggle('zoom')));
 show(0);
 </script></body></html>`;
-}
-
-export function assertProofArtifacts(
-  manifest: ProofManifest,
-  artifacts: Readonly<Record<string, ProofArtifact>>,
-): void {
-  const seen = new Set<string>();
-  for (const step of manifest.outcomeWalkthrough?.steps ?? []) {
-    if (
-      (step.surface ?? manifest.runtimeTarget?.surface) === "cli" &&
-      step.screenshot === undefined &&
-      step.screenshotSha256 === undefined
-    )
-      continue;
-    const value = step.screenshot ? artifacts[step.screenshot] : undefined;
-    if (!value?.length) throw new TypeError("Missing screenshot artifact.");
-    const digest = createHash("sha256").update(value).digest("hex");
-    if (digest !== step.screenshotSha256) throw new TypeError("Screenshot digest mismatch.");
-    if (seen.has(digest)) throw new TypeError("Duplicate screenshot digest.");
-    seen.add(digest);
-  }
 }
