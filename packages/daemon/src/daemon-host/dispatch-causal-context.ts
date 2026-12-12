@@ -18,6 +18,7 @@ import {
 } from "@harness-anything/application/internal/queries/file-trace-read.ts";
 import { normalizeTraceTargetPath } from "@harness-anything/application/internal/queries/standing-policy-index.ts";
 import type { CrossTaskSurfaceOverlapRead } from "@harness-anything/application/internal/queries/task-overlap-read.ts";
+import { STANDING_POLICY_MAX_BYTES } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 
 /**
  * Dispatch-time causal context: the bounded slice of the causal graph a freshly
@@ -58,7 +59,7 @@ import type { CrossTaskSurfaceOverlapRead } from "@harness-anything/application/
  * cross-task details; the block does not grant query permissions.
  */
 export const CAUSAL_CONTEXT_MAX_BYTES = 8192;
-export const STANDING_POLICY_MAX_BYTES = 1536;
+export { STANDING_POLICY_MAX_BYTES };
 
 const MAX_DECISIONS = 2,
   MAX_FACTS = 5,
@@ -66,7 +67,7 @@ const MAX_DECISIONS = 2,
   /** dec_9979850C7CE87C17271D78E4D1 CH3: passive reverse-trace tail caps. */
   MAX_TRACE_DECISIONS = 2,
   MAX_TRACE_FACTS = 3,
-  MAX_STANDING_POLICY_SCAN = 200,
+  STANDING_SCAN_PAGE_SIZE = 200,
   ROOT_OPEN = "<task-context>",
   TRUNCATED_OPEN = '<task-context truncated="yes">',
   ROOT_CLOSE = "</task-context>",
@@ -78,13 +79,6 @@ const MAX_DECISIONS = 2,
 interface DetailLine {
   readonly line: string;
   readonly ref: string;
-}
-
-/** The fit for one candidate open tag: kept detail lines, the omission note, and whether anything was shed. */
-interface BudgetFit {
-  readonly kept: readonly string[];
-  readonly omittedLine: string | null;
-  readonly dropped: boolean;
 }
 
 export function assembleTaskCausalContext(input: {
@@ -172,19 +166,7 @@ export function assembleTaskCausalContext(input: {
   const servedFactRefs = factRefs.filter((ref) => facts.get(ref)?.archived !== true);
   const workPlan = work === null ? undefined : inheritedPlans.get(`task/${work.taskId}`),
     workGoal = workPlan === undefined ? null : planGoalSummary(workPlan.body),
-    standingPolicyRead =
-      typeof projection.listDecisions === "function"
-        ? projection.listDecisions({
-            state: "in_effect",
-            decisionClass: "standing_policy",
-            withBody: false,
-            limit: MAX_STANDING_POLICY_SCAN,
-          })
-        : null;
-  if (standingPolicyRead !== null) reads.push(standingPolicyRead);
-  const effectiveStandingPolicies = (standingPolicyRead?.decisions ?? []).filter(
-    (row) => row.state === "in_effect" && row.decisionClass === "standing_policy",
-  );
+    effectiveStandingPolicies = listEffectiveStandingPolicies(projection, reads);
   let cachedPlanBody: string | null | undefined,
     cachedSelfPackagePath: string | null | undefined = ancestry.packagePath;
   const readSelfPlanBody = (): string | null => {
@@ -203,9 +185,9 @@ export function assembleTaskCausalContext(input: {
     cachedPlanBody = plan.document?.body ?? null;
     return cachedPlanBody;
   };
-  const standingPolicyFit =
+  const standingMatch =
     effectiveStandingPolicies.length === 0
-      ? { kept: [] as DetailLine[], allRefs: [] as string[], omitted: [] as string[] }
+      ? { kept: [] as DetailLine[], keptRefs: [] as string[], omitted: [] as string[] }
       : selectStandingPolicies(
           projection,
           taskId,
@@ -231,7 +213,8 @@ export function assembleTaskCausalContext(input: {
     work === null &&
     parent === null &&
     decisionIds.length === 0 &&
-    standingPolicyFit.allRefs.length === 0 &&
+    standingMatch.keptRefs.length === 0 &&
+    standingMatch.omitted.length === 0 &&
     (passive === null || passive.decisions.length + passive.facts.length + passive.collisions.length === 0)
   )
     return null;
@@ -305,7 +288,7 @@ export function assembleTaskCausalContext(input: {
   details.push(...factLines);
   if (workGoal !== null && work !== null)
     tails.unshift(detail(`task/${work.taskId}`, `<goal ref="task/${work.taskId}">${xmlText(workGoal)}</goal>`));
-  details.push(...(decisionBlocks[1] ?? []), ...standingPolicyFit.kept, ...tails);
+  details.push(...(decisionBlocks[1] ?? []), ...standingMatch.kept, ...tails);
   if (traceLines !== null) details.push(...traceLines.tail);
   const refs = [
     ...new Set([
@@ -313,12 +296,13 @@ export function assembleTaskCausalContext(input: {
       ...(parent === null || parent.taskId === work?.taskId ? [] : [`task/${parent.taskId}`]),
       ...decisionIds.slice(0, MAX_DECISIONS).map((decisionId) => `decision/${decisionId}`),
       ...servedFactRefs,
-      ...standingPolicyFit.allRefs,
       ...(passive?.decisions.map((decision) => `decision/${decision.decisionId}`) ?? []),
       ...(passive?.facts.map((fact) => fact.ref) ?? []),
       ...(passive?.collisions.map(({ taskId }) => `task/${taskId}`) ?? []),
+      ...standingMatch.keptRefs,
     ]),
   ];
+  const deferredPolicyRefs = standingMatch.omitted.filter((ref) => !refs.includes(ref));
   const authorization = decisionExecutionSurface(decisionRead?.decisions ?? [], derives.rows),
     factsNote = servedFactRefs.length > 0 || (passive?.facts.length ?? 0) > 0 ? FACTS_NOTE : null;
   let remainingInlineBytes = 16 * 1024;
@@ -342,7 +326,14 @@ export function assembleTaskCausalContext(input: {
       );
     });
   return [
-    renderWithinBudget(details, refs, factsNote, standingPolicyFit.omitted.length > 0, standingPolicyFit.omitted),
+    renderWithinBudget(
+      details,
+      refs,
+      factsNote,
+      standingMatch.omitted.length > 0,
+      standingMatch.omitted,
+      deferredPolicyRefs,
+    ),
     ...(authorization === null ? [] : [authorization]),
     ...(inherited.length === 0
       ? []
@@ -422,7 +413,7 @@ function readPassiveTrace(
   return selection;
 }
 
-const STANDING_POLICY_NON_CODE_PREFIXES = [
+const STANDING_NON_CODE_PREFIXES = [
   "http://",
   "https://",
   "harness/",
@@ -435,8 +426,38 @@ const STANDING_POLICY_NON_CODE_PREFIXES = [
   "task/",
   "fact/",
 ];
-const STANDING_POLICY_FORBIDDEN_CLAUSE =
+const FORBIDDEN_SCOPE_CLAUSE =
   /硬红线|严禁|禁区|禁改|不得|不允许|禁止|不要(?:改|动|写|编辑|触碰)|勿(?:改|动|写)|\b(?:forbidden|out of scope|do not (?:modify|edit|change|touch|write)|must not (?:modify|edit|change|touch|write))\b/iu;
+const POSITIVE_SCOPE_CLAUSE =
+  /新增|创建|新建|添加|修改|编辑|更新|实现|写入|调整|删除|重构|只写|仅改|仅限|\b(?:add|create|edit|modify|update|implement|write|change|touch|refactor)\b/iu;
+
+function listEffectiveStandingPolicies(
+  projection: TaskProjectionQueries,
+  reads: ProjectionCut[],
+): readonly DecisionProjectionRow[] {
+  if (typeof projection.listDecisions !== "function") return [];
+  const rows: DecisionProjectionRow[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = projection.listDecisions({
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      withBody: false,
+      limit: STANDING_SCAN_PAGE_SIZE,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    reads.push(page);
+    for (const row of page.decisions) {
+      if (row.state === "in_effect" && row.decisionClass === "standing_policy") rows.push(row);
+    }
+    const nextCursor = page.page?.nextCursor ?? null;
+    if (!nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+  return rows;
+}
 
 /** Extract non-forbidden repository target paths and module directories from a plan and task metadata. */
 function collectTaskScope(
@@ -457,8 +478,7 @@ function collectTaskScope(
       if (!cleaned) return;
       const normalized = normalizeTraceTargetPath(cleaned);
       if (!normalized.ok) return;
-      if (STANDING_POLICY_NON_CODE_PREFIXES.some((prefix) => `${normalized.path}/`.toLowerCase().startsWith(prefix)))
-        return;
+      if (STANDING_NON_CODE_PREFIXES.some((prefix) => `${normalized.path}/`.toLowerCase().startsWith(prefix))) return;
       pathSet.add(normalized.path);
       if (isDirHint || raw.trim().endsWith("/")) declaredDirSet.add(normalized.path);
     };
@@ -487,35 +507,101 @@ function collectTaskScope(
   return { paths: [...pathSet], declaredDirs: [...declaredDirSet], productLines };
 }
 
-/** Remove forbidden sections/lines (e.g. 硬红线 / 严禁修改) so forbidden paths do not trigger scope hits. */
+/** Remove forbidden sections/clauses (e.g. 硬红线 / 严禁修改) so forbidden paths do not trigger scope hits while keeping positive clauses on the same line. */
 function stripForbiddenPlanClauses(markdown: string): string {
   const kept: string[] = [];
   let fence: string | undefined;
   let forbiddenHeadingDepth: number | undefined;
+  let forbiddenListIndent: number | undefined;
   for (const line of markdown.split(/\r?\n/u)) {
     const marker = /^\s{0,3}(\x60{3,}|~{3,})/u.exec(line)?.[1];
     if (marker !== undefined && fence === undefined) {
       fence = marker;
-      if (forbiddenHeadingDepth === undefined) kept.push(line);
+      if (forbiddenHeadingDepth === undefined && forbiddenListIndent === undefined) kept.push(line);
       continue;
     }
     if (fence !== undefined) {
       if (marker?.startsWith(fence) && /^\s{0,3}[\x60~]+\s*$/u.test(line)) fence = undefined;
-      if (forbiddenHeadingDepth === undefined) kept.push(line);
+      if (forbiddenHeadingDepth === undefined && forbiddenListIndent === undefined) kept.push(line);
       continue;
     }
     const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
     if (heading !== null) {
+      forbiddenListIndent = undefined;
       const depth = heading[1]!.length;
       if (forbiddenHeadingDepth !== undefined && depth <= forbiddenHeadingDepth) forbiddenHeadingDepth = undefined;
-      if (STANDING_POLICY_FORBIDDEN_CLAUSE.test(heading[2]!)) forbiddenHeadingDepth ??= depth;
+      if (FORBIDDEN_SCOPE_CLAUSE.test(heading[2]!)) forbiddenHeadingDepth ??= depth;
       if (forbiddenHeadingDepth === undefined) kept.push(line);
       continue;
     }
-    if (forbiddenHeadingDepth !== undefined || STANDING_POLICY_FORBIDDEN_CLAUSE.test(line)) continue;
-    kept.push(line);
+    if (forbiddenHeadingDepth !== undefined) continue;
+    const indent = /^\s*/u.exec(line)![0].length;
+    if (forbiddenListIndent !== undefined && (line.trim() === "" || indent > forbiddenListIndent)) continue;
+    forbiddenListIndent = undefined;
+    const cleaned = stripForbiddenLineClauses(line);
+    if (cleaned.length === 0) {
+      if (/^\s*(?:[-+*]|\d+[.)])\s+/u.test(line)) forbiddenListIndent = indent;
+      continue;
+    }
+    kept.push(cleaned);
   }
   return kept.join("\n");
+}
+
+function stripForbiddenLineClauses(line: string): string {
+  const prose = line.replace(/\x60[^\x60]*\x60/gu, (code) => " ".repeat(code.length));
+  const tokens = [
+    ...[...prose.matchAll(/[;；。]|\bbut\b|但(?:是)?|\bhowever\b|不过|然而/giu)].map((match) => ({
+      index: match.index,
+      length: match[0].length,
+      kind: "strong" as const,
+    })),
+    ...[
+      ...prose.matchAll(
+        /\s+(?:and|while)\s+(?=(?:do\s+not|must\s+not|never|forbidden|out\s+of\s+scope)\b)|(?:并|且)\s*(?=硬红线|严禁|禁止|不得|不允许|禁改|不要|勿)/giu,
+      ),
+    ].map((match) => ({
+      index: match.index,
+      length: match[0].length,
+      kind: "strong" as const,
+    })),
+    ...[
+      ...prose.matchAll(
+        /[,，]|[（(](?=[^）)]*(?:硬红线|严禁|禁区|禁改|不得|不允许|禁止|不要|勿|forbidden|out of scope|do not|must not))/giu,
+      ),
+    ].map((match) => ({
+      index: match.index,
+      length: match[0].length,
+      kind: "weak" as const,
+    })),
+  ].sort((left, right) => left.index - right.index);
+
+  if (tokens.length === 0) return FORBIDDEN_SCOPE_CLAUSE.test(prose) ? "" : line;
+
+  const keptParts: string[] = [];
+  let start = 0;
+  let inForbidden = false;
+  let lastEnd = 0;
+  for (const separator of tokens) {
+    if (separator.index < lastEnd) continue;
+    const rawSegment = line.slice(start, separator.index);
+    const proseSegment = prose.slice(start, separator.index);
+    if (FORBIDDEN_SCOPE_CLAUSE.test(proseSegment)) {
+      inForbidden = true;
+    } else if (!inForbidden || POSITIVE_SCOPE_CLAUSE.test(proseSegment)) {
+      inForbidden = false;
+      if (rawSegment.trim()) keptParts.push(rawSegment.trim());
+    }
+    start = separator.index + separator.length;
+    lastEnd = start;
+    if (separator.kind === "strong") inForbidden = false;
+  }
+  const tailRaw = line.slice(start);
+  const tailProse = prose.slice(start);
+  if (!FORBIDDEN_SCOPE_CLAUSE.test(tailProse) && (!inForbidden || POSITIVE_SCOPE_CLAUSE.test(tailProse))) {
+    if (tailRaw.trim()) keptParts.push(tailRaw.trim());
+  }
+  return keptParts.join(" ");
 }
 
 /** Bare multi-segment module tokens (e.g. `packages/connectors`) outside forbidden clauses. */
@@ -549,7 +635,7 @@ function selectStandingPolicies(
   planBody: string | null,
   derivingDecisions: readonly DecisionProjectionRow[],
   reads: ProjectionCut[],
-): { readonly kept: DetailLine[]; readonly allRefs: string[]; readonly omitted: string[] } {
+): { readonly kept: DetailLine[]; readonly keptRefs: string[]; readonly omitted: string[] } {
   const scope = collectTaskScope(projection, taskId, planBody, derivingDecisions, reads),
     matched: MatchedStandingPolicy[] = [];
   for (const row of candidates) {
@@ -565,12 +651,11 @@ function selectStandingPolicies(
       (left.row.decisionId < right.row.decisionId ? -1 : left.row.decisionId > right.row.decisionId ? 1 : 0),
   );
   const kept: DetailLine[] = [],
-    allRefs: string[] = [],
+    keptRefs: string[] = [],
     omitted: string[] = [];
   let usedBytes = 0;
   for (const item of matched) {
     const ref = `decision/${item.row.decisionId}`;
-    allRefs.push(ref);
     const line = renderStandingPolicyLine(item);
     const cost = byteLength(line) + 1;
     if (usedBytes + cost > STANDING_POLICY_MAX_BYTES) {
@@ -578,9 +663,10 @@ function selectStandingPolicies(
       continue;
     }
     kept.push(detail(ref, line));
+    keptRefs.push(ref);
     usedBytes += cost;
   }
-  return { kept, allRefs, omitted };
+  return { kept, keptRefs, omitted };
 }
 
 function matchStandingPolicyScope(
@@ -660,12 +746,13 @@ function renderStandingPolicyLine(item: MatchedStandingPolicy): string {
     body = prohibition ? `${chosenSummary} | 禁令: ${prohibition}` : chosenSummary,
     prefix = `<standing-policy ref="${ref}" scope="${scopeAttr}">`,
     suffix = "</standing-policy>";
+  const maxLineBytes = STANDING_POLICY_MAX_BYTES - 1;
   let rendered = `${prefix}${xmlText(body)}${suffix}`;
-  if (byteLength(rendered) + 1 > STANDING_POLICY_MAX_BYTES) {
-    const maxBodyBytes = Math.max(32, STANDING_POLICY_MAX_BYTES - 1 - byteLength(prefix) - byteLength(suffix));
+  if (byteLength(rendered) > maxLineBytes) {
+    const maxBodyBytes = Math.max(32, maxLineBytes - byteLength(prefix) - byteLength(suffix));
     let clamped = plainField(body, maxBodyBytes);
     rendered = `${prefix}${xmlText(clamped)}${suffix}`;
-    while (byteLength(rendered) + 1 > STANDING_POLICY_MAX_BYTES && clamped.length > 1) {
+    while (byteLength(rendered) > maxLineBytes && clamped.length > 1) {
       clamped = plainField(clamped.slice(0, -2), Math.max(1, Math.floor(byteLength(clamped) * 0.75)));
       rendered = `${prefix}${xmlText(clamped)}${suffix}`;
     }
@@ -752,7 +839,7 @@ export function withLocalWorktreeCollisions(context: string | null, scan: TraceW
         .find((line) => line.startsWith("<refs>"))
         ?.slice(6, -7)
         .split(" ")
-        .filter(Boolean) ?? [],
+        .filter((token) => Boolean(token) && token !== "…") ?? [],
     omitted =
       lines
         .find((line) => line.startsWith("<omitted>"))
@@ -769,12 +856,14 @@ export function withLocalWorktreeCollisions(context: string | null, scan: TraceW
       ...warnings.filter(({ line }) => !line.startsWith("<warning ")),
       ...kept.filter(({ line }) => !line.startsWith("<redline ")),
     ],
+    partitioned = partitionContextRefs([...refs, ...warnings.map(({ ref }) => ref)], details),
     block = renderWithinBudget(
       details,
-      [...new Set([...refs, ...warnings.map(({ ref }) => ref)])],
+      partitioned.coreRefs,
       lines.find((line) => line.startsWith("<note>")) ?? null,
       open === TRUNCATED_OPEN,
       omitted,
+      partitioned.deferredRefs,
     );
   return block + context.slice(end + 1 + ROOT_CLOSE.length);
 }
@@ -809,7 +898,7 @@ export function withCrossTaskSurfaceOverlaps(context: string | null, read: Cross
         .find((line) => line.startsWith("<refs>"))
         ?.slice(6, -7)
         .split(" ")
-        .filter(Boolean) ?? [],
+        .filter((token) => Boolean(token) && token !== "…") ?? [],
     omitted =
       lines
         .find((line) => line.startsWith("<omitted>"))
@@ -820,29 +909,52 @@ export function withCrossTaskSurfaceOverlaps(context: string | null, read: Cross
       const ref = /^<[a-z-]+ ref="([^"]+)"/u.exec(line)?.[1];
       return ref === undefined ? [] : [detail(ref, line)];
     }),
+    details = [
+      ...kept.filter(({ line }) => line.startsWith("<redline ")),
+      ...overlaps,
+      ...kept.filter(({ line }) => !line.startsWith("<redline ")),
+    ],
+    partitioned = partitionContextRefs([...refs, ...overlaps.map(({ ref }) => ref)], details),
     block = renderWithinBudget(
-      [
-        ...kept.filter(({ line }) => line.startsWith("<redline ")),
-        ...overlaps,
-        ...kept.filter(({ line }) => !line.startsWith("<redline ")),
-      ],
-      [...new Set([...refs, ...overlaps.map(({ ref }) => ref)])],
+      details,
+      partitioned.coreRefs,
       lines.find((line) => line.startsWith("<note>")) ?? null,
       open === TRUNCATED_OPEN,
       omitted,
+      partitioned.deferredRefs,
     );
   return block + context.slice(end + 1 + ROOT_CLOSE.length);
 }
 
+function partitionContextRefs(
+  refs: readonly string[],
+  details: readonly DetailLine[],
+): { readonly coreRefs: string[]; readonly deferredRefs: string[] } {
+  const unique = [...new Set(refs)];
+  const detailRefs = new Set(details.map(({ ref }) => ref));
+  const isCore = (ref: string) =>
+    detailRefs.has(ref) || [...detailRefs].some((keptRef) => keptRef.startsWith(`${ref}/`));
+  return {
+    coreRefs: unique.filter((ref) => isCore(ref)),
+    deferredRefs: unique.filter((ref) => !isCore(ref)),
+  };
+}
+
+/** The fit for one candidate open tag: kept detail lines, the final refs/omission lines, and whether anything was shed. */
+interface BudgetFitResult {
+  readonly kept: readonly string[];
+  readonly refsLine: string;
+  readonly omittedLine: string | null;
+  readonly dropped: boolean;
+}
+
 /**
- * Greedy fit in priority (relation-distance) order under a reserved refs line: `<refs>`
- * keeps every layer's canonical id queryable even when the detail entries must drop,
- * and a closing `<omitted>` line names the refs whose content was shed — in drop
- * order, deduplicated, and itself shrunk from the tail when pathological ids leave
- * no room to name them (an unnameable omission still marks the root truncated).
- * The byte cap is a promise, not a hope — if the root plus refs alone exceed it
- * (only a pathological id set can do that), refs are shed from the tail under the
- * widest root, so the refs line and every emitted line fit without a final clamp.
+ * Greedy fit in priority (relation-distance) order under a reserved core refs line:
+ * `<refs>` keeps every kept/direct canonical id queryable even when detail entries must drop,
+ * while lower-priority deferred policy refs (already shed by the 1536B standing-policy budget)
+ * only expand `<refs>` out of whatever budget remains after fitting high-priority details.
+ * A closing `<omitted>` line names the refs whose content was shed — newly dropped details first,
+ * then prior omissions — shrunk from the tail when needed.
  */
 function renderWithinBudget(
   details: readonly DetailLine[],
@@ -850,60 +962,116 @@ function renderWithinBudget(
   factsNote: string | null,
   previouslyTruncated = false,
   priorOmissions: readonly string[] = [],
+  deferredRefs: readonly string[] = [],
 ): string {
   const note = factsNote === null ? 0 : byteLength(factsNote) + 1;
   const mutable = [...refs];
   let refsLine = `<refs>${mutable.join(" ")}</refs>`;
   // Reserve the widest root the render can emit: shedding a detail — and so marking the
-  // root truncated — is only known after the fit, so the refs line must fit under
+  // root truncated — is only known after the fit, so the core refs line must fit under
   // `<task-context truncated="yes">` even when the final render keeps the short root.
   while (
     mutable.length > 0 &&
     byteLength(`${TRUNCATED_OPEN}\n${refsLine}\n${ROOT_CLOSE}`) + note > CAUSAL_CONTEXT_MAX_BYTES
   ) {
     mutable.pop();
-    refsLine = `<refs>${mutable.join(" ")} …</refs>`;
+    refsLine = mutable.length > 0 ? `<refs>${mutable.join(" ")} …</refs>` : "<refs>…</refs>";
   }
+  const baseRefsTruncated = mutable.length < refs.length;
   // Measure against the root actually emitted. Any shed detail switches the root to the
   // 16-byte-longer truncated form; fitting the whole root while emitting the truncated one
   // would overshoot the cap and cut `</task-context>` off a details-only shed. A whole-root
   // fit that sheds nothing is emitted as measured.
-  if (!previouslyTruncated) {
-    const whole = fitWithinBudget(details, refsLine, ROOT_OPEN, factsNote);
-    if (!whole.dropped) return renderBlock(ROOT_OPEN, refsLine, whole.kept, whole.omittedLine, factsNote);
+  if (!previouslyTruncated && priorOmissions.length === 0 && deferredRefs.length === 0) {
+    const whole = fitWithinBudget(details, refsLine, ROOT_OPEN, factsNote, [], [], mutable, baseRefsTruncated);
+    if (!whole.dropped) return renderBlock(ROOT_OPEN, whole.refsLine, whole.kept, whole.omittedLine, factsNote);
   }
-  const truncated = fitWithinBudget(details, refsLine, TRUNCATED_OPEN, factsNote, priorOmissions);
-  return renderBlock(TRUNCATED_OPEN, refsLine, truncated.kept, truncated.omittedLine, factsNote);
+  const truncated = fitWithinBudget(
+    details,
+    refsLine,
+    TRUNCATED_OPEN,
+    factsNote,
+    priorOmissions,
+    baseRefsTruncated ? [] : deferredRefs,
+    mutable,
+    baseRefsTruncated,
+  );
+  return renderBlock(TRUNCATED_OPEN, truncated.refsLine, truncated.kept, truncated.omittedLine, factsNote);
 }
 
-/** Greedy detail fit against one concrete open tag, including whether the omission note still fits. */
+/** Greedy detail fit against one concrete open tag, then expand refs with deferred policy refs if budget remains. */
 function fitWithinBudget(
   details: readonly DetailLine[],
-  refsLine: string,
+  baseRefsLine: string,
   open: string,
   factsNote: string | null,
   priorOmissions: readonly string[] = [],
-): BudgetFit {
+  deferredRefs: readonly string[] = [],
+  baseMutableRefs: readonly string[] = [],
+  baseRefsTruncated = false,
+): BudgetFitResult {
   let used =
     byteLength(open) +
     1 +
     (factsNote === null ? 0 : byteLength(factsNote) + 1) +
-    byteLength(refsLine) +
+    byteLength(baseRefsLine) +
     1 +
     byteLength(ROOT_CLOSE);
   const kept: string[] = [],
-    omitted = [...priorOmissions];
+    detailDroppedRefs: string[] = [];
   let dropped = false;
   for (const entry of details) {
     const cost = byteLength(entry.line) + 1;
     if (used + cost > CAUSAL_CONTEXT_MAX_BYTES) {
       dropped = true;
-      if (!omitted.includes(entry.ref)) omitted.push(entry.ref);
+      if (!detailDroppedRefs.includes(entry.ref)) detailDroppedRefs.push(entry.ref);
       continue;
     }
     kept.push(entry.line);
     used += cost;
   }
+  let finalRefsLine = baseRefsLine;
+  const unaddedDeferred = baseRefsTruncated ? [] : deferredRefs.filter((ref) => !baseMutableRefs.includes(ref));
+  if (unaddedDeferred.length > 0) {
+    // Reserve space for newly dropped high-priority detail omissions before filling remaining budget with deferred policy refs.
+    const minOmittedParts = [...detailDroppedRefs];
+    let minOmittedBytes = 0;
+    while (minOmittedParts.length > 0) {
+      const candidate = `<omitted>${minOmittedParts.join(" ")}</omitted>`;
+      if (used + byteLength(candidate) + 1 <= CAUSAL_CONTEXT_MAX_BYTES) {
+        minOmittedBytes = byteLength(candidate) + 1;
+        break;
+      }
+      minOmittedParts.pop();
+    }
+    const remainingForDeferred = CAUSAL_CONTEXT_MAX_BYTES - used - minOmittedBytes;
+    const baseRefsBytes = byteLength(baseRefsLine);
+    const allRefsLine = `<refs>${[...baseMutableRefs, ...unaddedDeferred].join(" ")}</refs>`;
+    if (byteLength(allRefsLine) - baseRefsBytes <= remainingForDeferred) {
+      finalRefsLine = allRefsLine;
+      used += byteLength(allRefsLine) - baseRefsBytes;
+    } else {
+      const accepted: string[] = [];
+      for (const ref of unaddedDeferred) {
+        const candidate = `<refs>${[...baseMutableRefs, ...accepted, ref].join(" ")} …</refs>`;
+        if (byteLength(candidate) - baseRefsBytes > remainingForDeferred) break;
+        accepted.push(ref);
+      }
+      if (accepted.length > 0) {
+        finalRefsLine = `<refs>${[...baseMutableRefs, ...accepted].join(" ")} …</refs>`;
+        used += byteLength(finalRefsLine) - baseRefsBytes;
+      } else {
+        const ellipsisOnly =
+          baseMutableRefs.length > 0 ? `<refs>${baseMutableRefs.join(" ")} …</refs>` : "<refs>…</refs>";
+        if (byteLength(ellipsisOnly) - baseRefsBytes <= remainingForDeferred) {
+          finalRefsLine = ellipsisOnly;
+          used += byteLength(finalRefsLine) - baseRefsBytes;
+        }
+      }
+    }
+  }
+  const omitted = [...detailDroppedRefs];
+  for (const ref of priorOmissions) if (!omitted.includes(ref)) omitted.push(ref);
   const noteParts = [...omitted];
   let omittedLine: string | null = null;
   while (noteParts.length > 0) {
@@ -914,7 +1082,7 @@ function fitWithinBudget(
     }
     noteParts.pop();
   }
-  return { kept, omittedLine, dropped };
+  return { kept, refsLine: finalRefsLine, omittedLine, dropped };
 }
 
 function renderBlock(

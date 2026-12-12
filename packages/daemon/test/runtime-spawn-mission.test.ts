@@ -768,7 +768,28 @@ test("a reviewer's self-iteration proposal lands in the report it may already wr
 
 test("worker and reviewer receive the identical standing-policy slice at the same projection cut", async () => {
   const cut = { status: "ready" as const, watermark: 11, sourceRevision: 11 },
-    planBody = "# Connector Task\n\nImplement `packages/connectors/feishu.ts`.\n",
+    planBody = "# Connector Task\n\n## Execution Surface\n\n新增 packages/connectors/new.ts，严禁修改 packages/gui\n",
+    contractBody = JSON.stringify({
+      documents: [
+        {
+          slot: "task.plan",
+          path: "task_plan.md",
+          readiness: { "Execution Surface": ["placeholder"] },
+          readinessKnownSections: ["Execution Surface"],
+        },
+      ],
+    }),
+    unrelatedGuiRow = {
+      decisionId: "dec_GUI_ONLY",
+      title: "GUI 冻结红线",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      question: "GUI?",
+      appliesTo: { modules: ["packages/gui"], productLines: [] },
+      chosen: [{ id: "CH1", text: "GUI 禁止改" }],
+      rejected: [],
+      claims: [],
+    },
     standingRow = {
       decisionId: "dec_CONNECTOR_POLICY",
       title: "外部系统 Connector 复用先于自造准则",
@@ -788,6 +809,8 @@ test("worker and reviewer receive the identical standing-policy slice at the sam
     },
     projection = {
       readCut: () => cut,
+      getEntity: () => null,
+      readEventWitness: () => null,
       readTaskIndex: () => ({
         ...cut,
         rows: [
@@ -818,11 +841,26 @@ test("worker and reviewer receive the identical standing-policy slice at the sam
         },
       }),
       readDocumentMetadata: () => ({ ...cut, document: { path: "tasks/task_sym/task_plan.md", workspaceRevision: 1 } }),
-      readDocument: () => ({
-        ...cut,
-        document: { body: planBody, workspaceRevision: 1, blobSha256: "a".repeat(64), size: planBody.length },
-      }),
-      listDecisions: () => ({ ...cut, decisions: [standingRow, supersededRow] }),
+      readDocuments: () => ({ ...cut, documents: [] }),
+      readDocument: (documentPath: string) => {
+        const body = documentPath.endsWith("task-contract.json") ? contractBody : planBody;
+        return {
+          ...cut,
+          document: { body, workspaceRevision: 1, blobSha256: "a".repeat(64), size: body.length },
+        };
+      },
+      listDecisions: ({ cursor }: { readonly cursor?: string }) =>
+        cursor === undefined
+          ? {
+              ...cut,
+              decisions: [unrelatedGuiRow, supersededRow],
+              page: { limit: 200, cursor: null, nextCursor: "sym-page-2" },
+            }
+          : {
+              ...cut,
+              decisions: [standingRow],
+              page: { limit: 200, cursor: "sym-page-2", nextCursor: null },
+            },
       readPresetSnapshot: () => ({ snapshot: { profile: { outputShape: "repository-diff" } } }),
     } as never;
 
@@ -871,6 +909,9 @@ test("worker and reviewer receive the identical standing-policy slice at the sam
   assert.deepEqual(extractStandingLines(workerResolved.mission), extractStandingLines(expected));
   assert.deepEqual(extractStandingLines(reviewerResolved.mission), extractStandingLines(workerResolved.mission));
   assert.equal(extractStandingLines(workerResolved.mission).length, 1);
+  assert.match(workerResolved.mission, /dec_CONNECTOR_POLICY/u);
+  assert.doesNotMatch(workerResolved.mission, /dec_GUI_ONLY/u);
+  assert.doesNotMatch(reviewerResolved.mission, /dec_GUI_ONLY/u);
   assert.doesNotMatch(workerResolved.mission, /dec_SUPERSEDED_POLICY/u);
   assert.doesNotMatch(reviewerResolved.mission, /dec_SUPERSEDED_POLICY/u);
   assert.match(reviewerResolved.mission, /verify any <standing-policy> redlines injected in <task-context>/iu);

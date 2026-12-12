@@ -5,6 +5,8 @@ import { daemonRuntimeContractPolicy, daemonRuntimePolicy } from "./daemon-runti
  * Source identities pin existing literals and predicates; registering them changes no runtime default.
  * Layout offsets and codec branches are documented as contracts, rather than execution quotas.
  */
+export const STANDING_POLICY_MAX_BYTES = 1536;
+
 export const daemonOntologyPolicies = [
   {
     id: "daemon-package-smoke",
@@ -91,10 +93,10 @@ export const daemonOntologyPolicies = [
   {
     id: "daemon-dispatch-observation",
     ownerRef: "host",
-    unit: "activity predicates / configured retention",
+    unit: "activity predicates / configured retention / UTF-8 bytes",
     bounds:
-      "Use a positive finite caller stall threshold or the existing dispatch-silence policy. Existing provider-unreachable evidence marks stalled. Emit causal claim context only for nonempty claims. Pruning is disabled only when both retention budgets are nonpositive; otherwise apply the configured positive day and byte budgets. Attempt outcomes use their typed decoder.",
-    defaultValue: null,
+      "Use a positive finite caller stall threshold or the existing dispatch-silence policy. Existing provider-unreachable evidence marks stalled. Emit causal claim context only for nonempty claims. Standing-policy causal injection caps at 1536 UTF-8 bytes per dispatch block. Pruning is disabled only when both retention budgets are nonpositive; otherwise apply the configured positive day and byte budgets. Attempt outcomes use their typed decoder.",
+    defaultValue: { standingPolicyMaxBytes: STANDING_POLICY_MAX_BYTES },
     version: 1,
     scope: "Dispatch activity, causal context and stream retention",
     reason: "Declare the existing daemon contract and retain its exact source identity and effective values.",
@@ -102,8 +104,10 @@ export const daemonOntologyPolicies = [
       "packages/daemon/test/dispatch-activity.test.ts",
       "packages/daemon/test/dispatch-causal-context.test.ts",
       "packages/daemon/test/dispatch-stream-archive.test.ts",
+      "packages/daemon/test/runtime-spawn-mission.test.ts",
     ],
     sources: [
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#STANDING_POLICY_MAX_BYTES:0ecdda2418982444ecdcb7f051ed1fcd",
       "policy:packages/daemon:packages/daemon/src/daemon-host/dispatch-activity.ts#providerConnectionFailure.thresholdMs:f7f624118fa56249f686952c889a0602",
       "policy:packages/daemon:packages/daemon/src/daemon-host/dispatch-activity.ts#dispatchActivityStatus:f61d1af63fd918d73e452f2dbf65383d",
       "policy:packages/daemon:packages/daemon/src/daemon-host/dispatch-causal-context.ts#assembleTaskCausalContext:46c0ff1bd820097d4a9d69af8ffb9751",

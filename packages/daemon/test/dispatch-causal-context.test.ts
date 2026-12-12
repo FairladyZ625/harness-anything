@@ -1656,3 +1656,324 @@ test("standing-policy channel matches metadata surfaces, productLines, wildcards
   assert.match(overlapped, /<standing-policy ref="decision\/dec_SURFACE"/u);
   assert.match(overlapped, /<overlap ref="task\/task_a{26}"/u);
 });
+
+test("standing-policy scope filters forbidden clauses per clause while keeping same-line positive targets", () => {
+  const standingRows = [
+    {
+      decisionId: "dec_CONNECTOR_SAME_LINE",
+      title: "Connector reuse policy",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      question: "Reuse?",
+      appliesTo: { modules: ["packages/connectors"], productLines: [] },
+      chosen: [{ id: "CH1", text: "Connectors must reuse mature adapters." }],
+      rejected: [{ id: "RJ1", text: "Custom raw HTTP client", whyNot: "Duplication" }],
+      claims: [],
+    },
+    {
+      decisionId: "dec_GUI_FORBIDDEN",
+      title: "GUI policy",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      question: "GUI?",
+      appliesTo: { modules: ["packages/gui"], productLines: [] },
+      chosen: [{ id: "CH1", text: "GUI must stay frozen." }],
+      rejected: [],
+      claims: [],
+    },
+    {
+      decisionId: "dec_STORAGE_FORBIDDEN",
+      title: "Storage RLS policy",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      question: "RLS?",
+      appliesTo: { modules: ["packages/storage"], productLines: [] },
+      chosen: [{ id: "CH1", text: "Storage uses FORCE RLS." }],
+      rejected: [],
+      claims: [],
+    },
+  ];
+  const makeProjection = (planBody: string) =>
+    stub({
+      readTaskIndex: () => ({
+        ...cut(),
+        rows: [
+          {
+            taskId: "task_clause_mix",
+            title: "Mixed clause task",
+            taskClass: "standard",
+            parentTaskId: null,
+            packagePath: "tasks/task_clause_mix",
+          },
+        ],
+      }),
+      readDocument: () => ({
+        ...cut(),
+        document: {
+          body: planBody,
+          workspaceRevision: 1,
+          blobSha256: "f".repeat(64),
+          size: Buffer.byteLength(planBody, "utf8"),
+        },
+      }),
+      listDecisions: () => ({ ...cut(), decisions: standingRows }),
+    });
+
+  const mixedPlan = [
+    "# Connector task",
+    "",
+    "## Execution Surface",
+    "新增 packages/connectors/new.ts，严禁修改 packages/gui",
+  ].join("\n");
+  const mixedBlock = assembleTaskCausalContext({
+    projection: makeProjection(mixedPlan),
+    taskId: "task_clause_mix",
+    gitHistory: null,
+  });
+  assert.ok(mixedBlock !== null);
+  assertLineGrammar(mixedBlock);
+  assert.match(mixedBlock, /<standing-policy ref="decision\/dec_CONNECTOR_SAME_LINE"/u);
+  assert.doesNotMatch(mixedBlock, /dec_GUI_FORBIDDEN/u, "forbidden clause on same line must not match");
+
+  const englishAndChainedPlan = [
+    "# Mixed English & chained scope plan",
+    "",
+    "## Implementation Plan",
+    "严禁修改 packages/storage/src/pg/rls.ts，packages/gui/app.tsx；新增 packages/connectors/adapter.ts",
+    "Update `packages/connectors/feishu.ts`, but do not modify `packages/gui/index.tsx`.",
+  ].join("\n");
+  const chainedBlock = assembleTaskCausalContext({
+    projection: makeProjection(englishAndChainedPlan),
+    taskId: "task_clause_mix",
+    gitHistory: null,
+  });
+  assert.ok(chainedBlock !== null);
+  assertLineGrammar(chainedBlock);
+  assert.match(chainedBlock, /<standing-policy ref="decision\/dec_CONNECTOR_SAME_LINE"/u);
+  assert.doesNotMatch(chainedBlock, /<standing-policy[^>]*dec_GUI_FORBIDDEN/u);
+  assert.doesNotMatch(
+    chainedBlock,
+    /<standing-policy[^>]*dec_STORAGE_FORBIDDEN/u,
+    "comma-chained forbidden path must stay excluded from standing-policy scope",
+  );
+});
+
+test("standing-policy scan paginates across all pages at the same cut and rejects mid-pagination cut drift", () => {
+  const fillerPolicies = Array.from({ length: 200 }, (_, index) => ({
+    decisionId: `dec_UNRELATED_${String(index).padStart(3, "0")}`,
+    title: `Unrelated ${index}`,
+    state: "in_effect",
+    decisionClass: "standing_policy",
+    question: "q",
+    appliesTo: { modules: ["packages/gui"], productLines: [] },
+    chosen: [{ id: "CH1", text: "Unrelated GUI rule" }],
+    rejected: [],
+    claims: [],
+  }));
+  const pageTwoMatch = {
+    decisionId: "dec_PAGE2_CONNECTOR",
+    title: "Page 2 connector policy",
+    state: "in_effect",
+    decisionClass: "standing_policy",
+    question: "q",
+    appliesTo: { modules: ["packages/connectors"], productLines: [] },
+    chosen: [{ id: "CH1", text: "Page 2 connector rule must still be delivered." }],
+    rejected: [{ id: "RJ1", text: "Hand-rolled client", whyNot: "Reuse first" }],
+    claims: [],
+  };
+  const seenCursors: Array<string | undefined> = [];
+  const paginatedProjection = stub({
+    readTaskIndex: () => ({
+      ...cut(),
+      rows: [
+        {
+          taskId: "task_paginated",
+          title: "Paginated connector task",
+          taskClass: "standard",
+          parentTaskId: null,
+          packagePath: "tasks/task_paginated",
+        },
+      ],
+    }),
+    read: () => ({ ...cut(), packagePath: "tasks/task_paginated", snapshot: { task: null } }),
+    readDocument: () => ({
+      ...cut(),
+      document: {
+        body: "# Task\n\n新增 packages/connectors/new.ts，严禁修改 packages/gui\n",
+        workspaceRevision: 1,
+        blobSha256: "1".repeat(64),
+        size: 64,
+      },
+    }),
+    listDecisions: (filters: {
+      readonly decisionClass?: string;
+      readonly cursor?: string;
+      readonly limit?: number;
+    }) => {
+      if (filters.decisionClass === "standing_policy") seenCursors.push(filters.cursor);
+      if (filters.cursor === undefined) {
+        return {
+          ...cut(),
+          decisions: fillerPolicies,
+          page: { limit: filters.limit ?? 200, cursor: null, nextCursor: "cursor-page-2" },
+        };
+      }
+      return {
+        ...cut(),
+        decisions: [pageTwoMatch],
+        page: { limit: filters.limit ?? 200, cursor: filters.cursor, nextCursor: null },
+      };
+    },
+  });
+
+  const block = assembleTaskCausalContext({
+    projection: paginatedProjection,
+    taskId: "task_paginated",
+    gitHistory: null,
+  });
+  assert.ok(block !== null);
+  assertLineGrammar(block);
+  assert.deepEqual(seenCursors, [undefined, "cursor-page-2"]);
+  assert.match(block, /<standing-policy ref="decision\/dec_PAGE2_CONNECTOR"/u);
+  assert.doesNotMatch(block, /dec_UNRELATED_000/u);
+
+  const driftingProjection = stub({
+    readTaskIndex: () => ({
+      ...cut(),
+      rows: [
+        {
+          taskId: "task_paginated",
+          title: "Paginated connector task",
+          taskClass: "standard",
+          parentTaskId: null,
+          packagePath: "tasks/task_paginated",
+        },
+      ],
+    }),
+    read: () => ({ ...cut(), packagePath: "tasks/task_paginated", snapshot: { task: null } }),
+    readDocument: () => ({
+      ...cut(),
+      document: {
+        body: "# Task\n\nAdd `packages/connectors/new.ts`.\n",
+        workspaceRevision: 1,
+        blobSha256: "1".repeat(64),
+        size: 40,
+      },
+    }),
+    listDecisions: (filters: { readonly cursor?: string }) =>
+      filters.cursor === undefined
+        ? { ...cut(), decisions: fillerPolicies, page: { limit: 200, cursor: null, nextCursor: "cursor-page-2" } }
+        : { ...cut(2), decisions: [pageTwoMatch], page: { limit: 200, cursor: "cursor-page-2", nextCursor: null } },
+  });
+  assert.throws(
+    () => assembleTaskCausalContext({ projection: driftingProjection, taskId: "task_paginated", gitHistory: null }),
+    /spans multiple event projection cuts/u,
+  );
+});
+
+test("200 matching standing policies do not crowd out direct chosen clauses or collisions within 8192B", () => {
+  const twoHundredMatching = Array.from({ length: 200 }, (_, index) => ({
+    decisionId: `dec_MANY_POLICY_${String(index).padStart(3, "0")}_${"X".repeat(12)}`,
+    title: `Standing Policy ${index}`,
+    state: "in_effect",
+    decisionClass: "standing_policy",
+    question: "q",
+    appliesTo: { modules: ["packages/daemon"], productLines: [] },
+    chosen: [{ id: "CH1", text: `常设规则${index}：${"守则".repeat(60)}` }],
+    rejected: [{ id: "RJ1", text: `禁令${index}`, whyNot: "违约" }],
+    claims: [],
+  }));
+  const directChosenText = "直属核心裁决：必须保留 300B 直属决策与碰撞信息，绝不被裁剪掉的常设政策引用挤掉。".repeat(3);
+  const projection = stub({
+    readTaskIndex: () => ({
+      ...cut(),
+      rows: [
+        {
+          taskId: "task_many_policies",
+          title: "Many matching policies",
+          taskClass: "standard",
+          parentTaskId: null,
+          packagePath: "tasks/task_many_policies",
+        },
+      ],
+    }),
+    readTaskRelationsByTargets: () => ({
+      ...cut(),
+      rows: [
+        {
+          relationId: "rel_direct",
+          sourceRef: "decision/dec_DIRECT_HIGH/CH1",
+          targetRef: "task/task_many_policies",
+          relationType: "derives",
+          direction: "directed",
+          state: "active",
+        },
+      ],
+    }),
+    readDecisions: () => ({
+      ...cut(),
+      decisions: [
+        {
+          decisionId: "dec_DIRECT_HIGH",
+          title: "Direct high-priority decision",
+          state: "in_effect",
+          question: "q",
+          appliesTo: { modules: [], productLines: [] },
+          chosen: [{ id: "CH1", text: directChosenText }],
+          claims: [{ id: "C1", text: "承重主张不得被低优先级引用挤出预算。", loadBearing: true }],
+          rejected: [],
+        },
+      ],
+    }),
+    readDocument: () => ({
+      ...cut(),
+      document: {
+        body: "# Plan\n\nModify `packages/daemon/src/target.ts`.\n",
+        workspaceRevision: 1,
+        blobSha256: "2".repeat(64),
+        size: 50,
+      },
+    }),
+    listDecisions: () => ({ ...cut(), decisions: twoHundredMatching }),
+  });
+
+  const block = assembleTaskCausalContext({
+    projection,
+    taskId: "task_many_policies",
+    gitHistory: {
+      readPathHistory: () => ({ availability: "available", stdout: "" }),
+      readDirtyWorktreeCollisions: ({ paths }) => ({
+        collisions: [{ taskId: COLLIDING_TASK, tracePaths: paths }],
+        scannedWorktrees: 1,
+        notScannedWorktrees: 0,
+        truncated: false,
+      }),
+    },
+  });
+  assert.ok(block !== null);
+  assertLineGrammar(block);
+  assert.ok(backgroundByteLength(block) <= CAUSAL_CONTEXT_MAX_BYTES, `background is ${backgroundByteLength(block)}`);
+  assert.match(block, /^<task-context truncated="yes">/u);
+  assert.match(block, /<decision ref="decision\/dec_DIRECT_HIGH"/u, "direct decision survives");
+  assert.match(block, /<chosen ref="decision\/dec_DIRECT_HIGH"/u, "direct chosen clause survives");
+  assert.match(block, /<claims ref="decision\/dec_DIRECT_HIGH"/u, "direct load-bearing claim survives");
+  assert.match(block, new RegExp(`<collision ref="task/${COLLIDING_TASK}"`, "u"), "collision survives");
+  const standingLines = background(block)
+    .split("\n")
+    .filter((line) => line.startsWith("<standing-policy "));
+  assert.ok(standingLines.length >= 1, "kept standing policies still fit");
+  assert.ok(Buffer.byteLength(standingLines.join("\n"), "utf8") <= STANDING_POLICY_MAX_BYTES);
+  assert.match(block, /<refs>[^<]*decision\/dec_DIRECT_HIGH[^<]*<\/refs>/u);
+
+  const edgeCollision = withLocalWorktreeCollisions(block, {
+    collisions: [{ taskId: "task_" + "c".repeat(26), tracePaths: ["packages/daemon/src/target.ts"] }],
+    scannedWorktrees: 2,
+    notScannedWorktrees: 0,
+    truncated: false,
+  });
+  assert.ok(edgeCollision !== null);
+  assertLineGrammar(edgeCollision);
+  assert.ok(backgroundByteLength(edgeCollision) <= CAUSAL_CONTEXT_MAX_BYTES);
+  assert.match(edgeCollision, /<chosen ref="decision\/dec_DIRECT_HIGH"/u, "direct chosen survives edge collision");
+  assert.match(edgeCollision, /<collision ref="task\/task_c{26}"/u, "new edge collision survives");
+});
