@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MagnifyingGlass, ArrowRight } from "@phosphor-icons/react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { entityKindAxisVar } from "../graph/kindVisuals.ts";
 import { useImeKeyDown } from "./primitives/ime-composition.ts";
 import type { PaletteEntry } from "../model/palette-index.ts";
@@ -54,10 +55,22 @@ export function CommandPalette({
     return entries.filter((e) => e.label.toLowerCase().includes(needle) || e.ref.toLowerCase().includes(needle));
   }, [query, entries]);
   const filtered = useMemo(() => matches, [matches]);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const virtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => listRef.current,
+    estimateSize: () => 36,
+    initialRect: { width: 560, height: 480 },
+    overscan: 8,
+  });
 
   useEffect(() => {
     setActiveIdx(0);
   }, [query, entries.length]);
+
+  useEffect(() => {
+    if (filtered.length > 0) virtualizer.scrollToIndex(activeIdx, { align: "auto" });
+  }, [activeIdx, filtered.length, virtualizer]);
 
   // 组字守卫:IME 选词期间的 Enter/方向键归输入法,不跳转、不动高亮。
   // 挂在 if (!open) return null 之前:open 切换时 hook 数量恒定(React hooks 规则)。
@@ -106,36 +119,42 @@ export function CommandPalette({
           />
           <kbd className="rounded border border-border px-1.5 py-0.5 font-mono ui-micro text-text-faint">ESC</kbd>
         </div>
-        <div className="bounded-content overflow-y-auto py-1">
+        <div ref={listRef} className="bounded-content max-h-[60vh] overflow-y-auto py-1">
           {filtered.length === 0 ? (
             <div className="px-3 py-6 text-center ui-meta text-text-faint">无匹配实体</div>
           ) : (
-            filtered.map((entry, i) => (
-              <button
-                key={entry.ref}
-                onMouseEnter={() => setActiveIdx(i)}
-                onClick={() => {
-                  onSelect(entry.ref);
-                  onClose();
-                }}
-                className={`flex w-full items-center gap-2 px-3 py-1.5 text-left cv-auto-2r ${
-                  i === activeIdx ? "bg-white/10" : ""
-                }`}
-              >
-                <span
-                  className="rounded px-1.5 py-0.5 font-mono ui-micro font-semibold uppercase"
-                  style={{
-                    color: entityKindAxisVar(entry.entity),
-                    background: `color-mix(in oklch, ${entityKindAxisVar(entry.entity)} 12%, transparent)`,
-                  }}
-                >
-                  {entry.entityLabel ?? entry.entity}
-                </span>
-                <span className="min-w-0 flex-1 truncate ui-meta text-text">{entry.label}</span>
-                {entry.sub && <span className="shrink-0 font-mono ui-micro text-text-faint">{entry.sub}</span>}
-                {i === activeIdx && <ArrowRight weight="bold" className="shrink-0 ui-micro text-text-faint" />}
-              </button>
-            ))
+            <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualizer.getVirtualItems().map((item) => {
+                const entry = filtered[item.index]!;
+                return (
+                  <button
+                    key={entry.ref}
+                    onMouseEnter={() => setActiveIdx(item.index)}
+                    onClick={() => {
+                      onSelect(entry.ref);
+                      onClose();
+                    }}
+                    className={`absolute left-0 top-0 flex w-full items-center gap-2 px-3 py-1.5 text-left cv-auto-2r ${
+                      item.index === activeIdx ? "bg-white/10" : ""
+                    }`}
+                    style={{ height: item.size, transform: `translateY(${item.start}px)` }}
+                  >
+                    <span
+                      className="rounded px-1.5 py-0.5 font-mono ui-micro font-semibold uppercase"
+                      style={{
+                        color: entityKindAxisVar(entry.entity),
+                        background: `color-mix(in oklch, ${entityKindAxisVar(entry.entity)} 12%, transparent)`,
+                      }}
+                    >
+                      {entry.entityLabel ?? entry.entity}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate ui-meta text-text">{entry.label}</span>
+                    {entry.sub && <span className="shrink-0 font-mono ui-micro text-text-faint">{entry.sub}</span>}
+                    {item.index === activeIdx && <ArrowRight weight="bold" className="shrink-0 ui-micro text-text-faint" />}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
         <div role="status">

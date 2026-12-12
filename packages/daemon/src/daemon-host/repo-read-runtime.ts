@@ -498,12 +498,23 @@ export function makeRepoReadRuntime(
       binding?: RepoCellBinding,
       revision?: number,
     ): Awaited<ReturnType<RepoCell["read"]>> => {
-      if (method === "repo.events.read")
-        return readCanonicalEventPage(
+      if (method === "repo.events.read") {
+        const page = readCanonicalEventPage(
           lazyLedgerStore,
           input.repoId,
           payload as unknown as CanonicalEventReadRequest,
-        ) as never;
+        );
+        return {
+          ...page,
+          cursor: {
+            repoId: input.repoId,
+            generation: lazyLedgerStore.ledgerMetadata().generation,
+            workspaceRevision: page.nextAfterRevision,
+            eventSequence: page.nextAfterRevision,
+          },
+          snapshotHighWatermark: page.headRevision,
+        } as never;
+      }
       if (method === "repo.entity.locator.read")
         return readEntityLocator({
           rootDir: input.rootDir,

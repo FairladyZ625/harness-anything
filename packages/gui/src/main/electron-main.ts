@@ -36,7 +36,6 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { readDaemonRegistry } from "@harness-anything/kernel";
 import { registerHarnessIpcHandlers, withIpcDomainErrors } from "./ipc-handlers.ts";
 import { createLoginWebviewSecurity } from "./login-webview-security.ts";
 import { registerOidcAuthIpc } from "./oidc-auth-ipc.ts";
@@ -50,10 +49,12 @@ import { registerArtifactOpenIpc } from "./artifact-open-ipc.ts";
 import { registerLocalDocIpc } from "./local-doc-ipc.ts";
 import {
   bootstrapLocalRepository,
+  closeLocalGuiRpcConnections,
   createLocalGuiServiceBridge,
   requestDaemonAdminRpc,
   requestRepoScopedRpc,
 } from "./local-composition-root.ts";
+import { defaultRegistryReader } from "./repo-scoped-target.ts";
 import { registerConnectionAdminIpc } from "./connection-admin-ipc.ts";
 import { addLocalMainControls } from "./local-main-controls.ts";
 import { resolveLocalDaemonTarget } from "@harness-anything/daemon/client";
@@ -524,6 +525,9 @@ export async function startGuiApp(): Promise<void> {
         allowDevRenderer: Boolean(process.env.ELECTRON_RENDERER_URL),
       },
     };
+  app.once("will-quit", () => {
+    void closeLocalGuiRpcConnections();
+  });
   const registrar = withIpcDomainErrors(ipcMain);
   registerHarnessIpcHandlers(registrar, controlled, trustPolicy);
   registerExternalUrlIpc(
@@ -535,7 +539,7 @@ export async function startGuiApp(): Promise<void> {
     registrar,
     {
       registeredRoot: (repoId) => {
-        const repo = readDaemonRegistry({ userRoot: guiDaemonUserRoot() }).repos.find((row) => row.repoId === repoId);
+        const repo = defaultRegistryReader().repos.find((row) => row.repoId === repoId);
         return repo?.mode === "remote-proxy" ? null : (repo?.canonicalRoot ?? null);
       },
       openPath: (root) => shell.openPath(root),
@@ -591,13 +595,13 @@ export async function startGuiApp(): Promise<void> {
     registrar,
     {
       canonicalRootOf: (repoId) => {
-        const repo = readDaemonRegistry({ userRoot: guiDaemonUserRoot() }).repos.find((row) => row.repoId === repoId);
+        const repo = defaultRegistryReader().repos.find((row) => row.repoId === repoId);
         if (repo?.state !== "enabled" || repo.canonicalRoot === null)
           throw new Error(`Repository ${repoId} is not registered and enabled.`);
         return repo.canonicalRoot;
       },
       repoModeOf: (repoId) =>
-        readDaemonRegistry({ userRoot: guiDaemonUserRoot() }).repos.find((repo) => repo.repoId === repoId)?.mode ??
+        defaultRegistryReader().repos.find((repo) => repo.repoId === repoId)?.mode ??
         null,
       readDocument: async (repoId, taskId, artifactPath) => {
         const result = await requestRepoScopedRpc(repoId, "repo.tasks.document.read", {

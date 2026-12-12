@@ -6,9 +6,6 @@ import type { ObserveTailPayload, ObserveTailRead } from "../api/renderer-dto.ts
 /**
  * G6-B daemon 观察页的纯数据面:`observe.tail` 分页 → 可渲染行流。
  *
- * 契约(v3,权威):items 上限 64/页;累计行流的内存上限只在「贴底追尾」的 follow 增长上
- * 生效(丢最旧端,见 OBSERVE_FOLLOW_ROW_LIMIT),history 方向翻页永不裁剪——用户回看
- * 历史,已加载的行不因继续上翻或 live 追加而丢失,渲染代价由视图层窗口化保证;
  * history/live cursor 由客户端分别持有并原样回传;
  * `unavailable` 携带机器原因(edge 镜像无事件 / center request-log 未接线),
  * `gap` 携带保留缺口原因(cursor 文件不在保留集 / 偏移越界),两者都不冒充空列表。
@@ -83,11 +80,6 @@ export interface ObserveTailSnapshot {
   readonly caughtUp: boolean;
   readonly historyDone: boolean;
   readonly mode: ObserveTailMode | null;
-  /**
-   * 用户视角:贴底追尾("follow")还是回看历史("history")。回看历史期间 follow 增长
-   * 也不裁剪(用户在读旧行,任何一端的丢弃都会撕裂阅读);只有贴底追尾时 follow 增长
-   * 超过 OBSERVE_FOLLOW_ROW_LIMIT 才丢最旧端。由视图按滚动位置写入(applyObserveViewing)。
-   */
   readonly viewing: "follow" | "history";
   /** 本视图生命周期内已接收的记录总数,用于生成稳定的日志行 key。 */
   readonly received: number;
@@ -95,14 +87,8 @@ export interface ObserveTailSnapshot {
 
 const DETAIL_LIMIT = guiInteractionPolicy.defaultValue.text.observeDetail;
 
-/**
- * 内存上限:只约束「贴底追尾」状态下的 follow 增长(丢最旧端),值远大于旧双侧 500 上限——
- * 渲染代价由视图层窗口化保证(挂 DOM 的行数有界),这里的数值只保证长开 pane 的内存代价,
- * 两者分开。history 翻页永不裁剪;回看历史(viewing: "history")期间 live 追加也不裁剪,
- * 回到贴底后下一次 follow 增长再回到界内。#1855 前的双侧 500 上限会丢弃用户正读着的行,
- * 已废。
- */
 export const OBSERVE_FOLLOW_ROW_LIMIT = guiInteractionPolicy.defaultValue.pageSizes.observeFollow;
+const historyLimit = OBSERVE_FOLLOW_ROW_LIMIT * 3;
 
 export function initialObserveTail(): ObserveTailSnapshot {
   return {
@@ -142,9 +128,9 @@ export function applyObserveTailPage(state: ObserveTailSnapshot, page: ObserveTa
   if (page.status === "gap") {
     const marker = gapMarkerRow(page.gap, state.rows.length),
       historyGap = page.direction === "history";
-    // history 方向的缺口标记只插入行头,不裁剪已加载行(回看历史期间任何一端都不丢)。
     if (historyGap) state.rows.prepend([marker], false);
     else state.rows.replace([marker]);
+    capFollowRows(state.rows, state.viewing);
     return {
       ...state,
       status: "gap",
@@ -172,13 +158,12 @@ export function applyObserveTailPage(state: ObserveTailSnapshot, page: ObserveTa
     initializing = prepend && state.liveCursor === null,
     appendAfterGap = initializing && state.status === "gap",
     headGrowth = prepend && !appendAfterGap;
-  if (headGrowth)
-    // history 翻页:只往前拼接,永不裁剪(渲染代价由视图窗口化保证);事件按 key 索引挡重放。
+  if (headGrowth) {
     state.rows.prepend(fresh, page.kind === "events");
-  else {
-    // follow 增长:只有贴底追尾时才对 live 累积封顶(丢最旧端);回看历史期间不裁剪。
+    capFollowRows(state.rows, "history");
+  } else {
     state.rows.append(fresh, page.kind === "events");
-    capFollowRows(state.rows, state.viewing);
+    if (fresh.length > 0) capFollowRows(state.rows, state.viewing);
   }
   const next: ObserveTailSnapshot = {
     ...state,
@@ -498,12 +483,10 @@ function sameDetail<T extends object>(a: T | null, b: T | null): boolean {
 }
 
 /**
- * follow 增长的内存上限:贴底追尾时丢最旧端;回看历史期间不裁剪(不足上限不动行集,
- * 见 OBSERVE_FOLLOW_ROW_LIMIT)。回到贴底后的下一次 follow 增长重新把行数拉回界内。
+ * 行驻留上限:贴底追尾保留一窗,回看历史最多保留三窗,优先丢最旧端。
  */
 function capFollowRows(rows: ObserveRowLog, viewing: "follow" | "history"): void {
-  if (viewing !== "follow") return;
-  const excess = rows.length - OBSERVE_FOLLOW_ROW_LIMIT;
+  const excess = rows.length - (viewing === "follow" ? OBSERVE_FOLLOW_ROW_LIMIT : historyLimit);
   if (excess > 0) rows.dropOldest(excess);
 }
 

@@ -12,7 +12,7 @@ import { guiDaemonReadOnly, guiDaemonUserRoot, guiGlobalDaemonTarget } from "./g
 import { interactiveRpcDescriptor } from "@harness-anything/daemon/protocol";
 import { streamDaemonFacetAt } from "@harness-anything/daemon/client";
 import type { FirstRunBootstrapInput } from "../api/first-run-contract.ts";
-import { defaultRegistryReader, resolveRepoScopedTarget } from "./repo-scoped-target.ts";
+import { closeRepoScopedTargetWatchers, defaultRegistryReader, resolveRepoScopedTarget } from "./repo-scoped-target.ts";
 import { DEFAULT_GUI_CONNECT_TIMEOUT_MS, guiRequestTimeouts, type GuiRequestTimeouts } from "./gui-local-settings.ts";
 type JsonObject = { readonly [key: string]: JsonValue };
 type JsonValue = string | number | boolean | null | JsonObject | ReadonlyArray<JsonValue>;
@@ -27,15 +27,14 @@ interface DaemonClient {
     readonly userRoot: string;
     readonly daemonId: string;
   };
-  readonly requestLocalDaemonJsonRpcForTarget: (
-    target: { readonly socketPath: string },
-    method: string,
-    params: JsonObject,
-    timeoutMs?: number,
-    responseTimeoutMs?: number,
-  ) => Promise<JsonObject>;
+  readonly openDaemonJsonRpcClientAt: (socketPath: string, timeoutMs?: number, helloTimeoutMs?: number) => Promise<PersistentRpcClient>;
+}
+interface PersistentRpcClient {
+  readonly request: (method: string, params: JsonObject, responseTimeoutMs?: number) => Promise<JsonObject>;
+  readonly close: () => void;
 }
 let client: Promise<DaemonClient> | undefined;
+const rpcConnections = new Map<string, Promise<PersistentRpcClient>>();
 // 没有 layout 覆写入口:GUI 的每一次读写都走 daemon JSON-RPC,authored root 由 daemon 按
 // 目标仓库自己的 harness.yaml 解析(非默认 authoredRoot 也因此照常可读)。GUI 侧再开一个
 // 覆写参数只会让人以为它能改别人的 authored root。
@@ -90,16 +89,19 @@ export async function bootstrapLocalRepository(input: FirstRunBootstrapInput): P
   if (guiDaemonReadOnly()) return readOnlyFailure("daemon.repo.bootstrap");
   const target = globalTarget();
   try {
-    const daemon = await loadClient();
-    const invoke = () =>
-      daemon.requestLocalDaemonJsonRpcForTarget(
-        target,
-        "daemon.repo.bootstrap",
-        input as unknown as JsonObject,
+    const daemon = await loadClient(),
+      connection = await persistentConnection(
+        daemon,
+        target.socketPath,
         guiRequestTimeouts(input.rootDir).connectTimeoutMs,
-        BOOTSTRAP_TIMEOUT_MS,
       );
-    return await invoke();
+    try {
+      return await connection.request("daemon.repo.bootstrap", input as unknown as JsonObject, BOOTSTRAP_TIMEOUT_MS);
+    } catch (error) {
+      await discardConnection(target.socketPath, connection);
+      connection.close();
+      throw error;
+    }
   } catch (error) {
     return failure("init", "Repository setup failed", error);
   }
@@ -124,15 +126,14 @@ async function request(route: InteractiveRpcDescriptor, params: JsonObject): Pro
     // window switch also switches the settings file. Global reads have no repository and use
     // the declared defaults.
     const timeouts = guiRequestTimeouts(scopedTarget?.canonicalRoot ?? null),
-      invoke = () =>
-        daemon.requestLocalDaemonJsonRpcForTarget(
-          target,
-          route.method,
-          params,
-          timeouts.connectTimeoutMs,
-          requestTimeoutMs(route, daemonPayload, timeouts),
-        );
-    return parse(await invoke());
+      connection = await persistentConnection(daemon, target.socketPath, timeouts.connectTimeoutMs);
+    try {
+      return parse(await connection.request(route.method, params, requestTimeoutMs(route, daemonPayload, timeouts)));
+    } catch (error) {
+      await discardConnection(target.socketPath, connection);
+      connection.close();
+      throw error;
+    }
   } catch (error) {
     return failure(route.method, "Local daemon request failed", error);
   }
@@ -308,13 +309,14 @@ async function daemonRpc(
 ): Promise<JsonObject> {
   const daemon = await loadClient();
   try {
-    return await daemon.requestLocalDaemonJsonRpcForTarget(
-      target,
-      method,
-      params,
-      DEFAULT_GUI_CONNECT_TIMEOUT_MS,
-      20_000,
-    );
+    const connection = await persistentConnection(daemon, target.socketPath, DEFAULT_GUI_CONNECT_TIMEOUT_MS);
+    try {
+      return await connection.request(method, params, 20_000);
+    } catch (error) {
+      await discardConnection(target.socketPath, connection);
+      connection.close();
+      throw error;
+    }
   } catch (error) {
     return failure(method, "Local daemon request failed", error);
   }
@@ -322,6 +324,44 @@ async function daemonRpc(
 async function loadClient(): Promise<DaemonClient> {
   client ??= import("@harness-anything/daemon/client") as Promise<DaemonClient>;
   return client;
+}
+
+async function persistentConnection(
+  daemon: DaemonClient,
+  socketPath: string,
+  timeoutMs: number,
+): Promise<PersistentRpcClient> {
+  let pending = rpcConnections.get(socketPath);
+  if (!pending) {
+    if (rpcConnections.size >= 2) {
+      const oldest = rpcConnections.keys().next().value as string | undefined;
+      if (oldest !== undefined) {
+        const evicted = rpcConnections.get(oldest);
+        rpcConnections.delete(oldest);
+        void evicted?.then((connection) => connection.close(), () => undefined);
+      }
+    }
+    pending = daemon.openDaemonJsonRpcClientAt(socketPath, timeoutMs, timeoutMs);
+    rpcConnections.set(socketPath, pending);
+    void pending.catch(() => {
+      if (rpcConnections.get(socketPath) === pending) rpcConnections.delete(socketPath);
+    });
+  }
+  return pending;
+}
+
+export async function closeLocalGuiRpcConnections(): Promise<void> {
+  const connections = [...rpcConnections.values()];
+  rpcConnections.clear();
+  for (const pending of connections) {
+    await pending.then((connection) => connection.close(), () => undefined);
+  }
+  closeRepoScopedTargetWatchers();
+}
+
+async function discardConnection(socketPath: string, connection: PersistentRpcClient): Promise<void> {
+  const current = rpcConnections.get(socketPath);
+  if (current && (await current.catch(() => undefined)) === connection) rpcConnections.delete(socketPath);
 }
 
 function readOnlyFailure(method: string): JsonObject {
