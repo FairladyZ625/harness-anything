@@ -30,6 +30,7 @@ import {
 } from "../src/cli/thin-command.ts";
 import { clientLocalCommands } from "../src/cli/thin-command-help.ts";
 import { projectRuntimeSpawnRpcPayload } from "../src/cli/thin-command-runtime.ts";
+import { presentTaskList } from "../src/cli/task-list-presentation.ts";
 import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
 import { emit, main, resolveCliVersion } from "../src/index.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -884,6 +885,25 @@ test("doc conflict exits preserve the conflict id for daemon dispatch", () => {
 test("CLI version is read from the CLI package metadata", () => {
   const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(resolveCliVersion(), packageJson.version);
+});
+
+test("task-list presentation identifies work roots from its bounded task rows", async () => {
+  const parsed = parseThinCommand(["task", "list", "--limit", "10"]);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const receipt = await presentTaskList(
+    {
+      ok: true,
+      rows: [{ taskId: "work-1", title: "Wave 3", status: "active", taskClass: "work" }],
+      count: 1,
+      mode: "rows",
+      watermark: 1,
+      sourceRevision: 1,
+      evidence: JSON.stringify({ rows: [] }),
+    },
+    parsed.command,
+  );
+  assert.match(String(receipt.summary), /\[work\] Wave 3/u);
 });
 
 test("task-create help renders recommended presets only from effective catalog rows", () => {

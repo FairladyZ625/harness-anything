@@ -37,22 +37,10 @@ export function parseTaskList(
 export async function presentTaskList(
   receipt: Record<string, unknown>,
   command: ThinCommand,
-  request: (command: ThinCommand) => Promise<JsonObject>,
 ): Promise<Record<string, unknown>> {
   if (receipt.ok !== true || !Array.isArray(receipt.rows) || (command.json && !command.tasksOnly)) return receipt;
   const rows = receipt.rows as readonly JsonObject[];
-  const workIds = new Set<string>();
-  if (rows.length > 0) {
-    const index = await request({
-      ...command,
-      id: undefined,
-      method: "repo.works.index",
-      action: { kind: "work-index" },
-    });
-    if (index.ok !== true) return index;
-    for (const work of index.works as readonly JsonObject[]) workIds.add(String(work.taskId));
-  }
-  const isWork = (row: JsonObject) => row.taskClass === "work" || workIds.has(String(row.taskId));
+  const isWork = (row: JsonObject) => row.taskClass === "work";
   const visible = command.tasksOnly ? executableRows(rows, isWork) : { rows, count: Number(receipt.count) };
   const cut = { ...receipt, ...(command.tasksOnly ? visible : {}) };
   const summary = renderTaskList(cut, visible.rows, isWork, command.tasksOnly === true);

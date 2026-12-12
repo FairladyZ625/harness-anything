@@ -174,9 +174,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     );
     returnedReceipt = receipt;
     if (typedCommand.action.kind === "task-list")
-      receipt = await presentTaskList(receipt, typedCommand, (command) =>
-        runCommandThroughDaemon(command, undefined, undefined, daemonRequestTimer),
-      );
+      receipt = await presentTaskList(receipt, typedCommand);
     dispatchMeasured = true;
     cliPhaseEnd("dispatch", dispatchStartedAt);
     if (typedCommand.id === "task-artifact-read" && typedCommand.artifactExportDir && receipt.ok === true) {
