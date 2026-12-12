@@ -125,7 +125,7 @@ export async function cancelRuntime(
       payload.idempotencyKey === undefined
         ? null
         : requiredRuntimeSpawnText(payload.idempotencyKey, "idempotencyKey").trim(),
-    hash = createHash("sha256").update(`${context.input.repoId}\0${runtimeSessionId}`).digest("hex"),
+    hash = sha256Text(`${context.input.repoId}\0${runtimeSessionId}`),
     opId = `runtime-cancel-${hash.slice(0, 32)}`;
   if (ruling === "") throw runtimeSpawnError("invalid_runtime_ruling", "Owner ruling reason must not be empty.");
   if (payload.reason !== undefined && !reason)
@@ -1113,7 +1113,7 @@ export async function steerRuntime(
     ),
     opId = remoteDedupKey
       ? `runtime-steer-remote-${sha256Text(`${repoId}\0${runtimeSessionId}\0${remoteDedupKey}`).slice(0, 32)}`
-      : `runtime-steer-${createHash("sha256").update(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${prompt}`).digest("hex").slice(0, 32)}`;
+      : `runtime-steer-${sha256Text(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${prompt}`).slice(0, 32)}`;
   if (seenOpIds?.has(opId)) {
     return buildUnacceptedSteerReceipt({
       outcome: "no_changes",
