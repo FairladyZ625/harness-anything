@@ -68,9 +68,47 @@ function finalizeTiming(timing: StreamingTiming) {
   };
 }
 
+export interface TimingSummary {
+  readonly sampleCount: number;
+  readonly missingCount: number;
+  readonly lowSample: boolean;
+  readonly p50Ms: number | null;
+  readonly p95Ms: number | null;
+  readonly maxMs: number | null;
+}
+
+export interface CommandLatencySummary {
+  readonly command: string;
+  readonly method: string | null;
+  readonly durationMs: TimingSummary;
+  readonly serviceMs: TimingSummary;
+  readonly dispatchDelayMs: TimingSummary;
+}
+
+export interface RequestWindowMetricsResult {
+  readonly since: string | null;
+  readonly until: string | null;
+  readonly requestCount: number;
+  readonly excludedAwaitRequests: number;
+  readonly coverage: {
+    readonly firstObservedAt: string | null;
+    readonly lastObservedAt: string | null;
+    readonly observedSpanMs: number;
+    readonly leadingUnobservedMs: number;
+    readonly trailingUnobservedMs: number;
+    readonly continuity: "unknown";
+    readonly silentIntervals: readonly { readonly from: string; readonly to: string; readonly durationMs: number }[];
+    readonly note: string;
+  };
+  readonly latency: {
+    readonly byCommand: readonly CommandLatencySummary[];
+    readonly note: string;
+  };
+}
+
 export interface RequestWindowMetricsAccumulator {
   add(record: Readonly<Record<string, unknown>>): void;
-  finish(): ReturnType<typeof requestWindowMetrics>;
+  finish(): RequestWindowMetricsResult;
 }
 
 /**
@@ -211,7 +249,7 @@ export function requestWindowMetrics(
   records: readonly Readonly<Record<string, unknown>>[],
   sinceMs: number,
   untilMs: number,
-) {
+): RequestWindowMetricsResult {
   const accumulator = createRequestWindowMetricsAccumulator(sinceMs, untilMs);
   for (const record of records) accumulator.add(record);
   return accumulator.finish();

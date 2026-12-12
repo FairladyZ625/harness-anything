@@ -3,7 +3,6 @@ import { cliErrorMessage } from "./cli-error.ts";
 import { cliFailure, emitMeta, taskCreateHelpCatalog, taskCreateHelpWorks } from "./cli-meta.ts";
 import { cliDispatchError } from "./cli-render.ts";
 import { translateReceiptPathCoordinates } from "./cli-receipt-path-coordinates.ts";
-import { isRuntimeFacadeCommand, runRuntimeFacadeCommand } from "./cli-runtime-command.ts";
 import {
   declaredCommandDomains,
   firstCliCommand,
@@ -17,22 +16,32 @@ import {
 } from "./cli/thin-command.ts";
 import { beginCliTiming, cliPhaseEnd, cliPhaseStart, daemonRequestTimer, finishCliTiming } from "./cli/timing.ts";
 import { isRetiredEntityExplain, taskExplainHelpOverlay } from "./cli/thin-command-explain.ts";
-import { renderCliReceipt } from "./cli/receipt-render-registry.ts";
-import { exportSubmissionArtifacts } from "./cli/submission-artifact-export.ts";
-import { presentTaskList } from "./cli/task-list-presentation.ts";
-import { withFactStatementGuidance, withTitleFocusGuidance } from "./cli/guidance-plane.ts";
 import {
   cliDispatchFailureCode,
   daemonResponseTimeoutCode,
   consumeKnownError,
   runCommandThroughDaemon,
 } from "./daemon/client.ts";
-import { runOfflineCommandThroughDaemonBin } from "./daemon/offline-command.ts";
 import { createReadStream, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 export { resolveCliVersion } from "./cli-meta.ts";
 
 const loadControl = () => import("./daemon/control.ts");
+let cachedRenderCliReceipt:
+  | ((receipt: Record<string, unknown>, explainRefs?: readonly string[]) => { stream: "stdout" | "stderr"; text: string })
+  | undefined;
+
+function getRenderCliReceipt() {
+  if (!cachedRenderCliReceipt) {
+    const req = createRequire(import.meta.url);
+    const mod = req(import.meta.url.endsWith(".ts") ? "./cli/receipt-render-registry.ts" : "./cli/receipt-render-registry.js") as {
+      renderCliReceipt: NonNullable<typeof cachedRenderCliReceipt>;
+    };
+    cachedRenderCliReceipt = mod.renderCliReceipt;
+  }
+  return cachedRenderCliReceipt;
+}
 
 export async function main(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   beginCliTiming();
@@ -61,7 +70,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
         argv[firstCliCommandIndex(argv) + 1] ?? "",
       ))
   ) {
-    return runOfflineCommandThroughDaemonBin(argv, emit);
+    return (await loadControl()).runOfflineCommandLazy(argv, emit);
   }
   if (isRetiredEntityExplain(argv)) {
     emit(
@@ -117,16 +126,10 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     const artifactExitCode = await (await loadControl()).runArtifactCommand(argv, emit, receiptExitCode);
     if (artifactExitCode !== undefined) return artifactExitCode;
   }
-  if (command === "doctor") {
-    return (await loadControl()).runDoctorCommand(argv, emit);
-  }
-  if (command === "backup" && argv[firstCliCommandIndex(argv) + 1] === "retention") {
-    return (await loadControl()).runBackupRetentionCommand(argv, emit);
-  }
-  if (command === "ledger" && argv[firstCliCommandIndex(argv) + 1] === "audit-verify") {
-    return (await loadControl()).runLedgerAuditVerifyCommand(argv, emit);
-  }
   if (
+    command === "doctor" ||
+    (command === "backup" && argv[firstCliCommandIndex(argv) + 1] === "retention") ||
+    (command === "ledger" && argv[firstCliCommandIndex(argv) + 1] === "audit-verify") ||
     feishuControl ||
     command === "daemon" ||
     command === "gui" ||
@@ -136,8 +139,11 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
         argv[firstCliCommandIndex(argv) + 1] === "auto-upgrade")) ||
     (command === "fleet" && argv[firstCliCommandIndex(argv) + 1] === "center")
   ) {
-    const { runDaemonControl, runFeishuBridgeControl } = await loadControl();
-    return feishuControl ? runFeishuBridgeControl(argv, emit) : runDaemonControl(argv, emit);
+    const control = await loadControl();
+    return control.runCittyControlDomain(command, argv, emit, {
+      runDaemonControl: control.runDaemonControl,
+      runFeishuBridgeControl: control.runFeishuBridgeControl,
+    });
   }
   const parseStartedAt = cliPhaseStart(),
     parsed = parseThinCommand(explainHelpOverlay?.argv ?? argv);
@@ -168,17 +174,18 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
   let dispatchMeasured = false;
   let returnedReceipt: Record<string, unknown> | undefined;
   try {
-    let receipt = withTitleFocusGuidance(
-      withFactStatementGuidance(await dispatchThinCommand(typedCommand), typedCommand.action),
-      typedCommand.action,
-    );
+    let receipt = await dispatchThinCommand(typedCommand);
+    const kind = String(typedCommand.action.kind);
+    if (kind === "fact-record" || kind === "task-create" || kind === "decision-propose") {
+      receipt = await (await loadControl()).applyReceiptGuidanceLazy(receipt, typedCommand.action);
+    }
     returnedReceipt = receipt;
     if (typedCommand.action.kind === "task-list")
-      receipt = await presentTaskList(receipt, typedCommand);
+      receipt = await (await loadControl()).presentTaskListLazy(receipt, typedCommand);
     dispatchMeasured = true;
     cliPhaseEnd("dispatch", dispatchStartedAt);
     if (typedCommand.id === "task-artifact-read" && typedCommand.artifactExportDir && receipt.ok === true) {
-      await exportSubmissionArtifacts(typedCommand.artifactExportDir, receipt.artifacts);
+      await (await loadControl()).exportSubmissionArtifactsLazy(typedCommand.artifactExportDir, receipt.artifacts);
       if (!typedCommand.json) receipt = { ...receipt, exportedTo: typedCommand.artifactExportDir };
     }
     const renderStartedAt = cliPhaseStart();
@@ -214,13 +221,30 @@ async function runWorkWatchCommand(typedCommand: ThinCommand): Promise<number> {
   }
 }
 
+const rareActionKinds = new Set([
+  "agent-rollback",
+  "kb-import",
+  "ledger-audit-export",
+  "task-delivery-certificate",
+]);
+
 async function dispatchThinCommand(typedCommand: ThinCommand): Promise<Record<string, unknown>> {
   const runDaemon = (requested: ThinCommand) =>
     runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json), undefined, daemonRequestTimer);
-  const base = { rootDir: typedCommand.rootDir, ...(typedCommand.repoId ? { repoId: typedCommand.repoId } : {}) };
-  const rare = await (await loadControl()).dispatchRareCommand(typedCommand, runDaemon, base);
-  if (rare !== undefined) return rare;
-  if (isRuntimeFacadeCommand(typedCommand)) return runRuntimeFacadeCommand(typedCommand);
+  const kind = String(typedCommand.action.kind);
+  if (rareActionKinds.has(kind)) {
+    const base = { rootDir: typedCommand.rootDir, ...(typedCommand.repoId ? { repoId: typedCommand.repoId } : {}) };
+    const rare = await (await loadControl()).dispatchRareCommand(typedCommand, runDaemon, base);
+    if (rare !== undefined) return rare;
+  }
+  if (
+    kind === "task-submit" ||
+    typedCommand.method.startsWith("repo.agentRuntime.") ||
+    typedCommand.method.startsWith("repo.runtimeInstance.auth.")
+  ) {
+    const runtimeFacade = await (await loadControl()).dispatchRuntimeFacadeLazy(typedCommand);
+    if (runtimeFacade !== undefined) return runtimeFacade;
+  }
   return runDaemon(typedCommand);
 }
 
@@ -248,7 +272,7 @@ export function materializePacketStdin(
 export function emit(receipt: Record<string, unknown>, json: boolean, explainRefs?: readonly string[]): void {
   if (json) console.log(JSON.stringify(receipt));
   else {
-    const rendered = renderCliReceipt(receipt, explainRefs);
+    const rendered = getRenderCliReceipt()(receipt, explainRefs);
     const versionUpgrade =
       receipt.code === "edge_upgrade_required" || receipt.code === "protocol_version_unsupported"
         ? "\nUpgrade the edge node with ha edge upgrade before retrying."
