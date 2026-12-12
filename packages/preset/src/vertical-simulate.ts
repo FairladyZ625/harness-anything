@@ -241,14 +241,22 @@ function synthesizeSamplesFromRequirement(requirement: FrozenGateRequirement): S
 
 function loadGateSamples(input: {
   readonly assetsRoot: string;
+  readonly presetId?: string;
   readonly requirement: FrozenGateRequirement;
   readonly override?: SimulationSamplePair;
 }): SimulationSamplePair | null {
   if (input.override) return input.override;
-  const sampleDir = path.join(input.assetsRoot, "samples", input.requirement.gateId),
-    positive = readSampleFile(path.join(sampleDir, "positive.json")),
-    negative = readSampleFile(path.join(sampleDir, "negative.json"));
-  if (positive && negative) return { positive, negative };
+  const candidateDirs = [
+    path.join(input.assetsRoot, "samples", input.requirement.gateId),
+    ...(input.presetId
+      ? [path.join(input.assetsRoot, "presets", input.presetId, "samples", input.requirement.gateId)]
+      : []),
+  ];
+  for (const sampleDir of candidateDirs) {
+    const positive = readSampleFile(path.join(sampleDir, "positive.json")),
+      negative = readSampleFile(path.join(sampleDir, "negative.json"));
+    if (positive && negative) return { positive, negative };
+  }
   return synthesizeSamplesFromRequirement(input.requirement);
 }
 
@@ -777,6 +785,7 @@ export async function simulateVerticalPackage(input: SimulateVerticalInput): Pro
           if (requirement.witness.kind !== "command") continue;
           const samples = loadGateSamples({
             assetsRoot,
+            presetId: gateCompiled.snapshot.identity.id,
             requirement,
             override: input.samplePayloads?.[requirement.gateId],
           });

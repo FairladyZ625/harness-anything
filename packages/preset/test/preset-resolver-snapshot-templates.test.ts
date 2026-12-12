@@ -558,8 +558,8 @@ test("seed and audit dry-runs report the two-layer inventory without mutation", 
       },
       {
         schema: "preset-audit-report/v1",
-        total: 13,
-        valid: 13,
+        total: 14,
+        valid: 14,
         unavailable: 0,
         blocked: 0,
         issues: [],
@@ -576,7 +576,7 @@ test("seed and audit dry-runs report the two-layer inventory without mutation", 
     };
     assert.equal(drySeed.schema, "preset-seed-report/v1");
     assert.equal(drySeed.mode, "dry-run");
-    assert.equal(drySeed.packageCount, 13);
+    assert.equal(drySeed.packageCount, 14);
     assert.deepEqual(
       drySeed.packages.map(({ presetId }) => presetId),
       [
@@ -589,6 +589,7 @@ test("seed and audit dry-runs report the two-layer inventory without mutation", 
         "gui-development",
         "legacy-migration",
         "lifecycle-blackbox-acceptance",
+        "live-acceptance",
         "standard-task",
         "subtask-expansion",
         "work-closeout",
@@ -600,8 +601,8 @@ test("seed and audit dry-runs report the two-layer inventory without mutation", 
       rootDir,
       action: { kind: "preset-seed" },
     })) as { mode: string; packageCount: number };
-    assert.deepEqual({ mode: seeded.mode, packageCount: seeded.packageCount }, { mode: "apply", packageCount: 13 });
-    assert.equal(readdirSync(path.join(userRoot, "active")).length, 13);
+    assert.deepEqual({ mode: seeded.mode, packageCount: seeded.packageCount }, { mode: "apply", packageCount: 14 });
+    assert.equal(readdirSync(path.join(userRoot, "active")).length, 14);
   } finally {
     removeTempRepository(rootDir);
   }

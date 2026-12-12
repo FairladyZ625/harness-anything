@@ -1,0 +1,64 @@
+{
+  "artifacts": {
+    "artifacts/screenshots/step-1.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"><rect width=\"120\" height=\"60\" fill=\"#e4eee5\"/><text x=\"12\" y=\"36\" font-size=\"14\" fill=\"#365d42\">Step 1 Workspace</text></svg>\n",
+    "artifacts/live-proof-manifest.json": {
+      "schema": "live-proof-manifest/v1",
+      "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "generatedAt": "2026-12-13T00:05:00.000Z",
+      "mockMode": "none",
+      "runtimeTarget": {
+        "surface": "gui",
+        "baseUrl": "http://127.0.0.1:4173",
+        "startedAt": "2026-12-13T00:00:00.000Z",
+        "runningProcessCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "multiTenant": {
+          "enabled": true,
+          "isolationMode": "force-rls"
+        }
+      },
+      "connectivityProbes": [
+        {
+          "id": "healthz",
+          "kind": "http",
+          "target": "http://127.0.0.1:4173/healthz",
+          "statusCode": 200,
+          "ok": true
+        }
+      ],
+      "outcomeWalkthrough": {
+        "title": "Negative Case 7: Local Filesystem Path Leak",
+        "steps": [
+          {
+            "id": "step-1",
+            "title": "Render live workspace shell",
+            "status": "PASS",
+            "surface": "gui",
+            "screenshot": "artifacts/screenshots/step-1.svg",
+            "screenshotSha256": "be9d060f81dfbdcc611919cec6bbecaab04bb20339e2938bba83065975823945",
+            "caption": "Captured from /Users/dev/secret-repo/artifacts/step-1.png"
+          }
+        ]
+      },
+      "negativeProbes": [
+        {
+          "id": "cross-tenant-read",
+          "category": "tenant-isolation",
+          "target": "GET http://127.0.0.1:4173/api/tenants/tenant-b/items (as tenant-a)",
+          "expectedStatus": 403,
+          "actualStatus": 403,
+          "ok": true
+        }
+      ],
+      "selfcheck": {
+        "checkedAt": "2026-12-13T00:04:30.000Z",
+        "consoleErrors": 0,
+        "pageErrors": 0,
+        "http5xx": 0,
+        "brokenImages": 0,
+        "externalRequests": 0,
+        "localPathLeaks": 1,
+        "secretLeaks": 0
+      }
+    }
+  }
+}
