@@ -49,7 +49,7 @@ export function renderSubmissionArtifacts(receipt: Record<string, unknown>): str
   return lines.join("\n");
 }
 
-function writeOperatorCopy(destination: string, bytes: Buffer): Promise<void> {
+export function writeOperatorCopy(destination: string, bytes: Buffer): Promise<void> {
   return new Promise((resolve, reject) => {
     const stream = /* @gate-identity non-state/environment-io.c1c5938d66941e48 */ createWriteStream(destination);
     stream.once("error", reject);

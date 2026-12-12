@@ -105,6 +105,14 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     cliPhaseEnd("render", helpRenderStartedAt);
     return 0;
   }
+  if (command === "proof") {
+    try {
+      return await (await loadControl()).runProofCommand(argv);
+    } catch (error) {
+      emit(cliFailure("proof", "invalid_field", cliErrorMessage(error)), argv.includes("--json"));
+      return 1;
+    }
+  }
   if (argv.includes("--")) {
     const artifactExitCode = await (await loadControl()).runArtifactCommand(argv, emit, receiptExitCode);
     if (artifactExitCode !== undefined) return artifactExitCode;
