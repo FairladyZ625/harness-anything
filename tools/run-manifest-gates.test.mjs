@@ -256,6 +256,41 @@ test("manifest gate runner keeps a bounded pool and reports every failure in pla
   assert.equal(maxActive, 2);
 });
 
+test("parallel gate pool launches the longest estimated gates first and preserves plan-order results", async () => {
+  const plan = [
+    { id: "light" },
+    { id: "check-format" },
+    { id: "explicit-heavy", estimatedDurationMs: 200_000 },
+    { id: "lint" },
+  ];
+  const started = [];
+  const releases = new Map();
+  const resultPromise = runManifestGatePlanParallel(plan, {
+    concurrency: 2,
+    execute: (entry) => {
+      started.push(entry.id);
+      return new Promise((resolve) => releases.set(entry.id, resolve));
+    },
+  });
+
+  assert.deepEqual(started, ["explicit-heavy", "lint"]);
+  releases.get("lint")({ ok: true, durationMs: 1 });
+  await Promise.resolve();
+  assert.deepEqual(started, ["explicit-heavy", "lint", "check-format"]);
+  releases.get("explicit-heavy")({ ok: false, durationMs: 1 });
+  await Promise.resolve();
+  assert.deepEqual(started, ["explicit-heavy", "lint", "check-format", "light"]);
+  releases.get("check-format")({ ok: true, durationMs: 1 });
+  releases.get("light")({ ok: true, durationMs: 1 });
+
+  const result = await resultPromise;
+  assert.deepEqual(
+    result.results.map(({ id }) => id),
+    plan.map(({ id }) => id),
+  );
+  assert.deepEqual(result.failedGateIds, ["explicit-heavy"]);
+});
+
 test("parallel gate pool drains before an incremental authorization request can fall back to full proof", async () => {
   const authorization = { id: "ontology-durable-action-authorization", input: '["tools/run-manifest-gates.mjs"]' };
   const ordinary = Array.from({ length: 6 }, (_, index) => ({ id: `gate-${index}` }));
