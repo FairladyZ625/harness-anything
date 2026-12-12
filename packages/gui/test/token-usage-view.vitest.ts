@@ -3,10 +3,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { execFileSync } from "node:child_process";
 import { TokenUsageView } from "../src/renderer/views/TokenUsageView.tsx";
-import { agentRuntimeClient } from "../src/renderer/agent-runtime-client.ts";
+import { agentRuntimeClient, runtimeQueryKeys } from "../src/renderer/agent-runtime-client.ts";
 import type {
   AgentRuntimeTokenUsageDetailResult,
   AgentRuntimeTokenUsageResult,
@@ -23,6 +23,7 @@ import {
   cacheWriteCaveat,
   sessionBinLabel,
   successRate,
+  tokenUsageMemberFromRef,
   tokenComposition,
   tokensPerSuccess,
 } from "../src/renderer/token-usage-model.ts";
@@ -36,6 +37,8 @@ import { percentText, preciseTokens } from "../src/renderer/token-format.ts";
  */
 
 const noOutcomes = { succeededSessions: 0, failedSessions: 0, cancelledSessions: 0 };
+
+notifyManager.setScheduler(queueMicrotask);
 
 const usage: AgentRuntimeTokenUsageResult = {
   ok: true,
@@ -368,19 +371,27 @@ const detail: AgentRuntimeTokenUsageDetailResult = {
   sourceRevision: 3,
 };
 
-let mounted: { readonly root: Root; readonly client: QueryClient }[] = [];
+let mounted: { readonly root: Root; readonly client: QueryClient; readonly container: HTMLDivElement }[] = [];
 let focusedMemberRef: string | null = null;
+let settledUsage: AgentRuntimeTokenUsageResult;
 const onSelectEntity = vi.fn(),
   onOpenTask = vi.fn();
 
 beforeAll(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   setActiveLocale("en-US");
+  settledUsage = JSON.parse(
+    execFileSync(process.execPath, ["test/fixtures/token-usage-settlement.ts"], { encoding: "utf8" }),
+  ) as AgentRuntimeTokenUsageResult;
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  for (const { root } of mounted) root.unmount();
+  await act(async () => {
+    for (const { root } of mounted) root.unmount();
+  });
+  for (const { client } of mounted) client.clear();
+  for (const { container } of mounted) container.remove();
   mounted = [];
   focusedMemberRef = null;
   onSelectEntity.mockReset();
@@ -388,11 +399,25 @@ afterEach(() => {
 });
 
 async function renderView(options: { readonly remoteEdge?: boolean } = {}): Promise<HTMLDivElement> {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } },
+    }),
     container = document.createElement("div"),
     root = createRoot(container);
   document.body.append(container);
-  mounted.push({ root, client });
+  mounted.push({ root, client, container });
+  const tokenUsageQuery = runtimeQueryKeys.tokenUsage("canonical", "today");
+  await client.prefetchQuery({
+    queryKey: tokenUsageQuery,
+    queryFn: () => agentRuntimeClient.tokenUsage("canonical", "today"),
+  });
+  const member = tokenUsageMemberFromRef(focusedMemberRef);
+  if (member) {
+    await client.prefetchQuery({
+      queryKey: runtimeQueryKeys.tokenUsageDetail("canonical", member, "today"),
+      queryFn: () => agentRuntimeClient.tokenUsageDetail("canonical", member, "today"),
+    });
+  }
   await act(async () => {
     root.render(
       createElement(
@@ -411,13 +436,8 @@ async function renderView(options: { readonly remoteEdge?: boolean } = {}): Prom
       ),
     );
   });
-  for (let round = 0; round < 4; round += 1)
-    await act(async () => {
-      await Promise.resolve();
-    });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  const query = client.getQueryCache().find({ queryKey: tokenUsageQuery, exact: true });
+  expect(query?.getObserversCount()).toBeGreaterThan(0);
   return container;
 }
 
@@ -787,10 +807,7 @@ describe("TokenUsageView", () => {
   });
 
   it("renders settled devin usage without a cache-write field as Not reported, preserving explicit zero", async () => {
-    const result = JSON.parse(
-      execFileSync(process.execPath, ["test/fixtures/token-usage-settlement.ts"], { encoding: "utf8" }),
-    ) as AgentRuntimeTokenUsageResult;
-    vi.spyOn(agentRuntimeClient, "tokenUsage").mockResolvedValue(result);
+    vi.spyOn(agentRuntimeClient, "tokenUsage").mockResolvedValue(settledUsage);
     const container = await renderView();
     act(() => findButton(container, "Model").click());
     act(() => findButton(byTestId(container, "token-usage-ranking-card"), "Table").click());
@@ -975,9 +992,11 @@ describe("TokenUsageView", () => {
     expect(unreported).toContain("zcode-main");
     expect(unreported).toContain("claude-main");
     // 阴性对照:全部上报时这一块整个不出现。
-    act(() => {
+    await act(async () => {
       for (const { root } of mounted) root.unmount();
     });
+    for (const { client } of mounted) client.clear();
+    for (const { container } of mounted) container.remove();
     mounted = [];
     vi.spyOn(agentRuntimeClient, "tokenUsage").mockResolvedValue({
       ...usage,

@@ -504,8 +504,8 @@ test(
       retryControlRequestCommittedResolve = resolve;
     });
     let retryResponseExpected = false;
-    let retryResponseReceivedResolve!: () => void;
-    const retryResponseReceived = new Promise<void>((resolve) => {
+    let retryResponseReceivedResolve!: (socket: net.Socket) => void;
+    const retryResponseReceived = new Promise<net.Socket>((resolve) => {
       retryResponseReceivedResolve = resolve;
     });
     let controlRequestCount = 0;
@@ -601,31 +601,34 @@ test(
     const openUpstreams = new Set<net.Socket>();
     const allProxySockets = new Set<net.Socket>();
     const cliCommandUpstreams: net.Socket[] = [];
+    let positiveControlDownstream: net.Socket | undefined;
+    let positiveControlUpstreamResolve!: (socket: net.Socket) => void;
+    const positiveControlUpstream = new Promise<net.Socket>((resolve) => {
+      positiveControlUpstreamResolve = resolve;
+    });
     let captureCliConnections = false;
     let firstCliConnectionResolve!: (socket: net.Socket) => void;
     const firstCliConnection = new Promise<net.Socket>((resolve) => {
       firstCliConnectionResolve = resolve;
-    });
-    let retryCliConnectionResolve!: (socket: net.Socket) => void;
-    const retryCliConnection = new Promise<net.Socket>((resolve) => {
-      retryCliConnectionResolve = resolve;
     });
     const proxyServer = net.createServer((downstream) => {
       const upstream = net.connect({ host: "127.0.0.1", port: f.center.port });
       allProxySockets.add(downstream);
       allProxySockets.add(upstream);
       openUpstreams.add(upstream);
+      if (downstream === positiveControlDownstream) positiveControlUpstreamResolve(upstream);
       if (captureCliConnections) {
         cliCommandUpstreams.push(upstream);
         if (cliCommandUpstreams.length === 1) firstCliConnectionResolve(upstream);
-        if (cliCommandUpstreams.length === 2) retryCliConnectionResolve(upstream);
       }
       downstream.pipe(upstream);
       upstream.pipe(downstream);
       upstream.on("data", () => {
-        if (retryResponseExpected && upstream === cliCommandUpstreams[1]) {
+        // The TLS retry response belongs to a client connection that has sent bytes through this
+        // proxy. A concurrently accepted background socket with no request must not satisfy it.
+        if (retryResponseExpected && upstream.bytesWritten > 0) {
           retryResponseExpected = false;
-          retryResponseReceivedResolve();
+          retryResponseReceivedResolve(upstream);
         }
       });
       const cleanup = () => {
@@ -668,7 +671,6 @@ test(
       "Edge B resident replication stream must become ready before pausing",
     );
     sharedFleetConnectionPool().drainIdle();
-    await new Promise<void>((resolve) => setTimeout(resolve, 50));
     assert.ok(openUpstreams.size >= 1, "Edge B must hold an active resident replication TCP connection");
     const pausedUpstreams = [...openUpstreams];
     for (const sock of pausedUpstreams) sock.pause();
@@ -768,16 +770,26 @@ test(
     assert.equal(firstControlRequestReceipt?.outcome, "applied");
     const persistedRev = Number(firstControlRequestReceipt?.revision);
     assert.ok(Number.isSafeInteger(persistedRev) && persistedRev > staleReadBeforeCli.watermark);
+
+    // Positive control: an unrelated accepted TCP socket takes the old array position [1]. It
+    // sends no client data, so it cannot be mistaken for the CLI retry response.
+    positiveControlDownstream = net.connect(proxyPort, "127.0.0.1");
+    const unrelatedUpstream = await positiveControlUpstream;
+    const unrelatedIndex = cliCommandUpstreams.indexOf(unrelatedUpstream);
+    cliCommandUpstreams.splice(unrelatedIndex, 1);
+    cliCommandUpstreams.splice(1, 0, unrelatedUpstream);
+    assert.equal(cliCommandUpstreams[1], unrelatedUpstream);
     firstCliSocket.destroy();
     releaseLostFirstResponse();
     t.diagnostic("F6: initial Center response dropped; awaiting transport retry");
 
     // The same real CLI invocation retries the Center write with the same idempotency key.
-    const retrySocket = await retryCliConnection;
     await retryControlRequestCommitted;
     t.diagnostic("F6: Center resolved transport retry");
     assert.ok(retryControlRequestReceipt, "the retry must reach Center and resolve the existing request");
-    await retryResponseReceived;
+    const retrySocket = await retryResponseReceived;
+    assert.notEqual(retrySocket, unrelatedUpstream);
+    assert.ok(cliCommandUpstreams.includes(retrySocket));
     t.diagnostic("F6: retried Center response received before replica catch-up");
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(
