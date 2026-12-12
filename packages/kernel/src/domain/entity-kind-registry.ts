@@ -29,6 +29,7 @@ import {
   dispatchLifecyclePolicies,
   dispatchLifecycleJudgment,
   residentCeoJudgments,
+  tokenUsageOutcomeJudgments,
 } from "./dispatch-lifecycle-ontology.ts";
 import { inboxJudgments, inboxPolicies } from "./inbox.ts";
 import { todoSchema } from "./todo.ts";
@@ -1611,7 +1612,7 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
       daemonResidentCeoPolicy,
       ...inboxPolicies,
     ],
-    judgments: [dispatchLifecycleJudgment, ...inboxJudgments],
+    judgments: [dispatchLifecycleJudgment, ...inboxJudgments, ...tokenUsageOutcomeJudgments],
     entityStore: null,
     authoring: { kind: "agent-runtime-event", contractRef: "agent-runtime-event/v1" },
     sdkExposure: noSdkExposure,

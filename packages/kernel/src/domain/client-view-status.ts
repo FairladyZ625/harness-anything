@@ -129,6 +129,8 @@ export const tokenUsageOutcomeWords = Object.freeze([
   "failed",
   "cancelled",
   "stopped",
+  "capped",
+  "timed_out",
   "running",
   "unknown",
 ] as const);

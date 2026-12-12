@@ -29,6 +29,8 @@ const OUTCOME_TONE: Readonly<Record<AgentRuntimeTokenUsageResult["outcomes"][num
   failed: "bad",
   cancelled: "cancel",
   stopped: "neutral",
+  capped: "wait",
+  timed_out: "wait",
   running: "active",
   unknown: "neutral",
 };

@@ -965,7 +965,14 @@ describe("TokenUsageView", () => {
   });
 
   it("shows what failed or cancelled sessions cost and each worker's success rate", async () => {
-    vi.spyOn(agentRuntimeClient, "tokenUsage").mockResolvedValue(usage);
+    vi.spyOn(agentRuntimeClient, "tokenUsage").mockResolvedValue({
+      ...usage,
+      outcomes: [
+        ...usage.outcomes,
+        { outcome: "capped", sessionCount: 1, totalTokens: 400 },
+        { outcome: "timed_out", sessionCount: 1, totalTokens: 300 },
+      ],
+    });
     const container = await renderView();
     const worth = byTestId(container, "token-usage-worth").textContent ?? "";
     expect(worth).toContain("14%");
@@ -974,6 +981,8 @@ describe("TokenUsageView", () => {
     const outcomes = byTestId(container, "token-usage-outcomes").textContent ?? "";
     expect(outcomes).toContain("Succeeded112.9K");
     expect(outcomes).toContain("Cancelled1600");
+    expect(outcomes).toContain("Capped1400");
+    expect(outcomes).toContain("Timed out1300");
     expect(outcomes).not.toContain("Running");
     const terra = byTestId(container, "token-usage-efficiency-terra").textContent ?? "";
     expect(terra).toContain("50%");

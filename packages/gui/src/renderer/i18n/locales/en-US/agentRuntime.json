@@ -233,6 +233,8 @@
   "agentRuntime.sessionStatusFailed": "Failed",
   "agentRuntime.sessionStatusCancelled": "Cancelled",
   "agentRuntime.sessionStatusStopped": "Stopped · not delivered",
+  "agentRuntime.sessionStatusCapped": "Capped",
+  "agentRuntime.sessionStatusTimedOut": "Timed out",
   "agentRuntime.sessionStatusBlocked": "Blocked · awaiting a decision",
   "agentRuntime.sessionStatusUnknown": "Unknown",
   "agentRuntime.sessionStatusEndedIndeterminate": "Ended · outcome indeterminate",

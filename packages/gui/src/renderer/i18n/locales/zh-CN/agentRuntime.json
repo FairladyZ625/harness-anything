@@ -233,6 +233,8 @@
   "agentRuntime.sessionStatusFailed": "已失败",
   "agentRuntime.sessionStatusCancelled": "已取消",
   "agentRuntime.sessionStatusStopped": "已停手·未交付",
+  "agentRuntime.sessionStatusCapped": "已触顶",
+  "agentRuntime.sessionStatusTimedOut": "已超时",
   "agentRuntime.sessionStatusBlocked": "受阻待裁决",
   "agentRuntime.sessionStatusUnknown": "未知",
   "agentRuntime.sessionStatusEndedIndeterminate": "已结束 · 结果无法判定",

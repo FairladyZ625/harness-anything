@@ -1,9 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type * as ProjectionStatus from "@harness-anything/kernel/internal/domain/task-read-set.ts";
+import { type AgentRuntimeTokenUsageOutcome } from "@harness-anything/kernel/internal/domain/client-view-status.ts";
 import {
-  tokenUsageOutcomeWords,
-  type AgentRuntimeTokenUsageOutcome,
-} from "@harness-anything/kernel/internal/domain/client-view-status.ts";
+  resolveTokenUsageOutcome,
+  type TokenUsageOutcomeEvidence,
+} from "@harness-anything/kernel/internal/domain/token-usage-outcome.ts";
 import {
   agentRuntimeTokenUsageRangeWords,
   type AgentRuntimeTokenUsageRange,
@@ -20,6 +21,7 @@ import {
   dispatchLifecycleView,
   reduceDispatchLifecycle,
   sha256Bytes,
+  type AgentRuntimeEventV1,
   type DispatchLifecycleGroup,
   type DispatchLifecycleView,
   type TaskProjection,
@@ -653,6 +655,47 @@ function canonicalCacheWriteProvenance(metrics: DispatchProjectionRow["metrics"]
   return metrics.cacheWriteTokens === undefined ? "unreported" : null;
 }
 
+export function tokenUsageOutcomeEvidenceFromRow(
+  row: DispatchProjectionRow,
+  displayStatus: string,
+  projection?: Pick<TokenUsageDetailProjection, "readRuntimeSessionEventsByType">,
+  maxRevision?: number,
+): TokenUsageOutcomeEvidence | undefined {
+  if (row.reasonCode !== undefined || row.attemptClassification !== undefined || row.attemptReason !== undefined) {
+    return {
+      reasonCode: row.reasonCode ?? null,
+      classification: row.attemptClassification ?? null,
+      reason: row.attemptReason ?? null,
+    };
+  }
+  if (
+    (displayStatus === "failed" || displayStatus === "stopped" || displayStatus === "unknown") &&
+    typeof projection?.readRuntimeSessionEventsByType === "function"
+  ) {
+    const events = projection.readRuntimeSessionEventsByType(
+        row.event.payload.runtimeSessionId,
+        ["runtime_session_outcome_observed"],
+        {
+          ...(maxRevision === undefined ? {} : { maxRevision }),
+          order: "desc",
+          limit: storageReadPolicy.defaultValue.pageSizes.sessions,
+        },
+      ),
+      matched = events.find(
+        (event): event is Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }> =>
+          event.type === "runtime_session_outcome_observed" &&
+          (event.payload.dispatchId === row.event.payload.dispatchId || event.payload.dispatchId === undefined),
+      );
+    if (matched)
+      return {
+        reasonCode: matched.payload.reasonCode ?? null,
+        classification: matched.payload.attempt?.classification ?? null,
+        reason: matched.payload.attempt?.reason ?? null,
+      };
+  }
+  return undefined;
+}
+
 /** Reconstruct authoritative dispatch+task lifecycle at `<= pinnedWatermark` in O(1) bounded reads:
  * session events use SQL `maxRevision` + `DESC LIMIT` (including `runtime_session_cancelled`) so
  * post-watermark events and heartbeat floods never read current `dispatch_lifecycle_attempt/group_json`
@@ -666,9 +709,10 @@ function reconstructPinnedDispatchOutcome(
   pinnedSourceRevision: number,
 ): AgentRuntimeTokenUsageOutcome {
   if (!projection.readRuntimeSessionEventsByType) {
-    return row.outcome !== null && tokenUsageOutcomeWords.includes(row.outcome as AgentRuntimeTokenUsageOutcome)
-      ? (row.outcome as AgentRuntimeTokenUsageOutcome)
-      : "unknown";
+    return resolveTokenUsageOutcome(
+      row.outcome ?? "unknown",
+      tokenUsageOutcomeEvidenceFromRow(row, row.outcome ?? "unknown"),
+    );
   }
   const payload = row.event.payload,
     sessionBound = storageReadPolicy.defaultValue.pageSizes.sessions,
@@ -773,9 +817,17 @@ function reconstructPinnedDispatchOutcome(
     rows: view === null ? [] : [view],
     nextCursor: null,
   });
-  return tokenUsageOutcomeWords.includes(summary.displayStatus as AgentRuntimeTokenUsageOutcome)
-    ? (summary.displayStatus as AgentRuntimeTokenUsageOutcome)
-    : "unknown";
+  const outcomeEvent = ordered.findLast(
+    (event): event is Extract<AgentRuntimeEventV1, { readonly type: "runtime_session_outcome_observed" }> =>
+      event.schema === "agent-runtime-event/v1" &&
+      event.type === "runtime_session_outcome_observed" &&
+      (event.payload.dispatchId === payload.dispatchId || event.payload.dispatchId === undefined),
+  );
+  return resolveTokenUsageOutcome(summary.displayStatus, {
+    reasonCode: outcomeEvent?.payload.reasonCode ?? row.reasonCode ?? null,
+    classification: outcomeEvent?.payload.attempt?.classification ?? row.attemptClassification ?? null,
+    reason: outcomeEvent?.payload.attempt?.reason ?? row.attemptReason ?? null,
+  });
 }
 
 function resolvePinnedPageSessions(
@@ -819,8 +871,10 @@ function resolvePinnedPageSessions(
           rows: [view],
           nextCursor: null,
         });
-        if (tokenUsageOutcomeWords.includes(summary.displayStatus as AgentRuntimeTokenUsageOutcome))
-          outcome = summary.displayStatus as AgentRuntimeTokenUsageOutcome;
+        outcome = resolveTokenUsageOutcome(
+          summary.displayStatus,
+          tokenUsageOutcomeEvidenceFromRow(row, summary.displayStatus, projection, pinnedWatermark),
+        );
       } else {
         outcome = reconstructPinnedDispatchOutcome(projection, row, pinnedWatermark, pinnedSourceRevision);
       }

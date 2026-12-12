@@ -96,15 +96,19 @@ export const usageOutcomeKey: Readonly<Record<AgentRuntimeTokenUsageOutcome, Mes
   failed: "agentRuntime.sessionStatusFailed",
   cancelled: "agentRuntime.sessionStatusCancelled",
   stopped: "agentRuntime.sessionStatusStopped",
+  capped: "agentRuntime.sessionStatusCapped",
+  timed_out: "agentRuntime.sessionStatusTimedOut",
   running: "agentRuntime.sessionStatusRunning",
   unknown: "agentRuntime.sessionStatusUnknown",
 };
-/** 结果 → 状态色 token(标准 §3):成功绿、失败红、取消暗灰、在跑青、未知中性。 */
+/** 结果 → 状态色 token(标准 §3):成功绿、失败红、取消暗灰、触顶琥珀、超时告警橙、在跑青、未知中性。 */
 export const usageOutcomeColor: Readonly<Record<AgentRuntimeTokenUsageOutcome, string>> = {
   succeeded: "var(--color-status-done)",
   failed: "var(--color-status-blocked)",
   cancelled: "var(--color-status-cancelled)",
   stopped: "var(--color-status-planned)",
+  capped: "var(--color-status-submitted)",
+  timed_out: "var(--color-status-unknown)",
   running: "var(--color-status-active)",
   unknown: "var(--color-status-planned)",
 };

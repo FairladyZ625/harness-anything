@@ -996,7 +996,15 @@ function hydrateProjectedDispatches(
     if (!event || !isAgentRuntimeEvent(event) || event.type !== "runtime_dispatch_requested") continue;
     const outcome = entry.outcomeRevision === null ? null : (hydrated.get(entry.outcomeRevision) ?? null);
     if (!outcome || !isAgentRuntimeEvent(outcome) || outcome.type !== "runtime_session_outcome_observed") {
-      projected.push({ event: publicRuntimeDispatch(event), metrics: null, endedAt: null, outcome: null });
+      projected.push({
+        event: publicRuntimeDispatch(event),
+        metrics: null,
+        endedAt: null,
+        outcome: null,
+        reasonCode: null,
+        attemptClassification: null,
+        attemptReason: null,
+      });
       continue;
     }
     const rawMetrics = outcome.payload.runtimeMetrics ?? null,
@@ -1008,6 +1016,9 @@ function hydrateProjectedDispatches(
       metrics,
       endedAt: outcome.payload.endedAt ?? null,
       outcome: outcome.payload.outcome,
+      reasonCode: outcome.payload.reasonCode ?? null,
+      attemptClassification: outcome.payload.attempt?.classification ?? null,
+      attemptReason: outcome.payload.attempt?.reason ?? null,
     });
   }
   return projected;

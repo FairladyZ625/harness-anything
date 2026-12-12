@@ -220,6 +220,57 @@ export const dispatchLifecycleJudgment = {
   consumers: ["packages/application/src/queries/task-query-read.ts"],
   sources: [],
 } as const satisfies OntologyJudgmentDeclaration;
+
+export const tokenUsageOutcomeJudgments = [
+  {
+    id: "token-usage-capped-outcome-evidence",
+    symbol: "packages/kernel/src/domain/token-usage-outcome.ts#isCappedOutcomeEvidence",
+    inputs: ["TokenUsageOutcomeEvidence"],
+    output: "boolean",
+    failureCodes: [],
+    explain:
+      "Classify non-delivered runtime dispatch termination evidence caused by token spend caps or max-attempt limits as capped.",
+    consumers: ["packages/kernel/src/domain/token-usage-outcome.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/token-usage-outcome.ts#isCappedOutcomeEvidence:f7da034492036b7a0645508c9c84dd92",
+        route: "isCappedOutcomeEvidence",
+      },
+    ],
+  },
+  {
+    id: "token-usage-timed-out-outcome-evidence",
+    symbol: "packages/kernel/src/domain/token-usage-outcome.ts#isTimedOutOutcomeEvidence",
+    inputs: ["TokenUsageOutcomeEvidence"],
+    output: "boolean",
+    failureCodes: [],
+    explain:
+      "Classify non-delivered runtime dispatch termination evidence caused by dispatch stall or print timeout as timed_out.",
+    consumers: ["packages/kernel/src/domain/token-usage-outcome.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/token-usage-outcome.ts#isTimedOutOutcomeEvidence:8c1864dbb0c13101c88181f3e4b54cac",
+        route: "isTimedOutOutcomeEvidence",
+      },
+    ],
+  },
+  {
+    id: "token-usage-outcome-resolve",
+    symbol: "packages/kernel/src/domain/token-usage-outcome.ts#resolveTokenUsageOutcome",
+    inputs: ["string displayStatus", "TokenUsageOutcomeEvidence | undefined"],
+    output: "AgentRuntimeTokenUsageOutcome",
+    failureCodes: [],
+    explain:
+      "Separate capped and timed_out terminations from failed/stopped/unknown while preserving succeeded, cancelled, and running.",
+    consumers: [
+      "packages/application/src/queries/token-usage-detail-read.ts",
+      "packages/daemon/src/daemon-host/agent-runtime-token-usage.ts",
+    ],
+    sources: [],
+  },
+] as const satisfies readonly OntologyJudgmentDeclaration[];
 // Source identities and values for daemon policy declarations registered by EntityKindContract.
 export const daemonRuntimeSessionPolicySources = [
   [
