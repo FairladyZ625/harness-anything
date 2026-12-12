@@ -196,6 +196,7 @@ export interface RepoCellBinding {
     readonly online: boolean;
   };
   readonly reviewRoutingRequired?: true;
+  readonly onlineReviewerNodeIds?: readonly string[];
   /** Repository-admin scope authorized by the read host for this request. */
   readonly personalReadScope?: { readonly personId: string; readonly teamIds: readonly string[] };
   readonly actor: ActorIdentity;

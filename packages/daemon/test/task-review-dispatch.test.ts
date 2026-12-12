@@ -15,10 +15,12 @@ import {
   type DispatchLifecycleQuery,
 } from "@harness-anything/kernel";
 import { reviewPacket } from "../src/daemon-host/repo-cell-packets.ts";
+import { resolveReviewRoutingBinding } from "../src/daemon-host/review-routing-node-resolution.ts";
 import { reviewFindingScopePrompt } from "../src/daemon-host/review-prompt-guidance.ts";
 import { reviewModePrompt } from "../src/daemon-host/task-review-mode.ts";
 import {
   decisionReviewDispatchPrompt,
+  dispatchInReviewCutReview,
   dispatchTaskReview,
   prepareTaskReviewDispatch,
   nodeReviewDispatchCandidate,
@@ -231,6 +233,28 @@ test("explicit review dispatch stays pending when its execution source cannot be
   assert.match(String(result.warnings), /no runtime dispatch was created/u);
 });
 
+test("medium risk keeps L0 notes but requires changes for L1 missing live proof", () => {
+  const prompt = (gates: string[]) =>
+    reviewDispatchPrompt({
+      taskId: "task_live",
+      packagePath: "tasks/live",
+      dispatchId: "dispatch_live",
+      gates,
+      execution: {
+        executionId: "execution_live",
+        iteration: 0,
+        submission: {
+          completionContract: { gates: gates.map((gateId) => ({ gateId, appliesTo: "submission" })) },
+          riskTierAssessment: { declaredTier: "medium", effectiveTier: "medium", reasons: [] },
+        },
+      } as unknown as ExecutionV1,
+    });
+  assert.match(prompt([]), /missing narrative\/evidence as non-blocking notes/u);
+  const live = prompt(["live-acceptance-proof"]);
+  assert.doesNotMatch(live, /missing narrative\/evidence as non-blocking notes/u);
+  assert.match(live, /changes_requested.*business.*Standing-Policy/u);
+});
+
 test("a default review dispatch writes a minimal intent and its node consumer spawns the reviewer", async () => {
   const taskId = "task-review-default-intent",
     executionId = "execution-review-default-intent",
@@ -355,6 +379,58 @@ test("a default review dispatch writes a minimal intent and its node consumer sp
   });
   for (const omitted of ["model", "effort", "fast"]) assert.equal(candidate?.payload[omitted], undefined);
   assert.match(String(candidate?.payload.prompt), /Independently review task task-review-default-intent/u);
+
+  const gates = [{ gateId: "live-acceptance-proof", appliesTo: "submission", independentNode: true }];
+  snapshot.executions[0]!.submission = { completionContract: { gates } };
+  assert.match(
+    String(nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-reviewer" })?.payload.prompt),
+    /fresh session/u,
+  );
+  persistedTask = task;
+  assert.equal(nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-laptop" }), null);
+  assert.equal(nodeReviewDispatchCandidate(cell, { taskId, centerFallback: true }), null);
+  const self = await prepareTaskReviewDispatch(cell, { ...action, targetNodeId: "node-laptop" }, binding);
+  assert.match(JSON.stringify(self), /independent reviewer/u);
+  const submitCell = { ...cell, service: { read: cell.projection.read } } as unknown as typeof cell;
+  const route = async (online: string[]) => {
+    const allowedReviewerNodes = ["submitter", "node-laptop", "offline", "forbidden", "disabled", "node-reviewer"];
+    const directory = allowedReviewerNodes.map((nodeId) => ({
+      nodeId,
+      limits: { forbiddenActions: nodeId === "forbidden" ? ["task-review-execution"] : [] },
+      connected: online.includes(nodeId),
+      runtimeInstances: [{ instanceId: "review-instance", enabled: nodeId !== "disabled" }],
+    }));
+    return resolveReviewRoutingBinding(
+      {
+        authorizationCenter: async () => ({ provider: { readNodes: async () => directory } }),
+        fleetCenter: { status: () => ({ nodeSessions: directory }) },
+      } as never,
+      { reviewRouting: { allowedReviewerNodes, defaultInstance: "review-instance" } } as never,
+      { ...binding, source: { kind: "node", nodeId: "submitter" } },
+    );
+  };
+  const submit = async (online: string[]) =>
+    dispatchInReviewCutReview(
+      submitCell,
+      taskId,
+      { kind: "task-submit", taskId } as never,
+      await route(online),
+      { outcome: "applied", opId: "submit" } as never,
+      async (write) => {
+        if (write.kind === "task-amend") writtenIntent = JSON.parse((write.patches as { value: string }[])[0]!.value);
+        return { outcome: "applied" } as never;
+      },
+    );
+  writtenIntent = undefined;
+  assert.equal((await submit(["node-laptop"]))?.step.outcome, "pending");
+  assert.equal(writtenIntent, undefined);
+  await submit(["submitter", "node-laptop", "forbidden", "disabled", "node-reviewer"]);
+  assert.deepEqual(writtenIntent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+    targetNodeId: "node-reviewer",
+    runtimeInstanceId: "review-instance",
+  });
 });
 
 test("execution placement uses a portable lease source without inventing a runtime dispatch", () => {

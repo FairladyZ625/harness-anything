@@ -1,6 +1,6 @@
 import type { SettingsV1 } from "@harness-anything/kernel";
 import { writeSourceNodeId } from "@harness-anything/kernel/internal/domain/write-source.ts";
-import { selectReviewRoutingNode } from "@harness-anything/application/internal/commands/review-routing.ts";
+import { listReviewRoutingNodes } from "@harness-anything/application/internal/commands/review-routing.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 
@@ -36,10 +36,13 @@ export async function resolveReviewRoutingBinding(
             ]
           : [];
       }),
-      target = selectReviewRoutingNode(settings, nodes, writeSourceNodeId(serverBinding.source) ?? undefined);
-    if (target !== null)
+      eligible = listReviewRoutingNodes(settings, nodes, writeSourceNodeId(serverBinding.source) ?? undefined),
+      online = eligible.filter((node) => node.connected),
+      target = online[0] ?? eligible[0];
+    if (target)
       serverBinding = {
         ...serverBinding,
+        onlineReviewerNodeIds: online.map((node) => node.nodeId),
         reviewRoutingTarget: {
           nodeId: target.nodeId,
           ...(routing.defaultAgent ? { agentId: routing.defaultAgent } : {}),
