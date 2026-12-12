@@ -1,11 +1,13 @@
 // Shared source inputs within one test process / partition. No authorization result is cached.
 import path from "node:path";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import { afterEach } from "node:test";
 import { walkTypeScriptFiles } from "../ontology-gate-lib.mjs";
 import { buildFlowGraph, freshEvaluationGraph } from "../authorization-flow-graph.mjs";
 import { guiCallbackCallerFiles, sourceFileOf } from "../authorization-source-proof.mjs";
 import { auditDurableActionAuthorization, loadAuthorizationInputs } from "../ontology-durable-action-authorization.mjs";
+import { replaceSourceOnce, runGit } from "./helpers.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 let inputsPromise, baselineInputs, graph, activeQueries, activeMutation;
@@ -100,4 +102,62 @@ export function auditWithBaseline(rootDir, inputs, options = {}) {
     options.graph ??
     (rootDir === repoRoot ? (sourceRoot === repoRoot ? baselineSourceGraph() : mutationGraph(sourceRoot)) : undefined);
   return auditDurableActionAuthorization(rootDir, inputs, { ...options, ...(graph ? { graph } : {}) });
+}
+
+// Only for a single known replacement. Disk, resolution and restore controls supply their own roots.
+export function replacedSourceGraph(file, from, to) {
+  const text = fs.readFileSync(path.join(repoRoot, file), "utf8");
+  return mutatedFlowGraph(new Map([[file, replaceSourceOnce(text, from, to, file)]]));
+}
+
+export async function domainSourceInputs() {
+  const inputs = await baselineAuthorizationInputs(),
+    owners = ["settings-update", "task-transition"],
+    effects = owners.map((kind) =>
+      inputs.constants.actionDeclarations
+        .find((action) => action.kind === kind)
+        .ontology.sources.find((source) => source.role === "effect" && source.route === kind),
+    );
+  return { inputs, owners, effects };
+}
+
+export async function taskTransitionMutation(file, from, to) {
+  const { inputs, effects } = await domainSourceInputs();
+  const source = effects.find((entry) => entry.route === "task-transition");
+  const result = auditWithBaseline(repoRoot, inputs, {
+    only: ["task-transition"],
+    graph: replacedSourceGraph(file, from, to),
+  });
+  return { result, row: result.sourceRows.find((entry) => entry.id === source.candidateId) };
+}
+
+// The entire public source tree is a fresh copy for the changed host module; workspace links
+// remain read-only, as in the existing mutation suite. No shared dependency entry is rewritten.
+export function incrementalSourceCopy(t, { copyPackages = ["daemon"] } = {}) {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "incremental-authorization-"));
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    `${JSON.stringify({ name: "incremental-authorization-worktree", private: true, workspaces: ["packages/*"] }, null, 2)}\n`,
+  );
+  fs.mkdirSync(path.join(dir, "packages"));
+  for (const entry of fs.readdirSync(path.join(repoRoot, "packages"))) {
+    const target = path.join(dir, "packages", entry);
+    if (copyPackages.includes(entry)) {
+      fs.mkdirSync(target, { recursive: true });
+      for (const item of fs.readdirSync(path.join(repoRoot, "packages", entry))) {
+        const srcItem = path.join(repoRoot, "packages", entry, item);
+        const destItem = path.join(target, item);
+        if (item === "src" || item === "scripts") fs.cpSync(srcItem, destItem, { recursive: true });
+        else if (fs.statSync(srcItem).isDirectory()) fs.symlinkSync(srcItem, destItem, linkType);
+        else fs.cpSync(srcItem, destItem);
+      }
+    } else fs.symlinkSync(path.join(repoRoot, "packages", entry), target, linkType);
+  }
+  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), linkType);
+  fs.symlinkSync(path.join(repoRoot, "tools"), path.join(dir, "tools"), linkType);
+  runGit(dir, ["init", "--quiet"]);
+  runGit(dir, ["config", "core.excludesFile", "/dev/null"]);
+  return dir;
 }
