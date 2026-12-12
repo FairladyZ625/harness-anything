@@ -910,6 +910,9 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
     });
     await migrateLegacyHistory(principalPersonId, profile);
     const save = async (patch: Parameters<typeof baseHistory>[1], session?: string | null) => {
+      const entry = baseHistory(profile, patch);
+      // Status readers use lastWake settlement as a signal that history (including usage) is available.
+      if (cause !== "delegation") await historyStore.appendOrUpdate(principalPersonId, entry);
       const saved = await commitProfileMutation(principalPersonId, repoId, (current) => {
         if (root) requireResidentCeoDelegation(current, root.delegationId);
         if (
@@ -949,19 +952,15 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         );
       });
       const record = residentCeoDelegationForWake(saved, wakeId);
-      const entry = baseHistory(profile, patch);
-      await historyStore.appendOrUpdate(
-        principalPersonId,
-        record?.status === "cancelled"
-          ? {
-              ...entry,
-              status: "failed",
-              detail: record.cancellationReason ?? null,
-              completedAt: record.wake.completedAt,
-              responseText: null,
-            }
-          : entry,
-      );
+      if (record?.status === "cancelled") {
+        await historyStore.appendOrUpdate(principalPersonId, {
+          ...entry,
+          status: "failed",
+          detail: record.cancellationReason ?? null,
+          completedAt: record.wake.completedAt,
+          responseText: null,
+        });
+      } else if (cause === "delegation") await historyStore.appendOrUpdate(principalPersonId, entry);
       assertResidentCeoWakeActive(saved, wakeId);
       return saved;
     };

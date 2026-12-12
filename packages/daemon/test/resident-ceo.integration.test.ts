@@ -558,13 +558,18 @@ test(
   },
 );
 
-test("parseClientRpcResponse validates all 9 repo.residentCeo.* methods without command-receipt/v2 drift", () => {
+test("parseClientRpcResponse validates repo.residentCeo.* methods without command-receipt/v2 drift", () => {
   const methods = [
     "repo.residentCeo.config",
     "repo.residentCeo.start",
     "repo.residentCeo.stop",
     "repo.residentCeo.status",
     "repo.residentCeo.chat",
+    "repo.residentCeo.delegate",
+    "repo.residentCeo.delegation.cancel",
+    "repo.residentCeo.delegation.read",
+    "repo.residentCeo.delegations.list",
+    "repo.residentCeo.reset-session",
     "repo.residentCeo.history",
     "repo.residentCeo.proposals",
     "repo.residentCeo.approve",
