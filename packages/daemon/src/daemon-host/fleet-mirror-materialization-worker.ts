@@ -34,12 +34,12 @@ function withMaterializationWorkerSlot<T>(work: () => Promise<T>): Promise<T> {
       activeMaterializationWorkers += 1;
       void Promise.resolve()
         .then(work)
-        .then(resolve, reject)
         .finally(() => {
           activeMaterializationWorkers -= 1;
           const next = waitingMaterializations.shift();
           if (next) next();
-        });
+        })
+        .then(resolve, reject);
     };
     if (activeMaterializationWorkers < materializationWorkerConcurrency) start();
     else waitingMaterializations.push(start);

@@ -179,7 +179,9 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           : handle();
         // Caller cancellation can settle before preparation or a queued turn cleans up.
         pendingRequests.add(operation);
-        void operation.finally(() => pendingRequests.delete(operation));
+        void operation
+          .finally(() => pendingRequests.delete(operation))
+          .catch((error: unknown) => postReceipt(message.requestId, undefined, error));
       } else if (isWriterControl(message))
         void withRepoCellWriteSlot(runWriteTurn, () => handleControl(message), queueWriteTurn);
     });

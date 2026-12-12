@@ -12,6 +12,7 @@ import {
   guiElectronRuntime,
   guiLaunchEnvironment,
   startGuiLaunchReadinessServer,
+  waitForBrowserClose,
   type GuiElectronRuntime,
 } from "./gui-launch.ts";
 
@@ -237,14 +238,6 @@ async function startFdeBrowserServer(options: {
     studio: "fde",
     distDir: path.join(options.fdePackageRoot, "dist"),
     ...(options.port !== undefined ? { port: options.port } : {}),
-  });
-}
-
-function waitForBrowserClose(server: FdeBrowserServerHandle): Promise<void> {
-  return new Promise((resolve) => {
-    const close = () => void server.close().finally(resolve);
-    process.once("SIGINT", close);
-    process.once("SIGTERM", close);
   });
 }
 

@@ -163,14 +163,14 @@ export function TaskExecutionPanel({ task }: { readonly task: TaskRow }) {
           current.map((note) => (note.id === noteId ? { ...note, deliveredAt: Date.now(), error: null } : note)),
         );
       })
+      .finally(() => setBusy(false))
       .catch((error: unknown) => {
         setNotes((current) =>
           current.map((note) =>
             note.id === noteId ? { ...note, error: error instanceof Error ? error.message : String(error) } : note,
           ),
         );
-      })
-      .finally(() => setBusy(false));
+      });
   };
 
   return (

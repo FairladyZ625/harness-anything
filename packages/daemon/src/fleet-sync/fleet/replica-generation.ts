@@ -461,11 +461,11 @@ export function scheduleReplicaContentObjectCollection(root: string): void {
   const collection = collectReplicaContentObjects(root);
   objectGcInFlight.set(root, collection);
   void collection
-    .catch((error: unknown) => {
-      process.emitWarning(error instanceof Error ? error : new Error(String(error)), "replica_content_gc_failed");
-    })
     .finally(() => {
       if (objectGcInFlight.get(root) === collection) objectGcInFlight.set(root, undefined);
+    })
+    .catch((error: unknown) => {
+      process.emitWarning(error instanceof Error ? error : new Error(String(error)), "replica_content_gc_failed");
     });
 }
 

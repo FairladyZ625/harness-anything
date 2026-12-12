@@ -41,11 +41,11 @@ export function UpdatesSettingsPanel({ repoId }: { readonly repoId: string | nul
           setEdgeError(null);
         }
       })
-      .catch((error: unknown) => {
-        if (!cancelled) setEdgeError(error instanceof Error ? error.message : String(error));
-      })
       .finally(() => {
         if (!cancelled) setEdgeChecking(false);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setEdgeError(error instanceof Error ? error.message : String(error));
       });
     const unsubscribe = edgeUpgrade.onProgress((progress) => {
       if (!cancelled) setEdgeProgress(progress);
@@ -62,17 +62,9 @@ export function UpdatesSettingsPanel({ repoId }: { readonly repoId: string | nul
     setEdgeError(null);
     void edgeUpgrade
       .status(repoId ?? undefined)
-      .then(
-        (next) => {
-          setEdgeStatus(next);
-        },
-        (error: unknown) => {
-          setEdgeError(error instanceof Error ? error.message : String(error));
-        },
-      )
-      .finally(() => {
-        setEdgeChecking(false);
-      });
+      .then(setEdgeStatus)
+      .finally(() => setEdgeChecking(false))
+      .catch((error: unknown) => setEdgeError(error instanceof Error ? error.message : String(error)));
   };
 
   const executeEdgeAction = (rollback: boolean) => {
@@ -89,17 +81,9 @@ export function UpdatesSettingsPanel({ repoId }: { readonly repoId: string | nul
         setEdgeReceipt(receipt);
         return edgeUpgrade.status(repoId ?? undefined);
       })
-      .then(
-        (nextStatus) => {
-          setEdgeStatus(nextStatus);
-        },
-        (error: unknown) => {
-          setEdgeError(error instanceof Error ? error.message : String(error));
-        },
-      )
-      .finally(() => {
-        setEdgeRunning(false);
-      });
+      .then(setEdgeStatus)
+      .finally(() => setEdgeRunning(false))
+      .catch((error: unknown) => setEdgeError(error instanceof Error ? error.message : String(error)));
   };
 
   if (edgeStatus?.mode === "source") {

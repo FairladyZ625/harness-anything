@@ -878,13 +878,6 @@
         "order": 10003
       },
       {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService:265cc204a22f56ec621f75cdff0c0b11",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/timers.d.ts#timers.global.setInterval",
-        "order": 10004
-      },
-      {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService:2d33b2168dbb6946413e156186f69acb",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -918,6 +911,13 @@
         "role": "technical-port",
         "port": "packages/kernel/src/ports/identity-session-contracts.ts#OidcSessionStorePort.write",
         "order": 357
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService:aae6c3eb1e8ebeeac7e465a5afbcf04c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setInterval",
+        "order": 10004
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService:b739e18f01cebd3f8bfdc094111ed43b",

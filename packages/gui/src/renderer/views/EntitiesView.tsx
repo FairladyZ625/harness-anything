@@ -133,8 +133,8 @@ export function EntitiesView({
                   setCreatingKind(false);
                   return queryClient.invalidateQueries({ queryKey: entityKindQueryKeys.catalog(repoId) });
                 })
-                .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)))
-                .finally(() => setKindBusy(false));
+                .finally(() => setKindBusy(false))
+                .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)));
             }}
           />
         </div>

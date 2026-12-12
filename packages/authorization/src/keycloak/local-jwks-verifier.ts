@@ -286,7 +286,12 @@ export class LocalJwksVerifier {
     this.#lastForcedRefresh.clear();
   }
 
-  #loadJwks(jwksKey: string, certsUrl: string, fetchPort: typeof globalThis.fetch, now: number): Promise<CachedJwks> {
+  async #loadJwks(
+    jwksKey: string,
+    certsUrl: string,
+    fetchPort: typeof globalThis.fetch,
+    now: number,
+  ): Promise<CachedJwks> {
     const existing = this.#inFlightJwks.get(jwksKey);
     if (existing) return existing;
     const promise = (async () => {
@@ -321,9 +326,10 @@ export class LocalJwksVerifier {
       return cached;
     })();
     this.#inFlightJwks.set(jwksKey, promise);
-    void promise.finally(() => {
+    try {
+      return await promise;
+    } finally {
       if (this.#inFlightJwks.get(jwksKey) === promise) this.#inFlightJwks.delete(jwksKey);
-    });
-    return promise;
+    }
   }
 }

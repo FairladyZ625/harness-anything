@@ -300,7 +300,8 @@ export function RuntimeCard({
                 setSelfTestResult(null);
                 void onSelfTest(selfTestModel)
                   .then(setSelfTestResult)
-                  .finally(() => setSelfTestBusy(false));
+                  .finally(() => setSelfTestBusy(false))
+                  .catch((error: unknown) => setSelfTestResult(error instanceof Error ? error.message : String(error)));
               }}
             >
               {t(selfTestBusy ? "agentRuntime.selfTestRunning" : "agentRuntime.selfTestRun")}

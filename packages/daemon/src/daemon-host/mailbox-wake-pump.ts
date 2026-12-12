@@ -51,9 +51,10 @@ export function createMailboxWakePump(options: {
 
   const trackTask = (task: Promise<void>): void => {
     trackedTasks.push(task);
-    void task.finally(() => {
+    const clear = () => {
       trackedTasks = trackedTasks.filter((candidate) => candidate !== task);
-    });
+    };
+    void task.then(clear, clear);
   };
 
   const isClosed = (): boolean => options.closeSignal.aborted || options.isClosing?.() === true;
