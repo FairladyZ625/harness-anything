@@ -7,16 +7,14 @@ export interface ReviewRoutingNode {
   readonly enabledInstances: readonly string[];
 }
 
-/** Select the first eligible node in the repository's explicit reviewer allowlist. */
-export function selectReviewRoutingNode(
+export function listReviewRoutingNodes(
   settings: SettingsV1,
   nodes: readonly ReviewRoutingNode[],
   excludedNodeId?: string,
-): { readonly nodeId: string; readonly connected: boolean } | null {
+): readonly ReviewRoutingNode[] {
   const routing = settings.reviewRouting;
-  if (!routing) return null;
-  let offline: ReviewRoutingNode | undefined;
-  for (const nodeId of routing.allowedReviewerNodes) {
+  if (!routing) return [];
+  return routing.allowedReviewerNodes.flatMap((nodeId) => {
     const node = nodes.find((candidate) => candidate.nodeId === nodeId);
     if (
       !node ||
@@ -24,9 +22,17 @@ export function selectReviewRoutingNode(
       node.nodeId === excludedNodeId ||
       (routing.defaultInstance !== undefined && !node.enabledInstances.includes(routing.defaultInstance))
     )
-      continue;
-    if (node.connected) return { nodeId: node.nodeId, connected: true };
-    offline ??= node;
-  }
-  return offline ? { nodeId: offline.nodeId, connected: false } : null;
+      return [];
+    return [node];
+  });
+}
+
+export function selectReviewRoutingNode(
+  settings: SettingsV1,
+  nodes: readonly ReviewRoutingNode[],
+  excludedNodeId?: string,
+): { readonly nodeId: string; readonly connected: boolean } | null {
+  const eligible = listReviewRoutingNodes(settings, nodes, excludedNodeId),
+    target = eligible.find((node) => node.connected) ?? eligible[0];
+  return target ? { nodeId: target.nodeId, connected: target.connected } : null;
 }

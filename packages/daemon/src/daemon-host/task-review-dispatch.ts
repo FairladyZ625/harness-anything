@@ -36,7 +36,7 @@ import { agentDeclaresExplicitModels } from "./agent-runtime-contract.ts";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
 import { reviewDispatchKey, reviewResumeFallbackDispatchKey } from "./review-dispatch-key.ts";
 import { activeCutReviewDispatches, reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
-import { dispatchReviewRouting, recordReviewRoutingAwait } from "./review-routing-dispatch.ts";
+import { dispatchReviewRouting, independentReviewNode, requiresIndependentReview } from "./review-routing-dispatch.ts";
 
 export { reviewDispatchKey } from "./review-dispatch-key.ts";
 export { reviewDispatchPrompt };
@@ -147,6 +147,7 @@ export function nodeReviewDispatchCandidate(
         ? snapshot.task.reviewDispatchIntent
         : undefined,
     reviewerNodeId = intent?.targetNodeId ?? placement.nodeId;
+  if (requiresIndependentReview(execution) && reviewerNodeId === placement.nodeId) return null;
   if (!centerFallback && reviewerNodeId !== input.requiredNodeId) return null;
   const reverify = cutReverifyRoute(snapshot, execution);
   if (centerFallback && intent?.targetNodeId) return null;
@@ -1345,11 +1346,11 @@ export async function dispatchInReviewCutReview(
       ),
       warnings: [selection.reason],
     };
-  if (binding.reviewRoutingRequired && binding.reviewRoutingTarget) {
+  if (binding.reviewRoutingRequired || requiresIndependentReview(execution)) {
     const routed = await dispatchReviewRouting({
       cell,
       taskId,
-      executionId: execution.executionId,
+      execution,
       reviewerId: selection.seat.reviewerId,
       reviewerSource: selection.seat.source,
       binding,
@@ -1359,19 +1360,6 @@ export async function dispatchInReviewCutReview(
     return {
       seat: selection.seat,
       ...routed,
-    };
-  }
-  if (binding.reviewRoutingRequired) {
-    await recordReviewRoutingAwait(cell, taskId, binding, enqueuePublication);
-    const warning = `Task ${taskId} remains pending review because no allowed reviewer node is connected; it will not fall back to the submitter node.`;
-    return {
-      seat: selection.seat,
-      step: {
-        ...receipt,
-        outcome: "pending",
-        warnings: [...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []), warning],
-      } as WriteReceiptDraft,
-      warnings: [warning],
     };
   }
   const placement = taskExecutionPlacement(cell, taskId, execution.executionId);
@@ -1617,6 +1605,13 @@ export async function prepareTaskReviewDispatch(
       warnings.push(`Task ${taskId} review is pending: ${placement.reason}; no runtime dispatch was created.`);
       continue;
     }
+    const requested = typeof action.targetNodeId === "string" ? action.targetNodeId : undefined,
+      independent = requiresIndependentReview(execution),
+      explicitTarget = independent ? independentReviewNode(binding, placement, requested) : requested;
+    if (independent && !explicitTarget) {
+      fail("An approved online independent reviewer node is required.", reviewerId, execution.executionId);
+      continue;
+    }
     const agentResolution = readReviewAgent(cell, reviewerId, snapshot.task.metadata?.verticalId);
     if (agentResolution.kind === "invalid") {
       fail(agentResolution.detail, reviewerId, execution.executionId);
@@ -1699,8 +1694,7 @@ export async function prepareTaskReviewDispatch(
     const submissionOpId = cell.projection.readTaskSubmissionOperation(taskId, execution.executionId),
       target = { taskId, execution, submissionOpId, reviewerId, placement };
     if (placement.kind === "node") {
-      const explicitTarget = typeof action.targetNodeId === "string" ? action.targetNodeId : undefined,
-        nodeId = explicitTarget ?? placement.nodeId,
+      const nodeId = explicitTarget ?? placement.nodeId,
         runtimeInstanceId = typeof action.runtimeInstanceId === "string" ? action.runtimeInstanceId : undefined,
         // An --instance name is meaningful only on the node that defines it. An explicit --to targets a
         // node whose instances are checked before dispatch, so keep the name. Without --to, keep it only

@@ -1,18 +1,61 @@
-import { deriveRelationId, type TaskReviewDispatchIntentV1, type WriteReceiptDraft } from "@harness-anything/kernel";
+import {
+  deriveRelationId,
+  gateAppliesToSubmission,
+  type ExecutionV1,
+  type TaskReviewDispatchIntentV1,
+  type WriteReceiptDraft,
+} from "@harness-anything/kernel";
 import type { RepoCellBinding, RepoCellContinuationWrite, RepoCellOperationalContext } from "./repo-cell-types.ts";
+import { taskExecutionPlacement, type TaskExecutionPlacement } from "./task-execution-placement.ts";
+
+export function requiresIndependentReview({ submission }: ExecutionV1): boolean {
+  return (
+    submission?.completionContract?.gates.some(
+      (gate) => gate.independentNode && gateAppliesToSubmission(gate, submission),
+    ) ?? false
+  );
+}
+
+export function independentReviewNode(
+  binding: RepoCellBinding,
+  placement: TaskExecutionPlacement,
+  requested?: string,
+): string | undefined {
+  if (placement.kind !== "node") return undefined;
+  return binding.onlineReviewerNodeIds?.find(
+    (nodeId) => nodeId !== placement.nodeId && (requested === undefined || requested === nodeId),
+  );
+}
 
 export async function dispatchReviewRouting(input: {
   readonly cell: RepoCellOperationalContext;
   readonly taskId: string;
-  readonly executionId: string;
+  readonly execution: ExecutionV1;
   readonly reviewerId: string;
   readonly reviewerSource: string;
   readonly binding: RepoCellBinding;
   readonly enqueuePublication?: RepoCellContinuationWrite;
   readonly receipt: WriteReceiptDraft;
 }): Promise<{ readonly step: WriteReceiptDraft; readonly warnings: readonly string[] }> {
-  const { cell, taskId, executionId, binding, enqueuePublication, receipt } = input,
-    target = binding.reviewRoutingTarget!;
+  const { cell, taskId, execution, binding, enqueuePublication, receipt } = input,
+    { executionId } = execution;
+  let target = binding.reviewRoutingTarget;
+  if (requiresIndependentReview(execution)) {
+    const nodeId = independentReviewNode(binding, taskExecutionPlacement(cell, taskId, executionId));
+    target = nodeId ? { ...target, nodeId, online: true } : undefined;
+  }
+  if (!target) {
+    await recordReviewRoutingAwait(cell, taskId, binding, enqueuePublication);
+    const warning = `Task ${taskId} remains pending review because no allowed reviewer node is connected; it will not fall back to the submitter node.`;
+    return {
+      step: {
+        ...receipt,
+        outcome: "pending",
+        warnings: [...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []), warning],
+      } as WriteReceiptDraft,
+      warnings: [warning],
+    };
+  }
   const intent: TaskReviewDispatchIntentV1 = {
       executionId,
       reviewerId:
@@ -69,7 +112,7 @@ export async function dispatchReviewRouting(input: {
   };
 }
 
-export async function recordReviewRoutingAwait(
+async function recordReviewRoutingAwait(
   cell: RepoCellOperationalContext,
   taskId: string,
   binding: RepoCellBinding,

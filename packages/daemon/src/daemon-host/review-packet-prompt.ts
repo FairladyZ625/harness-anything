@@ -16,6 +16,7 @@ import {
   scopedReReviewPrompt,
 } from "./review-prompt-guidance.ts";
 import { reviewModePrompt, type ReviewModeContext } from "./task-review-mode.ts";
+import { requiresIndependentReview } from "./review-routing-dispatch.ts";
 
 /** The review packet prompt every reviewer dispatch carries; each dispatch owns exactly one task. */
 export function reviewDispatchPrompt(input: {
@@ -33,6 +34,7 @@ export function reviewDispatchPrompt(input: {
   readonly reviewModeContext?: ReviewModeContext;
 }): string {
   const { taskId, packagePath, dispatchId, execution, gates } = input,
+    liveAcceptance = gates.includes("live-acceptance-proof"),
     inapplicable = (execution.submission?.completionContract?.gates ?? [])
       .filter((gate) => !gateAppliesToSubmission(gate, execution.submission!))
       .map((gate) => gate.gateId),
@@ -100,15 +102,24 @@ export function reviewDispatchPrompt(input: {
       "pre-merge checks, and post-merge verification. Distinguish observed check failures from pending " +
       "evidence: a witness produced only after merge is not a source defect merely because this review " +
       "runs before merge. Report unverified evidence without claiming a gate passed or waiving it.",
-    ...(execution.submission?.riskTierAssessment?.effectiveTier === "medium"
+    ...(requiresIndependentReview(execution)
       ? [
-          "This is a medium-risk functional review. Request changes only for a behavior defect, data-loss or data-integrity risk, " +
-            "or security risk. Treat wording, formatting, explanation quality, and missing narrative/evidence as non-blocking notes; " +
-            "do not return the cut for those issues.",
+          "Use a fresh session on the independent reviewer node. Rerun the required checks and report direct observations.",
         ]
-      : execution.submission?.riskTierAssessment?.effectiveTier === "high"
-        ? ["This is a high-risk review; inspect the full delivery and apply the complete reviewer declaration."]
-        : []),
+      : []),
+    ...(liveAcceptance
+      ? [
+          "Even at medium risk, record changes_requested for missing real-device proof of the complete business outcome or an applicable injected Standing-Policy violation. Passing mechanical checks alone is insufficient. Also block behavior defects, data loss, integrity and security risks. For high risk inspect the full delivery.",
+        ]
+      : execution.submission?.riskTierAssessment?.effectiveTier === "medium"
+        ? [
+            "This is a medium-risk functional review. Request changes only for a behavior defect, data-loss or data-integrity risk, " +
+              "or security risk. Treat wording, formatting, explanation quality, and missing narrative/evidence as non-blocking notes; " +
+              "do not return the cut for those issues.",
+          ]
+        : execution.submission?.riskTierAssessment?.effectiveTier === "high"
+          ? ["This is a high-risk review; inspect the full delivery and apply the complete reviewer declaration."]
+          : []),
     ...(riskReasonsPrompt ? [riskReasonsPrompt] : []),
     ...(input.reviewModeContext ? [reviewModePrompt(input.reviewModeContext)] : []),
     ...(inapplicable.length ? [`Declared gates not applicable to this delivery: ${inapplicable.join(", ")}.`] : []),

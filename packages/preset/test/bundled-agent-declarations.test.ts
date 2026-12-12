@@ -21,6 +21,13 @@ for (const role of ["worker", "reviewer", "commander"] as const)
     assert.doesNotMatch(agent.instructions, /harness|skills?\/|\/Users\/|[A-Z]:\\|provider|codex|claude/iu);
   });
 
+test("live acceptance makes missing business evidence and Standing-Policy violations blocking even at medium risk", () => {
+  const reviewer = readBundledAgentDeclaration("closeout-reviewer", "software/coding");
+  assert.ok(reviewer);
+  assert.match(reviewer.instructions, /live-acceptance-proof.*changes_requested.*business.*Standing-Policy/u);
+  assert.match(reviewer.instructions, /independentNode.*fresh session/u);
+});
+
 test("bundled agent ids are enumerable and every offered id resolves to a bundled declaration", () => {
   const ids = listBundledAgentDeclarationIds("software/coding");
   assert.ok(ids.includes("closeout-reviewer"), `bundled face must offer the default reviewer: ${ids.join(", ")}`);

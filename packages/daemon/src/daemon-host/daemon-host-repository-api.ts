@@ -1237,7 +1237,7 @@ export function createDaemonHostRepositoryApi(
           command.commandClass === "repo-read" || mode === "remote-edge" ? undefined : repoId,
           edgeRead,
         );
-        if (action.kind === "task-submit") {
+        if (action.kind === "task-submit" || action.kind === "task-dispatch-review") {
           const settings = (await cell.read("repo.settings.read", {}, serverBinding, auth.connectionSignal)).settings;
           serverBinding = await resolveReviewRoutingBinding(context, settings, serverBinding);
         }
