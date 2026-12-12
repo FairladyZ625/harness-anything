@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
+import { canonicalEventSummary } from "@harness-anything/kernel/internal/domain/canonical-event-summary.ts";
 import { createPgTaskProjectionSource } from "../../src/pg/pg-task-source.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { explainNodes, measurePgRead, tracedPgReads } from "./pg-explain.fixture.ts";
 
 /** Reuses the session corpus: 100k dispatches for one session must not make a member read scan them. */
-export async function assertDispatchIndexes(pool: Pool, seedPool: Pool, backend: string): Promise<void> {
+export async function assertDispatchIndexes(
+  pool: Pool,
+  seedPool: Pool,
+  backend: string,
+  timing: { writeMs: number; projectionMs: number; analyzeMs: number },
+): Promise<void> {
   const scope = { tenantId: "session-index", projectId: "session-index", policyEpoch: 1 },
     repoId = "session-index";
+  const started = performance.now();
+  const previousAnalyze = timing.analyzeMs;
   await withPostgresTransaction(
     seedPool,
     async (client) => {
@@ -23,26 +31,45 @@ export async function assertDispatchIndexes(pool: Pool, seedPool: Pool, backend:
       VALUES($1,$2,$3,5,100002,100002)`,
         [scope.tenantId, scope.projectId, scope.policyEpoch],
       );
-      await client.query(
+      // Supply the bounded default summary with the bulk import, just like postgres-import.
+      // Keep every index and trigger installed, including the two later legacy-row repairs.
+      const dispatches = await client.query(
         `INSERT INTO ha_events
-      (tenant_id,project_id,policy_epoch,repo_id,revision,op_id,event_id,event_type,event_digest,occurred_at,event_json)
+      (tenant_id,project_id,policy_epoch,repo_id,revision,op_id,event_id,event_type,event_digest,occurred_at,default_summary_json,event_json)
+      WITH history AS (
+        SELECT n, CASE WHEN n>100000 THEN 'target' ELSE 'history' END AS task_id,
+          CASE WHEN n=100001 THEN 'session-100200' WHEN n<=50000 THEN 'orphan-'||lpad(n::text,6,'0') ELSE 'session-000001' END AS session_id
+        FROM generate_series(1,100002)n
+      )
       SELECT $1,$2,$3,$4,n,'dispatch-'||n,'dispatch-'||n,'runtime_dispatch_requested','fixture','2026-11-04',
+        json_build_object('eventId','dispatch-'||n,'schema','agent-runtime-event/v1','type','runtime_dispatch_requested',
+          'occurredAt','2026-11-04','workspaceRevision',n,
+          'payload',json_build_object('taskId',task_id,'runtimeSessionId',session_id))::text,
         json_build_object('schema','agent-runtime-event/v1','type','runtime_dispatch_requested',
           'eventId','dispatch-'||n,'opId','dispatch-'||n,'workspaceRevision',n,'occurredAt','2026-11-04',
           'actor',json_build_object('executor',null,'principal',json_build_object('personId','test')),
           'source',json_build_object('kind','node','nodeId',CASE WHEN n>100000 THEN 'node-target' ELSE 'node-history' END),'payload',json_build_object('dispatchId',CASE WHEN n>100000 THEN 'target-'||n ELSE 'history-'||lpad(n::text,6,'0') END,
             'dispatchKey',CASE WHEN n=100002 THEN NULL ELSE 'key-'||n END,
             'idempotencyKey',CASE WHEN n=100002 THEN 'key-100002' END,
-            'runtimeSessionId',CASE WHEN n=100001 THEN 'session-100200' WHEN n<=50000 THEN 'orphan-'||lpad(n::text,6,'0') ELSE 'session-000001' END,
-            'definitionSnapshotRef','definition-'||n,'taskId',CASE WHEN n>100000 THEN 'target' ELSE 'history' END,
+            'runtimeSessionId',session_id,
+            'definitionSnapshotRef','definition-'||n,'taskId',task_id,
             'executionId','execution-target','agentId','agent-target','squadId','squad-target',
             'startedAt',CASE WHEN n>100000 THEN '2026-11-04' ELSE '2020-01-01' END,
             'resumedFromDispatchId',CASE WHEN n=100002 THEN 'target-100001' END,
             'attemptGroupId',CASE WHEN n>100000 THEN 'attempt-target' END,
             'reviewTarget',CASE WHEN n>100000 THEN json_build_object('kind','decision','decisionId','decision-target') END))::text
-      FROM generate_series(1,100002)n`,
+      FROM history`,
         [scope.tenantId, scope.projectId, scope.policyEpoch, repoId],
       );
+      assert.equal(dispatches.rowCount, 100002);
+      // Compare each generated shape with the kernel before exercising legacy repairs.
+      const samples = await client.query(
+        "SELECT event_json,default_summary_json FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND revision IN (1,50001,100001,100002)",
+        [scope.tenantId, scope.projectId, repoId],
+      );
+      assert.equal(samples.rowCount, 4);
+      for (const row of samples.rows)
+        assert.deepEqual(JSON.parse(row.default_summary_json), canonicalEventSummary(JSON.parse(row.event_json)));
       // Simulate the preceding v4 expansion's rows, not just a fresh schema. Readiness must detect v4,
       // and the v5 backfill must derive the historical idempotencyKey spelling.
       await client.query(
@@ -53,10 +80,15 @@ export async function assertDispatchIndexes(pool: Pool, seedPool: Pool, backend:
         "UPDATE ha_events SET dispatch_activity_epoch_ms=NULL WHERE tenant_id=$1 AND revision=100001",
         [scope.tenantId],
       );
-      await client.query("ANALYZE");
+      const analyzing = performance.now();
+      await client.query(
+        "ANALYZE ha_events, ha_repo_heads, ha_projection_meta, ha_event_entity_refs, ha_fleet_node_tasks",
+      );
+      timing.analyzeMs += performance.now() - analyzing;
     },
     scope,
   );
+  timing.writeMs += performance.now() - started - (timing.analyzeMs - previousAnalyze);
   const plans: unknown[] = [],
     source = createPgTaskProjectionSource({
       pool: tracedPgReads(pool, plans, (sql) => /FROM ha_events/u.test(sql)),

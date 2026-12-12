@@ -27,8 +27,10 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
     "schema: harness-anything/v1\nname: parity\nsettings: {}\n",
   );
   if (backend === "sqlite") {
+    const migrating = performance.now();
     let store = makeTaskEventStore({ repoId: "g38-read", rootDir });
     try {
+      const writing = performance.now();
       let collecting = false;
       const history = [];
       const seeded = await seedReadLedger(
@@ -54,14 +56,31 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
         "SQLite fixture did not seed the committed collection size",
       );
       await store.drain();
+      const projecting = performance.now();
       store = makeTaskEventReader({ repoId: "g38-read", rootDir });
-      const projection = makeTaskProjection({ rootDir, eventStore: store });
+      let projection = makeTaskProjection({ rootDir, eventStore: store });
       projection.rebuild();
       installReadProbe();
       return {
         rootDir,
-        projection,
-        store,
+        phases: {
+          migrationMs: writing - migrating,
+          writeMs: projecting - writing,
+          projectionMs: performance.now() - projecting,
+          analyzeMs: 0,
+        },
+        get projection() {
+          return projection;
+        },
+        get store() {
+          return store;
+        },
+        openReader: async () => {
+          projection.close();
+          await store.drain();
+          store = makeTaskEventReader({ repoId: "g38-read", rootDir });
+          projection = makeTaskProjection({ rootDir, eventStore: store });
+        },
         reset: resetReadProbe,
         snapshot: snapshotReadProbe,
         close: async () => {
@@ -98,7 +117,7 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
     return wait();
   };
   try {
-    wait();
+    const phases = wait();
     installReadProbe();
     const projection = new Proxy(
         {},
@@ -127,6 +146,8 @@ export async function openReadBackend(backend, dimension, size, { lowVisibility 
       };
     return {
       rootDir,
+      phases,
+      openReader: () => request("openReader"),
       projection,
       store,
       reset: () => {

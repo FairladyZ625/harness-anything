@@ -8,12 +8,19 @@ import { assertDispatchIndexes } from "./pg-dispatch-index.fixture.ts";
 import { legacyValueSql, measureLegacySelector } from "./pg-legacy-read-plans.fixture.ts";
 
 const scope = { tenantId: "session-index", projectId: "session-index", policyEpoch: 1 };
-export async function assertSessionIndexes(pool: Pool, seedPool: Pool, backend: string): Promise<void> {
+export async function assertSessionIndexes(
+  pool: Pool,
+  seedPool: Pool,
+  backend: string,
+  timing: { writeMs: number; projectionMs: number; analyzeMs: number },
+): Promise<void> {
   await reportPgVersion(pool, backend);
+  const started = performance.now();
+  const previousAnalyze = timing.analyzeMs;
   await withPostgresTransaction(
     seedPool,
     async (client) => {
-      await client.query(
+      const sessions = await client.query(
         `INSERT INTO ha_projection_values
       (tenant_id,project_id,policy_epoch,model,entity_id,owner_id,workspace_revision,value)
       SELECT $1,$2,$3,'runtime-session','session-' || lpad(n::text,6,'0'),'',1,
@@ -24,12 +31,17 @@ export async function assertSessionIndexes(pool: Pool, seedPool: Pool, backend: 
             'executionId','execution-' || n::text)))::text FROM generate_series(1,100200)n`,
         [scope.tenantId, scope.projectId, scope.policyEpoch],
       );
+      assert.equal(sessions.rowCount, 100200);
       await client.query(
         `INSERT INTO ha_task_snapshots(tenant_id,project_id,policy_epoch,task_id,workspace_revision,snapshot)
       VALUES($1,$2,$3,'target',1,'{"task":{"title":"Target"}}')`,
         [scope.tenantId, scope.projectId, scope.policyEpoch],
       );
-      await client.query("ANALYZE");
+      const analyzing = performance.now();
+      await client.query(
+        "ANALYZE ha_projection_values, ha_task_snapshots, ha_runtime_session_tasks, ha_runtime_unsettled",
+      );
+      timing.analyzeMs += performance.now() - analyzing;
       assert.equal(
         (
           await client.query(
@@ -42,6 +54,7 @@ export async function assertSessionIndexes(pool: Pool, seedPool: Pool, backend: 
     },
     scope,
   );
+  timing.projectionMs += performance.now() - started - (timing.analyzeMs - previousAnalyze);
   // These three old methods loaded this complete model before their JS task/page selection.
   // Measure the archived selector separately: it excludes that decoding/filtering cost.
   for (const method of ["readRuntimeSessionsForTask", "readTaskRuntimeBatch", "readRuntimeSessionPage (bounded)"])
@@ -137,13 +150,17 @@ export async function assertSessionIndexes(pool: Pool, seedPool: Pool, backend: 
   );
   assert.equal((await source.readRuntimeSessionPage({ limit: 2 })).rows[0]!.runtimeSessionId, "session-000001");
   process.stdout.write(`SESSION_INDEX ${backend} bounded-keyset-pages ${JSON.stringify(plans)}\n`);
-  for (const scan of explainNodes(plans).filter((row) =>
-    ["ha_projection_values", "ha_runtime_session_tasks"].includes(String(row["Relation Name"])),
-  ))
-    assert.ok(
-      (Number(scan["Actual Rows"]) + Number(scan["Rows Removed by Filter"] ?? 0)) * Number(scan["Actual Loops"]) <= 65,
-      `session page scanned more than its page plus one: ${JSON.stringify(scan)}`,
-    );
+  const assertBoundedPage = () => {
+    for (const scan of explainNodes(plans).filter((row) =>
+      ["ha_projection_values", "ha_runtime_session_tasks"].includes(String(row["Relation Name"])),
+    ))
+      assert.ok(
+        (Number(scan["Actual Rows"]) + Number(scan["Rows Removed by Filter"] ?? 0)) * Number(scan["Actual Loops"]) <=
+          65,
+        `session page scanned more than its page plus one: ${JSON.stringify(scan)}`,
+      );
+  };
+  assertBoundedPage();
   await measurePgRead(backend, "readRuntimeSessionPage (bounded)", () => timed.readRuntimeSessionPage({ limit: 64 }));
   plans.length = 0;
   assert.equal(
@@ -151,7 +168,10 @@ export async function assertSessionIndexes(pool: Pool, seedPool: Pool, backend: 
     100136,
   );
   process.stdout.write(`SESSION_INDEX ${backend} explicit-legacy-exact-count ${JSON.stringify(plans)}\n`);
-  await assertDispatchIndexes(pool, seedPool, backend);
+  // The real exact count scans the remaining 100,136 sessions. Applying the
+  // same page bound to this plan must catch that scan behind its one-row result.
+  assert.throws(assertBoundedPage, /session page scanned more than its page plus one/u);
+  await assertDispatchIndexes(pool, seedPool, backend, timing);
   // #4288's old point+node selector: one session must not scan its repository's dispatches.
   await measureLegacySelector(
     pool,
