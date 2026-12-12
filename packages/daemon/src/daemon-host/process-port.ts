@@ -428,3 +428,41 @@ export function processLockHolderDead(lockPath: string, pid: number): boolean {
   const startedAtMs = Number(BigInt(output) / 10_000n - 11_644_473_600_000n);
   return startedAtMs > statSync(lockPath).mtimeMs;
 }
+
+// Git controls the line format (paths, dates or short marker matches). Drain the
+// pipe incrementally and retain the caller's slot through close, including abort.
+export function runGitLines(
+  cwd: string,
+  args: readonly string[],
+  line: (value: string) => void,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, {
+      cwd,
+      signal,
+      timeout,
+      killSignal: "SIGKILL",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let remainder = "",
+      failure: Error | undefined;
+    const failed = (error: Error) => {
+      failure = error;
+    };
+    child.once("error", failed);
+    child.stdout.once("error", failed);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      const lines = (remainder + chunk).split("\n");
+      remainder = lines.pop()!;
+      for (const value of lines) line(value);
+    });
+    child.once("close", (code) => {
+      if (failure) return reject(failure);
+      if (remainder) line(remainder);
+      resolve(code);
+    });
+  });
+}

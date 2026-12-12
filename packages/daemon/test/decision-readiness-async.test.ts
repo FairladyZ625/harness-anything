@@ -254,3 +254,81 @@ test("openRepoReadClient enriches worker repo.decisions.list replies asynchronou
     worker.emit("exit", 0);
   }
 });
+
+function fullResult(modules: string[]): DaemonDecisionListResult {
+  return {
+    ok: true,
+    projection: "full",
+    warnings: [],
+    decisions: [
+      {
+        ...decisionRow("dec_git", { appliesTo: { modules, productLines: [] } }),
+        currentReviewContentDigest: null,
+        acceptReviewReadiness: null,
+        reviewDispatches: [],
+      },
+    ],
+  };
+}
+
+test("Git termination and overflow degrade only the affected observation and are never cached", async () => {
+  const result = fullResult(["src"]);
+  for (const failure of [{ killed: true, signal: "SIGTERM" }, { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }]) {
+    const cache = createDecisionReadinessCache();
+    let fail = true;
+    const run: AsyncDecisionReadinessGitRunner = async (_, [command]) => {
+      if (command === "rev-parse") return { ok: true, stdout: "a".repeat(40) };
+      if (command === "ls-tree") return { ok: true, stdout: "src/a.ts" };
+      if (command === "log" && fail) throw Object.assign(new Error("Git failed"), failure);
+      return { ok: true, stdout: "" };
+    };
+    const read = async () =>
+      (await completeDecisionListReadiness("r", "/repo", result, undefined, run, cache)).decisions[0]!.readiness!;
+    const failed = await read();
+    assert.equal(failed.appliesToDrift.state, "unknown");
+    assert.equal(failed.conflictMarker.state, "clear");
+    fail = false;
+    assert.equal((await read()).appliesToDrift.state, "clear");
+  }
+  const abort = Object.assign(new Error("cancel"), { name: "AbortError", code: "ABORT_ERR" });
+  await assert.rejects(
+    completeDecisionListReadiness("r", "/repo", result, undefined, async () => {
+      throw abort;
+    }),
+    abort,
+  );
+});
+
+test("readiness streams marker lines over 8 MiB and updates changed paths across commits", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-readiness-stream-"));
+  t.after(() => removeTempRepository(root));
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.name", "Test");
+  git(root, "config", "user.email", "test@example.invalid");
+  const commit = () => {
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "change");
+  };
+  writeFileSync(path.join(root, "a"), "<<<<<<<" + "x".repeat(9 * 1024 * 1024) + "\n=======\n>>>>>>>\n");
+  writeFileSync(path.join(root, "b"), "clean\n");
+  commit();
+  const result = fullResult(["a", "b"]);
+  const cache = createDecisionReadinessCache();
+  const read = (target = cache) => completeDecisionListReadiness("real", root, result, undefined, undefined, target);
+  assert.equal((await read()).decisions[0]!.readiness!.conflictMarker.state, "conflict");
+  writeFileSync(path.join(root, "a"), "clean\n");
+  writeFileSync(path.join(root, "b"), "<<<<<<<\n=======\n>>>>>>>\n");
+  commit();
+  const calls = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  try {
+    const next = await read();
+    const args = calls.mock.calls.map((c) => c.arguments[1] as readonly string[]);
+    assert.ok(args.some((a) => a[0] === "log" && a.some((part) => part.includes(".."))));
+    assert.deepEqual(next.decisions[0]!.readiness!.conflictMarker.paths, ["b"]);
+    assert.equal(JSON.stringify(next), JSON.stringify(await read(createDecisionReadinessCache())));
+  } finally {
+    calls.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

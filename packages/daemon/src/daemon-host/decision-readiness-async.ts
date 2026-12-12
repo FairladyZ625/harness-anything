@@ -3,8 +3,8 @@ import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { DecisionReadinessProjection } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import { projectDecisionReadinessAsync } from "@harness-anything/storage";
-import { runProcessExitAsync } from "./process-port.ts";
+import { projectDecisionReadinessAsync, type AsyncDecisionReadinessSource } from "@harness-anything/storage";
+import { runGitLines, runProcessExitAsync } from "./process-port.ts";
 import type { DaemonDecisionListResult } from "./protocol/daemon-protocol-results.ts";
 import { withBoundedGitSlot } from "./task-delivery-diff-async.ts";
 
@@ -20,46 +20,59 @@ export type AsyncDecisionReadinessGitRunner = (
   args: readonly string[],
   allowNoMatch?: boolean,
   signal?: AbortSignal,
+  line?: (value: string) => void,
 ) => Promise<AsyncDecisionReadinessGitResult>;
 
-export interface DecisionReadinessCache {
-  get(key: string): readonly DecisionReadinessProjection[] | undefined;
-  set(key: string, rows: readonly DecisionReadinessProjection[]): void;
-  readonly size: number;
-  clear(): void;
+interface ReadinessEntry {
+  readonly rows: readonly DecisionReadinessProjection[];
+  readonly snapshot: AsyncDecisionReadinessSource["prior"];
 }
-
-export function createDecisionReadinessCache(maxEntries = DECISION_READINESS_CACHE_LIMIT): DecisionReadinessCache {
-  const entries: Record<string, readonly DecisionReadinessProjection[]> = {};
-  const order: string[] = [];
-  const promote = (key: string): void => {
-    const index = order.indexOf(key);
-    if (index >= 0) order.splice(index, 1);
-    order.push(key);
-  };
+export function createDecisionReadinessCache(maxEntries = DECISION_READINESS_CACHE_LIMIT) {
+  const entries = new Map<string, ReadinessEntry & { bytes: number }>();
+  const remove = Map.prototype.delete;
+  let bytes = 0;
   return {
     get(key: string) {
-      if (!Object.hasOwn(entries, key)) return undefined;
-      promote(key);
-      return entries[key];
-    },
-    set(key: string, rows: readonly DecisionReadinessProjection[]) {
-      if (!Object.hasOwn(entries, key) && order.length >= maxEntries) {
-        const oldest = order.shift();
-        if (oldest !== undefined) Reflect.deleteProperty(entries, oldest);
+      const hit = entries.get(key);
+      if (hit) {
+        remove.call(entries, key);
+        entries.set(key, hit);
       }
-      entries[key] = rows;
-      promote(key);
+      return hit;
+    },
+    set(key: string, entry: ReadinessEntry) {
+      const size =
+        Buffer.byteLength(key) +
+        Buffer.byteLength(
+          JSON.stringify(entry, (_, value: unknown) =>
+            value instanceof Map || value instanceof Set ? [...value] : value,
+          ),
+        );
+      const prev = entries.get(key);
+      if (prev) {
+        bytes -= prev.bytes;
+        remove.call(entries, key);
+      }
+      const { maxBytes } = storageReadPolicy.defaultValue.watermarkReadCache;
+      if (size > maxBytes || maxEntries <= 0) return;
+      while (entries.size >= maxEntries || bytes + size > maxBytes) {
+        const oldest = entries.keys().next().value!;
+        bytes -= entries.get(oldest)!.bytes;
+        remove.call(entries, oldest);
+      }
+      entries.set(key, { ...entry, bytes: size });
+      bytes += size;
     },
     get size() {
-      return order.length;
+      return entries.size;
     },
     clear() {
-      for (const key of order) Reflect.deleteProperty(entries, key);
-      order.length = 0;
+      entries.clear();
+      bytes = 0;
     },
   };
 }
+export type DecisionReadinessCache = ReturnType<typeof createDecisionReadinessCache>;
 
 const defaultDecisionReadinessCache = createDecisionReadinessCache();
 
@@ -68,10 +81,15 @@ const defaultAsyncGitReadinessRunner: AsyncDecisionReadinessGitRunner = (
   args,
   allowNoMatch = false,
   signal,
+  line,
 ) => {
   if (!existsSync(rootDir)) return Promise.resolve({ ok: false, stdout: "" });
   return withBoundedGitSlot(
     async () => {
+      if (line) {
+        const code = await runGitLines(rootDir, args, line, storageReadPolicy.defaultValue.deadlines.query, signal);
+        return { ok: code === 0 || (allowNoMatch && code === 1), stdout: "" };
+      }
       const outcome = await runProcessExitAsync("git", args, rootDir, undefined, undefined, signal, {
         timeoutMs: storageReadPolicy.defaultValue.deadlines.query,
         maxBuffer: 8 * 1024 * 1024,
@@ -141,18 +159,53 @@ export async function completeDecisionListReadiness<T extends DaemonDecisionList
   if (result.projection === "summary" || result.decisions.length === 0) return result;
   const fullDecisions = result.decisions;
   signal?.throwIfAborted();
+  let available = true;
+  const query: AsyncDecisionReadinessSource["query"] = async (dir, args, allowNoMatch, line) => {
+    try {
+      const observation = await runGit(dir, args, allowNoMatch, signal, line);
+      signal?.throwIfAborted();
+      available &&= observation.ok;
+      return observation;
+    } catch (error) {
+      signal?.throwIfAborted();
+      const failure = error as NodeJS.ErrnoException & { killed?: boolean; signal?: string };
+      if (
+        failure.name === "AbortError" ||
+        !(
+          failure.killed ||
+          failure.signal ||
+          ["ERR_CHILD_PROCESS_STDIO_MAXBUFFER", "ETIMEDOUT", "ENOENT", "EACCES", "E2BIG"].includes(failure.code ?? "")
+        )
+      )
+        throw error;
+      available = false;
+      return { ok: false, stdout: "" };
+    }
+  };
   const loose = runGit === defaultAsyncGitReadinessRunner ? await looseHead(rootDir, signal) : null;
-  const head = loose?.ok ? loose : await runGit(rootDir, ["rev-parse", "HEAD"], false, signal);
+  const head = loose?.ok ? loose : await query(rootDir, ["rev-parse", "HEAD"]);
   const headSha = head.ok ? head.stdout : "";
-  const cacheKey = `${repoId}\0${headSha}\0${decisionScopeHash(fullDecisions)}`;
+  const cacheKey = `${repoId}\0${rootDir}\0${decisionScopeHash(fullDecisions)}`;
   const cached = cache.get(cacheKey);
+  let snapshot: ReadinessEntry["snapshot"];
+  const hit = cached?.rows[0]?.basisCommitSha === headSha ? cached.rows : undefined;
   const readiness =
-    cached ??
+    hit ??
     (await projectDecisionReadinessAsync(
       { rootDir, commitSha: headSha, decisions: fullDecisions },
-      { query: (dir, args, allowNoMatch) => runGit(dir, args, allowNoMatch, signal) },
+      {
+        query,
+        ...(runGit === defaultAsyncGitReadinessRunner
+          ? {
+              prior: cached?.snapshot,
+              save: (state) => {
+                snapshot = state;
+              },
+            }
+          : {}),
+      },
     ));
-  if (cached === undefined) cache.set(cacheKey, readiness);
+  if (!hit && available && headSha) cache.set(cacheKey, { rows: readiness, snapshot });
   return {
     ...result,
     decisions: fullDecisions.map((row, index) => ({

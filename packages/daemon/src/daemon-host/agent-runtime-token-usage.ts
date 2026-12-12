@@ -303,7 +303,7 @@ function windowDispatches(
     const page = projection.readRuntimeDispatchPage({
       ...query,
       ...(cursor ? { cursor } : {}),
-      limit: 200,
+      limit: storageReadPolicy.defaultValue.pageSizes.standard,
     });
     const matched: Array<{ readonly row: DispatchProjectionRow; readonly header: UsageHeader }> = [];
     for (const row of page.rows) {
@@ -355,6 +355,7 @@ function projectedHeader(row: DispatchProjectionRow) {
 }
 
 export function readAgentRuntimeTokenUsage(input: {
+  readonly repoId?: string;
   readonly rootDir: string;
   readonly now: string;
   readonly range: AgentRuntimeTokenUsageRange;
@@ -370,35 +371,71 @@ export function readAgentRuntimeTokenUsage(input: {
   const now = new Date(input.now);
   if (!Number.isFinite(now.getTime())) throw new Error(`Agent runtime token usage now is invalid: ${input.now}.`);
   const { sinceMs, bucketMs, previousSinceMs, previousUntilMs } = planTokenUsageWindow(now, input.range),
-    agents = new Map<string, UsageAccumulator>(),
+    buckets = buildTokenUsageBucketLadder(sinceMs, now.getTime(), bucketMs),
+    key = JSON.stringify([
+      input.repoId,
+      input.rootDir,
+      input.range,
+      sinceMs,
+      previousSinceMs,
+      buckets.length,
+      modelPricingVersion,
+      modelPricingFingerprint,
+    ]),
+    cacheable = input.repoId !== undefined && input.cut.status === "ready",
+    cached = usageCache.get(input.projection);
+  if (
+    cached &&
+    (cached.revision !== input.cut.sourceRevision || cached.watermark !== input.cut.watermark || !cacheable)
+  )
+    Reflect.apply(WeakMap.prototype.delete, usageCache, [input.projection]);
+  else if (cached && cached.key === key && previousUntilMs > cached.lower && previousUntilMs <= cached.upper)
+    return renderUsage(cached, input.rootDir, previousUntilMs);
+  const live: LiveRow[] = [],
+    previousCosts: number[] = [];
+  let lower = -Infinity,
+    upper = Infinity;
+  const agents = new Map<string, UsageAccumulator>(),
     squads = new Map<string, UsageAccumulator>(),
     models = new Map<string, UsageAccumulator>(),
     fleet = new Map<string, UsageAccumulator>(),
     previous = new Map<string, UsageAccumulator>(),
-    buckets = buildTokenUsageBucketLadder(sinceMs, now.getTime(), bucketMs),
-    facts: TokenUsageDispatchFact[] = [],
+    facts: Fact[] = [],
     startedMs = (header: UsageHeader): number => Date.parse(header.startedAt);
   let pending = input.cut.status === "pending";
   windowDispatches(
     input.projection,
     { startedAtGte: new Date(previousSinceMs).toISOString() },
-    (candidate) => startedMs(candidate) < previousUntilMs || startedMs(candidate) >= sinceMs,
-    (row, matchedHeader, matchedLifecycle) => {
-      const { header, metrics, endedAt, lifecycle } = resolveLiveDispatchEntry(
-        input.rootDir,
-        row,
-        matchedHeader,
-        matchedLifecycle,
-      );
+    (candidate) => {
+      const ms = startedMs(candidate);
+      if (ms >= sinceMs) return true;
+      if (ms < previousUntilMs) {
+        lower = Math.max(lower, ms);
+        return true;
+      }
+      upper = Math.min(upper, ms);
+      return false;
+    },
+    (row, header, lifecycle) => {
+      const prior = startedMs(header) < sinceMs;
+      const mutable = cacheable && (row.metrics == null || row.endedAt == null);
+      if (mutable) live.push({ row, header, lifecycle, index: prior ? -1 : facts.length });
+      const { metrics, endedAt } = mutable
+        ? { metrics: null, endedAt: null }
+        : resolveLiveDispatchEntry(input.rootDir, row, header, lifecycle);
       pending ||= lifecycle.status === "pending";
-      if (startedMs(header) < sinceMs) {
+      if (prior) {
+        if (mutable && !previousCosts.length) previousCosts.push(previous.get("")?.counters.costUsd ?? 0);
+        if (previousCosts.length)
+          previousCosts.push(mutable ? -live.length : dispatchCost(header.model ?? null, metrics).costUsd);
         accumulate(previous, "", "", header, metrics, lifecycle);
         return;
       }
-      accumulateBucket(buckets, header.startedAt, header.model ?? null, metrics, sinceMs, bucketMs, lifecycle);
-      accumulate(fleet, "", "", header, metrics, lifecycle);
+      const cost = dispatchCost(header.model ?? null, metrics);
+      accumulateBucket(buckets, header.startedAt, header.model ?? null, metrics, sinceMs, bucketMs, lifecycle, cost);
+      accumulate(fleet, "", "", header, metrics, lifecycle, cost);
       if (header.agentId)
-        accumulate(agents, header.agentId, header.agentName ?? header.agentId, header, metrics, lifecycle);
+        accumulate(agents, header.agentId, header.agentName ?? header.agentId, header, metrics, lifecycle, cost);
       if (header.squadId)
         accumulate(
           squads,
@@ -407,12 +444,15 @@ export function readAgentRuntimeTokenUsage(input: {
           header,
           metrics,
           lifecycle,
+          cost,
         );
-      if (header.model) accumulate(models, header.model, header.model, header, metrics, lifecycle);
+      if (header.model) accumulate(models, header.model, header.model, header, metrics, lifecycle, cost);
       facts.push({
         ...sessionRowOf(header, metrics, endedAt, lifecycle),
+        ...(mutable ? { usage: "pending" as const } : {}),
         agentId: header.agentId ?? null,
         agentName: header.agentName ?? null,
+        squadId: header.squadId ?? null,
         kindId: header.kindId ?? null,
         instanceId: header.instanceId,
         bucketIndex: tokenUsageBucketIndexOf(buckets.length, header.startedAt, sinceMs, bucketMs),
@@ -434,7 +474,7 @@ export function readAgentRuntimeTokenUsage(input: {
       ...countersOf(accumulator),
       ...sessionOutcomesOf(accumulator, sessionOutcome),
     });
-  return {
+  const base: AgentRuntimeTokenUsageResult = {
     ok: true,
     status: pending ? "pending" : "ready",
     range: input.range,
@@ -452,12 +492,30 @@ export function readAgentRuntimeTokenUsage(input: {
     models: [...models]
       .map(([model, row]) => ({ model, ...rowOf(row) }))
       .sort(compareRows)
-      .slice(0, tokenUsageInsightLimits.models),
+      .slice(0, live.length ? undefined : tokenUsageInsightLimits.models),
     ...insights,
     pricing: { version: modelPricingVersion },
     watermark: input.cut.watermark,
     sourceRevision: input.cut.sourceRevision,
   };
+  if (!cacheable) return base;
+  const entry: UsageEntry = {
+    key,
+    lower,
+    upper,
+    watermark: input.cut.watermark,
+    revision: input.cut.sourceRevision,
+    base,
+    live,
+    previousCosts,
+    overlay: live.some((item) => item.index >= 0) ? prepareOverlay(facts, live, input.taskOf, base) : null,
+  };
+  if (
+    !pending &&
+    Buffer.byteLength(JSON.stringify(entry)) <= storageReadPolicy.defaultValue.watermarkReadCache.maxEntryBytes
+  )
+    usageCache.set(input.projection, entry);
+  return renderUsage(entry, input.rootDir, previousUntilMs);
 }
 
 /** Member-scoped detail read: paginated reads delegate pure snapshot/paging orchestration to
@@ -576,6 +634,7 @@ export function readAgentRuntimeTokenUsageDetail(input: {
 }
 
 export function agentRuntimeTokenUsageHandler(context: {
+  readonly repoId?: string;
   readonly rootDir: string;
   readonly now: () => string;
   readonly projection: Pick<
@@ -587,6 +646,7 @@ export function agentRuntimeTokenUsageHandler(context: {
 }): AgentRuntimeTokenUsageResult {
   const cut = context.projection.readCut();
   return readAgentRuntimeTokenUsage({
+    repoId: context.repoId ?? context.rootDir,
     rootDir: context.rootDir,
     now: context.now(),
     range: context.range,
@@ -729,7 +789,7 @@ export function agentRuntimeTokenUsageReadHandlers(context: {
           groupBy,
         );
       }
-      return agentRuntimeTokenUsageHandler({ ...context, range });
+      return agentRuntimeTokenUsageHandler({ ...context, repoId: context.input?.repoId ?? context.rootDir, range });
     },
     "repo.agentRuntime.tokenUsageDetail": (payload, binding) => {
       const range = agentRuntimeTokenUsageRangeOf(payload),
@@ -856,6 +916,7 @@ function accumulateBucket(
   sinceMs: number,
   bucketMs: number,
   lifecycle: DispatchLifecycleSummary,
+  price = dispatchCost(model, metrics),
 ): void {
   const bucket = buckets[tokenUsageBucketIndexOf(buckets.length, startedAt, sinceMs, bucketMs)];
   if (bucket === undefined) return;
@@ -867,7 +928,7 @@ function accumulateBucket(
     bucket.outputTokens += metrics.outputTokens;
     bucket.totalTokens += metrics.totalTokens;
     bucket.toolCallCount += metrics.toolCallCount;
-    bucket.costUsd += dispatchCost(model, metrics).costUsd;
+    bucket.costUsd += price.costUsd;
   }
   const provenance = cacheWriteProvenanceOf(metrics);
   if (provenance === "unreported") bucket.cacheWriteUnreportedDispatches += 1;
@@ -884,6 +945,7 @@ function accumulate(
   header: UsageHeader,
   metrics: EffectiveRuntimeMetrics | null,
   lifecycle: DispatchLifecycleSummary,
+  cost = dispatchCost(header.model ?? null, metrics),
 ): void {
   const accumulator = map.get(key) ?? { ...emptyAccumulator(), name };
   accumulator.sessions.add(header.runtimeSessionId);
@@ -894,7 +956,6 @@ function accumulate(
     accumulator.counters.outputTokens += metrics.outputTokens;
     accumulator.counters.totalTokens += metrics.totalTokens;
     accumulator.counters.toolCallCount += metrics.toolCallCount;
-    const cost = dispatchCost(header.model ?? null, metrics);
     accumulator.counters.costUsd += cost.costUsd;
     accumulator.counters.unpricedTokens += cost.unpricedTokens;
   }
@@ -995,13 +1056,16 @@ function sessionOutcomesOf(
   accumulator: UsageAccumulator,
   sessionOutcome: ReadonlyMap<string, AgentRuntimeTokenUsageOutcome>,
 ): AgentRuntimeTokenUsageSessionOutcomes {
-  const ended = (outcome: AgentRuntimeTokenUsageOutcome): number =>
-    [...accumulator.sessions].filter((sessionId) => sessionOutcome.get(sessionId) === outcome).length;
-  return {
-    succeededSessions: ended("succeeded"),
-    failedSessions: ended("failed"),
-    cancelledSessions: ended("cancelled"),
-  };
+  let succeededSessions = 0,
+    failedSessions = 0,
+    cancelledSessions = 0;
+  for (const id of accumulator.sessions) {
+    const outcome = sessionOutcome.get(id);
+    if (outcome === "succeeded") succeededSessions++;
+    else if (outcome === "failed") failedSessions++;
+    else if (outcome === "cancelled") cancelledSessions++;
+  }
+  return { succeededSessions, failedSessions, cancelledSessions };
 }
 
 type MemberRow = AgentRuntimeTokenUsageAgentRow | AgentRuntimeTokenUsageSquadRow | AgentRuntimeTokenUsageModelRow;
@@ -1172,4 +1236,346 @@ export function serializeAgentRuntimeTokenUsageDetail(value: unknown): string {
   const errors = validateAgentRuntimeTokenUsageDetail(value);
   if (errors.length) throw new Error(errors.join("; "));
   return `${JSON.stringify(value)}\n`;
+}
+
+// A projection object belongs to one reader generation. Keep one bounded window
+// per generation, so rollback, eviction and detach cannot resurrect an older cut.
+type LiveRow = { row: DispatchProjectionRow; header: UsageHeader; lifecycle: DispatchLifecycleSummary; index: number };
+type UsageEntry = {
+  key: string;
+  lower: number;
+  upper: number;
+  watermark: number;
+  revision: number;
+  base: AgentRuntimeTokenUsageResult;
+  live: LiveRow[];
+  previousCosts: number[];
+  overlay: ReturnType<typeof prepareOverlay> | null;
+};
+const usageCache = new WeakMap<TokenUsageProjection, UsageEntry>();
+type Writable<T> = { -readonly [K in keyof T]: Writable<T[K]> };
+type MutableUsage = Writable<AgentRuntimeTokenUsageResult>;
+type Fact = TokenUsageDispatchFact & { readonly squadId: string | null };
+const providerKey = (f: { kindId: string | null; instanceId: string }) => (f.kindId ?? "unknown") + "\0" + f.instanceId;
+function addDuration(a: number | null, b: number | null) {
+  return b === null ? a : (a ?? 0) + b;
+}
+
+// Membership, attribution and lifecycle outcomes are fixed at a cut. Live
+// metrics can only increase a zero contribution. Keep the leaderboard plus
+// every candidate that can enter it, including series hidden in "other".
+function prepareOverlay(facts: Fact[], live: LiveRow[], taskOf: TaskLookup, base: AgentRuntimeTokenUsageResult) {
+  const indexes = new Set(live.map((item) => item.index));
+  const current = live.filter((item) => item.index >= 0);
+  const dynamic = current.map((item) => facts[item.index]!);
+  const activeSessions = new Set(dynamic.map((f) => f.runtimeSessionId));
+  const sessions = new Map<
+    string,
+    { latest: Fact; start: string; tokens: number; tools: number; duration: number | null; reported: boolean }
+  >();
+  const works = new Map<string, WorkRuleTask | null>();
+  const workOf = (id: string) => {
+    if (!works.has(id)) works.set(id, workRootWalk(id, taskOf));
+    return works.get(id) ?? null;
+  };
+  const taskGroups = new Map<string, Fact[]>(),
+    workGroups = new Map<string, Fact[]>();
+  const providers = new Map<string, AgentRuntimeTokenUsageUnreportedProvider>();
+  for (const f of dynamic) {
+    if (f.taskId) {
+      taskGroups.set(f.taskId, []);
+      const work = workOf(f.taskId);
+      if (work) workGroups.set(work.taskId, []);
+    }
+    providers.set(providerKey(f), { kindId: f.kindId ?? "unknown", instanceId: f.instanceId, dispatchCount: 0 });
+  }
+  const series = (kind: "agents" | "models") => {
+    const key = (f: Fact) => (kind === "agents" ? f.agentId : f.model);
+    const needed = new Set([...dynamic.map(key), ...base.trend[kind].map((s) => s.key)]);
+    const rows = new Map<string, Writable<AgentRuntimeTokenUsageTrendSeries>>();
+    for (const f of facts) {
+      const id = key(f);
+      if (id === null || !needed.has(id) || f.bucketIndex < 0) continue;
+      const row = rows.get(id) ?? {
+        key: id,
+        name: kind === "agents" ? (f.agentName ?? id) : id,
+        totalTokens: new Array<number>(base.buckets.length).fill(0),
+      };
+      row.totalTokens[f.bucketIndex]! += f.totalTokens;
+      rows.set(id, row);
+    }
+    return [...rows.values()];
+  };
+  // Preserve IEEE-754 addition order when a running attempt precedes a priced
+  // settlement. Store only numeric suffixes; a negative slot denotes a live cost.
+  const costs = new Map<string, number[]>();
+  for (const [index, f] of facts.entries()) {
+    const session = sessions.get(f.runtimeSessionId) ?? {
+      latest: f,
+      start: f.startedAt,
+      tokens: 0,
+      tools: 0,
+      duration: null,
+      reported: false,
+    };
+    const delta = Date.parse(f.startedAt) - Date.parse(session.latest.startedAt);
+    if (delta > 0 || (delta === 0 && f.dispatchId > session.latest.dispatchId)) session.latest = f;
+    if (Date.parse(f.startedAt) < Date.parse(session.start)) session.start = f.startedAt;
+    session.tokens += f.totalTokens;
+    session.tools += f.toolCallCount;
+    session.duration = addDuration(session.duration, f.durationMs);
+    session.reported ||= f.usage === "reported";
+    sessions.set(f.runtimeSessionId, session);
+    const work = f.taskId ? workOf(f.taskId) : null;
+    if (f.taskId) taskGroups.get(f.taskId)?.push(f);
+    if (work) workGroups.get(work.taskId)?.push(f);
+    const provider = providers.get(providerKey(f));
+    if (provider && f.usage === "unavailable")
+      providers.set(providerKey(f), { ...provider, dispatchCount: provider.dispatchCount + 1 });
+    const cost = indexes.has(index) ? -index - 1 : dispatchCost(f.model, f).costUsd;
+    if (cost !== 0) {
+      for (const key of costKeys(f, work?.taskId)) {
+        if (!key) continue;
+        const seq = costs.get(key) ?? [0];
+        if (cost > 0 && seq.length === 1) seq[0]! += cost;
+        else seq.push(cost);
+        costs.set(key, seq);
+      }
+    }
+  }
+  const sizes: number[] = [],
+    active = [];
+  let duration = 0,
+    tools = 0;
+  for (const [id, s] of sessions) {
+    tools += s.tools;
+    duration += s.duration ?? 0;
+    if (activeSessions.has(id))
+      active.push({ id, ...s, title: s.latest.taskId === null ? null : (taskOf(s.latest.taskId)?.title ?? null) });
+    else if (s.reported) sizes.push(s.tokens);
+  }
+  sizes.sort((a, b) => a - b);
+  const summarize = (group: Fact[]) => tokenUsageInsights({ facts: group, taskOf, workOf, bucketCount: 0 });
+  return {
+    tasks: [...taskGroups.values()].map((group) => summarize(group).tasks[0]!),
+    works: [...workGroups.values()].map((group) => summarize(group).works[0]!),
+    series: { agents: series("agents"), models: series("models") },
+    providers: [...providers.values()],
+    active,
+    duration,
+    tools,
+    slots: dynamic.map((f, i) => ({
+      index: current[i]!.index,
+      bucket: f.bucketIndex,
+      work: f.taskId ? workOf(f.taskId)?.taskId : undefined,
+    })),
+    costs: [...costs].filter(([, seq]) => seq.length > 1),
+    sizes,
+    count: sessions.size,
+  };
+}
+
+function costKeys(f: Fact, work?: string) {
+  return [
+    "*",
+    "b" + f.bucketIndex,
+    f.agentId && "a" + f.agentId,
+    f.squadId && "s" + f.squadId,
+    f.model && "m" + f.model,
+    f.taskId && "t" + f.taskId,
+    work && "w" + work,
+  ];
+}
+
+function overlayCounters(
+  target: Writable<AgentRuntimeTokenUsageTotals> | MutableBucket,
+  item: LiveRow,
+  metrics: EffectiveRuntimeMetrics | null,
+) {
+  if (item.lifecycle.policy?.attemptSettled) target.usageUnavailableDispatches--;
+  const usage = usageOf(metrics, item.lifecycle);
+  if (usage === "reported") target.usageReportedDispatches++;
+  if (usage === "unavailable") target.usageUnavailableDispatches++;
+  if (!metrics) return;
+  target.inputTokens += metrics.inputTokens;
+  target.outputTokens += metrics.outputTokens;
+  target.cacheReadTokens += metrics.cacheReadTokens;
+  target.cacheWriteTokens += metrics.cacheWriteTokens ?? 0;
+  target.totalTokens += metrics.totalTokens;
+  target.toolCallCount += metrics.toolCallCount;
+  const provenance = cacheWriteProvenanceOf(metrics);
+  if (provenance === "unreported") target.cacheWriteUnreportedDispatches++;
+  if (provenance === "unitemized") target.cacheWriteUnitemizedDispatches++;
+  if ("unpricedTokens" in target)
+    target.unpricedTokens += dispatchCost(item.header.model ?? null, metrics).unpricedTokens;
+}
+
+function renderUsage(entry: UsageEntry, rootDir: string, until: number): AgentRuntimeTokenUsageResult {
+  const result = structuredClone(entry.base) as MutableUsage;
+  result.previous.until = new Date(until).toISOString();
+  const data = entry.overlay;
+  if (!entry.live.length) return result;
+  const agents = new Map(result.agents.map((r) => [r.agentId, r])),
+    squads = new Map(result.squads.map((r) => [r.squadId, r])),
+    models = new Map(result.models.map((r) => [r.model, r]));
+  const tasks = new Map(result.tasks.map((r) => [r.taskId, r])),
+    works = new Map(result.works.map((r) => [r.workId, r]));
+  const providers = new Map(result.unreported.map((r) => [providerKey(r), r]));
+  const active = new Map(data?.active.map((s) => [s.id, { ...s }]));
+  const series = structuredClone(data?.series);
+  const trends = {
+    agents: new Map(series?.agents.map((r) => [r.key, r])),
+    models: new Map(series?.models.map((r) => [r.key, r])),
+  };
+  for (const row of data?.tasks ?? []) tasks.set(row.taskId, { ...row });
+  for (const row of data?.works ?? []) works.set(row.workId, { ...row });
+  for (const row of data?.providers ?? []) providers.set(providerKey(row), { ...row });
+  const costs = new Map<number, number>(),
+    previous: number[] = [];
+  const slots = new Map(data?.slots.map((slot) => [slot.index, slot]));
+  let duration = data?.duration ?? 0,
+    tools = data?.tools ?? 0;
+  for (const [i, item] of entry.live.entries()) {
+    const {
+      header: h,
+      metrics,
+      endedAt,
+      lifecycle,
+    } = resolveLiveDispatchEntry(rootDir, item.row, item.header, item.lifecycle);
+    const price = dispatchCost(h.model ?? null, metrics).costUsd;
+    if (item.index < 0) {
+      overlayCounters(result.previous.totals, item, metrics);
+      previous[i] = price;
+      continue;
+    }
+    const slot = slots.get(item.index)!;
+    costs.set(item.index, price);
+    const fact = sessionRowOf(h, metrics, endedAt, lifecycle);
+    const amount = fact.totalTokens;
+    overlayCounters(result.totals, item, metrics);
+    if (slot.bucket >= 0) overlayCounters(result.buckets[slot.bucket]!, item, metrics);
+    if (h.agentId) overlayCounters(agents.get(h.agentId)!, item, metrics);
+    if (h.squadId) overlayCounters(squads.get(h.squadId)!, item, metrics);
+    if (h.model) overlayCounters(models.get(h.model)!, item, metrics);
+    if (h.taskId) tasks.get(h.taskId)!.totalTokens += amount;
+    if (slot.work) works.get(slot.work)!.totalTokens += amount;
+    if (fact.usage === "unavailable") providers.get(providerKey({ ...h, kindId: h.kindId ?? null }))!.dispatchCount++;
+    for (const kind of ["agents", "models"] as const) {
+      const key = kind === "agents" ? h.agentId : h.model;
+      if (key && slot.bucket >= 0) trends[kind].get(key)!.totalTokens[slot.bucket]! += amount;
+    }
+    const session = active.get(h.runtimeSessionId)!;
+    result.outcomes.find((row) => row.outcome === session.latest.outcome)!.totalTokens += amount;
+    session.tokens += amount;
+    session.tools += fact.toolCallCount;
+    session.reported ||= fact.usage === "reported";
+    if (session.duration === null && fact.durationMs !== null) result.sessions.timedSessions++;
+    session.duration = addDuration(session.duration, fact.durationMs);
+    duration += fact.durationMs ?? 0;
+    tools += fact.toolCallCount;
+  }
+  if (entry.previousCosts.length)
+    result.previous.totals.costUsd = entry.previousCosts.reduce((sum, n) => sum + (n < 0 ? previous[-n - 1]! : n), 0);
+  result.models.sort(compareRows).splice(tokenUsageInsightLimits.models);
+  if (!data || !series) return result;
+  for (const [key, seq] of data.costs) {
+    const id = key.slice(1);
+    const target =
+      key === "*"
+        ? result.totals
+        : key[0] === "a"
+          ? agents.get(id)
+          : key[0] === "s"
+            ? squads.get(id)
+            : key[0] === "m"
+              ? models.get(id)
+              : key[0] === "t"
+                ? tasks.get(id)
+                : key[0] === "w"
+                  ? works.get(id)
+                  : result.buckets[Number(id)];
+    if (target) target.costUsd = seq.reduce((sum, n) => sum + (n < 0 ? costs.get(-n - 1)! : n), 0);
+  }
+  result.agents.sort(compareRows);
+  result.squads.sort(compareRows);
+  result.tasks = [...tasks.values()]
+    .sort((a, b) => b.totalTokens - a.totalTokens || a.taskId.localeCompare(b.taskId))
+    .slice(0, tokenUsageInsightLimits.tasks);
+  result.works = [...works.values()]
+    .sort((a, b) => b.totalTokens - a.totalTokens || a.workId.localeCompare(b.workId))
+    .slice(0, tokenUsageInsightLimits.works);
+  result.unreported = [...providers.values()]
+    .filter((p) => p.dispatchCount > 0)
+    .sort(
+      (a, b) =>
+        b.dispatchCount - a.dispatchCount ||
+        a.kindId.localeCompare(b.kindId) ||
+        a.instanceId.localeCompare(b.instanceId),
+    )
+    .slice(0, tokenUsageInsightLimits.unreportedProviders);
+  for (const kind of ["agents", "models"] as const) {
+    const total = (r: AgentRuntimeTokenUsageTrendSeries) => r.totalTokens.reduce((a, b) => a + b, 0);
+    const named = series[kind]
+      .filter((r) => total(r) > 0)
+      .sort((a, b) => total(b) - total(a) || a.key!.localeCompare(b.key!))
+      .slice(0, tokenUsageInsightLimits.trendSeries);
+    const rest = result.buckets.map((b, i) => b.totalTokens - named.reduce((sum, r) => sum + r.totalTokens[i]!, 0));
+    if (rest.some((n) => n > 0)) named.push({ key: null, name: "", totalTokens: rest });
+    result.trend[kind] = named;
+  }
+  const stats = result.sessions,
+    top = new Map(stats.top.map((s) => [s.runtimeSessionId, s]));
+  const sizes: number[] = [];
+  for (const s of active.values()) {
+    const f = s.latest;
+    if (s.tokens > 0)
+      top.set(s.id, {
+        runtimeSessionId: s.id,
+        agentId: f.agentId,
+        agentName: f.agentName,
+        taskId: f.taskId,
+        taskTitle: s.title,
+        model: f.model,
+        startedAt: s.start,
+        durationMs: s.duration,
+        outcome: f.outcome,
+        totalTokens: s.tokens,
+        toolCallCount: s.tools,
+      });
+    if (s.reported) {
+      sizes.push(s.tokens);
+      const bin = stats.distribution.find((b) => b.ceiling === null || s.tokens < b.ceiling)!;
+      bin.sessionCount++;
+      bin.totalTokens += s.tokens;
+    }
+  }
+  for (const s of data.active)
+    if (s.reported) {
+      const bin = stats.distribution.find((b) => b.ceiling === null || s.tokens < b.ceiling)!;
+      bin.sessionCount--;
+      bin.totalTokens -= s.tokens;
+    }
+  stats.top = [...top.values()]
+    .sort((a, b) => b.totalTokens - a.totalTokens || a.runtimeSessionId.localeCompare(b.runtimeSessionId))
+    .slice(0, tokenUsageInsightLimits.topSessions);
+  stats.reportedSessions = data.sizes.length + sizes.length;
+  stats.averageTokens = stats.reportedSessions
+    ? Math.round(stats.distribution.reduce((sum, b) => sum + b.totalTokens, 0) / stats.reportedSessions)
+    : 0;
+  stats.averageToolCalls = Math.round(tools / data.count);
+  stats.averageDurationMs = stats.timedSessions ? Math.round(duration / stats.timedSessions) : null;
+  const rank = (share: number) => {
+    const i = Math.max(0, Math.ceil(stats.reportedSessions * share) - 1),
+      start = Math.max(0, i - sizes.length);
+    return (
+      data.sizes
+        .slice(start, i + 1)
+        .concat(sizes)
+        .sort((a, b) => a - b)[i - start] ?? 0
+    );
+  };
+  stats.medianTokens = rank(0.5);
+  stats.p90Tokens = rank(0.9);
+  stats.maxTokens = rank(1);
+  return result;
 }

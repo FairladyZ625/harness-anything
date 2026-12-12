@@ -1934,6 +1934,19 @@ test("settled tokenUsage rows skip disk stream reads and batch lifecycle, task i
     assert.equal(taskIndexCalls, 2, "child tasks and work-root parent must preload in 2 batched readTaskIndex calls");
     assert.equal(getEntityCalls, 2, "squad entity labels must cache per unique squadId");
 
+    appendRuntimeWorkerRecord(rootDir, liveDispatchId, metrics(603, 20, 10, 4));
+    const warm = agentRuntimeTokenUsageHandler({ rootDir, now: () => NOW, projection, range: "today" });
+    assert.equal(warm.totals.totalTokens, settledCount * 150 + 633);
+    assert.equal(lifecycleCalls, 2, "same cut reuses the canonical settled aggregation");
+    assert.equal(taskIndexCalls, 2);
+    const fresh = agentRuntimeTokenUsageHandler({
+      rootDir,
+      now: () => NOW,
+      projection: { ...projection },
+      range: "today",
+    });
+    assert.equal(JSON.stringify(warm), JSON.stringify(fresh));
+
     lifecycleCalls = 0;
     openedPaths.length = 0;
     const detail = readAgentRuntimeTokenUsageDetail({

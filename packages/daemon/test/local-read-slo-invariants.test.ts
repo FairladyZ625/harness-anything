@@ -40,6 +40,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instance-types.ts";
 import {
   agentRuntimeTokenUsageHandler,
+  readAgentRuntimeTokenUsage,
   validateAgentRuntimeTokenUsage,
 } from "../src/daemon-host/agent-runtime-token-usage.ts";
 import type { DaemonHostApiContext } from "../src/daemon-host/daemon-host-context.ts";
@@ -1343,6 +1344,108 @@ test("SLO Invariant 6 (PR #5115): repo.agentRuntime.tokenUsage 30d settled dispa
     });
     assert.deepEqual(validateAgentRuntimeTokenUsage(mixedUsage), []);
     assert.equal(mixedUsage.totals.totalTokens, settledCount * 150 + 500);
+    let revision = 5000,
+      pages = 0;
+    const mutable = mixedRows.at(-1)!;
+    const rows = Array.from({ length: 4000 }, (_, i) => {
+      const source = settledRows[i % settledCount]!;
+      const dispatchId = "dispatch_" + (i + 1).toString(16).padStart(24, "0");
+      const startedAt = new Date(Date.parse(nowIso) - (4000 - i) * 600000).toISOString();
+      return {
+        ...source,
+        event: {
+          ...source.event,
+          payload: {
+            ...source.event.payload,
+            dispatchId,
+            startedAt,
+            agentId: "agent-" + (i % 14),
+            taskId: "task-" + (i % 40),
+            runtimeSessionId: i === 3 ? "runtime-live-30d" : "s-" + i,
+            definitionSnapshot: { ...source.event.payload.definitionSnapshot, model: "gpt-5" },
+          },
+        },
+        endedAt: startedAt,
+      };
+    });
+    const active = {
+      ...mutable,
+      event: {
+        ...mutable.event,
+        payload: {
+          ...mutable.event.payload,
+          startedAt: rows[3]!.event.payload.startedAt,
+          taskId: "task-3",
+          agentId: "agent-3",
+          definitionSnapshot: { ...mutable.event.payload.definitionSnapshot, model: "gpt-5" },
+        },
+      },
+    };
+    const heavy = [...rows.slice(0, 4), active, ...rows.slice(4)];
+    const base = makeProjection(heavy, mixedLifecycle);
+    const projection = {
+      ...base,
+      readCut: () => ({ status: "ready" as const, watermark: revision, sourceRevision: revision }),
+      readRuntimeDispatchPage: (q: Parameters<TaskProjection["readRuntimeDispatchPage"]>[0]) => {
+        pages++;
+        const offset = q.cursor ? heavy.findIndex((r) => r.event.payload.dispatchId === q.cursor?.dispatchId) + 1 : 0;
+        const page = heavy.slice(offset, offset + q.limit),
+          end = page.at(-1)!.event.payload;
+        return {
+          rows: page,
+          done: offset + page.length === heavy.length,
+          nextCursor: { startedAt: end.startedAt!, dispatchId: end.dispatchId },
+        };
+      },
+    };
+    let clock = nowIso;
+    const readUsage = (repoId = "a", range: "30d" | "7d" = "30d") =>
+      agentRuntimeTokenUsageHandler({ rootDir, repoId, projection, range, now: () => clock });
+    const reference = () =>
+      readAgentRuntimeTokenUsage({
+        rootDir,
+        projection: { ...projection },
+        now: clock,
+        range: "30d",
+        cut: projection.readCut(),
+        entityLabel: (id) => id,
+        taskOf: (taskId) => ({ taskId, title: taskId, taskClass: "task", parentTaskId: null }),
+      });
+    const compare = (value: ReturnType<typeof readUsage>) =>
+      assert.equal(JSON.stringify(value), JSON.stringify(reference()));
+    compare(readUsage());
+    const coldPages = pages;
+    clock = new Date(Date.parse(clock) + 1).toISOString();
+    appendRuntimeWorkerRecord(rootDir, liveDispatchId, {
+      kind: "runtime_metrics",
+      inputTokens: 90000,
+      cacheReadTokens: 1,
+      outputTokens: 120,
+      totalTokens: 90120,
+      toolCallCount: 3,
+      compacted: false,
+      raw: {},
+    });
+    const updated = readUsage();
+    assert.equal(pages, coldPages, "active overlay must read zero history pages");
+    assert.equal(updated.totals.totalTokens, 4000 * 150 + 90120);
+    compare(updated);
+    for (const invalidate of [
+      () => {
+        revision++;
+      },
+      () => {
+        revision--;
+      },
+      () => {},
+      () => {},
+    ].entries()) {
+      const [i, change] = invalidate;
+      change();
+      const before = pages;
+      readUsage(i >= 2 ? "b" : "a", i === 3 ? "7d" : "30d");
+      assert.ok(pages > before, "revision, rollback, repository or window changes must miss");
+    }
     const jsonlOpens = openedPaths.filter((p) => p.endsWith(".jsonl"));
     assert.ok(jsonlOpens.length > 0, "the single unsettled live dispatch must read its stream");
     assert.ok(

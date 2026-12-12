@@ -18,10 +18,13 @@ export interface DecisionReadinessSource {
 }
 
 export interface AsyncDecisionReadinessSource {
+  readonly prior?: ReadinessSnapshot | undefined;
+  readonly save?: (snapshot: ReadinessSnapshot) => void;
   readonly query: (
     rootDir: string,
     args: readonly string[],
     allowNoMatch?: boolean,
+    line?: (value: string) => void,
   ) => Promise<{ readonly ok: boolean; readonly stdout: string }>;
 }
 
@@ -71,15 +74,20 @@ function finalizeReadinessProjection(
   files: readonly string[],
   projected: DecisionReadinessProjection[],
   scoped: readonly ScopedReadinessEntry[],
-  driftRead: { readonly ok: boolean; readonly stdout: string },
-  conflictRead: { readonly ok: boolean; readonly stdout: string },
+  history: History | null,
+  conflicts: ReadonlySet<string> | null,
 ): readonly DecisionReadinessProjection[] {
-  const conflicts = conflictRead.ok ? conflictPaths(conflictRead.stdout) : new Set<string>();
-  const { maxCommittedAtMsByPath, firstHistoryIndexByPath, commitTimes } = indexHistory(
-    files,
-    driftRead.ok ? driftRead.stdout : "",
-  );
-  const conflictingByPath = files.map((file) => conflicts.has(file));
+  const maxCommittedAtMsByPath = new Float64Array(files.length).fill(Number.NEGATIVE_INFINITY),
+    firstHistoryIndexByPath = new Uint32Array(files.length),
+    commitTimes: string[] = [];
+  files.forEach((file, index) => {
+    const seen = history?.get(file);
+    if (!seen) return;
+    maxCommittedAtMsByPath[index] = seen.max;
+    firstHistoryIndexByPath[index] = seen.order;
+    commitTimes[seen.order] = seen.at;
+  });
+  const conflictingByPath = files.map((file) => conflicts?.has(file));
   for (const { index, scope, since } of scoped) {
     const changed: string[] = [],
       conflicting: string[] = [];
@@ -99,8 +107,8 @@ function finalizeReadinessProjection(
     // Git log traversal order and committer timestamps can disagree after a merge.
     const lastCommitAt = commitTimes[firstHistoryIndex] ?? null;
     const scopeUnknown = scope.unresolved.length > 0,
-      driftUnknown = !Number.isFinite(since) || !driftRead.ok || (changed.length > 0 && lastCommitAt === null),
-      conflictUnknown = !conflictRead.ok;
+      driftUnknown = !Number.isFinite(since) || history === null || (changed.length > 0 && lastCommitAt === null),
+      conflictUnknown = conflicts === null;
     const appliesToDrift: DecisionReadinessProjection["appliesToDrift"] = changed.length
       ? {
           state: "drift",
@@ -179,7 +187,18 @@ export function projectDecisionReadiness(
     ["grep", "-n", "-I", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...roots],
     true,
   );
-  return finalizeReadinessProjection(basis, files, projected, scoped, driftRead, conflictRead);
+  const history = historyReader(new Set(files));
+  if (driftRead.ok) for (const line of driftRead.stdout.split("\n")) history.line(line);
+  const markers = markerReader();
+  if (conflictRead.ok) for (const line of conflictRead.stdout.split("\n")) markers.line(line);
+  return finalizeReadinessProjection(
+    basis,
+    files,
+    projected,
+    scoped,
+    driftRead.ok ? history.rows : null,
+    conflictRead.ok ? markers.conflicts : null,
+  );
 }
 
 export async function projectDecisionReadinessAsync(
@@ -197,21 +216,145 @@ export async function projectDecisionReadinessAsync(
   if (!tree.ok) return input.decisions.map(() => unknown(basis, "The canonical Git cut is unavailable."));
   const { files, projected, scoped, roots, earliest } = prepareReadinessScope(basis, tree.stdout, input.decisions);
   if (!scoped.length) return projected;
-  const [driftRead, conflictRead] = await Promise.all([
-    earliest
-      ? source.query(input.rootDir, [
-          "log",
-          "--format=%x1e%cI",
-          "--name-only",
-          `--since=${earliest.decision.proposedAt}`,
-          basis,
-          "--",
-          ...roots,
-        ])
-      : Promise.resolve({ ok: false as const, stdout: "" }),
-    source.query(input.rootDir, ["grep", "-n", "-I", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...roots], true),
+  const paths = coveringRoots(roots);
+  const scopeKey = JSON.stringify([paths, earliest?.decision.proposedAt]);
+  const prior = source.prior?.scopeKey === scopeKey ? source.prior : undefined;
+  const [scan, conflicts] = await Promise.all([
+    earliest ? readHistory(source, input.rootDir, basis, paths, earliest.decision.proposedAt, prior) : null,
+    readConflicts(source, input.rootDir, basis, paths, prior),
   ]);
-  return finalizeReadinessProjection(basis, files, projected, scoped, driftRead, conflictRead);
+  if (scan && conflicts) source.save?.({ basis, scopeKey, conflicts, anchor: scan.anchor, tail: scan.tail });
+  return finalizeReadinessProjection(basis, files, projected, scoped, scan?.rows ?? null, conflicts);
+}
+
+// Git compares each pathspec at each tree step. Descendants of a literal root
+// cannot add paths. Keep the original roots on the wire and for range resolution.
+function coveringRoots(roots: readonly string[]) {
+  const set = new Set(roots);
+  return roots.filter((root) => {
+    for (let i = root.indexOf("/"); i >= 0; i = root.indexOf("/", i + 1)) {
+      const parent = root.slice(0, i);
+      if (set.has(parent) && !/[:*?[]/u.test(parent)) return false;
+    }
+    return true;
+  });
+}
+
+type History = Map<string, { at: string; max: number; order: number }>;
+interface ReadinessSnapshot {
+  readonly scopeKey: string;
+  readonly basis: string;
+  readonly anchor: string;
+  readonly tail: History;
+  readonly conflicts: ReadonlySet<string>;
+}
+
+// A merge can prune an entire parent under Git's path simplification. Only
+// splice at a commit reached by *every* branch, strictly older than the prefix.
+// Otherwise a range could omit history or reorder lastCommitAt under clock skew.
+function historyCut(stdout: string, basis: string, since: string, prior?: ReadinessSnapshot) {
+  const pendingParents = new Set([basis]),
+    prefix = new Set<string>();
+  let anchor = basis,
+    min = Infinity,
+    reuse = false,
+    branched = false;
+  const recent = new Set<string>();
+  for (const line of stdout.split("\n")) {
+    const [time, id, ...parents] = line.split(" ");
+    const sha = id?.replace(/^-/u, "");
+    if (!sha || !pendingParents.has(sha)) break;
+    const timestamp = Number(time);
+    if (pendingParents.size === 1 && (!branched || timestamp < min)) {
+      if (recent.size <= 16) {
+        anchor = sha;
+        for (const id of recent) prefix.add(id);
+      }
+      if (sha === prior?.anchor) {
+        reuse = true;
+        break;
+      }
+    }
+    if (timestamp < Math.floor(Date.parse(since) / 1000)) break;
+    min = Math.min(min, timestamp);
+    recent.add(sha);
+    Reflect.apply(Set.prototype.delete, pendingParents, [sha]);
+    if (parents.some((parent) => recent.has(parent))) break;
+    branched ||= parents.length > 1;
+    for (const parent of parents) pendingParents.add(parent);
+  }
+  return { anchor, prefix, reuse };
+}
+
+async function readHistory(
+  source: AsyncDecisionReadinessSource,
+  dir: string,
+  basis: string,
+  roots: readonly string[],
+  since: string,
+  prior?: ReadinessSnapshot,
+) {
+  const graph = source.save
+    ? await source.query(dir, [
+        "rev-list",
+        "--parents",
+        "--timestamp",
+        ...(prior ? ["--boundary", "--since=" + since, prior.anchor + ".." + basis] : ["-n", "17", basis]),
+      ])
+    : null;
+  const { anchor, prefix, reuse } = historyCut(graph?.stdout ?? "", basis, since, prior);
+  if (prior && prior.anchor === basis) return { anchor: basis, tail: prior.tail, rows: prior.tail };
+  const head = historyReader(),
+    tail = historyReader();
+  let reader = tail;
+  const consume = (line: string) => {
+    if (line.startsWith("\x1e")) {
+      const [date, sha] = line.split(" ");
+      reader = sha && prefix.has(sha) ? head : tail;
+      reader.line(date!);
+    } else reader.line(line);
+  };
+  const range = reuse && prior ? prior.anchor + ".." + basis : basis;
+  const log = await source.query(
+    dir,
+    ["log", "--format=%x1e%cI %H", "--name-only", "--since=" + since, range, "--", ...roots],
+    false,
+    consume,
+  );
+  if (!log.ok) return null;
+  if (log.stdout) for (const line of log.stdout.split("\n")) consume(line);
+  if (reuse && prior) tail.mergeOlder(prior.tail);
+  head.mergeOlder(tail.rows);
+  return { anchor, tail: tail.rows, rows: head.rows };
+}
+
+async function readConflicts(
+  source: AsyncDecisionReadinessSource,
+  dir: string,
+  basis: string,
+  roots: readonly string[],
+  prior?: ReadinessSnapshot,
+) {
+  const markers = markerReader();
+  let paths = roots;
+  if (prior) {
+    const diff = await source.query(dir, ["diff", "--no-renames", "--name-only", prior.basis, basis, "--", ...roots]);
+    if (diff.ok && !diff.stdout) return prior.conflicts;
+    if (diff.ok && diff.stdout.length < 16000 && !/["*?:[]/u.test(diff.stdout)) {
+      paths = diff.stdout.split("\n").filter(Boolean);
+      const changed = new Set(paths);
+      for (const file of prior.conflicts) if (!changed.has(file)) markers.conflicts.add(file);
+    }
+  }
+  const grep = await source.query(
+    dir,
+    ["grep", "-n", "-I", "-o", "-E", "^(<<<<<<<|=======|>>>>>>>)", basis, "--", ...paths],
+    true,
+    markers.line,
+  );
+  if (!grep.ok) return null;
+  if (grep.stdout) for (const line of grep.stdout.split("\n")) markers.line(line);
+  return markers.conflicts;
 }
 
 function resolveScope(
@@ -295,37 +438,43 @@ function unknown(basisCommitSha: string, summary: string): DecisionReadinessProj
 function unique(values: readonly string[]): readonly string[] {
   return [...new Set(values)].sort();
 }
-function indexHistory(files: readonly string[], stdout: string) {
-  // Index only current tree paths. The tree positions also let scope ranges address these
-  // observations directly without a path lookup for each decision.
-  const positionByPath = new Map(files.map((file, index) => [file, index])),
-    maxCommittedAtMsByPath = new Float64Array(files.length).fill(Number.NEGATIVE_INFINITY),
-    firstHistoryIndexByPath = new Uint32Array(files.length),
-    commitTimes: string[] = [];
-  for (const block of stdout.split("\x1e").slice(1)) {
-    const lines = block.split("\n"),
-      committedAt = lines[0]!.trim(),
-      committedAtMs = Date.parse(committedAt);
-    if (!Number.isFinite(committedAtMs)) continue;
-    const index = commitTimes.push(committedAt) - 1;
-    for (let line = 1; line < lines.length; line++) {
-      const position = positionByPath.get(lines[line]!);
-      if (position === undefined) continue;
-      const previous = maxCommittedAtMsByPath[position]!;
-      if (previous === Number.NEGATIVE_INFINITY) firstHistoryIndexByPath[position] = index;
-      if (committedAtMs > previous) maxCommittedAtMsByPath[position] = committedAtMs;
-    }
+// Map insertion order retains the first Git observation. Only the maximum
+// timestamp can still change when a later log entry has a newer clock.
+function historyReader(files?: ReadonlySet<string>) {
+  const rows: History = new Map();
+  let at = "",
+    ms = NaN;
+  function observe(file: string, date: string, time: number) {
+    const existing = rows.get(file);
+    if (!existing) rows.set(file, { at: date, max: time, order: rows.size });
+    else if (time > existing.max) existing.max = time;
   }
-  return { maxCommittedAtMsByPath, firstHistoryIndexByPath, commitTimes };
+  return {
+    rows,
+    line(line: string) {
+      if (line.startsWith("\x1e")) {
+        at = line.slice(1).trim();
+        ms = Date.parse(at);
+      } else if (line && Number.isFinite(ms) && (!files || files.has(line))) observe(line, at, ms);
+    },
+    mergeOlder(other: History) {
+      for (const [file, row] of other) observe(file, row.at, row.max);
+    },
+  };
 }
-function conflictPaths(stdout: string): ReadonlySet<string> {
-  const markers = new Map<string, Set<string>>();
-  for (const line of stdout.split("\n")) {
-    const match = /^(?:[0-9a-f]{40}:)?([^:]+):[0-9]+:(<<<<<<<|=======|>>>>>>>)/u.exec(line);
-    if (!match) continue;
-    const found = markers.get(match[1]!) ?? new Set<string>();
-    found.add(match[2]!);
-    markers.set(match[1]!, found);
-  }
-  return new Set([...markers].filter(([, found]) => found.size === 3).map(([file]) => file));
+function markerReader() {
+  const markers = new Map<string, number>(),
+    conflicts = new Set<string>();
+  return {
+    conflicts,
+    line(line: string) {
+      const match = /^(?:[0-9a-f]{40}:)?([^:]+):[0-9]+:(<<<<<<<|=======|>>>>>>>)/u.exec(line);
+      if (!match) return;
+      const file = match[1]!,
+        bit = match[2] === "<<<<<<<" ? 1 : match[2] === "=======" ? 2 : 4;
+      const mask = (markers.get(file) ?? 0) | bit;
+      markers.set(file, mask);
+      if (mask === 7) conflicts.add(file);
+    },
+  };
 }
