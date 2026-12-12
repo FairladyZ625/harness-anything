@@ -33,20 +33,20 @@ const inputs = await baselineAuthorizationInputs();
 
 const partitionValue = process.env.HARNESS_TEST_PARTITION;
 let partitionTestOrdinal = 0;
-// Four partitions are still used by CRLF and isolated tests. The six- and eight-partition
-// assignments balance the 45 measured mutation cases (dec_7AA16C3758FA4E0C4C177CEBBA/CH1 retires 2 migrate-import cases).
+// Balance measured case durations, then adjust for the eight-way run. Each entry corresponds to a
+// partitionedTest in registration order. CRLF and isolated runs still use four partitions.
 const assignmentsByCount = {
   4: [
-    2, 1, 2, 4, 4, 1, 4, 4, 1, 2, 4, 2, 2, 1, 4, 1, 4, 1, 3, 3, 3, 1, 2, 2, 2, 2, 2, 1, 2, 2, 1, 2, 3, 2, 1, 2, 1, 4, 2,
-    4, 3, 3, 2, 3, 2,
+    1, 4, 2, 2, 1, 3, 3, 2, 4, 2, 1, 1, 2, 4, 3, 3, 3, 3, 1, 1, 1, 4, 2, 1, 1, 1, 3, 3, 3, 4, 1, 4, 3, 3, 4, 2, 1, 1, 2,
+    2, 3, 3, 4, 1, 3,
   ],
   6: [
-    4, 3, 5, 6, 3, 5, 2, 1, 3, 2, 3, 4, 1, 1, 2, 4, 5, 6, 4, 3, 5, 5, 6, 4, 4, 4, 5, 5, 4, 4, 4, 6, 4, 1, 4, 1, 2, 3, 3,
-    1, 5, 6, 4, 2, 5,
+    5, 2, 2, 5, 1, 1, 4, 1, 2, 2, 5, 5, 3, 6, 4, 5, 6, 6, 1, 5, 1, 6, 5, 5, 5, 5, 5, 4, 4, 6, 3, 1, 6, 3, 3, 1, 3, 4, 5,
+    6, 4, 5, 4, 3, 1,
   ],
   8: [
-    1, 5, 6, 7, 8, 5, 2, 5, 3, 2, 4, 6, 7, 8, 3, 4, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7,
-    8, 5, 6, 7, 7, 8,
+    1, 3, 7, 6, 8, 2, 5, 3, 5, 4, 7, 7, 8, 6, 4, 3, 8, 6, 3, 1, 1, 1, 7, 1, 1, 8, 1, 1, 2, 1, 1, 4, 6, 2, 3, 7, 5, 5, 8,
+    5, 4, 1, 6, 2, 2,
   ],
 };
 const partitionAssignments = assignmentsByCount[partitionValue?.split("/")[1]];

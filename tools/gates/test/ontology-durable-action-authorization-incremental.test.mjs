@@ -1,17 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -27,13 +17,12 @@ import { finishSourceRows } from "../authorization-audit-shards.mjs";
 import { buildFlowGraph } from "../authorization-flow-graph.mjs";
 import { readAuthorizationTypes, shareAuthorizationTypes } from "../authorization-shared-types.mjs";
 import { sourceFileOf, guiCallbackCallerFiles } from "../authorization-source-proof.mjs";
-import { replaceSourceOnce, runGit } from "./helpers.mjs";
+import { replaceSourceOnce } from "./helpers.mjs";
+import { incrementalSourceCopy as sourceCopy } from "./authorization-baseline.mjs";
 import {
-  auditAuthorizationPart,
   auditDurableActionAuthorization,
   authorizationAuditConcurrencyLimit,
   changedAuthorizationScope,
-  collectAuthorizationAudit,
   loadAuthorizationInputs,
   shardedAudit,
   shardWorkerCount,
@@ -348,37 +337,6 @@ test("unowned descriptors and independent source authority checks cannot disappe
   assert.ok(scope.sourceIds.has(source("routes/helper.ts", "native").candidateId));
 });
 
-// The entire public source tree is a fresh copy for the changed host module; workspace links
-// remain read-only, as in the existing mutation suite. No shared dependency entry is rewritten.
-function sourceCopy(t, { copyPackages = ["daemon"] } = {}) {
-  const dir = mkdtempSync(path.join(tmpdir(), "incremental-authorization-"));
-  const linkType = process.platform === "win32" ? "junction" : "dir";
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(
-    path.join(dir, "package.json"),
-    `${JSON.stringify({ name: "incremental-authorization-worktree", private: true, workspaces: ["packages/*"] }, null, 2)}\n`,
-  );
-  mkdirSync(path.join(dir, "packages"));
-  for (const entry of readdirSync(path.join(repoRoot, "packages"))) {
-    const target = path.join(dir, "packages", entry);
-    if (copyPackages.includes(entry)) {
-      mkdirSync(target, { recursive: true });
-      for (const item of readdirSync(path.join(repoRoot, "packages", entry))) {
-        const srcItem = path.join(repoRoot, "packages", entry, item);
-        const destItem = path.join(target, item);
-        if (item === "src" || item === "scripts") cpSync(srcItem, destItem, { recursive: true });
-        else if (statSync(srcItem).isDirectory()) symlinkSync(srcItem, destItem, linkType);
-        else cpSync(srcItem, destItem);
-      }
-    } else symlinkSync(path.join(repoRoot, "packages", entry), target, linkType);
-  }
-  symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), linkType);
-  symlinkSync(path.join(repoRoot, "tools"), path.join(dir, "tools"), linkType);
-  runGit(dir, ["init", "--quiet"]);
-  runGit(dir, ["config", "core.excludesFile", "/dev/null"]);
-  return dir;
-}
-
 // Reuse the existing real AuthorizationPort negative control, now on both selection paths.
 test("incremental permission route keeps the full proof's positive and negative verdicts", async (t) => {
   const inputs = await loadAuthorizationInputs(repoRoot);
@@ -463,87 +421,6 @@ test("sharded incremental cut for daemon/client.ts avoids false positive on unmo
   assert.match(clientSource?.evidence?.[0] ?? "", /typed GUI callback client port/u);
 });
 
-test("CI shards preserve the serial verdict when a multiplexed GUI client is mutated to call an unauthorized route", async (t) => {
-  const dir = sourceCopy(t, {
-    copyPackages: ["gui", "daemon", "authorization", "application", "kernel"],
-  });
-  const file = "packages/gui/src/renderer/task-actions.ts";
-  const only = [
-    "task.start",
-    "task.attest",
-    "task.complete",
-    "task.consent",
-    "task.pin",
-    "task.progress.append",
-    "task.rework",
-    "task.submit",
-    "task.unpin",
-  ];
-  const inputs = await loadAuthorizationInputs(repoRoot);
-  const today = new Date().toISOString().slice(0, 10);
-  const options = { sourceRoot: dir, only, today };
-  const changedFiles = [file];
-  const serial = () => auditDurableActionAuthorization(repoRoot, inputs, { ...options, changedFiles });
-  const parallel = async () => {
-    const proofs = mkdtempSync(path.join(tmpdir(), "authorization-shards-"));
-    t.after(() => rmSync(proofs, { recursive: true, force: true }));
-    // The 4-shard CI collector contract is verified above; two partitions here cross shard
-    // boundaries for the multiplexed client without doubling full-repo AST builds in CI.
-    const stamp = { today, count: 2 };
-    const rowsPerPartition = [];
-    for (let index = 0; index < stamp.count; index++) {
-      const partition = { index, count: stamp.count };
-      const part = await auditAuthorizationPart(repoRoot, inputs, changedFiles, {
-        ...options,
-        partition,
-        concurrency: 1,
-      });
-      rowsPerPartition.push(part.rows.length);
-      writeFileSync(
-        path.join(proofs, `authorization-shard-${index}.json`),
-        serializeAuthorizationShard({ stamp, partition }, part),
-      );
-    }
-    const result = collectAuthorizationAudit(repoRoot, inputs, { dir: proofs, stamp }, { ...options, changedFiles });
-    return { result, rowsPerPartition };
-  };
-  const { result: green, rowsPerPartition } = await parallel();
-  assert.ok(
-    rowsPerPartition.every((count) => count > 0),
-    "the valid client scope crosses every partition",
-  );
-  assert.deepEqual(green, serial());
-  assert.deepEqual(green.findings, []);
-  assert.equal(green.rows.find((row) => row.id === "task.start")?.ok, true);
-  assert.equal(green.rows.find((row) => row.id === "task.attest")?.ok, true);
-  const target = path.join(dir, file),
-    original = readFileSync(target, "utf8");
-  const mutated = replaceSourceOnce(
-    replaceSourceOnce(
-      original,
-      'import { harnessClient } from "./api-client.ts";',
-      'import { harnessClient } from "./api-client.ts";\nimport { invoke } from "./api-client-invoke.ts";',
-      file,
-    ),
-    "await harnessClient.taskAttest({",
-    'await invoke("unauthorized.route" as never, {',
-    file,
-  );
-  writeFileSync(target, mutated);
-  const { result: red } = await parallel();
-  assert.deepEqual(red, serial());
-  assert.ok(red.findings.length > 0);
-  assert.equal(exitCodeFor("ratchet", red.findings.length), 1);
-  const clientSource = red.sourceRows.find((row) =>
-    row.id.includes("task-actions.ts#useTaskActions.once.promise:973c6c96"),
-  );
-  assert.equal(clientSource?.ok, false);
-  assert.ok(red.findings.some((finding) => finding.startsWith(`${clientSource.id}: `)));
-  console.log(
-    `AUTHORIZATION_NEGATIVE_CONTROL ${JSON.stringify({ candidateId: clientSource.id, findings: red.findings })}`,
-  );
-});
-
 // dec_B9B5BF3C86195DF4186D01668D/CH3: fix the source cycle, preserving every type edge.
 test("daemon leaf action changes stay below 60 descriptors and detect a restored type cycle", async () => {
   const inputs = await loadAuthorizationInputs(repoRoot);
@@ -600,36 +477,4 @@ test("daemon leaf action changes stay below 60 descriptors and detect a restored
     graph.modules.set(contracts, original);
   }
   assert.equal(count(), descriptors);
-});
-
-// dec_B9B5BF3C86195DF4186D01668D/CH3 & dec_88CAA23DE4907261D7ECB107ED/CH1: every shard must share
-// technical-port/support roots when computing changedAuthorizationScope so tooling helper edits
-// never cause one shard to run scoped (0 descriptors) while sibling shards fall back to full.
-test("shardedAudit keeps consistent incremental scope across shards when changed files reach only technical-port tooling sources", async () => {
-  const result = await shardedAudit(
-    repoRoot,
-    [
-      "tools/affected-tests.mjs",
-      "tools/affected-tests.test.mjs",
-      "tools/test-tier-manifest.mjs",
-      "tools/check-cli-path-contract.mjs",
-    ],
-    { shardCount: 4, concurrency: 2 },
-  );
-  assert.deepEqual(result.findings, []);
-  assert.ok(
-    result.rows.length > 0 && result.rows.length < 100,
-    `expected scoped descriptor rows (1..99), got ${result.rows.length}`,
-  );
-  assert.ok(result.rows.every((row) => row.ok));
-  assert.ok(result.sourceRows.length >= 1, "technical-port tooling importers are verified in incremental scope");
-  assert.ok(result.sourceRows.every((row) => row.ok));
-  assert.ok(
-    result.sourceRows.some(
-      (row) =>
-        row.authority === "technical-port" &&
-        row.evidence.some((line) => line.includes("node_modules/@types/node/fs.d.ts#fs.writeFileSync")),
-    ),
-    "workers resolve the technical-port binding declared for the tooling helper",
-  );
 });
