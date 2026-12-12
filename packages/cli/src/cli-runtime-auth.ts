@@ -137,7 +137,7 @@ function renderSessionProgressLines(session: Record<string, unknown>): readonly 
   return [
     `elapsed-sec: ${String(summary.elapsedSec ?? "-")}`,
     `since-last-worktree-change-sec: ${summary.sinceLastWorktreeChangeSec === null || summary.sinceLastWorktreeChangeSec === undefined ? "-" : String(summary.sinceLastWorktreeChangeSec)}`,
-    `recent-commands: ${formatRecentCommands(summary.recentCommands)}`,
+    `recent-commands: ${formatRecentCommands(summary.recentCommands)}${summary.suspectedPollingLoop === true ? " [suspected-polling-loop]" : ""}`,
     `active-child-processes: ${formatActiveChildProcesses(summary.activeChildProcesses)}`,
   ];
 }
@@ -213,7 +213,9 @@ function renderRuntimeSessionTableRow(session: Record<string, unknown>, includeP
       summary && summary.sinceLastWorktreeChangeSec !== null && summary.sinceLastWorktreeChangeSec !== undefined
         ? String(summary.sinceLastWorktreeChangeSec)
         : "-",
-      summary ? formatRecentCommands(summary.recentCommands) : "-",
+      summary
+        ? `${formatRecentCommands(summary.recentCommands)}${summary.suspectedPollingLoop === true ? " [suspected-polling-loop]" : ""}`
+        : "-",
       summary ? formatActiveChildProcesses(summary.activeChildProcesses) : "-",
     );
   }

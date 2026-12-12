@@ -264,6 +264,7 @@ test("runtime status renders progressSummary in both single-session and overview
       recentCommands: [
         { command: "Get-ChildItem .harness-test-logs", repeatCount: 3, lastObservedAt: "2026-12-09T00:03:00.000Z" },
       ],
+      suspectedPollingLoop: true,
       activeChildProcesses: {
         available: true,
         processes: [{ pid: 9001, command: "npx vitest run", category: "test" }],
@@ -283,7 +284,7 @@ test("runtime status renders progressSummary in both single-session and overview
   );
   assert.match(
     overviewText,
-    /runtime-progress\tinstance-codex\trunning\t-\t-\t-\t185\t120\tGet-ChildItem \.harness-test-logs \(x3\)\t\[test\] pid=9001 npx vitest run/u,
+    /runtime-progress\tinstance-codex\trunning\t-\t-\t-\t185\t120\tGet-ChildItem \.harness-test-logs \(x3\) \[suspected-polling-loop\]\t\[test\] pid=9001 npx vitest run/u,
   );
 });
 

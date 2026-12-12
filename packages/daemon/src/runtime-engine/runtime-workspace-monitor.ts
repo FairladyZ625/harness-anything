@@ -10,7 +10,21 @@ export type WorkspaceMonitorObservation =
   | { readonly kind: "workspace_removed" }
   | { readonly kind: "workspace_observation_failed"; readonly code: string | null; readonly message: string };
 
-const IGNORED_WORKSPACE_DIRS = new Set([".harness-test-logs", ".test-runtime", ".git", "node_modules", ".harness"]);
+const IGNORED_WORKSPACE_DIRS = new Set([
+  ".harness-test-logs",
+  ".test-runtime",
+  ".runtime-cache",
+  ".cache",
+  ".tmp",
+  ".git",
+  "node_modules",
+  ".harness",
+  "test-results",
+  "playwright-report",
+  "downloads",
+  "tmp",
+  "temp",
+]);
 
 /** Noise directories (test logs, downloaded runtimes, VCS metadata, dependencies) never reflect coding progress. */
 export function isIgnoredWorkspacePath(relativePath: string, ignoredRoot = ""): boolean {

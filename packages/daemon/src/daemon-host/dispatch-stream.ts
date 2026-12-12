@@ -1234,6 +1234,7 @@ export interface DispatchProgressRead {
   readonly startedAt: string;
   readonly lastWorkspaceActivityAt: string | null;
   readonly recentCommands: readonly RecentCommandSummary[];
+  readonly suspectedPollingLoop: boolean;
   readonly process: DispatchProcessState | null;
 }
 
@@ -1351,6 +1352,7 @@ export function readDispatchProgressInfo(rootDir: string, dispatchId: string): D
     lastObservedAt,
     lastWorkspaceActivityAt,
     recentCommands: progressTracker.recentCommands(),
+    suspectedPollingLoop: progressTracker.suspectedPollingLoop(),
     process: processState,
   };
 }

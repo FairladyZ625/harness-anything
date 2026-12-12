@@ -105,6 +105,7 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
     ).substantive,
     false,
   );
+  assert.equal(tracker.suspectedPollingLoop(), true);
   // A different command advances progress.
   assert.equal(
     tracker.observeProviderEvent(
@@ -113,6 +114,7 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
     ).substantive,
     true,
   );
+  assert.equal(tracker.suspectedPollingLoop(), false);
   // A workspace change resets duplicate-command suppression so re-running the test command counts.
   tracker.noteWorkspaceActivity();
   assert.equal(
@@ -130,6 +132,51 @@ test("progress tracker ignores heartbeats, faults, and consecutive duplicate com
       lastObservedAt: "2026-12-09T00:00:05.000Z",
     },
   ]);
+  assert.equal(tracker.suspectedPollingLoop(), false);
+  const alternatingPollTracker = createDispatchProgressTracker("codex");
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p1", type: "command_execution", command: "Get-ChildItem ." },
+    }).substantive,
+    true,
+  );
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p2", type: "command_execution", command: "pwd" },
+    }).substantive,
+    true,
+  );
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p3", type: "command_execution", command: "Get-ChildItem ." },
+    }).substantive,
+    false,
+  );
+  assert.equal(
+    alternatingPollTracker.observeProviderEvent({
+      type: "item.completed",
+      item: { id: "p4", type: "command_execution", command: "pwd" },
+    }).substantive,
+    false,
+  );
+});
+
+test("Pi repeated pwd does not advance watchdog progress on start or completion", () => {
+  const tracker = createDispatchProgressTracker("pi");
+  function runPwd(toolCallId: string, second: number) {
+    const tool = { toolCallId, toolName: "bash" };
+    const start = { ...tool, type: "tool_execution_start", args: { command: "pwd" } };
+    const end = { ...tool, type: "tool_execution_end", isError: false };
+    return [
+      tracker.observeProviderEvent(start, `2026-12-09T00:00:0${second}Z`).substantive,
+      tracker.observeProviderEvent(end, `2026-12-09T00:00:0${second + 1}Z`).substantive,
+    ];
+  }
+  assert.deepEqual(runPwd("first", 0), [true, true]);
+  assert.deepEqual(runPwd("repeat", 2), [false, false]);
 });
 
 test("Pi JSON events report message and tool progress while session metadata stays quiet", () => {
@@ -210,6 +257,7 @@ test("dispatch-stream summary keeps lastProgressAt anchored across heartbeats an
         lastObservedAt: "2026-12-09T00:00:20.000Z",
       },
     ]);
+    assert.equal(info.suspectedPollingLoop, true);
   } finally {
     removeTempRepository(rootDir);
   }
@@ -496,6 +544,7 @@ test("agent-runtime-read exposes progressSummary in overview and session reads a
           lastObservedAt: "2026-12-09T02:05:00.000Z",
         },
       ],
+      suspectedPollingLoop: true,
       activeChildProcesses: {
         available: true,
         processes: [
