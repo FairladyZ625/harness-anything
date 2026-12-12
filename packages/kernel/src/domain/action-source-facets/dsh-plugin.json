@@ -73,7 +73,8 @@
       {
         "candidateId": "action:packages/dsh-plugin:packages/dsh-plugin/src/daemon-status-probe.ts#probeLocalDaemonStatus:5b4b0501a65c8a77a126f44fcdccaef6",
         "route": "daemon-local-state",
-        "role": "support",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
         "order": 282
       },
       {
