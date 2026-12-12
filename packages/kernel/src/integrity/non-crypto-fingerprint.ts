@@ -29,7 +29,8 @@ function u32ToHex(value: number): string {
 
 /**
  * Returns a deterministic lowercase hex fingerprint of `input` with 1–64
- * characters. The output string is the only per-call allocation.
+ * characters. It uses scalar numeric state and creates no per-call byte buffers
+ * or scratch arrays.
  */
 export function nonCryptoHex(input: string, length = 32): string {
   if (!Number.isInteger(length) || length < 1 || length > 64) {
