@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { stripGlobals } from "../../packages/cli/src/cli/thin-command-flags.ts";
 import { bindArguments, isFunctionNode, makeEvaluator, unwrap } from "./authorization-flow-graph.mjs";
+import { sourceOriginFilter } from "./authorization-source-origins.mjs";
 import { processSourceSites } from "./authorization-process-source-sites.mjs";
 import { scanOntologyText } from "./ontology-closure-scan.mjs";
 
@@ -1796,5 +1797,17 @@ export function buildOutputWithinPackage(graph, node) {
 
 function reachesSource(graph, entry, node, options = {}) {
   const target = sourceSite(graph, node);
-  return processSourceSites(graph, entry, { ...options, targets: [target], targetOnly: true }).has(target);
+  const evaluator = options.evaluator ?? makeEvaluator(graph, { constants: {}, functions: {}, strictMembers: true });
+  const mayReachTarget = sourceOriginFilter(
+    graph,
+    [{ file: graph.fileOf(node), start: node.getStart(), end: node.end }],
+    evaluator,
+  );
+  return processSourceSites(graph, entry, {
+    ...options,
+    evaluator,
+    targets: [target],
+    targetOnly: true,
+    mayReachTarget,
+  }).has(target);
 }

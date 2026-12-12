@@ -472,7 +472,7 @@ export function makeAuthorizationTracer(graph, anchors) {
         return { file, start: Number(start), end: Number(end) };
       }),
       stack = [];
-    const hasSourceOrigin = sourceOriginFilter(sourceGraph, sourceRanges);
+    const hasSourceOrigin = sourceOriginFilter(sourceGraph, sourceRanges, sourceEvaluator);
 
     const newState = () => ({
       alive: true,

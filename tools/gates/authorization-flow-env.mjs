@@ -243,6 +243,7 @@ export function makeEnvironmentInterner(lookup, freeParameters) {
       if (!params.has(param)) return EMPTY_ENV;
       return param.parent === node && ts.isFunctionLike(node) ? EMPTY_ENV : env;
     }
+    if (!ts.isFunctionLike(node)) return relevantEnvironment(node, env);
     let byNode = lexicalCache.get(env);
     if (byNode?.has(node)) return byNode.get(node);
     const result = computeLexicalFor(node, env);
