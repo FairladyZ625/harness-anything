@@ -2,6 +2,42 @@
   "sources": {
     "daemon-local-state": [
       {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#release:84ad7928c50247438f296cc33a68047d",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 20006
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#sessionPool.connection.connect:6c0a4c244f6a82083b460c5e08eb4428",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 20005
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host.ts#attach.evict:a703d30db8695bdaf0b1bb66b9c6a433",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 20009
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.backfill.processed:6c0a4c244f6a82083b460c5e08eb4428",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 20013
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.once.promise:0b5588fb5ceb9c25135b5bf22ffb4d62",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 20012
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.prepare:4692457db027c419bb4dea445cf2a221",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 20014
+      },
+      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-audit.ts#refreshPgRelationCycleAuditPage:074e64443e1e98ffd6fabadeda042050",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -186,6 +222,24 @@
         "order": 48
       },
       {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#<module>:c5b67e4b80aa4d52b03fa69b06388cea",
+        "route": "repository-read",
+        "role": "support",
+        "order": 54
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.verify:30307a2562a2f8b00460cd102d70cd3e",
+        "route": "repository-read",
+        "role": "support",
+        "order": 55
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.verify:b3c74800a0b82d0f060460ad7517c4d0",
+        "route": "repository-read",
+        "role": "support",
+        "order": 226
+      },
+      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-read-index-migration.ts#assertPgReadIndexReady:95df72b6b8ac3f5942ccdd21dcd6e63d",
         "route": "repository-read",
         "role": "support",
@@ -228,12 +282,6 @@
         "order": 52
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#<module>:c5b67e4b80aa4d52b03fa69b06388cea",
-        "route": "repository-read",
-        "role": "support",
-        "order": 54
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.guardCommit:59b20254c7f3a1c9537f68181a25c8a2",
         "route": "repository-read",
         "role": "support",
@@ -244,18 +292,6 @@
         "route": "repository-read",
         "role": "support",
         "order": 56
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.initialize:30307a2562a2f8b00460cd102d70cd3e",
-        "route": "repository-read",
-        "role": "support",
-        "order": 55
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.initialize:b3c74800a0b82d0f060460ad7517c4d0",
-        "route": "repository-read",
-        "role": "support",
-        "order": 226
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker:5b23202aa43322ac2c0e390731c1d45b",

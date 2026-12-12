@@ -6,13 +6,19 @@ import { setImmediate } from "node:timers/promises";
 
 const [mode, connectionString] = process.argv.slice(2),
   app = `reader-failure-${mode}`;
-if (mode === "crash" || mode === "exit") {
+const inject = mode === "crash" || mode === "exit";
+let created = 0;
+if (inject) {
   const RealWorker = threads.Worker;
   threads.Worker = class extends RealWorker {
     constructor(
       file: ConstructorParameters<typeof RealWorker>[0],
       options: ConstructorParameters<typeof RealWorker>[1],
     ) {
+      if (++created > 1) {
+        super(file, options);
+        return;
+      }
       super(file, {
         ...options,
         workerData: { ...options!.workerData, failureMode: mode },
@@ -29,12 +35,14 @@ if (mode === "crash" || mode === "exit") {
 const { createPgTaskQueryReader } = await import("../../src/pg/pg-task-query-reader.ts"),
   url = new URL(connectionString!);
 url.searchParams.set("application_name", app);
-const reader = createPgTaskQueryReader({
+const options = {
   connectionString: url.href,
   repoId: "failure-test",
   scope: { tenantId: "failure", projectId: "failure", policyEpoch: 1 },
   queryTimeoutMs: 2000,
-});
+};
+const reader = createPgTaskQueryReader(options);
+const sibling = createPgTaskQueryReader(options);
 function disconnect() {
   const stdout = execFileSync(
     process.execPath,
@@ -72,6 +80,21 @@ try {
 assert.ok(failure instanceof Error, "a broken worker connection must fail the reader");
 assert.throws(() => reader.withSession(() => null), /closed|failed/);
 reader.close();
+if (mode === "session") {
+  sibling.withSession((q) => q.readCut());
+  sibling.close();
+} else {
+  if (inject) assert.equal(created, 1);
+  assert.throws(() => sibling.withSession((q) => q.readCut()), { code: Reflect.get(failure, "code") });
+  sibling.close();
+  const fresh = createPgTaskQueryReader(options);
+  try {
+    if (inject) assert.equal(created, 2);
+    fresh.withSession((q) => q.readCut());
+  } finally {
+    fresh.close();
+  }
+}
 // Let deferred Worker error/exit events run: an unhandled error would kill this child here.
 await setImmediate();
 await setImmediate();

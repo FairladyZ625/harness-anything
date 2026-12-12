@@ -1,7 +1,7 @@
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { receiveMessageOnPort, Worker, MessageChannel, type MessagePort } from "node:worker_threads";
-import { extname } from "node:path";
+import { receiveMessageOnPort, MessageChannel, type MessagePort } from "node:worker_threads";
+import { openPgQueryEndpoint } from "./pg-query-host.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
 import type { PgTaskQueryMethods } from "./pg-task-query-contract.ts";
@@ -106,7 +106,7 @@ export interface PgTaskQueryReader {
   readonly replication: (operation: "head" | "page" | "slots", payload?: unknown) => unknown;
 }
 
-/** Internal endpoint: PG owns a worker; embedded storage supplies a logical MessagePort. */
+/** Internal endpoint: a logical PG session or an injected transport. */
 export interface PgQueryEndpoint {
   postMessage(value: unknown): void;
   terminate(): void | Promise<number>;
@@ -168,26 +168,7 @@ export function createPgTaskQueryReader(
     state = options.state ?? new Int32Array(new SharedArrayBuffer(12)),
     worker: PgQueryEndpoint =
       connect?.({ ...options, path, ready, state, responsePort: port2, requestPort: port1 }) ??
-      new Worker(new URL(`./pg-task-query-worker${extname(import.meta.filename)}`, import.meta.url), {
-        workerData: {
-          connectionString: postgres.connectionString,
-          authorityConnectionString: postgres.authorityConnectionString,
-          blobStore: postgres.blobStore,
-          requireRuntimeRole: postgres.requireRuntimeRole,
-          statementTimeoutMs: postgres.statementTimeoutMs,
-          authoredRoot: options.authoredRoot,
-          scope: options.scope,
-          repoId: options.repoId,
-          path,
-          ready,
-          state,
-          responsePort: port2,
-        },
-        transferList: [port2],
-        execArgv: process.execArgv.filter(
-          (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",
-        ),
-      });
+      openPgQueryEndpoint(postgres, path, ready, state, port1, port2);
   let requestId = 0,
     activeSession = false,
     closed = false,
@@ -408,7 +389,7 @@ export function createPgTaskQueryReader(
         if (!closed) request("end", succeeded ? undefined : "rollback");
       }
     },
-    isClosed: () => closed,
+    isClosed: () => closed || Atomics.load(state, 0) === -1,
     close: () => {
       if (!closed && activeSession) throw new Error("cannot close PostgreSQL task query reader during a session");
       try {
