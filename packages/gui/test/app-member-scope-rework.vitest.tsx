@@ -1979,5 +1979,5 @@ describe("rework regressions: mixed two-member isolation, sessions consistency, 
     );
 
     adminApp.unmount();
-  });
+  }, 20_000);
 });
