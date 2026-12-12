@@ -1,6 +1,8 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
+import process from "node:process";
 import {
   ALLOWED_BOUNDARY_FILES,
   findSourceCryptoHygieneViolations,
@@ -57,5 +59,14 @@ describe("crypto-hash hygiene gate", () => {
       ),
       [],
     );
+  });
+
+  it("runs the standalone production scan successfully", () => {
+    const result = spawnSync(process.execPath, ["tools/gates/check-crypto-hash-hygiene.mjs"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    process.stdout.write(result.stdout);
   });
 });
