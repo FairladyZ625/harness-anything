@@ -68,7 +68,6 @@ export function completionResultSchemaError(schema: unknown, path = "$"): string
     "maximum",
     "exclusiveMinimum",
     "exclusiveMaximum",
-    "multipleOf",
     "minLength",
     "maxLength",
     "minItems",
@@ -79,6 +78,12 @@ export function completionResultSchemaError(schema: unknown, path = "$"): string
     if (numeric in schema && (typeof schema[numeric] !== "number" || !Number.isFinite(schema[numeric]))) {
       return `${path}.${numeric}: must be a finite number`;
     }
+  }
+  if (
+    "multipleOf" in schema &&
+    (typeof schema.multipleOf !== "number" || !Number.isFinite(schema.multipleOf) || schema.multipleOf <= 0)
+  ) {
+    return `${path}.multipleOf: must be a strictly positive finite number`;
   }
   if ("pattern" in schema) {
     if (typeof schema.pattern !== "string") return `${path}.pattern: must be a string`;
