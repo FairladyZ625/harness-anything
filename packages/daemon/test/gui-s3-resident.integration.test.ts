@@ -223,7 +223,7 @@ test(
 
       const catalog = await rpc("repo.gui.catalog.snapshot", { repo: { repoId: "alpha" } });
       assert.equal(catalog.schema, "gui-catalog-snapshot/v2");
-      assert.equal((catalog.presets as unknown[]).length, 13);
+      assert.equal((catalog.presets as unknown[]).length, 14);
       const reread = await rpc("repo.gui.catalog.reread", {
         repo: { repoId: "alpha" },
         payload: { expectedDigest: catalog.catalogDigest },

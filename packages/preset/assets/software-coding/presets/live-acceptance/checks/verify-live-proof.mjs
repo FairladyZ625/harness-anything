@@ -9,9 +9,9 @@ const SHA256_RE = /^[0-9a-f]{64}$/u;
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
 const SAFE_ARTIFACT = /^artifacts\/(?:(?!\.\.?\/)[^/\\]+\/)*(?!\.\.?$)[^/\\]+$/u;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|svg)$/iu;
-const ALLOWED_MOCK_MODES = new Set(["none", "external-sandbox-only"]);
-const ALLOWED_SURFACES = new Set(["gui", "cli", "hybrid"]);
-const ALLOWED_STEP_SURFACES = new Set(["gui", "cli"]);
+const VALID_MOCK_MODES = new Set(["none", "external-sandbox-only"]);
+const VALID_SURFACES = new Set(["gui", "cli", "hybrid"]);
+const VALID_STEP_SURFACES = new Set(["gui", "cli"]);
 const SELFCHECK_ZERO_KEYS = [
   "consoleErrors",
   "pageErrors",
@@ -217,7 +217,7 @@ if (generatedAtMs !== null && startedAtMs !== null && generatedAtMs < startedAtM
 }
 
 // Invariant 3: mockMode restricted to "none" or "external-sandbox-only"
-if (typeof manifest.mockMode !== "string" || !ALLOWED_MOCK_MODES.has(manifest.mockMode)) {
+if (typeof manifest.mockMode !== "string" || !VALID_MOCK_MODES.has(manifest.mockMode)) {
   errors.push('Field "mockMode" must be "none" or "external-sandbox-only".');
 }
 
@@ -243,7 +243,7 @@ if (!Array.isArray(manifest.connectivityProbes) || manifest.connectivityProbes.l
 }
 
 // Invariant 5: outcomeWalkthrough.steps >= 1, all PASS, GUI screenshots exist, match SHA-256, and are globally unique
-const surface = rt && typeof rt.surface === "string" && ALLOWED_SURFACES.has(rt.surface) ? rt.surface : null;
+const surface = rt && typeof rt.surface === "string" && VALID_SURFACES.has(rt.surface) ? rt.surface : null;
 if (rt && !surface) {
   errors.push('Field "runtimeTarget.surface" must be "gui", "cli", or "hybrid".');
 }
@@ -270,7 +270,7 @@ if (!walkthrough) {
       if (step.status !== "PASS") errors.push(`steps[${index}] (${stepId}) status must equal "PASS".`);
 
       const stepSurface = step.surface ?? (surface === "hybrid" ? "gui" : surface);
-      if (typeof stepSurface !== "string" || !ALLOWED_STEP_SURFACES.has(stepSurface)) {
+      if (typeof stepSurface !== "string" || !VALID_STEP_SURFACES.has(stepSurface)) {
         errors.push(`steps[${index}].surface must be "gui" or "cli".`);
       }
 
