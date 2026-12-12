@@ -192,3 +192,51 @@ test("commit guard rejection remains a transaction-owner rollback", async () => 
     "CAS rejection must remain a pre-commit rollback path",
   );
 });
+
+test("PG startup shares concurrent checks and retries a failed role upgrade", async () => {
+  const { pgQueryStartup } = await import("../../src/pg/pg-query-startup.ts");
+  let durability = 0,
+    audits = 0,
+    scans = 0,
+    roles = 0;
+  const pool = {
+    async connect() {
+      return Object.assign(new EventEmitter(), {
+        async query(sql: string) {
+          if (sql === "SHOW synchronous_commit") {
+            durability++;
+            return { rows: [{ synchronous_commit: "on" }] };
+          }
+          if (sql.includes("AS unsafe FROM pg_roles")) {
+            roles++;
+            return { rows: [{ unsafe: true }] };
+          }
+          if (sql.includes("SELECT backfill_cursor,backfill_complete")) {
+            audits++;
+            return { rows: [{ backfill_complete: true, backfill_cursor: null }] };
+          }
+          if (sql.includes("reader_index_version=0")) scans++;
+          return { rows: [], rowCount: 0 };
+        },
+        release() {},
+      });
+    },
+  } as unknown as Pool;
+  const startup = pgQueryStartup(pool, true, assert.fail);
+  const scope = { tenantId: "t", projectId: "p", policyEpoch: 1, readers: ["b", "a"] };
+  await Promise.all(
+    Array.from({ length: 18 }, async () => {
+      await startup.verify(false, false);
+      await startup.prepare(scope);
+    }),
+  );
+  await startup.prepare({ ...scope, readers: ["a", "b"] });
+  assert.deepEqual({ durability, audits, scans }, { durability: 1, audits: 1, scans: 1 });
+  await startup.prepare({ ...scope, readers: ["b"] });
+  assert.deepEqual({ audits, scans }, { audits: 2, scans: 1 });
+  await startup.prepare({ ...scope, policyEpoch: 2 });
+  assert.deepEqual({ audits, scans }, { audits: 3, scans: 2 });
+  for (let i = 0; i < 2; i++) await assert.rejects(startup.verify(true, false), { code: "pg_runtime_role_unsafe" });
+  assert.equal(roles, 2);
+  await startup.close();
+});

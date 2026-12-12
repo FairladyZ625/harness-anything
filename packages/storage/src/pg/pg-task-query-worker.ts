@@ -1,7 +1,7 @@
 import { pgReadSessionPool } from "./pg-read-savepoint.ts";
 import { backfillPgEntityDeclarationPage } from "./pg-entity-declaration-catchup.ts";
 import { readCutInTransaction } from "./pg-event-queries.ts";
-import { isMainThread, parentPort, workerData, type MessagePort } from "node:worker_threads";
+import type { MessagePort } from "node:worker_threads";
 import type { Pool, PoolClient } from "pg";
 import { consumeKnownError } from "@harness-anything/kernel";
 import { createPgTaskProjectionSource } from "./pg-task-source.ts";
@@ -19,10 +19,9 @@ import { backfillPgInbox } from "./pg-inbox.ts";
 import { backfillPgPeerRequests } from "./pg-peer-request.ts";
 import { backfillPgKbDocuments } from "./pg-kb-document.ts";
 import { maintainPgRelationCycleAuditPage } from "./pg-relation-cycle-audit.ts";
-import { backfillPgRelationReaderIndexPage } from "./pg-relation-queries.ts";
-import { withPostgresTransaction, withPostgresCommitGuard, createPostgresPool } from "../postgres/transaction.ts";
-import { dialectRuntimeRoleUnsafeQuery, ensurePoolDialectCapabilities } from "../postgres/dialect.ts";
-import { normalizePostgresRuntimeError, verifyPostgresRuntimeSchema } from "./pg-schema-migration.ts";
+import { pgQueryStartup } from "./pg-query-startup.ts";
+import { withPostgresTransaction, withPostgresCommitGuard } from "../postgres/transaction.ts";
+import { normalizePostgresRuntimeError } from "./pg-schema-migration.ts";
 import { pgEpochTransactions, type PgEpochRequest } from "../postgres/pg-epoch-transaction.ts";
 import { pgReplicationHead, pgReplicationPage } from "../postgres/pg-replication.ts";
 import type { ReplicationPosition } from "../store/replication-log.ts";
@@ -75,29 +74,6 @@ interface PgQueryWorkerRequest {
   readonly now?: string;
 }
 
-type StandalonePgWorkerInput = Omit<PgQuerySessionInput, "requestPort"> & {
-  readonly connectionString: string;
-  readonly authorityConnectionString?: string;
-  readonly statementTimeoutMs?: number;
-};
-const data = workerData as StandalonePgWorkerInput | undefined;
-if (!isMainThread && parentPort && typeof data?.connectionString === "string") {
-  const pool = createPostgresPool(data.connectionString, {
-      max: 4,
-      statement_timeout: data.statementTimeoutMs,
-      connectionTimeoutMillis: data.statementTimeoutMs,
-    }),
-    authority = data.authorityConnectionString ? createPostgresPool(data.authorityConnectionString, { max: 1 }) : null,
-    // Only this multi-connection external PostgreSQL writer can race relation appends across sessions.
-    session = startWorker({ ...data, requestPort: parentPort }, pool, authority, { admitLiveRelationCycles: true });
-  process.on("uncaughtExceptionMonitor", (error) => session.fail(error, true));
-  process.on("exit", (code) =>
-    session.fail(
-      Object.assign(new Error(`PostgreSQL task query worker exited (${code})`), { code: "pg_query_worker_exited" }),
-      true,
-    ),
-  );
-}
 export { startWorker as startPgQuerySession };
 
 function startWorker(
@@ -106,10 +82,11 @@ function startWorker(
   authorityPool: Pool | null,
   options: {
     readonly ownsPools?: boolean;
+    readonly startup?: ReturnType<typeof pgQueryStartup>;
     readonly admitLiveRelationCycles?: boolean;
     readonly beforeCommitCasHook?: () => Promise<void>;
     readonly afterCommitCasHook?: () => Promise<void>;
-    readonly onClose?: () => void;
+    readonly onClose?: () => void | Promise<void>;
     readonly onFailure?: (error: Error) => void;
     readonly readSessions?: {
       readonly begin: (client: PoolClient) => void;
@@ -124,24 +101,11 @@ function startWorker(
   } = {},
 ): { readonly close: () => Promise<void>; readonly fail: (error: Error, processExiting?: boolean) => void } {
   const ownsPools = options.ownsPools !== false,
-    epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null),
-    blobStore = input.blobStore ? createContentBlobStore(input.blobStore) : undefined;
-  const backend = createPgStorageBackend({
-    pool,
-    repoId: input.repoId,
-    scope: { ...input.scope, readers: input.scope.readers ?? [] },
-    blobStore,
-    admitLiveRelationCycles: options.admitLiveRelationCycles === true,
-    readAuthoredDocument: input.authoredRoot
-      ? (logical) => {
-          const node = readAuthoredNode(path.join(input.authoredRoot!, ...logical.split("/")));
-          return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
-        }
-      : undefined,
-  });
+    epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null);
+  let blobStore: ReturnType<typeof createContentBlobStore> | undefined;
+  let backend: ReturnType<typeof createPgStorageBackend>;
   let source: ReturnType<typeof createPgTaskProjectionSource> | null = null,
     sessionClient: PoolClient | null = null;
-  let readerIndexBackfill: Promise<void> | undefined, readerIndexPid: number | undefined;
   let sessionEnd: ((rollback: boolean) => void) | undefined, sessionCompletion: Promise<boolean> | undefined;
   const pending = new Set<Promise<void>>();
   const requestOwners = new Set<NonNullable<PgQueryWorkerRequest["writeRequest"]>>();
@@ -155,101 +119,44 @@ function startWorker(
     Atomics.notify(target, 0);
   };
 
-  const cancelReaderIndexBackfill = async () => {
-    if (readerIndexPid !== undefined) await pool.query("SELECT pg_cancel_backend($1)", [readerIndexPid]);
-    await readerIndexBackfill;
-  };
-
   const fail = (error: Error, processExiting = false) => {
     if (stopped) return;
     stopped = true;
-    const publishFailure = () => {
-      input.responsePort.postMessage({ id: -1, fatal: true, error: serializeError(error) });
-      for (const target of [input.ready, input.state]) {
-        Atomics.store(target, 0, -1);
-        Atomics.notify(target, 0);
-      }
-      for (const owner of requestOwners) {
-        if (Atomics.load(owner.state, 2) !== owner.id) continue;
-        Atomics.store(owner.state, 0, -1);
-        Atomics.notify(owner.state, 0);
-      }
-      input.responsePort.close();
-      input.requestPort.close();
-      options.onFailure?.(error);
-    };
-    // Destroy the checked-out client before draining the pool; no transaction can be
-    // reused after an asynchronous connection error.
+    input.responsePort.postMessage({ id: -1, fatal: true, error: serializeError(error) });
+    for (const target of [input.ready, input.state]) {
+      Atomics.store(target, 0, -1);
+      Atomics.notify(target, 0);
+    }
+    for (const owner of requestOwners) {
+      if (Atomics.load(owner.state, 2) !== owner.id) continue;
+      Atomics.store(owner.state, 0, -1);
+      Atomics.notify(owner.state, 0);
+    }
+    input.responsePort.close();
+    input.requestPort.close();
+    options.onFailure?.(error);
     sessionEnd?.(true);
-    const cleanup = cancelReaderIndexBackfill()
-      .finally(() => blobStore?.close?.())
-      .finally(() => (ownsPools ? pool.end() : undefined));
-    // A fatal reply makes the caller terminate this thread. Finish maintenance
-    // cancellation first; a process already exiting can only notify synchronously.
-    if (readerIndexBackfill && processExiting !== true) void cleanup.finally(publishFailure).catch(consumeKnownError);
-    else {
-      publishFailure();
-      void cleanup.catch(consumeKnownError);
-    }
+    if (!processExiting) void closeResources().catch(consumeKnownError);
   };
-  if (ownsPools) {
-    pool.on("error", (error) => fail(error));
-    authorityPool?.on("error", (error) => fail(error));
-  }
-
+  const startup = options.startup ?? pgQueryStartup(pool, ownsPools, fail);
   const initialize = async () => {
-    const client = await pool.connect();
-    let borrowedReadOnly = false,
-      backfillReaderKeys = false;
-    try {
-      const capabilities = await ensurePoolDialectCapabilities(pool, client);
-      // Embedded storage has no replication peer. Network PG must retain at least remote flush durability.
-      if (!options.readSessions) {
-        const row = (await client.query<{ synchronous_commit: string }>("SHOW synchronous_commit")).rows[0];
-        if (!row || !["on", "remote_apply"].includes(row.synchronous_commit))
-          throw Object.assign(new Error("PostgreSQL runtime requires synchronous_commit=on or remote_apply"), {
-            code: "pg_synchronous_commit_unsafe",
-          });
-      }
-      if (options.readSessions)
-        borrowedReadOnly =
-          (await client.query<{ transaction_read_only: string }>("SHOW transaction_read_only")).rows[0]!
-            .transaction_read_only === "on";
-      if (input.requireRuntimeRole) {
-        const row = (await client.query<{ unsafe: boolean }>(dialectRuntimeRoleUnsafeQuery(capabilities))).rows[0];
-        if (!row || row.unsafe)
-          throw Object.assign(new Error("PostgreSQL runtime requires a non-owner role without BYPASSRLS"), {
-            code: "pg_runtime_role_unsafe",
-          });
-        await verifyPostgresRuntimeSchema(client, capabilities);
-      }
-    } finally {
-      await client.release();
-    }
-    // An embedded facade may borrow another reader's snapshot. Only that actual read-only
-    // transaction must skip writes; ordinary opens still prepare their scoped cache.
+    blobStore = input.blobStore ? createContentBlobStore(input.blobStore) : undefined;
+    backend = createPgStorageBackend({
+      pool,
+      repoId: input.repoId,
+      scope: { ...input.scope, readers: input.scope.readers ?? [] },
+      blobStore,
+      admitLiveRelationCycles: options.admitLiveRelationCycles === true,
+      readAuthoredDocument: input.authoredRoot
+        ? (logical) => {
+            const node = readAuthoredNode(path.join(input.authoredRoot!, ...logical.split("/")));
+            return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
+          }
+        : undefined,
+    });
+    const borrowedReadOnly = await startup.verify(input.requireRuntimeRole === true, !!options.readSessions, pool);
     if (!borrowedReadOnly) {
-      for (;;) {
-        const page = await withPostgresTransaction(
-          pool,
-          async (cycleClient) => {
-            const page = await maintainPgRelationCycleAuditPage(cycleClient, input.scope);
-            if (page.done && ownsPools)
-              backfillReaderKeys =
-                (
-                  await cycleClient.query(
-                    "SELECT 1 FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND reader_index_version=0 LIMIT 1",
-                    [input.scope.tenantId, input.scope.projectId, input.scope.policyEpoch],
-                  )
-                ).rows.length > 0;
-            return page;
-          },
-          input.scope,
-        );
-        if (page.done) break;
-      }
-    }
-    if (!borrowedReadOnly)
+      await startup.prepare(input.scope, pool);
       await withPostgresTransaction(
         pool,
         async (client) => {
@@ -267,6 +174,7 @@ function startWorker(
         },
         input.scope,
       );
+    }
     source = createPgTaskProjectionSource({
       pool: pgReadSessionPool(() => {
         if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
@@ -278,7 +186,6 @@ function startWorker(
       ownsPool: false,
       now: () => queryNow ?? new Date().toISOString(),
     });
-    return backfillReaderKeys;
   };
 
   const finishSession = async (command: "COMMIT" | "ROLLBACK") => {
@@ -294,8 +201,8 @@ function startWorker(
     (closing ??= (async () => {
       // Disconnecting a socket does not interrupt a server-side row-lock wait.
       // Cancel our own maintenance query, then wait for its rollback and release.
-      await cancelReaderIndexBackfill();
-      await Promise.all(pending);
+      if (ownsPools) await startup.close();
+      await Promise.allSettled([opening, ...pending]);
       await finishSession("ROLLBACK");
       await epochs?.close();
       await blobStore?.close?.();
@@ -303,10 +210,10 @@ function startWorker(
         await authorityPool?.end();
         await pool.end();
       }
-      options.onClose?.();
+      await options.onClose?.();
     })());
   const close = async () => {
-    if (stopped) return;
+    if (stopped) return closing;
     await closeResources();
     stopped = true;
     input.responsePort.close();
@@ -651,33 +558,15 @@ function startWorker(
     // Startup and multi-transaction requests remain uncancellable after their first COMMIT.
     if (requestHooks) await options.afterCommitCasHook?.();
   };
-  void withPostgresCommitGuard(() => guardCommit(input.ready, false), initialize).then(
-    (backfillReaderKeys) => {
-      if (stopped) return;
+  if (ownsPools) {
+    pool.on("error", (error) => fail(error));
+    authorityPool?.on("error", (error) => fail(error));
+  }
+  const opening = withPostgresCommitGuard(() => guardCommit(input.ready, false), initialize);
+  void opening.then(
+    () => {
+      if (stopped || closing) return;
       respond(0, input.ready, null);
-      // Native maintenance belongs to this worker. Embedded storage completed its
-      // expansion before opening the shared owner; borrowed snapshots remain read-only.
-      if (backfillReaderKeys)
-        readerIndexBackfill = (async () => {
-          while (!stopped && !closing) {
-            const processed = await withPostgresTransaction(
-              pool,
-              async (client) => {
-                if (stopped || closing) return 0;
-                readerIndexPid = (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
-                if (stopped || closing) return 0;
-                return backfillPgRelationReaderIndexPage(client, input.scope);
-              },
-              input.scope,
-            ).finally(() => {
-              readerIndexPid = undefined;
-            });
-            if (processed === 0) return;
-          }
-        })().catch((error: unknown) => {
-          if (stopped || closing) consumeKnownError(error);
-          else fail(error instanceof Error ? error : new Error(String(error)));
-        });
       input.requestPort.on("message", (request: PgQueryWorkerRequest) => {
         const owner = request.writeRequest;
         if (owner) requestOwners.add(owner);
