@@ -1574,7 +1574,8 @@ export function createStandbyCandidateAnnouncer(input: {
         })
         .finally(() => {
           inFlight.set(repoId, false);
-        });
+        })
+        .catch((error: unknown) => console.error("[standby-announcement]", error));
     },
     clear: (repoId: string): void => {
       announcedKeys.set(repoId, undefined);

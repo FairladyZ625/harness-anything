@@ -1500,7 +1500,11 @@ export class OidcSessionService {
         }),
       ).then(() => undefined);
       this.#backgroundRenewals.add(renewal);
-      void renewal.finally(() => this.#backgroundRenewals.delete(renewal));
+      void renewal
+        .finally(() => this.#backgroundRenewals.delete(renewal))
+        .catch((error: unknown) => {
+          this.#backgroundRenewalFailure = { error };
+        });
     }, this.#renewalPollMs);
     this.#renewalTimer.unref?.();
   }

@@ -397,12 +397,17 @@ function parseGuiLaunch(argv: readonly string[]):
   };
 }
 
-function waitForBrowserClose(broker: BrowserGuiBroker): Promise<void> {
-  return new Promise((resolve) => {
-    const close = () => void broker.close().finally(resolve);
+export async function waitForBrowserClose(broker: BrowserGuiBroker): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const close = () => {
+      process.off("SIGINT", close);
+      process.off("SIGTERM", close);
+      resolve();
+    };
     process.once("SIGINT", close);
     process.once("SIGTERM", close);
   });
+  await broker.close();
 }
 export function guiLaunchEnvironment(
   rootDir: string,

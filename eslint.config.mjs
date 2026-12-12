@@ -153,6 +153,7 @@ function kernelDeepImportSyntaxRestrictions(allowedTargets = []) {
   ];
   const sourcePattern = `kernel\\/src\\/(?!(?:${allowedTails.join("|")})$)`;
   return [
+    detachedFinally,
     {
       selector: `ImportDeclaration[source.value=/${sourcePattern}/u]`,
       message: kernelDeepImportPattern.message,
@@ -216,12 +217,23 @@ const guiIpcSyntaxWithoutIpcRenderer = guiIpcRestrictedSyntax.filter(
   (entry) => !entry.selector.includes("ipcRenderer"),
 );
 const guiIpcSyntaxWithoutIpcMainHandle = guiIpcRestrictedSyntax.filter((entry) => !entry.selector.includes("ipcMain"));
-const packageSyntaxRestrictions = [
+const packageImportSyntaxRestrictions = [
   {
     selector: "ImportExpression[source.type='Literal'][source.value=/kernel\\/src\\/(?!index\\.ts$)/u]",
     message: "Dynamic imports must not bypass the kernel public barrel.",
   },
 ];
+
+// Flat config replaces rule options, so every source override needs the cleanup restriction.
+const detachedFinally = {
+  selector:
+    ':matches(UnaryExpression[operator="void"], ExpressionStatement) > ' +
+    ':matches(CallExpression[callee.property.name="finally"], CallExpression[callee.property.value="finally"], ' +
+    'ChainExpression[expression.callee.property.name="finally"], ChainExpression[expression.callee.property.value="finally"])',
+  message:
+    "Discarding finally() can leak a rejected promise. Use promise.then(cleanup, cleanup) for nonthrowing cleanup, await/return the chain, or handle rejection with catch().",
+};
+const packageSyntaxRestrictions = [...packageImportSyntaxRestrictions, detachedFinally];
 
 // Date rendering belongs to the shared time model; this adds to the GUI restrictions below.
 const guiRendererTimeFormatRestrictions = [
@@ -324,6 +336,12 @@ export default tseslint.config(
     files: ["packages/**/*.{ts,tsx,js,mjs}"],
     rules: {
       "no-restricted-imports": [...noRestrictedKernelImports()],
+      "no-restricted-syntax": ["error", ...packageImportSyntaxRestrictions],
+    },
+  },
+  {
+    files: ["packages/*/src/**/*.{ts,tsx,js,mjs}"],
+    rules: {
       "no-restricted-syntax": ["error", ...packageSyntaxRestrictions],
     },
   },
@@ -481,6 +499,16 @@ export default tseslint.config(
     ],
     rules: {
       "no-restricted-imports": [...noRestrictedKernelAndCrossPackageImports()],
+      "no-restricted-syntax": [
+        "error",
+        ...packageImportSyntaxRestrictions,
+        ...crossPackageRelativeSourceSyntaxRestrictions,
+      ],
+    },
+  },
+  {
+    files: ["packages/{cli,preset}/src/**/*.{ts,tsx,js,mjs}"],
+    rules: {
       "no-restricted-syntax": ["error", ...packageSyntaxRestrictions, ...crossPackageRelativeSourceSyntaxRestrictions],
     },
   },
@@ -488,7 +516,11 @@ export default tseslint.config(
     files: ["packages/gui/test-support/**/*.{ts,tsx,js,mjs}"],
     rules: {
       "no-restricted-imports": [...noRestrictedKernelAndCrossPackageImports()],
-      "no-restricted-syntax": ["error", ...packageSyntaxRestrictions, ...crossPackageRelativeSourceSyntaxRestrictions],
+      "no-restricted-syntax": [
+        "error",
+        ...packageImportSyntaxRestrictions,
+        ...crossPackageRelativeSourceSyntaxRestrictions,
+      ],
     },
   },
   {

@@ -82,7 +82,8 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
             sendInventory();
           },
         )
-        .finally(() => sampling.delete(worker));
+        .finally(() => sampling.delete(worker))
+        .catch((error: unknown) => console.error("[worker-memory-sample]", error));
     }
   };
   const created = (worker: Worker): void => {

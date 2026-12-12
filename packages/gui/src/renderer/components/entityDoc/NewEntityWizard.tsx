@@ -136,8 +136,8 @@ export function NewEntityWizard({
         const imported = importedEntityId(receipt);
         if (imported !== null) onImported(`${row.kind}/${imported}`);
       })
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setBusy(false));
+      .finally(() => setBusy(false))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
   };
 
   const changeMode = (nextMode: "reference" | "snapshot" | null) => {

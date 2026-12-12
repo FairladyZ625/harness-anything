@@ -504,10 +504,10 @@ async function syncWithSessionKeepalive(
     refreshing = true;
     void ports
       .session(root)
-      .catch(consumeKnownError)
       .finally(() => {
         refreshing = false;
-      });
+      })
+      .catch(consumeKnownError);
   }, 4 * 60_000);
   timer.unref();
   try {

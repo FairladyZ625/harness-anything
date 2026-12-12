@@ -543,7 +543,13 @@ export async function openWriterSupervisor(
             clearTimeout(readyWatchdog);
             if (!opened) closed = true;
             const failure = deserializeWriterError(message.error);
-            void candidate.terminate().finally(() => reject(failure));
+            void candidate.terminate().then(
+              () => reject(failure),
+              (error: unknown) => {
+                reject(failure);
+                console.error("[writer-termination]", error);
+              },
+            );
           }
           return;
         }

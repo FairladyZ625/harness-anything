@@ -326,8 +326,8 @@ export function EntityDocDetailView({
                 setKindBusy(true);
                 void upsertVerticalKind(repoId, verticalQuery.data, declaration)
                   .then(finishKindMutation)
-                  .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)))
-                  .finally(() => setKindBusy(false));
+                  .finally(() => setKindBusy(false))
+                  .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)));
               }}
             />
           )}
@@ -343,8 +343,8 @@ export function EntityDocDetailView({
                 setKindError(null);
                 void publishVerticalKindSchema(repoId, verticalQuery.data, fullDeclaration.kindId ?? kind, attributes)
                   .then(finishKindMutation)
-                  .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)))
-                  .finally(() => setKindBusy(false));
+                  .finally(() => setKindBusy(false))
+                  .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)));
               }}
             />
           )}
@@ -360,8 +360,8 @@ export function EntityDocDetailView({
                   retireReason,
                 )
                   .then(finishKindMutation)
-                  .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)))
-                  .finally(() => setKindBusy(false));
+                  .finally(() => setKindBusy(false))
+                  .catch((cause: unknown) => setKindError(cause instanceof Error ? cause.message : String(cause)));
               }}
               className="mt-3 flex flex-col gap-2"
               data-testid="retire-vertical-kind-form"

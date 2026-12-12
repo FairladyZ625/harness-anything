@@ -816,11 +816,11 @@ export async function publishExit(
             hasRuling: ruling !== null,
             binding: active.binding,
           })
+          .finally(() => releaseAuth?.())
           .catch((error: unknown) => {
             consumeKnownError(error);
             console.error("[task-thread-settlement]", error);
-          })
-          .finally(() => releaseAuth?.());
+          });
       });
     } else if (
       !cancelled &&

@@ -107,11 +107,11 @@ export function FdeStudioApp() {
         setPersistResult(receipt);
         setErrorMessage(null);
       })
-      .catch((error) => {
-        setErrorMessage(error instanceof Error ? error.message : String(error));
-      })
       .finally(() => {
         setPersisting(false);
+      })
+      .catch((error) => {
+        setErrorMessage(error instanceof Error ? error.message : String(error));
       });
   };
 

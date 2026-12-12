@@ -626,7 +626,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           if (!completed) retireBackup(cachedArchive);
           else retireIdleBackupIfStale(cachedArchive, Date.now());
         }
-      });
+      })
+      .catch((error: unknown) => console.error("[snapshot-release]", error));
     return cachedArchive;
   };
   const snapshotWarmer = createCenterSnapshotWarmer({

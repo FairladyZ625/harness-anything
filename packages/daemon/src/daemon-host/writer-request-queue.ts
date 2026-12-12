@@ -119,7 +119,8 @@ export function createWriterRequestQueue(options: {
           if (requests.delete(request.requestId)) options.onDepthChange?.(requests.size);
           // Unstaged workers hold their slot through the receipt, including detached callers.
           if (activeWriteSlot?.requestId === request.requestId) release(activeWriteSlot.id);
-        });
+        })
+        .catch((error: unknown) => console.error("[writer-request-cleanup]", error));
     }
   };
   const cancelSlot = (slot: WriteSlot, reason: unknown) => {

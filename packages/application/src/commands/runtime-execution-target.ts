@@ -125,10 +125,10 @@ export interface CloudRuntimeRegistration {
 
 /** Bound the caller even when a transport never resolves after cancellation. */
 export function waitForSandboxReply<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const stop = () => reject(signal.reason);
-    signal.addEventListener("abort", stop, { once: true });
-    if (signal.aborted) stop();
-    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
-  });
+  const { promise: reply, resolve, reject } = Promise.withResolvers<T>();
+  const stop = () => reject(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  void promise.then(resolve, reject);
+  return reply.finally(() => signal.removeEventListener("abort", stop));
 }

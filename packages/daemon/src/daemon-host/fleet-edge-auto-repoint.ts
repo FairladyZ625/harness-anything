@@ -947,12 +947,11 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       });
     inFlight.add(task);
     activeByRepo.set(params.repoId, task);
-    void task.finally(() => {
+    return task.finally(() => {
       untrackAbort();
       inFlight.delete(task);
       if (activeByRepo.get(params.repoId) === task) activeByRepo.set(params.repoId, undefined);
     });
-    return task;
   };
 
   const triggerCandidateDiscovery = async (params: {
@@ -1090,12 +1089,11 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       });
     inFlight.add(task);
     activeByRepo.set(params.repoId, task);
-    void task.finally(() => {
+    return task.finally(() => {
       untrackAbort();
       inFlight.delete(task);
       if (activeByRepo.get(params.repoId) === task) activeByRepo.set(params.repoId, undefined);
     });
-    return task;
   };
 
   return {
@@ -1149,7 +1147,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
           connectionKey,
           centerMoved,
           readAccessToken,
-        });
+        }).catch((error: unknown) => console.error("[replica-repoint]", error));
       },
     onCenterUnreachableFor:
       (
