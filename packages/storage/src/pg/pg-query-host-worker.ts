@@ -22,11 +22,11 @@ let failure: Error | undefined;
 function fatal(error: Error, exiting = false) {
   Atomics.store(data.count, 0, 0);
   failure ??= error;
-  const publish = () => {
+  const failSessions = () => {
     for (const session of sessions) session.fail(failure!, exiting);
   };
-  if (exiting) publish();
-  else void startup.close().finally(publish).catch(consumeKnownError);
+  if (exiting) failSessions();
+  else void startup.close().finally(failSessions).catch(consumeKnownError);
 }
 
 pool.on("error", (error) => fatal(error));
@@ -68,11 +68,11 @@ function sessionPool(shared: Pool) {
       }
     },
   } as Pool;
-  async function cancel() {
+  async function interruptQueries() {
     cancelled = true;
     await cancelPgQueries(shared, active);
   }
-  return { connection, cancel };
+  return { connection, interruptQueries };
 }
 
 port.on("message", (input: PgHostSession) => {
@@ -99,8 +99,8 @@ port.on("message", (input: PgHostSession) => {
     if (!sessions.has(session)) return;
     const phase = Atomics.load(input.ready, 0) === 0 ? input.ready : input.state;
     if (Atomics.compareExchange(phase, 1, 0, -1) !== 1) {
-      void query.cancel().catch(consumeKnownError);
-      void epoch?.cancel().catch(consumeKnownError);
+      void query.interruptQueries().catch(consumeKnownError);
+      void epoch?.interruptQueries().catch(consumeKnownError);
     }
     void session.close().catch(consumeKnownError).finally(release).catch(consumeKnownError);
   });

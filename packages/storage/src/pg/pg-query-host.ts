@@ -95,5 +95,10 @@ export function openPgQueryEndpoint(
   if (isMainThread || !getEnvironmentData(register)) attach(open);
   else void postMessageToThread(0, open, [responsePort]).catch(consumeKnownError);
   // Closing the local end also cancels the peer on abrupt caller-thread exit.
-  return Object.assign(requestPort, { terminate: () => requestPort.close() });
+  return {
+    postMessage: (value) => requestPort.postMessage(value),
+    terminate: () => requestPort.close(),
+    unref: () => requestPort.unref(),
+    on: requestPort.on.bind(requestPort),
+  };
 }

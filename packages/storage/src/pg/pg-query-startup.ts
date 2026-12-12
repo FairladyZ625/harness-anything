@@ -30,10 +30,10 @@ export function pgQueryStartup(pool: Pool, native: boolean, fail: (error: Error)
     jobs = new Map<PgProjectionScope, Promise<void>>();
   const active = new Set<PoolClient>();
   let closing: Promise<void> | undefined;
-  function once(key: string, run: () => Promise<void>) {
+  function once(key: string, check: () => Promise<void>) {
     const previous = checks.get(key);
     if (previous) return previous;
-    const promise = run().catch((error) => {
+    const promise = check().catch((error) => {
       checks.delete(key);
       throw error;
     });

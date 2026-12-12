@@ -2,24 +2,6 @@
   "sources": {
     "daemon-local-state": [
       {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#<module>:50f86f559394743c02bd90fdf2036612",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 20007
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#<module>:e62800d4a0211d9498c97dcffd515f5f",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 20008
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#fatal:386acfac256b11365f3a27a84cfcc8a9",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 20004
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host-worker.ts#release:84ad7928c50247438f296cc33a68047d",
         "route": "daemon-local-state",
         "role": "support",
@@ -38,12 +20,6 @@
         "order": 20009
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-host.ts#openPgQueryEndpoint:95aac0c2a86d4da34a630dada874c450",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 20010
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.backfill.processed:6c0a4c244f6a82083b460c5e08eb4428",
         "route": "daemon-local-state",
         "role": "support",
@@ -54,12 +30,6 @@
         "route": "daemon-local-state",
         "role": "support",
         "order": 20012
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.once.promise:973c6c969683351bc4fdb5c8534d57f0",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 20011
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-query-startup.ts#pgQueryStartup.prepare:4692457db027c419bb4dea445cf2a221",
