@@ -1,5 +1,6 @@
 import type * as ClientStatus from "@harness-anything/kernel/internal/domain/client-view-status.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import * as pty from "node-pty";
@@ -715,7 +716,7 @@ export function openTerminalHost(input: OpenTerminalHostInput): TerminalHost {
       schema: "terminal-control-receipt/v1",
       ok: outcome === "applied",
       outcome,
-      operationId: `terminal-op-${createHash("sha256").update(`${input.repoId}\0${seed}`).digest("hex").slice(0, 20)}`,
+      operationId: `terminal-op-${nonCryptoHex(`${input.repoId}\0${seed}`, 20)}`,
       sessionId,
       daemonGeneration: input.daemonGeneration,
       state,
@@ -839,7 +840,7 @@ function terminalBackend(value: unknown): LocalTerminalBackend {
   throw terminalHostError("invalid_terminal_request", "backend must be direct-pty or tmux.");
 }
 function terminalSessionId(repoId: string, idempotencyKey: string): string {
-  return `terminal_${createHash("sha256").update(`${repoId}\0${idempotencyKey}`).digest("hex").slice(0, 24)}`;
+  return `terminal_${nonCryptoHex(`${repoId}\0${idempotencyKey}`, 24)}`;
 }
 function requiredTerminalText(value: unknown, field: string): string {
   if (typeof value === "string" && value.length) return value;

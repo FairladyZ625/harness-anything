@@ -31,7 +31,8 @@ import type {
   TrustedScheduleRuntime,
 } from "./runtime-spawn-types.ts";
 import { runtimeBindingForDispatch } from "./runtime-spawn-types.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   consumeKnownError,
   findExhaustedSubscriptionQuotaWindow,
@@ -686,7 +687,7 @@ export async function scheduleFallbackContinuation(args: {
     const result = await context.publishRuntimeEvent(
       "runtime_session_outcome_observed",
       terminal.payload,
-      `fallback-terminal-${createHash("sha256").update(JSON.stringify(terminal)).digest("hex")}`,
+      `fallback-terminal-${nonCryptoHex(JSON.stringify(terminal), 64)}`,
       binding,
       terminal.body,
     );

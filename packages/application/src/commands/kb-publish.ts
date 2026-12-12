@@ -1,4 +1,5 @@
-import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { KbDocumentManifestV1 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import { computeKbPublishDiff, type KbPublishDiffSummary } from "@harness-anything/kernel/internal/domain/kb-diff.ts";
 import {
@@ -300,7 +301,7 @@ export async function executeKbPublish(ports: KbPublishPorts, request: KbPublish
   }
 
   const expectedVersion = request.expectedVersion ?? remoteExisting?.revision ?? 0;
-  const idempotencyKey = `kb-publish:${sha256Text(
+  const idempotencyKey = `kb-publish:${nonCryptoHex(
     stableStringify({
       targetRepoId,
       docId: sanitized.docId,
@@ -308,6 +309,7 @@ export async function executeKbPublish(ports: KbPublishPorts, request: KbPublish
       publishAs: sanitized.publishAs,
       expectedVersion,
     }),
+    64,
   )}`;
 
   const written = await ports.center.writeSanitizedBundle({

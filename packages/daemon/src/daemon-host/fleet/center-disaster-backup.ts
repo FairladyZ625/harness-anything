@@ -4,7 +4,7 @@ import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { sha256Text } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { decodeFleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 import { mid } from "./center-transport.ts";
 import { FleetFault, type SessionWindow } from "./center-types.ts";
@@ -26,7 +26,7 @@ export async function readCenterDisasterBackup(input: {
   readonly signal: AbortSignal;
 }): Promise<FleetFrameV1> {
   const { frame, signal } = input,
-    repoKey = sha256Text(frame.repoId),
+    repoKey = nonCryptoHex(frame.repoId, 64),
     root = path.join(input.stateRoot, "disaster-backups", repoKey);
   let grants: unknown;
   try {

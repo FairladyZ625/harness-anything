@@ -10,6 +10,7 @@ import { effectiveTaskOwner } from "@harness-anything/kernel/internal/domain/tas
 import { INBOX_SUMMARY_LIMIT } from "@harness-anything/kernel/internal/domain/inbox.ts";
 import { canonicalEventWritePlan } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { TaskProjection, WriteReceiptDraft } from "@harness-anything/kernel";
 import type { CommandAction, CommandBinding, CommandOperationPort } from "./command-ports.ts";
 
@@ -76,12 +77,12 @@ export function runRuntimeReportCommand(
     at = cell.now(),
     baseRevision = cell.store.readHead()?.revision ?? 0,
     opId = idempotencyKey
-      ? `runtime-report-${sha256Text(`${cell.input.repoId}\0${taskId}\0${idempotencyKey}`).slice(0, 32)}`
+      ? `runtime-report-${nonCryptoHex(`${cell.input.repoId}\0${taskId}\0${idempotencyKey}`, 32)}`
       : cell.operationId(action, binding, cell.input.repoId, baseRevision),
     seed = idempotencyKey
       ? `${cell.input.repoId}\0runtime-report\0${taskId}\0${idempotencyKey}`
       : `${cell.input.repoId}\0runtime-report\0${taskId}\0${String(baseRevision)}\0${at}\0${opId}`,
-    itemId = `report_${sha256Text(seed).slice(0, 24)}`,
+    itemId = `report_${nonCryptoHex(seed, 24)}`,
     selfReportItemId = `self_${itemId}`,
     dedupeKey = idempotencyKey ? `runtime-report:${taskId}:${idempotencyKey}` : `runtime-report:${itemId}`,
     selfDedupeKey = `self-${dedupeKey}`;

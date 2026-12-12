@@ -8,7 +8,7 @@ import {
   type CollaboratorTaskScope,
 } from "./collaborator-reads.ts";
 import { cutReviewTargetKey, readCutReviewDispatchStates } from "./review-dispatch-failure-read.ts";
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import path from "node:path";
 import {
   reviewDispatchFailureWarning,
@@ -1636,7 +1636,7 @@ function projectExecutionEvidence(
       executionId: execution.executionId,
       origin: "archival",
       outputs: execution.outputs.map((output, index) => ({
-        evidenceId: `evidence_${createHash("sha256").update(`${taskId}\0${execution.executionId}\0${index}\0${output.migratedFrom}`).digest("hex").slice(0, 24)}`,
+        evidenceId: `evidence_${nonCryptoHex(`${taskId}\0${execution.executionId}\0${index}\0${output.migratedFrom}`, 24)}`,
         locator: output.locator,
         substrate: output.substrate,
         checkerReceiptRef: output.checkerReceiptRef,
@@ -1647,7 +1647,7 @@ function projectExecutionEvidence(
     executionId: execution.executionId,
     origin: taskOrigin === "archival" ? "archival" : "native",
     outputs: (execution.submission?.outputs ?? []).map((locator, index) => ({
-      evidenceId: `evidence_${createHash("sha256").update(`${taskId}\0${execution.executionId}\0${index}\0${locator}`).digest("hex").slice(0, 24)}`,
+      evidenceId: `evidence_${nonCryptoHex(`${taskId}\0${execution.executionId}\0${index}\0${locator}`, 24)}`,
       locator,
       substrate: evidenceSubstrate(locator),
       checkerReceiptRef: null,

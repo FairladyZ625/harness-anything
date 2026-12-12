@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { accessSync, constants, realpathSync } from "node:fs";
 import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel";
@@ -78,7 +78,7 @@ export async function discoverRuntimeInstallations(
               signal: input.signal ? AbortSignal.any([input.signal, versionTimeout]) : versionTimeout,
             });
           if (!version || input.signal?.aborted) return null;
-          const installationId = `${kindId}_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`,
+          const installationId = `${kindId}_${nonCryptoHex(key, 24)}`,
             // A build below the kind's floor cannot honor the launch contract, so its model
             // catalog is not advertised: offering models that build would reject invites the
             // configuration this gate exists to refuse. The witness itself stays, so the

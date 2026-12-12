@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   gateAppliesTo,
   gateGovernanceFields,
@@ -50,10 +51,7 @@ export function catalogRereadReceipt(input: {
     schema: "catalog-reread-receipt/v1",
     ok: !rejected,
     outcome: rejected ? "op_rejected" : "applied",
-    operationId: `catalog-${createHash("sha256")
-      .update(`${repoId}\0${beforeDigest}\0${afterDigest}\0${observedAt}`)
-      .digest("hex")
-      .slice(0, 20)}`,
+    operationId: `catalog-${nonCryptoHex(`${repoId}\0${beforeDigest}\0${afterDigest}\0${observedAt}`, 20)}`,
     repoId,
     beforeDigest,
     afterDigest,

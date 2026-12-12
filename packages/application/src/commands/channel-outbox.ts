@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type {
   CanonicalEventStore,
   CanonicalWriteBundle,
@@ -86,7 +87,7 @@ export function channelScopedDedupeKey(input: {
 }
 
 export function channelItemId(dedupeKey: string): string {
-  return `ch_${createHash("sha256").update(dedupeKey).digest("hex").slice(0, 24)}`;
+  return `ch_${nonCryptoHex(dedupeKey, 24)}`;
 }
 
 export function channelBodyContent(body: string | undefined): {
@@ -217,12 +218,10 @@ function deliverPeerOutbound(
   message: ChannelOutboxMessage,
   context: ChannelOutboundDeliveryContext,
 ): ChannelOutboundDispatchResult {
-  const requestId = `ch_${createHash("sha256")
-    .update(
-      `${context.cell.input.repoId}:${message.principalPersonId}:${message.recipientRef}:${message.idempotencyKey}`,
-    )
-    .digest("hex")
-    .slice(0, 24)}`;
+  const requestId = `ch_${nonCryptoHex(
+    `${context.cell.input.repoId}:${message.principalPersonId}:${message.recipientRef}:${message.idempotencyKey}`,
+    24,
+  )}`;
   const existingPeer = context.cell.projection.readPeerRequests({ by: "id", requestId });
   if (existingPeer.status === "ready" && existingPeer.requests.length > 0) {
     return { status: "routed", peerRequestId: requestId, recipientInboxItemId: `peer-req-${requestId}` };

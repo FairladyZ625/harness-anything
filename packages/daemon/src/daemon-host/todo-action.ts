@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   changeTodo,
   todoIsOpen,
@@ -50,7 +51,7 @@ export function runTodoAction(
     head =
       action.kind === "todo-show" ? cell.projection.readCut().sourceRevision : (cell.store.readHead()?.revision ?? 0),
     todoId = adding
-      ? `todo_${typeof action.idempotencyKey === "string" ? createHash("sha256").update(`${cell.input.repoId}:${binding.actor.principal.personId}:${action.idempotencyKey}`).digest("hex").slice(0, 24) : randomBytes(12).toString("hex")}`
+      ? `todo_${typeof action.idempotencyKey === "string" ? nonCryptoHex(`${cell.input.repoId}:${binding.actor.principal.personId}:${action.idempotencyKey}`, 24) : randomBytes(12).toString("hex")}`
       : String(action.todoId ?? ""),
     row = cell.projection.getEntity("todo", todoId),
     current = row?.value as unknown as Todo | undefined;

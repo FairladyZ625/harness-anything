@@ -5,6 +5,7 @@ import { runtimeDeviceSpendRefusal, runtimeExecutionBudgetRefusal } from "./runt
 import { createAgentRuntimeEvent } from "@harness-anything/kernel";
 import { admitHandoffDispatch } from "./runtime-handoff-store.ts";
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   canonicalEventWritePlan,
   currentSubmittedExecutions,
@@ -308,7 +309,7 @@ export function appendAuxiliaryRuntimeIngress(
       if (!bareVerdict.ok) throw cell.cellCodedError(bareVerdict.code, bareVerdict.message);
     }
     const key = cell.requiredCellText(action.payload.dispatchKey, "dispatchKey"),
-      hash = createHash("sha256").update(`${cell.input.repoId}\0${key}`).digest("hex");
+      hash = nonCryptoHex(`${cell.input.repoId}\0${key}`, 64);
     if (
       !remote &&
       action.payload.role === "reviewer" &&

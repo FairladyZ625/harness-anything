@@ -1,4 +1,4 @@
-import { sha256Bytes } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import path from "node:path";
 
 export function centerSqliteBaseBackupCacheDirectory(stateRoot: string, repoId: string): string {
@@ -6,7 +6,7 @@ export function centerSqliteBaseBackupCacheDirectory(stateRoot: string, repoId: 
   return path.join(
     path.dirname(resolvedStateRoot),
     ".harness-replication-sqlite-base",
-    sha256Bytes(new TextEncoder().encode(resolvedStateRoot)),
+    nonCryptoHex(resolvedStateRoot, 64),
     encodeURIComponent(repoId),
   );
 }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { makeDecisionService } from "../decision-service.ts";
 import { makeFactService } from "../fact-service.ts";
 import {
@@ -382,10 +383,7 @@ export function makeEntityActionCatalogExecutor(input: {
     const contract = getExecutableEntityAction(action.kind);
     executableAction(contract, action.kind);
     const bundles = ids.map((decisionId, index) => {
-        const memberOpId =
-          index === ids.length - 1
-            ? opId
-            : `${opId}-${createHash("sha256").update(decisionId).digest("hex").slice(0, 12)}`;
+        const memberOpId = index === ids.length - 1 ? opId : `${opId}-${nonCryptoHex(decisionId, 12)}`;
         return compileAction(
           contract,
           { ...action, all: false, decisionId },

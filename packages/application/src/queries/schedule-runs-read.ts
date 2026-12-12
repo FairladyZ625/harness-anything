@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   isScheduleEvent,
   nextScheduleOccurrence,
@@ -277,8 +277,7 @@ function missedOccurrences(trigger: ScheduleTriggerV1, from: string, to: string,
 }
 
 function missedOccurrenceId(scheduleId: string, scheduledFor: string, reason: ScheduleMissedReason): string {
-  const digest = createHash("sha256").update(`${scheduleId}\0${scheduledFor}\0${reason}`).digest("hex");
-  return `missed_${digest.slice(0, 24)}`;
+  return `missed_${nonCryptoHex(`${scheduleId}\0${scheduledFor}\0${reason}`, 24)}`;
 }
 
 function scheduleRunsError(code: string, message: string): Error {

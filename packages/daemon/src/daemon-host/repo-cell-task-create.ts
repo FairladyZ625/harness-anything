@@ -1,5 +1,6 @@
 import type * as ProjectionStatus from "@harness-anything/kernel/internal/domain/task-read-set.ts";
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   compileRelationCreatedEvent,
   documentWorkspacePath,
@@ -179,7 +180,7 @@ export function prepareTaskCreateAt(
     dryRun = actionInput.dryRun === true,
     canonicalAction = cell.withoutDryRun(actionInput),
     canonicalOpId = cell.operationId(canonicalAction, binding, cell.input.repoId, 0),
-    opId = dryRun ? `preview:${createHash("sha256").update(canonicalOpId).digest("hex")}` : canonicalOpId,
+    opId = dryRun ? `preview:${nonCryptoHex(canonicalOpId, 64)}` : canonicalOpId,
     existing = dryRun ? null : cell.store.readEvent(opId);
   if (existing) {
     return cell.receiptForOperation(opId, binding);

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   compileRelationDocumentWrite,
   compileRelationRetiredEvent,
@@ -664,7 +664,7 @@ function supersedesDecisionTargetId(action: CommandAction): string | null {
 }
 
 function derivedRelationOperationId(parentOpId: string, purpose: string, relationId: string): string {
-  return `op_${createHash("sha256").update(`${parentOpId}:${purpose}:${relationId}`).digest("hex")}`;
+  return `op_${nonCryptoHex(`${parentOpId}:${purpose}:${relationId}`, 64)}`;
 }
 
 function assignmentTargetRef(action: CommandAction): string {

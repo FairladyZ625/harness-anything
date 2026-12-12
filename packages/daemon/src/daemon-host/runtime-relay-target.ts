@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +20,7 @@ export function daemonIdFromEnv(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function localDaemonTargetHash(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 16);
+  return nonCryptoHex(value, 16);
 }
 
 export function localDaemonTargetKey(userRoot: string, daemonId: string): string {

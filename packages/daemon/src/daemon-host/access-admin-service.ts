@@ -10,9 +10,9 @@ import {
   effectivePolicyGroupScopes,
   encodeAuthorizationResource,
   stableStringify,
-  sha256Text,
   parseDeviceAuthorizationLimits,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type {
   AuthorizationProvider,
   AuthorizationGrant,
@@ -1219,5 +1219,5 @@ function unsettled(operationId: string): Error {
 }
 
 function teamVersion(name: string, members: readonly string[]): string {
-  return sha256Text(stableStringify({ name, members: [...members].sort() }));
+  return nonCryptoHex(stableStringify({ name, members: [...members].sort() }), 64);
 }

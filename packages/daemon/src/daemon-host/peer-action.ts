@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   applyTransition,
   compileTaskLifecycleWrite,
@@ -253,7 +254,7 @@ function compileHandoffLeaseReleaseBundle(input: {
 
 function makePeerId(repoId: string, personId: string, idempotencyKey?: string): string {
   return idempotencyKey
-    ? `peer_${createHash("sha256").update(`${repoId}:${personId}:${idempotencyKey}`).digest("hex").slice(0, 24)}`
+    ? `peer_${nonCryptoHex(`${repoId}:${personId}:${idempotencyKey}`, 24)}`
     : `peer_${randomBytes(12).toString("hex")}`;
 }
 

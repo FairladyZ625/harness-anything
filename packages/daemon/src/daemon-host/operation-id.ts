@@ -1,4 +1,5 @@
-import { normalizeCommandEnvelope, sha256Text, stableStringify, type ActorIdentity } from "@harness-anything/kernel";
+import { normalizeCommandEnvelope, stableStringify, type ActorIdentity } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 
 /**
@@ -33,7 +34,7 @@ export function witnessOperationId(
   actor: ActorIdentity,
   workspaceId: string,
 ): string {
-  return `op_${sha256Text(stableStringify({ workspaceId, actor, command: intent }))}`;
+  return `op_${nonCryptoHex(stableStringify({ workspaceId, actor, command: intent }), 64)}`;
 }
 
 export function actorHint(actor: ActorIdentity): string {

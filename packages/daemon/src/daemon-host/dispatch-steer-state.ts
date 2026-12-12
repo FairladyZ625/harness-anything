@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { resolveHarnessLayout, sha256Text } from "@harness-anything/kernel";
+import { resolveHarnessLayout } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { removeFileDurably, writeFileDurably } from "../../../storage/src/durable-file.ts";
 import type { RuntimeSteerOutcome } from "./runtime-spawn-types.ts";
 
@@ -54,7 +55,7 @@ interface PendingSteerReceiptIndex {
 
 /** Single terminal receipt identity per `(repoId, runtimeSessionId, requestOpId)` — status-independent (F15). */
 export function steerReceiptOpId(repoId: string, runtimeSessionId: string, requestOpId: string): string {
-  return `runtime-steer-rcpt-${sha256Text(`${repoId}\0${runtimeSessionId}\0${requestOpId}`).slice(0, 32)}`;
+  return `runtime-steer-rcpt-${nonCryptoHex(`${repoId}\0${runtimeSessionId}\0${requestOpId}`, 32)}`;
 }
 
 export function dispatchSteerStatePath(rootDir: string, dispatchId: string): string {

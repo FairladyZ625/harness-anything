@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
   canonicalEventWritePlan,
-  sha256Text,
   type CanonicalContentBlob,
   type CanonicalEventStore,
   type RuntimeSteerMode,
   type TaskProjection,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   compileInboxClaimedEvent,
   compileInboxCompletedEvent,
@@ -174,9 +174,9 @@ export async function enqueueQueuedSteer(
     seed = input.idempotencyKey
       ? `${context.input.repoId}\0${inboxId}\0${input.idempotencyKey}`
       : `${context.input.repoId}\0${inboxId}\0${now}\0${randomUUID()}`,
-    itemId = `steer_${sha256Text(seed).slice(0, 24)}`,
+    itemId = `steer_${nonCryptoHex(seed, 24)}`,
     dedupeKey = input.idempotencyKey ? `runtime-steer:${input.idempotencyKey}` : `runtime-steer:${itemId}`,
-    opId = `runtime-steer-queue-${sha256Text(`${context.input.repoId}\0${inboxId}\0${dedupeKey}`).slice(0, 32)}`;
+    opId = `runtime-steer-queue-${nonCryptoHex(`${context.input.repoId}\0${inboxId}\0${dedupeKey}`, 32)}`;
 
   if (input.lane !== "interrupt") {
     const refusalReason = queuedSteerTargetRefusalReason({
@@ -222,7 +222,7 @@ export async function enqueueQueuedSteer(
     workspaceRevision = headRevision + 1,
     needsBlob = trimmedPrompt.length > INBOX_SUMMARY_LIMIT,
     promptBytes = needsBlob ? Buffer.from(trimmedPrompt, "utf8") : null,
-    promptSha = promptBytes ? sha256Text(trimmedPrompt) : null,
+    promptSha = promptBytes ? nonCryptoHex(trimmedPrompt, 64) : null,
     blobs: CanonicalContentBlob[] =
       promptBytes && promptSha
         ? [
@@ -684,7 +684,7 @@ export async function consumeQueuedSteersAfterTurn(
           proj = context.requiredRuntimeProjection(context.input),
           occurredAt = context.input.now(),
           rev = (store.readHead()?.revision ?? 0) + 1,
-          auditItemId = `audit_${lane}_${sha256Text(`${claimId}\0${trigger.previousDispatchId ?? ""}\0${String(rev)}`).slice(0, 20)}`,
+          auditItemId = `audit_${lane}_${nonCryptoHex(`${claimId}\0${trigger.previousDispatchId ?? ""}\0${String(rev)}`, 20)}`,
           opId = `inbox-audit-${lane}-${claimId}`,
           workId = resolveWorkId(proj, trigger.taskId),
           auditEvent = compileInboxEnqueuedEvent({

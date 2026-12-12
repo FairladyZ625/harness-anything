@@ -1,9 +1,5 @@
-import {
-  canonicalEventWritePlan,
-  sha256Text,
-  type CanonicalEventStore,
-  type TaskProjection,
-} from "@harness-anything/kernel";
+import { canonicalEventWritePlan, type CanonicalEventStore, type TaskProjection } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { compileInboxEnqueuedEvent } from "@harness-anything/kernel/internal/domain/agent-runtime-event.ts";
 import { INBOX_SUMMARY_LIMIT } from "@harness-anything/kernel/internal/domain/inbox.ts";
 import {
@@ -452,8 +448,8 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
     if (!parentThread || parentThread.status === "closed") return false;
     const inboxId = `task:${params.parentTaskId}`;
     const dedupeKey = `child-settled:${params.childTaskId}:${params.childDispatchId}`;
-    const itemId = `child_${sha256Text(`${input.repoId}\0${inboxId}\0${dedupeKey}`).slice(0, 24)}`;
-    const opId = `child-settled-${sha256Text(`${input.repoId}\0${inboxId}\0${dedupeKey}`).slice(0, 32)}`;
+    const itemId = `child_${nonCryptoHex(`${input.repoId}\0${inboxId}\0${dedupeKey}`, 24)}`;
+    const opId = `child-settled-${nonCryptoHex(`${input.repoId}\0${inboxId}\0${dedupeKey}`, 32)}`;
 
     const enqueued = await input.writeRuntime(async () => {
       const projection = input.readProjection();
