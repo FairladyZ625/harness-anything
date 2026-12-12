@@ -50,7 +50,8 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
   });
   const client = await openDaemonJsonRpcClientAt(target.socketPath);
   try {
-    const untilMs = Date.now();
+    const untilMs = Date.now(),
+      sinceMs = untilMs - windows[window as keyof typeof windows];
     const retained = await readMetricsHistory(async (cursor) => {
       const result = await client.request("observe.tail", {
         repo: { repoId: target.repoId },
@@ -65,7 +66,7 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
       const errors = validateObserveTailResult(result);
       if (errors.length) throw new Error(`Invalid observe.tail result: ${errors.join("; ")}`);
       return result as unknown as ObserveTailResult;
-    });
+    }, sinceMs, untilMs);
     return {
       schema: "daemon-request-metrics/v1",
       ok: true,
@@ -74,7 +75,7 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
       window,
       source: "repo-log",
       history: retained.history,
-      ...requestWindowMetrics(retained.records, untilMs - windows[window as keyof typeof windows], untilMs),
+      ...requestWindowMetrics(retained.records, sinceMs, untilMs),
     };
   } finally {
     client.close();
@@ -82,7 +83,11 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
 }
 
 /** History cursor moves backward; only the reader's done signal proves retained history exhausted. */
-export async function readMetricsHistory(read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>) {
+export async function readMetricsHistory(
+  read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>,
+  sinceMs = Number.NEGATIVE_INFINITY,
+  untilMs = Number.POSITIVE_INFINITY,
+) {
   const records: Readonly<Record<string, unknown>>[] = [];
   let cursor: ObserveTailCursor | undefined,
     pages = 0;
@@ -96,7 +101,16 @@ export async function readMetricsHistory(read: (cursor?: ObserveTailCursor) => P
         ),
         { code: "service_rejected" },
       );
-    records.push(...page.items.map((item) => ({ ...item })));
+    const datedItems = page.items.flatMap((item) => {
+      const atMs = typeof item.at === "string" ? Date.parse(item.at) : Number.NaN;
+      return Number.isFinite(atMs) && atMs <= untilMs ? [{ item, atMs }] : [];
+    });
+    records.push(...datedItems.filter(({ atMs }) => atMs >= sinceMs).map(({ item }) => ({ ...item })));
+    if (datedItems.some(({ atMs }) => atMs < sinceMs))
+      return {
+        records,
+        history: { pages, retainedHistoryExhausted: false, windowCutoffReached: true, sourceCursor: page.sourceCursor },
+      };
     if (page.done)
       return { records, history: { pages, retainedHistoryExhausted: true, sourceCursor: page.sourceCursor } };
     if (page.historyCursor === null || JSON.stringify(page.historyCursor) === JSON.stringify(cursor))
