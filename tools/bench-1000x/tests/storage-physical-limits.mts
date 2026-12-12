@@ -17,11 +17,11 @@ export async function runPhysicalLimits(){
     try{
       const database=new DatabaseSync(join(root,'.harness','store','generations','3','ledger.sqlite'));
       let walP99Ms=0,walBytes=0;
-      const latency:number[]=[];
-      try{for(let index=0;index<100;index++){const start=performance.now();database.exec('BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS bench_wal(n INTEGER); INSERT INTO bench_wal VALUES (1); COMMIT;');latency.push(performance.now()-start);walBytes=Math.max(walBytes,statSync(`${join(root,'.harness','store','generations','3','ledger.sqlite')}-wal`).size)}latency.sort((a,b)=>a-b);walP99Ms=latency[Math.floor(latency.length*.99)]!;database.exec('PRAGMA wal_checkpoint(TRUNCATE)')}finally{database.close()}
+      const latency:number[]=[],outboxSamples:number[]=[];
+      try{for(let index=0;index<100;index++){const start=performance.now();database.exec('BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS bench_wal(n INTEGER); INSERT INTO bench_wal VALUES (1); COMMIT;');latency.push(performance.now()-start);walBytes=Math.max(walBytes,statSync(`${join(root,'.harness','store','generations','3','ledger.sqlite')}-wal`).size);const row=database.prepare('SELECT pending_revision,published_revision FROM git_outbox WHERE singleton=1').get() as {pending_revision:number;published_revision:number}|undefined;outboxSamples.push(row?Math.max(0,row.pending_revision-row.published_revision):0)}const sorted=[...latency].sort((a,b)=>a-b);walP99Ms=sorted[Math.floor(sorted.length*.99)]!;database.exec('PRAGMA wal_checkpoint(TRUNCATE)')}finally{database.close()}
       const raw=new DatabaseSync(join(root,'.harness','store','generations','3','ledger.sqlite'),{readOnly:true});let outbox:unknown;try{outbox=raw.prepare('SELECT pending_revision,published_revision FROM git_outbox WHERE singleton=1').get()}finally{raw.close()}
       assert(store.revision()===0);
-      return {eventCount:store.revision(),walP99Ms,walBytes,outbox,database:process.versions.sqlite};
+      return {eventCount:store.revision(),walP99Ms,walBytes,latenciesMs:latency,outboxSamples,outbox,database:process.versions.sqlite};
     }finally{store.close()}
   }finally{rmSync(scratch,{recursive:true,force:true})}
 }

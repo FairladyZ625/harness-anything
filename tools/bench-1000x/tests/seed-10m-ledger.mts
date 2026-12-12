@@ -51,7 +51,14 @@ function appendInitialBlob(rootInput:string, blobBytes:number){
 }
 
 export async function append(rootInput:string, shape:ReturnType<typeof dataset>, end:number){
-  if(end>0)appendInitialBlob(rootInput,shape.blobBytes);
+  const batchLatenciesMs:number[]=[];
+  let attemptedOps=0,rejectedOps=0;
+  if(end>0){
+    const blobStart=performance.now();
+    appendInitialBlob(rootInput,shape.blobBytes);
+    batchLatenciesMs.push(performance.now()-blobStart);
+    attemptedOps+=1;
+  }
   await setImmediate();
   const store=openSqliteEventStore({rootInput,repoId,generation:3});
   try {
@@ -60,20 +67,25 @@ export async function append(rootInput:string, shape:ReturnType<typeof dataset>,
     for(let cursor=store.revision();cursor<end;){
       const size=Math.min(128,end-cursor),opId=`op-bench-${cursor+size}`;
       const events=Array.from({length:size},(_,index)=>eventAt(cursor+index+1,shape));
+      const start=performance.now();
       const result=store.appendCommand({fence,intent:{opId,intentDigest:hash(opId),summary:'benchmark'},events,blobs:[]});
+      batchLatenciesMs.push(performance.now()-start);
+      attemptedOps+=1;
+      if(result.status!=='accepted_durable')rejectedOps+=1;
       assert.equal(result.status,'accepted_durable',JSON.stringify(result).slice(0,300));
       cursor+=events.length;
       await setImmediate();
     }
     assert.equal(store.revision(),end);
+    return {batchLatenciesMs,attemptedOps,rejectedOps};
   } finally {store.close()}
 }
 
 export async function seed(rootInput:string,shape:ReturnType<typeof dataset>){
   mkdirSync(join(rootInput,'harness'),{recursive:true});
   activateEmptyCanonicalGeneration({rootInput,repoId});
-  await append(rootInput,shape,shape.events);
+  const stats=await append(rootInput,shape,shape.events);
   const peakMiB=process.resourceUsage().maxRSS/1024;
   assert(peakMiB<512,`peak RSS ${peakMiB} MiB`);
-  return {peakMiB};
+  return {peakMiB,attemptedOps:stats.attemptedOps,rejectedOps:stats.rejectedOps,batchLatenciesMs:stats.batchLatenciesMs};
 }
