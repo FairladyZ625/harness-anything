@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { requestWindowMetrics } from "../src/daemon/metrics-summary.ts";
-import { readMetricsHistory, renderDaemonMetrics } from "../src/daemon/metrics.ts";
+import { readMetricsHistory, renderDaemonMetrics, streamMetricsHistory } from "../src/daemon/metrics.ts";
 import { runDaemonControl } from "../src/daemon/control.ts";
 import type { ObserveTailResult } from "@harness-anything/daemon/internal/protocol/daemon-protocol-results";
 
@@ -163,6 +163,40 @@ test("metrics history stops after the first page containing records older than t
   assert.deepEqual(result.records.map((record) => record.durationMs), [2]);
   assert.equal(result.history.retainedHistoryExhausted, false);
   assert.equal(result.history.windowCutoffReached, true);
+});
+
+test("streamMetricsHistory aggregates >4096 rows in bounded histograms without retaining records", async () => {
+  const sinceMs = until - 7_200_000;
+  let pageNo = 0;
+  const result = await streamMetricsHistory(
+    async () => {
+      pageNo += 1;
+      const items =
+        pageNo === 1
+          ? Array.from({ length: 3_000 }, (_, i) => row((i % 100) + 1, { at: "2026-10-03T11:55:00Z" }))
+          : [
+              ...Array.from({ length: 2_500 }, (_, i) => row((i % 100) + 1, { at: "2026-10-03T10:15:00Z" })),
+              row(999, { at: "2026-10-03T09:59:59Z" }),
+            ];
+      return page({
+        items,
+        done: pageNo >= 2,
+        historyCursor: { kind: "repo-log", fileId: "retained", offset: 100 - pageNo },
+      });
+    },
+    sinceMs,
+    until,
+  );
+  assert.equal(result.history.pages, 2);
+  assert.equal(result.history.windowCutoffReached, true);
+  assert.equal(result.metrics.requestCount, 5_500);
+  const entry = list(result.metrics);
+  assert.equal(entry.durationMs.sampleCount, 5_500);
+  assert.equal(entry.durationMs.maxMs, 100);
+  assert.ok(entry.durationMs.p50Ms !== null && entry.durationMs.p50Ms >= 49 && entry.durationMs.p50Ms <= 51);
+  assert.ok(entry.durationMs.p95Ms !== null && entry.durationMs.p95Ms >= 94 && entry.durationMs.p95Ms <= 96);
+  assert.equal(result.metrics.coverage.silentIntervals.length, 1);
+  assert.equal(result.metrics.coverage.silentIntervals[0]!.durationMs, 6_000_000);
 });
 
 test("history gap, unavailable source and stalled cursor do not produce successful metrics", async () => {

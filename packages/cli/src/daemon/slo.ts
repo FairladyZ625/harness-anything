@@ -278,6 +278,9 @@ async function readConnRequests(
 }
 
 function insertSlow(target: Record<string, unknown>[], sample: Record<string, unknown>, limit: number): void {
+  if (limit <= 0) return;
+  const durationMs = number(sample.durationMs);
+  if (target.length >= limit && durationMs <= number(target[target.length - 1]!.durationMs)) return;
   target.push(sample);
   target.sort((left, right) => number(right.durationMs) - number(left.durationMs));
   if (target.length > limit) target.length = limit;

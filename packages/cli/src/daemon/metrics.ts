@@ -6,7 +6,7 @@ import {
   type ObserveTailResult,
 } from "@harness-anything/daemon/internal/protocol/daemon-protocol-results";
 import type { JsonObject } from "@harness-anything/daemon/internal/protocol/json-rpc-types";
-import { requestWindowMetrics } from "./metrics-summary.ts";
+import { createRequestWindowMetricsAccumulator } from "./metrics-summary.ts";
 import { daemonOption } from "./control-support.ts";
 import { firstCliCommandIndex } from "../cli/thin-command-help.ts";
 
@@ -52,7 +52,7 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
   try {
     const untilMs = Date.now(),
       sinceMs = untilMs - windows[window as keyof typeof windows];
-    const retained = await readMetricsHistory(
+    const streamed = await streamMetricsHistory(
       async (cursor) => {
         const result = await client.request("observe.tail", {
           repo: { repoId: target.repoId },
@@ -78,11 +78,57 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
       repoId: target.repoId,
       window,
       source: "repo-log",
-      history: retained.history,
-      ...requestWindowMetrics(retained.records, sinceMs, untilMs),
+      history: streamed.history,
+      ...streamed.metrics,
     };
   } finally {
     client.close();
+  }
+}
+
+/** Stream history pages directly into bounded-memory metrics without retaining raw records. */
+export async function streamMetricsHistory(
+  read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>,
+  sinceMs = Number.NEGATIVE_INFINITY,
+  untilMs = Number.POSITIVE_INFINITY,
+) {
+  const accumulator = createRequestWindowMetricsAccumulator(sinceMs, untilMs);
+  let cursor: ObserveTailCursor | undefined,
+    pages = 0;
+  while (true) {
+    const page = await read(cursor);
+    pages += 1;
+    if (page.status !== "ready")
+      throw Object.assign(
+        new Error(
+          `Metrics history ${page.status}: ${JSON.stringify(page.status === "gap" ? page.gap : page.status === "unavailable" ? page.unavailable : {})}`,
+        ),
+        { code: "service_rejected" },
+      );
+    let reachedWindowCutoff = false;
+    for (const item of page.items) {
+      const at = "at" in item ? item.at : undefined;
+      const atMs = typeof at === "string" ? Date.parse(at) : Number.NaN;
+      if (!Number.isFinite(atMs) || atMs > untilMs) continue;
+      if (atMs < sinceMs) {
+        reachedWindowCutoff = true;
+        continue;
+      }
+      accumulator.add(item as Readonly<Record<string, unknown>>);
+    }
+    if (reachedWindowCutoff)
+      return {
+        metrics: accumulator.finish(),
+        history: { pages, retainedHistoryExhausted: false, windowCutoffReached: true, sourceCursor: page.sourceCursor },
+      };
+    if (page.done)
+      return {
+        metrics: accumulator.finish(),
+        history: { pages, retainedHistoryExhausted: true, sourceCursor: page.sourceCursor },
+      };
+    if (page.historyCursor === null || JSON.stringify(page.historyCursor) === JSON.stringify(cursor))
+      throw Object.assign(new Error("Metrics history cursor did not advance."), { code: "service_rejected" });
+    cursor = page.historyCursor;
   }
 }
 
