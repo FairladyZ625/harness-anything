@@ -279,6 +279,3 @@ export {
   makeSqliteTaskEventStoreWithGitFollower,
   publishPendingSqliteGitOutbox,
 } from "./store/sqlite-git-outbox-publisher.ts";
-export { attachPgGitFollower } from "./pg/pg-git-outbox-publisher.ts";
-
-export type { PgGitFollowerHandle, PgGitFollowerMountContext } from "./postgres/pg-canonical-event-store.ts";

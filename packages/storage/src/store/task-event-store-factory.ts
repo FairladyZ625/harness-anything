@@ -11,8 +11,6 @@ import { makePgCanonicalEventStore } from "../postgres/pg-canonical-event-store.
 import { attachSqliteGitFollower } from "./sqlite-git-outbox-publisher.ts";
 import { attachWorktreeMaterializer } from "../worktree-materialization.ts";
 import { canonicalDocumentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
-import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
-import { attachPgGitFollower } from "../pg/pg-git-outbox-publisher.ts";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { createSqlTaskQueryReader } from "../pg/sql-task-query-reader.ts";
 
@@ -52,17 +50,8 @@ export function makeTaskEventStore(
     return makePgCanonicalEventStore({
       ...(options as PostgresTaskEventStoreOptions),
       createReader: createSqlTaskQueryReader,
-      attachGitFollower:
-        options.mode === undefined || options.mode === "local"
-          ? attachPgGitFollower
-          : (context) =>
-              attachWorktreeMaterializer({
-                ...context,
-                cut: () => canonicalLedgerCut(options.repoId, context.head()),
-                withProjection: context.reader.withSession,
-                materializeTree: () => context.options.storage.materialize !== false,
-              }),
-    } as Parameters<typeof makePgCanonicalEventStore>[0]);
+      attachWorktreeMaterializer,
+    });
   selectBackend(options);
   const selected = selectGeneration(options);
   return makeSqliteTaskEventStore({
@@ -130,7 +119,7 @@ export function makeTaskEventReader(
       ...(options as PostgresTaskEventStoreOptions),
       mutable: false,
       createReader: createSqlTaskQueryReader,
-    } as Parameters<typeof makePgCanonicalEventStore>[0]);
+    });
   selectBackend(options);
   return makeSqliteTaskEventStore({ ...selectGeneration(options), mutable: false });
 }

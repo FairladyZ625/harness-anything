@@ -6,16 +6,10 @@ import {
   type PgQueryConnectionOptions,
   type PgTaskQueryReader,
 } from "../pg/pg-task-query-reader.ts";
-import {
-  serializePersistedCanonicalEvent,
-  type LedgerCommitSha,
-} from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { canonicalDocumentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import { isTaskEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { resolveHarnessLayout } from "@harness-anything/kernel/internal/layout/index.ts";
 import type { CanonicalEventV1 } from "@harness-anything/kernel";
-import type { HarnessLayoutInput } from "@harness-anything/kernel/internal/layout/index.ts";
-import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import {
   canonicalEventCut,
   canonicalLedgerCut,
@@ -33,35 +27,6 @@ import { validateContentRange } from "../content-blob-range.ts";
 import type { PostgresStorageBackendConfig } from "../storage-backend.ts";
 import type { PostgresTaskEventStoreOptions } from "../store/task-event-store-factory.ts";
 
-export interface PgGitFollowerHandle {
-  readonly currentCommit: () => LedgerCommitSha | null;
-  readonly followerStatus: CanonicalEventStore["followerStatus"];
-  readonly materialize: CanonicalEventStore["materialize"];
-  readonly materializationHealth: CanonicalEventStore["materializationHealth"];
-  readonly settlePendingMaterialization: NonNullable<CanonicalEventStore["settlePendingMaterialization"]>;
-  readonly request: () => void;
-  readonly drain: () => Promise<void>;
-}
-
-export interface PgGitFollowerMountContext {
-  readonly options: PostgresTaskEventStoreOptions;
-  readonly rootInput: HarnessLayoutInput | undefined;
-  readonly reader: PgTaskQueryReader;
-  readonly head: CanonicalEventStore["readHead"];
-  readonly readContentBlob: CanonicalEventStore["readContentBlob"];
-  readonly writable: () => void;
-  readonly acceptedRetired: () => ReadonlyMap<string, string>;
-  readonly retainRetiredPaths: (settledPaths?: readonly string[]) => void;
-  readonly checkpointSource: {
-    readonly metadata: () => { readonly repoId: string; readonly generation: number; readonly revision: number };
-    readonly eventIdentityAtRevision: (revision: number) => {
-      readonly revision: number;
-      readonly opId: string;
-      readonly eventDigest: `sha256:${string}`;
-    } | null;
-  };
-}
-
 export type PgSqlQueryReaderFactory = (
   options: Omit<PgQueryConnectionOptions, "scope"> & {
     readonly storage: PostgresStorageBackendConfig;
@@ -73,8 +38,8 @@ export type PgSqlQueryReaderFactory = (
 export type PgCanonicalEventStoreOptions = PostgresTaskEventStoreOptions & {
   /** Override query reader owner. */
   readonly createReader?: PgSqlQueryReaderFactory;
-  /** Optional host/legacy Git follower attachment. Pure PG writer-cells omit this to stay subprocess-free. */
-  readonly attachGitFollower?: (context: PgGitFollowerMountContext) => PgGitFollowerHandle;
+  /** Only the host mounts an authored tree. Keep the PG writer free of worktree runtime imports. */
+  readonly attachWorktreeMaterializer?: typeof import("../worktree-materialization.ts").attachWorktreeMaterializer;
 };
 
 /**
@@ -103,19 +68,7 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
     execute = reader.executeCanonical,
     head: CanonicalEventStore["readHead"] = () =>
       execute({ operation: "head" }) as ReturnType<CanonicalEventStore["readHead"]>,
-    checkpointSource = {
-      metadata: () => ({ repoId: options.repoId, generation: 3, revision: head()?.revision ?? 0 }),
-      eventIdentityAtRevision: (revision: number) => {
-        const event = execute({ operation: "event", key: "revision", value: revision }) as CanonicalEventV1 | null;
-        return event
-          ? {
-              revision: event.workspaceRevision,
-              opId: event.opId,
-              eventDigest: `sha256:${sha256Text(serializePersistedCanonicalEvent(event))}` as const,
-            }
-          : null;
-      },
-    },
+    currentCut = () => canonicalLedgerCut(options.repoId, head()),
     readContentBlob: CanonicalEventStore["readContentBlob"] = (sha256) =>
       execute({ operation: "content", sha256 }) as Uint8Array | null,
     readContentBlobRange: CanonicalEventStore["readContentBlobRange"] = (sha256, offset, maxBytes) => {
@@ -130,25 +83,20 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       if (options.mutable === false) throw new TaskEventStoreError("invalid_write_plan", "event reader is read-only");
     },
     fence = () => options.writerFence?.() ?? { repoId: options.repoId, holderId: "direct-store", epoch: 1 };
-  let acceptedRetired = new Map<string, string>();
-
-  const gitFollower = options.attachGitFollower?.({
+  const acceptedRetired = new Map<string, string>();
+  const tree = options.attachWorktreeMaterializer?.({
     options,
     rootInput,
-    reader,
-    head,
+    cut: currentCut,
+    withProjection: reader.withSession,
+    materializeTree: () => options.storage.materialize !== false,
     readContentBlob,
     writable,
     acceptedRetired: () => acceptedRetired,
-    retainRetiredPaths: (settledPaths) => {
-      if (!settledPaths) {
-        acceptedRetired = new Map();
-        return;
-      }
-      const settled = new Set(settledPaths);
-      acceptedRetired = new Map([...acceptedRetired].filter(([logical]) => !settled.has(logical)));
+    retainRetiredPaths: (paths) => {
+      if (paths) for (const path of paths) acceptedRetired.delete(path);
+      else acceptedRetired.clear();
     },
-    checkpointSource,
   });
 
   const emptyHealth = (): MaterializationHealth => {
@@ -165,8 +113,8 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
     canonicalRef: "postgres:canonical",
     read: () => execute({ operation: "stream" }) as ReturnType<CanonicalEventStore["read"]>,
     readHead: head,
-    currentCut: () => canonicalLedgerCut(options.repoId, head()),
-    currentCommit: () => (gitFollower ? gitFollower.currentCommit() : null),
+    currentCut,
+    currentCommit: () => null,
     publication: (event) => ({ commitSha: null, cut: canonicalEventCut(options.repoId, event) }),
     readEvent,
     readEventAtRevision: (value) => execute({ operation: "event", key: "revision", value }) as CanonicalEventV1 | null,
@@ -190,21 +138,9 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       storage: "postgres" as const,
     }),
     followerStatus: () =>
-      gitFollower
-        ? gitFollower.followerStatus()
-        : {
-            ...(options.mode && options.mode !== "local"
-              ? {}
-              : {
-                  git: {
-                    status: "pending" as const,
-                    cut: null,
-                    commitSha: null,
-                    reason: "Git follower is host-managed",
-                  },
-                }),
-            worktree: { status: "pending", cut: null, commitSha: null, reason: "Worktree is host-managed" },
-          },
+      tree?.followerStatus() ?? {
+        worktree: { status: "pending", cut: null, commitSha: null, reason: "Worktree is host-managed" },
+      },
     readBatch: (cursor, maxItems) =>
       execute({ operation: "batch", cursor, maxItems }) as ReturnType<CanonicalEventStore["readBatch"]>,
     readEventWindow: (query) =>
@@ -217,7 +153,7 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       writable();
       const appendAuthoredRoot = rootInput === undefined ? null : resolveHarnessLayout(rootInput).authoredRoot,
         acceptedClaims = new Map<string, string>();
-      if (appendAuthoredRoot !== null)
+      if (tree && options.storage.materialize !== false && appendAuthoredRoot !== null)
         for (const member of [...(bundle.preceding ?? []), bundle])
           for (const claim of canonicalDocumentClaims(member.event)) {
             const node = readAuthoredNode(path.join(appendAuthoredRoot, ...claim.path.split("/")));
@@ -234,7 +170,7 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
             writerFence: fence(),
           }) as CanonicalEventAppendReceipt);
       for (const [logical, digest] of acceptedClaims) acceptedRetired.set(logical, digest);
-      gitFollower?.request();
+      void tree?.request();
       return receipt;
     },
     appendRejection: (rejection) => {
@@ -248,15 +184,18 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       }) as CanonicalCommandOutcome;
     },
     materialize: (request?: MaterializationRequest): MaterializationReceipt =>
-      gitFollower
-        ? gitFollower.materialize(request)
-        : { status: request?.preview ? "planned" : "visible", commitSha: null, settlements: [], conflicts: [] },
-    materializationHealth: () => (gitFollower ? gitFollower.materializationHealth() : emptyHealth()),
-    settlePendingMaterialization: async (context) => {
-      if (gitFollower) await gitFollower.settlePendingMaterialization(context);
+      tree?.materialize(request) ?? {
+        status: request?.preview ? "planned" : "visible",
+        commitSha: null,
+        settlements: [],
+        conflicts: [],
+      },
+    materializationHealth: () => tree?.materializationHealth() ?? emptyHealth(),
+    settlePendingMaterialization: async () => {
+      await tree?.settlePendingMaterialization();
     },
     drain: async () => {
-      if (gitFollower) await gitFollower.drain();
+      await tree?.drain();
       reader.close();
     },
     pruneReplicationLog: (beforeSequence) => {

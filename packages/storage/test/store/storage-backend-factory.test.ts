@@ -88,6 +88,9 @@ test("PostgreSQL canonical store declares postgres storage metadata for receipt 
   });
   try {
     assert.equal(pgStore.canonicalRef, "postgres:canonical");
+    assert.equal(pgStore.currentCommit(), null);
+    assert.equal(Object.hasOwn(pgStore.followerStatus(), "git"), false);
+    assert.equal(pgStore.followerStatus().worktree.status, "pending");
     assert.equal(pgStore.ledgerMetadata().storage, "postgres");
     const receipt = attachReceiptAcceptance({ outcome: "applied", opId }, pgStore, {
       readCut: () => ({ watermark: 1 }),
