@@ -398,7 +398,9 @@ export function makeScheduleScheduler(input: {
     await Promise.all(Array.from({ length: Math.min(4, entries.length) }, readNext));
 
     for (const { repoId, cell: attached, mode, rootDir, generation, target, cached, needsFetch } of entries) {
-      if (closed || input.cells.get(repoId) !== attached || attached.status().state !== "attached") continue;
+      if (closed || input.cells.get(repoId) !== attached) continue;
+      const result = results.get(repoId);
+      if (attached.status().state !== "attached" && !(result && "error" in result)) continue;
       const cell = {
         status: () => attached.status(),
         scheduleOccurrenceSettlementOwner: (dispatchId: string | undefined) =>
@@ -409,11 +411,10 @@ export function makeScheduleScheduler(input: {
       if (needsFetch || !cached) {
         let schedules: readonly ScheduleListRow[], admissionWindowMs: number;
         try {
-          const result = results.get(repoId);
+          if (result && "error" in result) throw result.error;
           const current = cell.status();
           if (!result || current.generation !== generation || current.rootDir !== rootDir || current.mode !== mode)
             throw readDeadline;
-          if ("error" in result) throw result.error;
           schedules = result.schedules;
           sessionBlocked.delete(repoId);
           admissionWindowMs = scheduleAdmissionWindowMs(rootDir, admissionWindowCache, readConfigText);

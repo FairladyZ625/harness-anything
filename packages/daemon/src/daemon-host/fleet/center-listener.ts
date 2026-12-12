@@ -359,16 +359,16 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       activeStore ?? (repo && openFleetStorage({ rootDir: repo.rootDir, repoId, storage: options.storage?.[repoId] }));
     if (!store) return { head: null, available: true };
     try {
-      const suffix = walSuffixStatus(cached, (pos) => {
-        try {
-          return store.replicationCommits(pos, store.objectRoot === null ? 1 : 0);
-        } catch (error) {
-          if ((error as { code?: string }).code !== "revision_conflict") throw error;
-          consumeKnownError(error);
-          return null;
-        }
-      });
-      return { head: store.replicationPosition(), available: suffix === "available" };
+      const head = store.replicationPosition();
+      try {
+        const suffix = walSuffixStatus(cached, (pos) =>
+          store.replicationCommits(pos, store.objectRoot === null ? 1 : 0),
+        );
+        return { head, available: suffix === "available" };
+      } catch (error) {
+        if ((error as { code?: string }).code !== "revision_conflict") throw error;
+        return { head, available: false };
+      }
     } finally {
       if (!activeStore) store.close();
     }
