@@ -6,12 +6,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { localGitWorktreeSettlement } from "../../../storage/src/store/local-version-control-system.ts";
 import { maintainPgRelationCycleAuditPage } from "../../../storage/src/pg/pg-relation-cycle-audit.ts";
-import { backfillPgDefaultEventSummaries } from "../../../storage/src/pg/pg-event-read-index-migration.ts";
-import { rebuildPgProjection } from "../../../storage/src/pg/pg-task-event-materialize.ts";
+import { rebuildReadProjection, seedPgReadLedger } from "./g38-read-pg-seed.mjs";
 import { createPgStorageBackend } from "../../../storage/src/pg/backend.ts";
 import { withPostgresTransaction } from "../../../storage/src/postgres/transaction.ts";
 import { pgRuntimeFixture } from "../../../storage/test/postgres/pg-runtime.fixture.ts";
-import { seedReadLedger, READ_HISTORY_BATCH_SIZE } from "./g38-read-ledger.mjs";
 import { installReadProbe, resetReadProbe, snapshotReadProbe, planRowsRead } from "./g38-read-probe.mjs";
 
 let sqlRowsRead = 0,
@@ -43,7 +41,7 @@ pg.Client.prototype.query = function (...args) {
 };
 installReadProbe();
 const { state, responsePort, size, dimension, rootDir, lowVisibility, allVisible } = workerData;
-let backend, pgFixture;
+let backend, pgFixture, options;
 const respond = (value) => {
   responsePort.postMessage(value);
   Atomics.store(state, 0, 1);
@@ -57,47 +55,21 @@ try {
     policyEpoch: 0,
     readers: lowVisibility || allVisible ? ["reader-visible"] : [],
   };
-  backend = {
-    ...createPgStorageBackend({
-      pool: pgFixture.pool,
-      repoId: "g38-read",
-      readAuthoredDocument: (logical) => {
-        const node = localGitWorktreeSettlement.readNode(path.join(rootDir, "harness", ...logical.split("/")));
-        return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
-      },
-      scope,
-    }),
+  options = {
     pool: pgFixture.pool,
-    close: async () => {
-      await pgFixture.pool.end();
-      await pgFixture.close();
+    repoId: "g38-read",
+    readAuthoredDocument: (logical) => {
+      const node = localGitWorktreeSettlement.readNode(path.join(rootDir, "harness", ...logical.split("/")));
+      return node ? { ...node, nodeKind: node.mode === "120000" ? "symbolic-link" : "file" } : null;
     },
+    scope,
   };
-  const bundles = [],
-    writerFence = { repoId: "g38-read", holderId: "read-fixture", epoch: 1 };
-  let collecting = false;
+  backend = { ...createPgStorageBackend(options), pool: pgFixture.pool };
+  const writing = performance.now();
   const directRelationFixture =
     (lowVisibility || allVisible) &&
     (dimension === "relation-visibility" || dimension === "relations") &&
     size >= 10_000;
-  const seeded = directRelationFixture
-    ? { baseRevision: 0, growth: 0 }
-    : await seedReadLedger(
-        {
-          append: async (bundle) => {
-            if (collecting) bundles.push(bundle);
-            else await backend.eventStore.append(bundle, bundle.event.workspaceRevision - 1, writerFence);
-          },
-          beginHistory: () => {
-            collecting = true;
-          },
-        },
-        dimension,
-        size,
-      );
-  // Both selected and historical command results stay bounded: a single all-history
-  // command would make receipt hydration another growing input, beyond this axis.
-  let accepted;
   if (directRelationFixture) {
     await pgFixture.adminPool.query(
       `INSERT INTO ha_relations
@@ -131,18 +103,14 @@ try {
       [size, allVisible],
     );
   } else {
-    for (let offset = 0; offset < bundles.length; offset += READ_HISTORY_BATCH_SIZE) {
-      const batch = bundles.slice(offset, offset + READ_HISTORY_BATCH_SIZE),
-        baseRevision = batch[0].event.workspaceRevision - 1,
-        last = batch.pop();
-      accepted = await backend.eventStore.append({ ...last, preceding: batch }, baseRevision, writerFence);
-    }
-    assert.equal(
-      accepted.cut.revision,
-      seeded.baseRevision + seeded.growth,
-      "PG fixture did not seed the committed collection size",
-    );
+    await seedPgReadLedger(options, dimension, size);
   }
+  const beforeAnalyze = performance.now();
+  if (!directRelationFixture) await pgFixture.adminPool.query("ANALYZE ha_events");
+  const projecting = performance.now();
+  // The isolated bulk loader can ANALYZE relations during replay before the
+  // dirty-reference join. Measured recovery still runs on the scoped runtime pool.
+  if (!directRelationFixture) await rebuildReadProjection(pgFixture.adminPool);
   if (lowVisibility && !directRelationFixture) {
     // Keep the authorization port unchanged and make only the fixture's relation rows sparse:
     // the last 1% in the relation-id order are visible to the reader. This is an adversarial
@@ -169,20 +137,7 @@ try {
         AND relation.relation_id=visibility.relation_id
     `);
   }
-  // Publish event summary readiness (same management backfill that production PG runs before
-  // serving fleet reads) so fleet-overview reads bounded summary_json instead of raw event_json.
-  for (;;) {
-    const processed = (
-      await pgFixture.adminPool.query("SELECT ha_backfill_event_read_indexes($1,$2,$3,$4) AS processed", [
-        scope.tenantId,
-        scope.projectId,
-        scope.policyEpoch,
-        "g38-read",
-      ])
-    ).rows[0].processed;
-    if (processed === 0) break;
-  }
-  await backfillPgDefaultEventSummaries(pgFixture.adminPool, scope, "g38-read");
+  // Complete replay publishes summary readiness at the committed head.
   // The production facade drains this write-side maintenance before serving doctor. Keep the
   // direct async fixture at the same ready cut; a pending audit would measure an error response.
   for (;;) {
@@ -204,15 +159,31 @@ try {
   // Bulk fixtures need current planner statistics, just like PostgreSQL bulk restores.
   // https://www.postgresql.org/docs/current/populate.html#POPULATE-ANALYZE
   // This is setup, outside both cold/warm cost measurements; no scan is hidden.
+  const analyzing = performance.now();
   await pgFixture.adminPool.query("ANALYZE");
-  respond({ ready: true });
+  respond({
+    result: {
+      migrationMs: pgFixture.migrationMs,
+      writeMs: beforeAnalyze - writing,
+      projectionMs: analyzing - projecting,
+      analyzeMs: projecting - beforeAnalyze + performance.now() - analyzing,
+    },
+  });
 } catch (error) {
+  if (pgFixture) {
+    await pgFixture.pool.end();
+    await pgFixture.close();
+  }
   respond({ error: { message: error.message, stack: error.stack } });
 }
 parentPort.on("message", async ({ method, args = [] }) => {
   try {
     let result;
-    if (method === "reset") {
+    if (method === "openReader") {
+      await backend.pool.end();
+      const pool = new pg.Pool({ connectionString: pgFixture.connectionString, max: 2 });
+      backend = { ...createPgStorageBackend({ ...options, pool }), pool };
+    } else if (method === "reset") {
       resetReadProbe();
       measuring = true;
       sqlRowsRead = 0;
@@ -221,40 +192,11 @@ parentPort.on("message", async ({ method, args = [] }) => {
       measuring = false;
       result = { ...snapshotReadProbe(), sqlRowsRead, sqlResultBytes };
     } else if (method === "close") {
-      await backend.close();
+      await backend.pool.end();
+      await pgFixture.close();
       parentPort.close();
     } else if (method === "rebuild") {
-      await withPostgresTransaction(
-        backend.pool,
-        async (client) => {
-          const keys = ["g38", "read", "g38-read"];
-          const rows = (
-            await client.query(
-              "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
-              keys,
-            )
-          ).rows;
-          const events = rows.map((row) => JSON.parse(row.event_json));
-          const readers = new Map(rows.map((row, index) => [events[index].opId, row.readers]));
-          await rebuildPgProjection(
-            client,
-            { tenantId: "g38", projectId: "read", policyEpoch: 0 },
-            {
-              events,
-              sourceRevision: events.at(-1)?.workspaceRevision ?? 0,
-              readEventReaders: (event) => readers.get(event.opId) ?? [],
-              readContentBlob: async (sha256) =>
-                (
-                  await client.query(
-                    "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-                    ["g38", "read", sha256],
-                  )
-                ).rows[0]?.body ?? null,
-            },
-          );
-        },
-        { tenantId: "g38", projectId: "read", policyEpoch: 0, readers: [] },
-      );
+      await rebuildReadProjection(backend.pool);
     } else if (method === "canonical") result = await backend.eventStore.execute(args[0]);
     else result = await backend.projection[method](...args);
     respond({ result });

@@ -341,29 +341,8 @@ export const READ_PROBES = Object.freeze({
   },
 });
 
-export async function measureReadScale(
-  backend,
-  dimension,
-  size,
-  { probeIds = Object.keys(READ_PROBES), wholeClassControl = false, quadraticArchiveControl = false } = {},
-) {
-  const started = performance.now();
-  const fixture = await openReadBackend(backend, dimension, size, {
-    lowVisibility: dimension === "relation-visibility",
-    allVisible: dimension === "relations",
-  });
-  const seededAt = performance.now();
-  console.log(JSON.stringify({ g38Seed: { backend, dimension, size, durationMs: seededAt - started } }));
-  // Both backends run exactly the same read business logic. The reader injection replaces
-  // only the connection owner, so a PG query cannot accidentally be measured on SQLite.
-  let runtime;
-  try {
-    runtime = await createReadFixtureRuntime(fixture, now);
-  } catch (error) {
-    await fixture.close();
-    throw error;
-  }
-  const context = {
+function readContext(fixture, runtime, quadraticArchiveControl, size) {
+  return {
     ...fixture,
     ...(quadraticArchiveControl ? { archiveReadRepeats: size / 100 } : {}),
     runtime,
@@ -380,11 +359,30 @@ export async function measureReadScale(
       ownsModelSlot: (id) => id === READ_SESSION_ID || id === READ_ACTIVE_SESSION_ID,
     },
   };
+}
+
+export async function measureReadScale(
+  backend,
+  dimension,
+  size,
+  { probeIds = Object.keys(READ_PROBES), wholeClassControl = false, quadraticArchiveControl = false } = {},
+) {
+  const started = performance.now();
+  const fixture = await openReadBackend(backend, dimension, size, {
+    lowVisibility: dimension === "relation-visibility",
+    allVisible: dimension === "relations",
+  });
+  const seededAt = performance.now();
+  console.log(JSON.stringify({ g38Seed: { backend, dimension, size, durationMs: seededAt - started } }));
   const measurements = {},
     errors = [];
   try {
     for (const id of probeIds) {
+      // Share only the seeded cut. A probe owns its reader through both calls.
+      await fixture.openReader();
+      const runtime = await createReadFixtureRuntime(fixture, now);
       try {
+        const context = readContext(fixture, runtime, quadraticArchiveControl, size);
         const probe = READ_PROBES[id];
         const probeStarted = performance.now();
         if (process.env.FLEET_STRESS_G38_TRACE === "1")
@@ -422,6 +420,8 @@ export async function measureReadScale(
         };
       } catch (error) {
         errors.push(new Error(`${backend}/${dimension}/${id}: ${error.message}`, { cause: error }));
+      } finally {
+        await runtime.close();
       }
     }
     if (errors.length)
@@ -435,6 +435,9 @@ export async function measureReadScale(
           dimension,
           size,
           seedMs: seededAt - started,
+          // Include worker boot, repository initialization and the ready handshake.
+          startupMs: seededAt - started - Object.values(fixture.phases).reduce((sum, ms) => sum + ms, 0),
+          ...fixture.phases,
           probeMs: performance.now() - seededAt,
           probes: probeIds.length,
         },
@@ -442,7 +445,6 @@ export async function measureReadScale(
     );
     return measurements;
   } finally {
-    await runtime.close();
     await fixture.close();
   }
 }

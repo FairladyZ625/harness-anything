@@ -83,9 +83,9 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
         exitCode: bundle.event.payload.exitCode ?? 0,
       });
       if (bundle.event.payload.reasonCode === null) delete bundle.event.payload.reasonCode;
-      bundle.plan = canonicalEventWritePlan(bundle.event, "agent-runtime/v1", bundle.event.opId);
       bundle.blobs = [{ ...claim, body }];
     }
+    // Compile once, after normalizing dispatch IDs and attaching any result claim.
     if (bundle.event.schema === "agent-runtime-event/v1")
       bundle.plan = canonicalEventWritePlan(bundle.event, "agent-runtime/v1", bundle.event.opId);
     if (bundle.event.type === "runtime_dispatch_requested") dispatchSource = bundle.event;
@@ -364,7 +364,7 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
         attachable: !settled,
       },
     };
-    await add({ event: start, plan: canonicalEventWritePlan(start, "agent-runtime/v1", start.opId), blobs: [] });
+    await add({ event: start, plan: null, blobs: [] });
     if (!settled) return;
     const exited = {
       ...start,
@@ -374,7 +374,7 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
       type: "runtime_session_exited",
       payload: { runtimeSessionId: `history-${id}` },
     };
-    await add({ event: exited, plan: canonicalEventWritePlan(exited, "agent-runtime/v1", exited.opId), blobs: [] });
+    await add({ event: exited, plan: null, blobs: [] });
     const outcome = {
       ...start,
       eventId: `outcome-${id}`,
@@ -410,7 +410,7 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
   delete activeDispatch.payload.reviewTarget;
   await add({
     event: activeDispatch,
-    plan: canonicalEventWritePlan(activeDispatch, "agent-runtime/v1", activeDispatch.opId),
+    plan: null,
     blobs: [],
   });
   const workLeafDispatch = structuredClone(dispatchSource);
@@ -434,7 +434,7 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
   delete workLeafDispatch.payload.reviewTarget;
   await add({
     event: workLeafDispatch,
-    plan: canonicalEventWritePlan(workLeafDispatch, "agent-runtime/v1", workLeafDispatch.opId),
+    plan: null,
     blobs: [],
   });
   await settledSession("work-leaf", true, { taskId: READ_WORK_LEAF_ID, executionId: "execution-work-leaf" });
@@ -484,7 +484,7 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
       });
       delete event.payload.resumedFromDispatchId;
       delete event.payload.reviewTarget;
-      await add({ event, plan: canonicalEventWritePlan(event, "agent-runtime/v1", event.opId), blobs: [] });
+      await add({ event, plan: null, blobs: [] });
       // Admission precedes process observations in the canonical lifecycle, just as a real launch does.
       await settledSession(id);
     } else if (dimension === "relations" || dimension === "relation-visibility") {
