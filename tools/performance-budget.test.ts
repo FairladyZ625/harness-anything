@@ -32,7 +32,14 @@ test("pull request events suppress explicit performance-budget opt-in", () => {
 });
 
 test("the original strict and inclusive budgets reject regressions", () => {
-  assert.throws(() => assertPerformanceBudget(2, 2, "CPU regression", false, true), /CPU regression/u);
-  assertPerformanceBudget(2, 2, "inclusive", true, true);
-  assert.throws(() => assertPerformanceBudget(3, 2, "latency regression", true, true), /latency regression/u);
+  const originalEvent = process.env.GITHUB_EVENT_NAME;
+  try {
+    process.env.GITHUB_EVENT_NAME = "push";
+    assert.throws(() => assertPerformanceBudget(2, 2, "CPU regression", false, true), /CPU regression/u);
+    assertPerformanceBudget(2, 2, "inclusive", true, true);
+    assert.throws(() => assertPerformanceBudget(3, 2, "latency regression", true, true), /latency regression/u);
+  } finally {
+    if (originalEvent === undefined) delete process.env.GITHUB_EVENT_NAME;
+    else process.env.GITHUB_EVENT_NAME = originalEvent;
+  }
 });
