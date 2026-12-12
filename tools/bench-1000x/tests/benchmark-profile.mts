@@ -9,19 +9,15 @@ import { pgRuntimeFixture } from '../../../packages/storage/test/postgres/pg-run
 import { hasLocalManagedPostgresCache } from './verify-invariants-oracle.mts';
 
 export function measureOsFileDescriptorCount():number{
-  try{
-    if(process.platform==='win32'){
-      const out=execFileSync('powershell',['-NoProfile','-Command',`(Get-Process -Id ${process.pid}).HandleCount`],{encoding:'utf8',windowsHide:true,timeout:5_000}).trim();
-      const count=Number.parseInt(out,10);
-      if(Number.isFinite(count)&&count>0)return count;
-    }else{
-      const count=readdirSync('/dev/fd').length;
-      if(Number.isFinite(count)&&count>0)return count;
-    }
-  }catch{
-    return process.getActiveResourcesInfo().length;
+  if(process.platform==='win32'){
+    const out=execFileSync('powershell',['-NoProfile','-Command',`(Get-Process -Id ${process.pid}).HandleCount`],{encoding:'utf8',windowsHide:true,timeout:5_000}).trim();
+    const count=Number.parseInt(out,10);
+    if(!Number.isFinite(count)||count<=0)throw new Error(`invalid Windows OS HandleCount output: ${JSON.stringify(out)}`);
+    return count;
   }
-  return process.getActiveResourcesInfo().length;
+  const count=readdirSync('/dev/fd').length;
+  if(!Number.isFinite(count)||count<=0)throw new Error(`invalid Unix /dev/fd count: ${count}`);
+  return count;
 }
 
 export interface PercentileSummary{p50:number;p95:number;p99:number}
