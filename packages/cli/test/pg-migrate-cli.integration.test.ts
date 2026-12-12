@@ -41,7 +41,7 @@ function buildIsolatedCliDist(sandboxRoot: string): string {
   );
   execFileSync(
     process.execPath,
-    [tscEntry, "-p", path.join(cliPackageRoot, "tsconfig.build.json"), "--outDir", distDir],
+    [tscEntry, "-p", path.join(cliPackageRoot, "tsconfig.build.json"), "--noEmit", "false", "--outDir", distDir],
     { cwd: cliPackageRoot, stdio: "inherit" },
   );
   cpSync(path.join(repoRoot, "packages/preset/assets"), path.join(distDir, "preset/assets"), { recursive: true });
