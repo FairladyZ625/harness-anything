@@ -150,6 +150,24 @@ test("B13 audits integration over-budget exceptions as live test paths", () => {
   assert.equal(pilotDeletions.length, 19);
   assert.deepEqual(auditAllowlistRefReachability(EVIDENCE_INDEX, pilotDeletions).findings, []);
 
+  const fleetTask = "task_18f7ee700014db132d99a4bd91";
+  assert.ok(EVIDENCE_INDEX.tasks.includes(fleetTask));
+  const fleetDeletions = allowlist.entries.intentionalTestDeletions.filter((entry) => entry.ref === fleetTask);
+  assert.deepEqual(
+    fleetDeletions.map((entry) => entry.value),
+    [
+      "packages/daemon/test/fleet-canonical-event-subscription.integration.test.ts",
+      "packages/daemon/test/fleet-doc-show-budget.integration.test.ts",
+      "packages/daemon/test/fleet-doc-sync-concurrency.integration.test.ts",
+      "packages/daemon/test/fleet-task-escalation.integration.test.ts",
+    ],
+  );
+  for (const entry of fleetDeletions) {
+    assert.equal(entry.taskId, fleetTask);
+    assert.equal(entry.decisionId, "dec_D4E17008698EDF708A9FB1CFF7");
+    assert.ok(entry.reason.includes(`${entry.decisionId}/CH1`));
+  }
+
   const cliDeletions = allowlist.entries.intentionalTestDeletions.filter(
     (entry) => entry.ref === "task_8920a2cf10ee74315bd236d47e",
   );

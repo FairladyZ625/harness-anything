@@ -1482,6 +1482,34 @@
         "value": "packages/cli/test/runtime-cli-lifecycle.integration.test.ts",
         "ref": "task_8920a2cf10ee74315bd236d47e",
         "reason": "Consolidated into packages/cli/test/runtime-cli-dispatch.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/daemon/test/fleet-canonical-event-subscription.integration.test.ts",
+        "ref": "task_18f7ee700014db132d99a4bd91",
+        "taskId": "task_18f7ee700014db132d99a4bd91",
+        "decisionId": "dec_D4E17008698EDF708A9FB1CFF7",
+        "reason": "Consolidated into packages/daemon/test/fleet-repository-sync.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/daemon/test/fleet-doc-show-budget.integration.test.ts",
+        "ref": "task_18f7ee700014db132d99a4bd91",
+        "taskId": "task_18f7ee700014db132d99a4bd91",
+        "decisionId": "dec_D4E17008698EDF708A9FB1CFF7",
+        "reason": "Consolidated into packages/daemon/test/fleet-repository-sync.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/daemon/test/fleet-doc-sync-concurrency.integration.test.ts",
+        "ref": "task_18f7ee700014db132d99a4bd91",
+        "taskId": "task_18f7ee700014db132d99a4bd91",
+        "decisionId": "dec_D4E17008698EDF708A9FB1CFF7",
+        "reason": "Consolidated into packages/daemon/test/fleet-repository-sync.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "packages/daemon/test/fleet-task-escalation.integration.test.ts",
+        "ref": "task_18f7ee700014db132d99a4bd91",
+        "taskId": "task_18f7ee700014db132d99a4bd91",
+        "decisionId": "dec_D4E17008698EDF708A9FB1CFF7",
+        "reason": "Consolidated into packages/daemon/test/fleet-repository-sync.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
       }
     ],
     "overBudgetFiles": []
