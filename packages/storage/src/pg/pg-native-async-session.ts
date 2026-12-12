@@ -84,7 +84,7 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
           };
         })()
       : undefined,
-    eventStore = eventStoreModule.makePostgresTaskEventStore({
+    { execute: canonical } = eventStoreModule.makePostgresTaskEventStore({
       pool,
       repoId: options.repoId,
       scope,
@@ -97,7 +97,8 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
         return materializePgProjectionEvents(client, scope, request, blobStore, { admitLiveRelationCycles: true });
       },
     }),
-    epochs = authority ? epochModule.pgEpochTransactions(authority) : null;
+    epochs = authority ? epochModule.pgEpochTransactions(authority) : null,
+    epoch = epochs?.execute;
   const rethrowRuntimeError = (error: unknown): never => {
     throw normalizePostgresRuntimeError(error);
   };
@@ -150,11 +151,11 @@ export async function openPgNativeAsyncSession(options: PgNativeAsyncSessionOpti
       scope,
     );
     return {
-      canonical: (request) => eventStore.execute(request).catch(rethrowRuntimeError),
+      canonical: (request) => canonical(request).catch(rethrowRuntimeError),
       epoch: async (request) => {
-        if (!epochs)
+        if (!epoch)
           throw new Error("PG epoch authority is unavailable during a read session or without a management connection");
-        return epochs.execute(request).catch(rethrowRuntimeError);
+        return epoch(request).catch(rethrowRuntimeError);
       },
       close: async () => {
         try {
