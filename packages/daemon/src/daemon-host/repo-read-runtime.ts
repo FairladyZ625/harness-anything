@@ -499,16 +499,14 @@ export function makeRepoReadRuntime(
       revision?: number,
     ): Awaited<ReturnType<RepoCell["read"]>> => {
       if (method === "repo.events.read") {
-        const page = readCanonicalEventPage(
-          lazyLedgerStore,
-          input.repoId,
-          payload as unknown as CanonicalEventReadRequest,
-        );
+        const generation =
+            typeof lazyLedgerStore.ledgerMetadata === "function" ? lazyLedgerStore.ledgerMetadata().generation : 0,
+          page = readCanonicalEventPage(lazyLedgerStore, input.repoId, payload as unknown as CanonicalEventReadRequest);
         return {
           ...page,
           cursor: {
             repoId: input.repoId,
-            generation: lazyLedgerStore.ledgerMetadata().generation,
+            generation,
             workspaceRevision: page.nextAfterRevision,
             eventSequence: page.nextAfterRevision,
           },
