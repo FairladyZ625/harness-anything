@@ -18,7 +18,7 @@ import {
 } from "@harness-anything/kernel";
 import type { EntityStore } from "@harness-anything/storage";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
-import { locateFleetMirrorView } from "./fleet-edge-mirror.ts";
+import { hasFleetMirrorView } from "./fleet-edge-mirror.ts";
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
 import {
   declarationRevision,
@@ -85,7 +85,7 @@ function readEdgeSharedAgent(input: {
   const config = readFleetEdgeConfig(input.userRoot, input.repoId, input.rootDir);
   if (!config) return null;
   const viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(input.rootDir, config.viewRoot);
-  if (locateFleetMirrorView(viewRoot, input.repoId, config.nodeId, { includeEntries: false }) === null) return null;
+  if (!hasFleetMirrorView(viewRoot, input.repoId, config.nodeId)) return null;
   return withEdgeReadModel(
     {
       viewRoot,

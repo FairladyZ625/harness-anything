@@ -1,5 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,9 +8,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { sha256Bytes } from "@harness-anything/kernel";
+import { runtimeEventContentClaims } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import {
   activateEmptyCanonicalGeneration,
+  canonicalEventWritePlan,
+  makeTaskEventStore,
   makeTaskProjection,
+  makeTaskProjectionReader,
   sqliteLedgerPath,
   startBaseBackup,
 } from "@harness-anything/storage";
@@ -18,8 +23,16 @@ import { writeFleetEdgeConfig, type FleetEdgeConfig } from "../src/daemon-host/c
 import { edgeReplicaDoctor } from "../src/daemon-host/edge-replica-doctor.ts";
 import { readEdgeRepository, waitForMinimumCut, withEdgeReadModel } from "../src/daemon-host/fleet-edge-task-read.ts";
 import {
+  closeFleetMirrorCaches,
+  applyFleetMirrorCut,
+  fleetMirrorViewAtProjection,
+  hasFleetMirrorView,
+  locateFleetMirrorView,
+} from "../src/daemon-host/fleet-edge-mirror.ts";
+import {
   installReplicaGeneration,
   readReplicaGeneration,
+  replicaObjectRoots,
   replicaGenerationReaders,
 } from "../src/fleet-sync/fleet/replica-generation.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
@@ -432,6 +445,7 @@ test("non-entry edge replica reads do not scan mirror entries, while negative co
   // Close runtimes and confirm generation pins are cleanly released so old generations can be unlinked on Windows.
   await smallRuntime.close();
   await largeRuntime.close();
+  closeFleetMirrorCaches(large.viewDir);
   const before = readReplicaGeneration(large.viewDir)!;
   const pointer = path.join(large.viewDir, "current.json");
   const next = { ...JSON.parse(readFileSync(pointer, "utf8")), id: "replacement-gen" };
@@ -443,4 +457,206 @@ test("non-entry edge replica reads do not scan mirror entries, while negative co
     false,
     "superseded replica generation must be unlinked cleanly after edge reads complete",
   );
+});
+
+test("fleet mirror caches avoid repeated SQLite opens and follow WAL and generation changes", async (t) => {
+  closeFleetMirrorCaches();
+  const fixture = await makeFixture(2);
+  t.after(() => {
+    closeFleetMirrorCaches(fixture.viewDir);
+    removeTempRepository(fixture.root);
+  });
+
+  let projectionOpens = 0,
+    ledgerOpens = 0,
+    projectionSessionPrepares = 0,
+    sqliteCloses = 0;
+  const observedDatabases = new WeakSet<object>();
+  const originalExec = DatabaseSync.prototype.exec,
+    originalPrepare = DatabaseSync.prototype.prepare,
+    originalClose = DatabaseSync.prototype.close;
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql: string) {
+    if (!observedDatabases.has(this)) {
+      observedDatabases.add(this);
+      if (sql.includes("PRAGMA query_only = ON; BEGIN")) projectionOpens += 1;
+      else if (sql.includes("PRAGMA query_only = ON") || /^PRAGMA busy_timeout=\d+; PRAGMA foreign_keys=ON$/u.test(sql))
+        ledgerOpens += 1;
+    }
+    return originalExec.call(this, sql);
+  });
+  t.mock.method(DatabaseSync.prototype, "prepare", function (sql: string) {
+    if (sql.includes("SELECT meta.schema_version, meta.watermark")) projectionSessionPrepares += 1;
+    return originalPrepare.call(this, sql);
+  });
+  t.mock.method(DatabaseSync.prototype, "close", function () {
+    sqliteCloses += 1;
+    return originalClose.call(this);
+  });
+
+  assert.equal(
+    applyFleetMirrorCut(fixture.viewRoot, fixture.repoId, fixture.workspaceRoot, "pull", {
+      viewId: fixture.nodeId,
+    }).outcome,
+    "applied",
+  );
+  t.diagnostic(`cold apply open counts: projection=${projectionOpens}, ledger=${ledgerOpens}`);
+  assert.equal(projectionOpens, 1);
+  assert.ok(ledgerOpens > 0);
+  const initial = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+  assert.ok(initial);
+  const warmedProjectionOpens = projectionOpens,
+    warmedLedgerOpens = ledgerOpens,
+    warmedSessionPrepares = projectionSessionPrepares;
+  for (let index = 0; index < 10; index += 1)
+    assert.deepEqual(
+      locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false }),
+      initial,
+    );
+  assert.equal(projectionOpens, warmedProjectionOpens, "a warm cut reopened the projection database");
+  assert.equal(ledgerOpens, warmedLedgerOpens, "a warm cut reopened the ledger database");
+  assert.equal(projectionSessionPrepares, warmedSessionPrepares, "a warm cut missed cached metadata");
+
+  const opensBeforePresence = projectionOpens + ledgerOpens;
+  for (let index = 0; index < 10; index += 1)
+    assert.equal(hasFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId), true);
+  assert.equal(projectionOpens + ledgerOpens, opensBeforePresence, "presence checks opened SQLite");
+
+  for (let index = 0; index < 10; index += 1) {
+    const frame = withEdgeReadModel(
+      { viewRoot: fixture.viewRoot, repoId: fixture.repoId, nodeId: fixture.nodeId, principalId: fixture.principalId },
+      (_projection, readFrame) => readFrame,
+    );
+    assert.equal(frame.cut.revision, initial.revision);
+  }
+  assert.equal(projectionOpens, warmedProjectionOpens, "a repeated edge read reopened the projection database");
+  assert.equal(ledgerOpens, warmedLedgerOpens, "a repeated edge read reopened the ledger database");
+  const opensBeforeApply = projectionOpens + ledgerOpens;
+  assert.equal(
+    applyFleetMirrorCut(fixture.viewRoot, fixture.repoId, fixture.workspaceRoot, "pull", {
+      viewId: fixture.nodeId,
+    }).outcome,
+    "applied",
+  );
+  assert.equal(projectionOpens + ledgerOpens, opensBeforeApply, "applyFleetMirrorCut reopened SQLite at the same cut");
+
+  // Negative control: the former per-call implementation opens both databases on every call.
+  const generation = readReplicaGeneration(fixture.viewDir)!,
+    naiveProjectionStart = projectionOpens,
+    naiveLedgerStart = ledgerOpens;
+  for (let index = 0; index < 10; index += 1) {
+    closeFleetMirrorCaches(fixture.viewDir);
+    const reader = makeTaskProjectionReader({
+      rootDir: generation.rootDir,
+      projectionPath: generation.projectionPath,
+      contentObjectRoots: replicaObjectRoots(generation),
+    });
+    reader.withSession((projection) => {
+      const view = fleetMirrorViewAtProjection(fixture.viewDir, fixture.repoId, generation, projection);
+      assert.equal(view.revision, initial.revision);
+    });
+    reader.close();
+  }
+  const naiveProjectionDelta = projectionOpens - naiveProjectionStart,
+    naiveLedgerDelta = ledgerOpens - naiveLedgerStart,
+    naiveOpenDelta = naiveProjectionDelta + naiveLedgerDelta;
+  t.diagnostic(
+    `negative control repeated 10 times: projection=${naiveProjectionDelta}, ledger=${naiveLedgerDelta}, total=${naiveOpenDelta}`,
+  );
+  assert.equal(naiveProjectionDelta, 10);
+  assert.equal(naiveLedgerDelta, 20);
+  assert.throws(() => assert.ok(naiveOpenDelta <= 1), { name: "AssertionError" });
+
+  const database = new DatabaseSync(generation.projectionPath),
+    previousDocument = database.prepare("SELECT value_json FROM document WHERE path = ?").get(fixture.taskDocPath) as {
+      readonly value_json: string;
+    };
+  const changedMediaType = "text/plain";
+  try {
+    const document = JSON.parse(previousDocument.value_json) as Record<string, unknown>;
+    document.mediaType = changedMediaType;
+    database
+      .prepare("UPDATE document SET value_json = ? WHERE path = ?")
+      .run(JSON.stringify(document), fixture.taskDocPath);
+  } finally {
+    database.close();
+  }
+  const beforeWalRefresh = projectionSessionPrepares,
+    afterWal = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+  assert.ok(afterWal);
+  assert.equal(afterWal.revision, initial.revision);
+  assert.equal(afterWal.headDigest, initial.headDigest);
+  assert.equal(projectionSessionPrepares, beforeWalRefresh + 1, "the WAL stat change did not invalidate cut metadata");
+  assert.equal(
+    withEdgeReadModel(
+      { viewRoot: fixture.viewRoot, repoId: fixture.repoId, nodeId: fixture.nodeId, principalId: fixture.principalId },
+      (projection) => projection.readDocument(fixture.taskDocPath).document?.mediaType,
+    ),
+    changedMediaType,
+    "the retained reader did not observe the appended WAL row",
+  );
+
+  const sourceStore = makeTaskEventStore({ repoId: fixture.repoId, rootDir: fixture.workspaceRoot }),
+    sourceRevision = sourceStore.read().revision,
+    opId = `op-mirror-cache-${randomUUID()}`,
+    event = {
+      schema: "agent-runtime-event/v1",
+      eventId: `event-mirror-cache-${randomUUID()}`,
+      workspaceRevision: sourceRevision + 1,
+      opId,
+      actor: { principal: { personId: fixture.principalId }, executor: null },
+      source: "local",
+      occurredAt: new Date().toISOString(),
+      type: "runtime_session_started",
+      payload: {
+        runtimeSessionId: "runtime-mirror-cache",
+        instanceId: "mirror-cache",
+        installationId: "installation-mirror-cache",
+        kindId: "mirror-cache",
+        definitionSnapshotRef: "artifact:runtime-definitions/mirror-cache/v1",
+        launchGeneration: 1,
+        attachable: false,
+      },
+    } as const;
+  sourceStore.append({
+    event,
+    plan: canonicalEventWritePlan(event, "agent-runtime/v1", opId),
+    blobs: runtimeEventContentClaims(event).map((claim) => ({ ...claim, body: "mirror cache test event" })),
+  });
+  const sourceProjection = makeTaskProjection({ rootDir: fixture.workspaceRoot, eventStore: sourceStore });
+  sourceProjection.catchUp();
+  const nextProjectionPath = sourceProjection.path;
+  sourceProjection.close();
+  await sourceStore.drain();
+  const backup = await startBaseBackup({
+      ledgerPath: sqliteLedgerPath(fixture.workspaceRoot),
+      projectionPath: nextProjectionPath,
+      directory: path.join(fixture.root, "transfer-next"),
+    }),
+    archive = await backup.complete;
+  const closesBeforeRotation = sqliteCloses;
+  await installReplicaGeneration({
+    root: fixture.viewDir,
+    archive: archive.file,
+    metadata: archive.metadata,
+    sha256: archive.sha256,
+    size: archive.size,
+    quotaBytes: 64 * 1024 * 1024,
+  });
+  assert.ok(sqliteCloses > closesBeforeRotation, "generation publication did not close the cached SQLite reader");
+  const installed = readReplicaGeneration(fixture.viewDir)!;
+  writeFileSync(
+    path.join(fixture.viewDir, "current.json"),
+    JSON.stringify({
+      id: installed.id,
+      metadata: { ...installed.metadata, readerProfile: { personId: fixture.principalId, nodeId: fixture.nodeId } },
+    }),
+  );
+  await replicaGenerationReaders(fixture.viewDir).collect();
+  const afterRotation = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, {
+    includeEntries: false,
+  });
+  assert.ok(afterRotation);
+  assert.equal(afterRotation.revision, initial.revision + 1);
+  assert.notEqual(afterRotation.headDigest, initial.headDigest);
+  assert.equal(existsSync(generation.rootDir), false, "the retired generation remained pinned by a cached reader");
 });

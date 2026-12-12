@@ -1,13 +1,14 @@
 import path from "node:path";
 import { statSync, watch } from "node:fs";
-import { makeTaskProjectionReader } from "@harness-anything/storage";
 import { type EdgeReadFreshness, type TaskProjectionQueries } from "@harness-anything/kernel";
-import { locateFleetMirrorView, fleetMirrorViewAtProjection, type FleetMirrorView } from "./fleet-edge-mirror.ts";
 import {
-  replicaObjectRoots,
-  withReplicaGeneration,
-  type ReplicaGeneration,
-} from "../fleet-sync/fleet/replica-generation.ts";
+  hasFleetMirrorView,
+  locateFleetMirrorView,
+  fleetMirrorViewAtProjection,
+  readMirrorProjection,
+  type FleetMirrorView,
+} from "./fleet-edge-mirror.ts";
+import { withReplicaGeneration, type ReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
 import {
   activeReplicaSyncProgress,
   formatReplicaSyncProgressHint,
@@ -63,13 +64,8 @@ export function withEdgeReadModel<T>(
     const owner = generation.metadata.readerProfile;
     if (!owner?.personId || owner.personId !== input.principalId || owner.nodeId !== input.nodeId)
       throw new EdgeReadError("authorization_denied", "Only the admitted node owner may read this replica.");
-    const reader = makeTaskProjectionReader({
-      rootDir: generation.rootDir,
-      projectionPath: generation.projectionPath,
-      contentObjectRoots: replicaObjectRoots(generation),
-    });
-    try {
-      return reader.withSession((projection) => {
+    return readMirrorProjection(viewDir, generation, (reader) =>
+      reader.withSession((projection) => {
         const view = fleetMirrorViewAtProjection(viewDir, input.repoId, generation, projection, {
             includeEntries: input.includeEntries ?? false,
           }),
@@ -84,10 +80,8 @@ export function withEdgeReadModel<T>(
           view,
           generation,
         );
-      });
-    } finally {
-      reader.close();
-    }
+      }),
+    );
   });
 }
 class EdgeReadError extends Error {
@@ -132,7 +126,7 @@ export async function readEdgeRepository(
   pull: () => Promise<unknown>,
   readLocal: () => Promise<Record<string, unknown>>,
 ): Promise<Record<string, unknown>> {
-  if (!locateFleetMirrorView(input.viewRoot, input.repoId, input.nodeId, { includeEntries: false })) {
+  if (!hasFleetMirrorView(input.viewRoot, input.repoId, input.nodeId)) {
     await pull();
     return readLocal();
   }
@@ -140,7 +134,7 @@ export async function readEdgeRepository(
   return readLocal();
 }
 export function edgeReadModelPresent(input: EdgeTaskReadInput): boolean {
-  return locateFleetMirrorView(input.viewRoot, input.repoId, input.nodeId, { includeEntries: false }) !== null;
+  return hasFleetMirrorView(input.viewRoot, input.repoId, input.nodeId);
 }
 export function waitForMinimumCut(input: EdgeTaskReadInput): Promise<boolean> {
   if (!input.minCut) return Promise.resolve(true);
