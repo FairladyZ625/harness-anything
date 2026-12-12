@@ -200,8 +200,8 @@ export const ALLOWED_BOUNDARY_FILES = Object.freeze({
     "④ sha256-prefixed repository packet wire digest",
   ),
   "packages/daemon/src/daemon-host/repo-cell-runtime-ingress.ts": boundary(
-    1,
-    "④ persisted runtime-ingress eventId format used by replay",
+    2,
+    "④ deterministic persisted dispatch identity and runtime-ingress eventId used by replay",
   ),
   "packages/daemon/src/daemon-host/repo-cell-settings-state.ts": boundary(
     1,
