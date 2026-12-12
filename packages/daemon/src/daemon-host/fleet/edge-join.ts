@@ -92,7 +92,7 @@ const LINK_PREFIX = "harness-edge://join/";
 const TOKEN_BYTES = 32;
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const isLoopback = (value: string): boolean => value === "localhost" || value === "127.0.0.1" || value === "[::1]";
-const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const clone = <T>(value: T): T => structuredClone(value);
 const tokenDigest = (token: string): Buffer => createHash("sha256").update(token, "utf8").digest();
 
 export class EdgeJoinError extends Error {

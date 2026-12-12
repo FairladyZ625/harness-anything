@@ -1,6 +1,6 @@
 import type { PresetProcessService } from "@harness-anything/preset";
 import { collectCommandWitness } from "./repo-cell-command-witness.ts";
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   completionEvidenceBasis,
   currentGateRun,
@@ -197,7 +197,7 @@ export function attestGateWitness(
       predicateType: requirement.witness.kind === "internal" ? "" : requirement.witness.predicateType,
       predicate: {},
       diagnostic: String(action.note ?? action.rationale ?? "Human attestation"),
-      evidenceId: `attest-${createHash("sha256").update(`${taskId}\0${execution.executionId}\0${gateId}\0${result}\0${mode}`).digest("hex").slice(0, 24)}`,
+      evidenceId: `attest-${nonCryptoHex(`${taskId}\0${execution.executionId}\0${gateId}\0${result}\0${mode}`, 24)}`,
       checkerId: gateId,
       gateId,
       result,

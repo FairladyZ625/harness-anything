@@ -31,6 +31,7 @@ import type { RemoteProxyManager } from "./remote-proxy.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 
 const MARKDOWN_EXT_PATTERN = /\.(?:md|markdown)$/iu;
 
@@ -232,7 +233,7 @@ export async function runHostKbPublishAction(input: {
   const callerRootDir = registryEntry?.canonicalRoot ?? process.cwd();
   const now = input.now();
   const binding = await input.binding(callerRootDir);
-  const authOpId = `op_${sha256Text(
+  const authOpId = `op_${nonCryptoHex(
     stableStringify({
       repoId: input.repoId,
       toRepo,
@@ -241,7 +242,8 @@ export async function runHostKbPublishAction(input: {
       principal: binding.actor.principal.personId,
       dryRun: input.action.dryRun === true,
     }),
-  ).slice(0, 48)}`;
+    48,
+  )}`;
   const authorizationDecision = await evaluateFleetAction({
     kind: "kb-publish",
     repoId: toRepo,
@@ -409,7 +411,7 @@ export async function runHostKbPublishAction(input: {
     }
 
     const toPersonId = optionalString(input.action.toPersonId) ?? binding.actor.principal.personId;
-    const idempotencyKey = `kb-proposal:${sha256Text(stableStringify({ toRepo, docId: result.docId, sha256: result.sha256, toPersonId }))}`;
+    const idempotencyKey = `kb-proposal:${nonCryptoHex(stableStringify({ toRepo, docId: result.docId, sha256: result.sha256, toPersonId }), 64)}`;
     const summary = `KB proposal: ${result.manifest.title} (${result.docId})`;
     const claim = `Review sanitized KB proposal ${result.docId}, revision ${result.revision}, sha256 ${result.sha256}. ${result.manifest.summary}`;
     const requestedAction = `Review proposal: ${result.manifest.title}; domain ${result.manifest.domain}; tags ${result.manifest.tags.join(", ")}; revision ${result.revision}; sha256 ${result.sha256}.`;
@@ -442,7 +444,7 @@ export async function runHostKbPublishAction(input: {
         requestId:
           typeof request?.requestId === "string"
             ? request.requestId
-            : `peer_${sha256Text(`${toRepo}:${binding.actor.principal.personId}:${idempotencyKey}`).slice(0, 24)}`,
+            : `peer_${nonCryptoHex(`${toRepo}:${binding.actor.principal.personId}:${idempotencyKey}`, 24)}`,
         toPersonId,
       } as const;
     } catch (error) {
@@ -455,7 +457,7 @@ export async function runHostKbPublishAction(input: {
     }
   })();
 
-  const opId = `op_${sha256Text(
+  const opId = `op_${nonCryptoHex(
     stableStringify({
       repoId: input.repoId,
       toRepo,
@@ -465,7 +467,8 @@ export async function runHostKbPublishAction(input: {
       mode: result.mode,
       revision: result.revision,
     }),
-  ).slice(0, 48)}`;
+    48,
+  )}`;
 
   if (result.mode === "dry-run") {
     return settleHostLocalReceipt(input.action, {

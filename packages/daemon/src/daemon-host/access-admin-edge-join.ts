@@ -6,9 +6,9 @@ import {
   effectivePolicyGroupScopes,
   encodeAuthorizationResource,
   readDaemonRegistry,
-  sha256Text,
   stableStringify,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { AuthorizationGrant, AuthorizationProvider } from "@harness-anything/kernel";
 import type { AccessAdminPorts, AccessAdminRequest } from "./access-admin-contract.ts";
 import { interactiveAuthorityFor } from "./authorization-provider.ts";
@@ -551,7 +551,7 @@ function sshFleetServiceHost(fleetBind: string): string {
 }
 
 function edgeJoinPermissionVersion(groupId: string, effectiveScopes: readonly string[]): string {
-  return sha256Text(stableStringify({ groupId, effectiveScopes: uniqueSorted(effectiveScopes) }));
+  return nonCryptoHex(stableStringify({ groupId, effectiveScopes: uniqueSorted(effectiveScopes) }), 64);
 }
 
 /** An invitation for an unknown person creates the account, so the new-user fields become required there. */

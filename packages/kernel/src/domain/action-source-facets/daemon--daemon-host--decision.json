@@ -93,24 +93,6 @@
         "order": 1235
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.inputDigest:e90d44a8cd1f1fc39fd30303747b6ea2",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1155
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.key:97436c042e77c0194103eca7deb6f10f",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1156
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.key:fb35b33605368b54558239e167da085b",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1157
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.command:0a527407745556565571ad1df2f520ed",
         "route": "daemon-local-state",
         "role": "technical-port",

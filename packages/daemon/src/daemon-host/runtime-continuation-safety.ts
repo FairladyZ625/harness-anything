@@ -13,6 +13,7 @@ import {
   type SessionContinuationFenceVerdict,
 } from "@harness-anything/kernel/internal/domain/runtime-session-continuation.ts";
 import { runtimeExecutionLifetimeMs } from "./runtime-execution-credential.ts";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 
 export interface ContinuationFailureSnapshot {
   readonly consecutiveFailures: number;
@@ -106,7 +107,7 @@ export function buildSameSlotSwitchHandoffPacket(
     ? input.previousFinalText.trim().slice(0, 1200)
     : `Same-slot handoff on task ${input.taskId} from ${input.fromAgentId} to ${input.toAgentId}.`;
   const expiresAt = new Date(Date.parse(input.now) + runtimeExecutionLifetimeMs).toISOString();
-  const handoffId = `handoff_${sha256Text(`${input.taskId}\0${input.fromAgentId}\0${input.toAgentId}\0${input.previousDispatchId ?? "none"}\0${input.now}`).slice(0, 20)}`;
+  const handoffId = `handoff_${nonCryptoHex(`${input.taskId}\0${input.fromAgentId}\0${input.toAgentId}\0${input.previousDispatchId ?? "none"}\0${input.now}`, 20)}`;
 
   const built = buildHandoffPacket({
     handoffId,

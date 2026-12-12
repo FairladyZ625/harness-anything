@@ -21,11 +21,11 @@ import {
 } from "@harness-anything/application/queries";
 import {
   readDaemonRegistry,
-  sha256Text,
   stableStringify,
   type WriteReceipt,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   kbRelationTypes,
   type KbAssetWriteInput,
@@ -662,7 +662,7 @@ export async function runEdgeLocalKbAction(input: {
   if (!edgeEntry?.canonicalRoot) return null;
 
   const localStore = createLocalKbStorePort(userRoot, repoId);
-  const opId = `op_${sha256Text(stableStringify({ repoId, kind: action.kind, action, at: input.now() })).slice(0, 48)}`;
+  const opId = `op_${nonCryptoHex(stableStringify({ repoId, kind: action.kind, action, at: input.now() }), 48)}`;
 
   if (action.kind === "kb-mount") {
     const request = parseMountRequest(action, input.codedError);

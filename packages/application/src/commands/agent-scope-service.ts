@@ -4,7 +4,6 @@ import {
   judgeUnshareCompensation,
   localDeclarationMatchesSharedValue,
   resolveAgentScope,
-  sha256Text,
   type AgentDeclarationV1,
   type AuthorizationDecision,
   type LocalAgentRecordV1,
@@ -13,6 +12,7 @@ import {
   type LocalAgentWriteOptions,
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { CommandAction } from "./command-ports.ts";
 
 export interface AgentScopeSharedState {
@@ -100,7 +100,7 @@ function dryRunLocalPreview(request: AgentScopeInstallRequest, revision: number)
   };
   return {
     outcome: "pending",
-    opId: `preview:${sha256Text(request.opId)}`,
+    opId: `preview:${nonCryptoHex(request.opId, 64)}`,
     revision,
     evidence: JSON.stringify({
       report: { ...report, mode: "dry-run" },

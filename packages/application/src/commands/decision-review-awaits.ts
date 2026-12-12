@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   decisionAcceptReviewReadiness,
   decisionReviewAwaitRationale,
@@ -135,7 +135,7 @@ function runRelation(
     contract: { ...contract, execution: contract.execution },
     action,
     binding: input.binding,
-    opId: `op_${createHash("sha256").update(`${input.opId}:decision-review-await`).digest("hex")}`,
+    opId: `op_${nonCryptoHex(`${input.opId}:decision-review-await`, 64)}`,
     occurredAt: input.now(),
     authorizationDecision: input.authorizationDecision,
     store: input.store,

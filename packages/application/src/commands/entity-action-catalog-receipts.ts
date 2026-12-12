@@ -1,5 +1,5 @@
 import type * as ProjectionStatus from "@harness-anything/kernel/internal/domain/task-read-set.ts";
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   decisionReviewContentDigest,
   decisionWritePlan,
@@ -163,7 +163,7 @@ export function previewReceipt(
 ): WriteReceipt {
   return {
     outcome: "pending",
-    opId: `preview:${createHash("sha256").update(opId).digest("hex")}`,
+    opId: `preview:${nonCryptoHex(opId, 64)}`,
     revision,
     evidence,
     visibility: "center",

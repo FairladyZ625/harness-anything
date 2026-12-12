@@ -4,7 +4,7 @@ import type { createReplicaStatusTracker, ReplicaSyncPhase } from "./replica-sta
 import type { createNodeSessionStatus } from "./node-session-status.ts";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { type TLSSocket } from "node:tls";
 import { consumeKnownError, TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
@@ -1000,7 +1000,7 @@ async function untilAborted<T>(operation: () => Promise<T>, signal: AbortSignal)
 }
 
 export function digestId(...parts: string[]): string {
-  return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+  return nonCryptoHex(parts.join("\0"), 32);
 }
 
 export function mid(seed: string, suffix: string): string {

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   consumeKnownError,
   decisionPointBindingDigest,
@@ -187,36 +187,29 @@ export function openDecisionPointExecutor(input: {
                 : null;
         if (!projected && !executable) continue;
         const model = provider?.model ?? null,
-          inputDigest =
-            projected === null
-              ? "incident-input-unavailable"
-              : createHash("sha256").update(projected.state, "utf8").digest("hex"),
+          inputDigest = projected === null ? "incident-input-unavailable" : nonCryptoHex(projected.state, 64),
           // The claim key names the incident, never a measurement: rounds used, HEAD and budget
           // all move between observations, and a key built from them would mint a fresh claim for
           // the same dispatch. task + dispatch + point + question is the whole incident identity.
           key = executable
-            ? `incident-action/${createHash("sha256")
-                .update(
-                  stableStringify({
-                    taskId: task.taskId,
-                    dispatchId,
-                    pointId,
-                    questionVersion: question.version,
-                  }),
-                  "utf8",
-                )
-                .digest("hex")}`
-            : createHash("sha256")
-                .update(
-                  stableStringify({
-                    pointId,
-                    questionVersion: question.version,
-                    inputDigest,
-                    providerModel: `${providerId}:${model ?? ""}`,
-                  }),
-                  "utf8",
-                )
-                .digest("hex"),
+            ? `incident-action/${nonCryptoHex(
+                stableStringify({
+                  taskId: task.taskId,
+                  dispatchId,
+                  pointId,
+                  questionVersion: question.version,
+                }),
+                64,
+              )}`
+            : nonCryptoHex(
+                stableStringify({
+                  pointId,
+                  questionVersion: question.version,
+                  inputDigest,
+                  providerModel: `${providerId}:${model ?? ""}`,
+                }),
+                64,
+              ),
           subjectRef = `dispatch/${dispatchId}`,
           sentAt = input.now(),
           claim = await annotations.reserve({

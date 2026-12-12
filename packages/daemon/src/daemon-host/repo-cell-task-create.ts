@@ -179,7 +179,7 @@ export function prepareTaskCreateAt(
     dryRun = actionInput.dryRun === true,
     canonicalAction = cell.withoutDryRun(actionInput),
     canonicalOpId = cell.operationId(canonicalAction, binding, cell.input.repoId, 0),
-    opId = dryRun ? `preview:${createHash("sha256").update(canonicalOpId).digest("hex")}` : canonicalOpId,
+    opId = dryRun ? `preview:${canonicalOpId}` : canonicalOpId,
     existing = dryRun ? null : cell.store.readEvent(opId);
   if (existing) {
     return cell.receiptForOperation(opId, binding);

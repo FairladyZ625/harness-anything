@@ -2,7 +2,7 @@ import {
   assertFactAdmissionAtCut,
   FactProjectionError,
 } from "@harness-anything/kernel/internal/domain/fact-admission.ts";
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   compileFactArchiveWrite,
   compileFactUnarchiveWrite,
@@ -152,8 +152,7 @@ export function archiveAllFacts(
   if (ids.length === 0) return { outcome: "no_changes", ...base };
   if (action.dryRun === true) return { outcome: "pending", ...base };
   const bundles = ids.map((factId, index) => {
-      const memberOpId =
-        index === ids.length - 1 ? opId : `${opId}-${createHash("sha256").update(factId).digest("hex").slice(0, 12)}`;
+      const memberOpId = index === ids.length - 1 ? opId : `${opId}-${nonCryptoHex(factId, 12)}`;
       return input.compile(
         factObservationPreload(input.projection, action, factId),
         memberOpId,

@@ -3,7 +3,8 @@ import { appendProgress } from "@harness-anything/application/internal/commands/
 import { taskMutation } from "@harness-anything/application/internal/commands/task-mutation.ts";
 import { compileTaskMutationWrite } from "@harness-anything/application/internal/commands/task-mutation-write.ts";
 import { isTaskProgressEvent } from "@harness-anything/kernel/internal/domain/task-progress-event.ts";
-import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { CanonicalWriteBundle } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
@@ -192,7 +193,7 @@ export function createCloudWriterShard(options: CloudWriterShardOptions): CloudW
         source: options.source,
         ...(authorizationDecision ? { authorizationDecision } : {}),
       };
-      const opId = `cloud-${sha256Text(stableStringify({ repoId, person: actor.principal, idempotencyKey }))}`;
+      const opId = `cloud-${nonCryptoHex(stableStringify({ repoId, person: actor.principal, idempotencyKey }), 64)}`;
       const persistence = {
         capability,
         commit: boundary.commit,
@@ -369,7 +370,7 @@ function executeWrite(
   readonly fingerprint?: string;
 } {
   const { store, projection } = repository,
-    fingerprint = sha256Text(stableStringify(action)),
+    fingerprint = nonCryptoHex(stableStringify(action), 64),
     existing = store.readEvent(opId);
   if (existing) {
     const accepted = acceptedFingerprints.active.get(opId) ?? acceptedFingerprints.previous.get(opId);

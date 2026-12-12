@@ -2,12 +2,6 @@
   "sources": {
     "daemon-local-state": [
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-catalog.ts#catalogRereadReceipt.operationId:3e500c47330ee1e309b8f2144a8bccff",
-        "route": "daemon-local-state",
-        "role": "support",
-        "order": 1079
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-catalog.ts#openGuiCatalog.snapshot.catalogDigest:c21253f6b7530d1d8ce83f8961c060d4",
         "route": "daemon-local-state",
         "role": "support",

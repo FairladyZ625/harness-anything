@@ -4,7 +4,7 @@ import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
-import { sha256Text } from "@harness-anything/kernel";
+import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { decodeFleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 import { mid } from "./center-transport.ts";
 import { FleetFault, type SessionWindow } from "./center-types.ts";

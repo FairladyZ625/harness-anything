@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { WriteReceiptDraft } from "@harness-anything/kernel";
 import {
   channelInboxSource,
@@ -43,7 +44,7 @@ function optionalString(value: unknown): string | undefined {
 
 function makeEnvelopeId(repoId: string, personId: string, idempotencyKey?: string): string {
   return idempotencyKey
-    ? `ch_${createHash("sha256").update(`${repoId}:${personId}:${idempotencyKey}`).digest("hex").slice(0, 24)}`
+    ? `ch_${nonCryptoHex(`${repoId}:${personId}:${idempotencyKey}`, 24)}`
     : `ch_${randomBytes(12).toString("hex")}`;
 }
 

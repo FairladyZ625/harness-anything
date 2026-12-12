@@ -546,11 +546,13 @@ test(
       assert.equal(turn1.terminatedCount, 0, "queue steer must never SIGINT or terminate the running agy process");
 
       // Enqueue a second steer during Turn 1: both must batch into a single Turn 2 (at most 1 active continuation)
+      const longPrompt = "queued steer prompt ".repeat(70);
+      assert.ok(longPrompt.length > 1024);
       const steer2 = await cell.steerRuntime(
         {
           taskId,
           mode: "queue",
-          prompt: "补充子包 A 的边界测试",
+          prompt: longPrompt,
         },
         owner,
       );
@@ -579,7 +581,10 @@ test(
       assert.match(turn2.prompt, /Previous Turn Summary/u);
       assert.match(turn2.prompt, /Turn 1 analyzed subpackages A and B/u);
       assert.match(turn2.prompt, /仅做子包 A，跳过 B/u);
-      assert.match(turn2.prompt, /补充子包 A 的边界测试/u);
+      assert.ok(
+        turn2.prompt.includes("queued steer prompt"),
+        "queued steer prompts over the inline limit remain readable",
+      );
 
       // Verify both inbox items transitioned to completed with Turn 2's dispatchId
       await waitForDurableCondition(async () => {

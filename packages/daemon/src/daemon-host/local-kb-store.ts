@@ -24,6 +24,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import { DomainConflictError } from "@harness-anything/kernel/internal/domain/errors.ts";
 import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   localLedgerBackupFileSystem,
   localRuntimeStateFileSystem,
@@ -187,7 +188,7 @@ function buildMountedBundle(
   const frontmatter = parseKbMarkdownFrontmatter(markdown);
   const outline = parseMarkdownOutline(markdown);
   const stem = path.posix.basename(relativePosix).replace(MARKDOWN_EXT_PATTERN, "");
-  const fallbackDocId = `doc_mnt_${sha256Text(`${mount.mountId}:${relativePosix}`).slice(0, 16)}`;
+  const fallbackDocId = `doc_mnt_${nonCryptoHex(`${mount.mountId}:${relativePosix}`, 16)}`;
   const docId = frontmatter.docId ?? fallbackDocId;
   const title = frontmatter.title ?? outline[0]?.heading ?? (stem || relativePosix);
   const summary = frontmatter.summary ?? deriveSummaryFromMarkdown(markdown, frontmatter.frontmatterEndLine);

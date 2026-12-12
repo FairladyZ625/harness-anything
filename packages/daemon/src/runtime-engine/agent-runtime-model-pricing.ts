@@ -1,4 +1,4 @@
-import { sha256Text } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import builtinCatalogData from "./model-pricing-catalog.json" with { type: "json" };
 import { parseModelPricingCatalog, type ModelPricingCatalog } from "./model-pricing-catalog.ts";
 
@@ -51,7 +51,7 @@ function catalogPricingFingerprint(catalog: ModelPricingCatalog): string {
         `${model.id}=${model.inputPerMillion},${model.cacheReadPerMillion},${model.cacheWritePerMillion},${model.outputPerMillion}`,
     )
     .join(";");
-  return sha256Text(`${catalog.version}\0${entries}`).slice(0, 16);
+  return nonCryptoHex(`${catalog.version}\0${entries}`, 16);
 }
 
 let prices: ModelPriceTable = pricesFromCatalog(builtinCatalog);

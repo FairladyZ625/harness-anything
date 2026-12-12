@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { runProcessText } from "./process-port.ts";
 
 export type LocalTerminalBackend = "direct-pty" | "tmux";
@@ -62,6 +62,6 @@ export function selectLocalTerminalBackend(
 }
 
 export function terminalTmuxNamespace(repoId: string, sessionId: string): string {
-  const digest = createHash("sha256").update(`${repoId}\0${sessionId}`).digest("hex").slice(0, 16);
+  const digest = nonCryptoHex(`${repoId}\0${sessionId}`, 16);
   return `ha-${digest}-${sessionId.replaceAll(/[^A-Za-z0-9_-]/gu, "-").slice(-24)}`;
 }

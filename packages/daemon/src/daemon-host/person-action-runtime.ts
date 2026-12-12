@@ -18,6 +18,7 @@ import {
   type PersonActionId,
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import {
   peopleDelegateJsonAllowedFields,
   peopleDelegateJsonFields,
@@ -46,7 +47,7 @@ export function makePersonActionRuntime(cell: RepoCellRuntimeContext): EntityAct
       revision = cell.store.readHead()?.revision ?? 0,
       opId =
         typeof action.idempotencyKey === "string"
-          ? `op_delegation_${sha256Text(stableStringify({ repoId: cell.input.repoId, kind: action.kind, actor: binding.actor, source: binding.source, idempotencyKey: action.idempotencyKey }))}`
+          ? `op_delegation_${nonCryptoHex(stableStringify({ repoId: cell.input.repoId, kind: action.kind, actor: binding.actor, source: binding.source, idempotencyKey: action.idempotencyKey }), 64)}`
           : catalogOpId,
       fingerprint = stableStringify({ action, actor: binding.actor, source: binding.source }),
       prior = state.operations[opId];

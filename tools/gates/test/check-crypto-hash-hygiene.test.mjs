@@ -1,7 +1,14 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { findSourceCryptoHygieneViolations, scanSourceCryptoHygiene } from "../check-crypto-hash-hygiene.mjs";
+import process from "node:process";
+import {
+  ALLOWED_BOUNDARY_FILES,
+  findSourceCryptoHygieneViolations,
+  findSourceViolations,
+  scanSourceCryptoHygiene,
+} from "../check-crypto-hash-hygiene.mjs";
 
 describe("crypto-hash hygiene gate", () => {
   it("rejects raw crypto calls in a business source file", () => {
@@ -35,6 +42,36 @@ describe("crypto-hash hygiene gate", () => {
         allowedBoundaryFiles: { "packages/kernel/src/integrity/stable-hash.ts": { maxCalls: 1 } },
       }),
       [],
+    );
+  });
+
+  it("accepts registered queued-steer CAS and disaster-backup namespace hashes", () => {
+    const source = `import { sha256Text } from "@harness-anything/kernel"; export const digest = sha256Text(value);`;
+    assert.deepEqual(
+      findSourceViolations(source, "packages/daemon/src/daemon-host/runtime-queued-steer.ts", ALLOWED_BOUNDARY_FILES),
+      [],
+    );
+    assert.deepEqual(
+      findSourceViolations(
+        source,
+        "packages/daemon/src/daemon-host/fleet/center-disaster-backup.ts",
+        ALLOWED_BOUNDARY_FILES,
+      ),
+      [],
+    );
+  });
+
+  it("runs the standalone production scan successfully", () => {
+    const result = spawnSync(process.execPath, ["tools/gates/check-crypto-hash-hygiene.mjs", "--json"], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.ok, true);
+    assert.equal(report.totalDeepClones, 0);
+    process.stdout.write(
+      `crypto-hash hygiene package counts: ${JSON.stringify(report.packageCounts)} total=${report.totalCryptoCalls} deepClones=${report.totalDeepClones}\n`,
     );
   });
 });

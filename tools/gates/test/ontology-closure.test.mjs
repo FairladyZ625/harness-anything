@@ -131,8 +131,9 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
   const classified = result.classified.filter((row) => scope.test(row.file));
   // dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires migration-import*.ts (keeping task-contract-restatement.ts):
   // 49 -> 38 files, 188 -> 157 actions, 60 -> 52 policies.
+  // PR #5165 (owner SHA-256 hygiene cleanup) replaces 1 non-crypto createHash("sha256").update(...) call in this slice: 157 -> 156 actions.
   assert.equal(new Set(classified.map((row) => row.file)).size, 38);
-  assert.equal(classified.filter((row) => row.category === "action").length, 157);
+  assert.equal(classified.filter((row) => row.category === "action").length, 156);
   assert.equal(classified.filter((row) => row.category === "policy").length, 52);
   assertRegistered(classified); // Includes the node-local replica settlement branch.
   assertEmpty(result.findings.filter((row) => scope.test(row.file)));
@@ -194,7 +195,8 @@ test("daemon domain service actions and policies are closed under the shared ont
   // dec_A7A88E2079CA1DE548234A6CC3 PR 3 deletes the 14 legacy JSON-Oracle squad execution engine files, removing 11 registered `squad-*.ts` domain actions.
   // PR #4966 adds one registered daemon action to the ontology closure.
   // PR #5046 adds one registered RepoCellContinuationWrite action (`raiseSubmissionCircuitBreakerAwait`).
-  assert.equal(actions.length, 157);
+  // PR #5165 (owner SHA-256 hygiene cleanup) replaces 14 non-crypto createHash("sha256").update(...) calls in daemon/application domain paths: 157 -> 143 actions.
+  assert.equal(actions.length, 143);
   // CH1 closes migration debt, while later registered policies may grow the live set.
   assert.ok(policies.length >= 126, "all 126 migrated policy sources remain represented");
   assert.deepEqual(

@@ -9,13 +9,13 @@ import {
   readDaemonRegistry,
   requestedAgentScopeFromAction,
   resolveAgentScope,
-  sha256Text,
   stableStringify,
   type AgentDeclarationV1,
   type AuthorizationDecision,
   type WriteReceipt,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import type { EntityStore } from "@harness-anything/storage";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { hasFleetMirrorView } from "./fleet-edge-mirror.ts";
@@ -54,7 +54,7 @@ function edgeOperationId(action: RepoTaskAction, binding: RepoCellBinding, repoI
     revision,
     key: key ?? action,
   });
-  return `op_${sha256Text(seed).slice(0, 48)}`;
+  return `op_${nonCryptoHex(seed, 48)}`;
 }
 
 function deniedEdgeReceipt(

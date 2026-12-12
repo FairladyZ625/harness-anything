@@ -11,6 +11,7 @@ export {
   readRepositorySettings,
 } from "@harness-anything/application/internal/queries/task-settings-read.ts";
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -185,9 +186,7 @@ export function makeRepoCellSettingsState(
     // write that its own command would have refused.
     assertMintAuthority(authority, binding);
     const revision = cell.store.readHead()?.revision ?? 0,
-      digest = createHash("sha256")
-        .update(`${cell.input.repoId}\0${initialization.candidateDocumentBody}`)
-        .digest("hex"),
+      digest = nonCryptoHex(`${cell.input.repoId}\0${initialization.candidateDocumentBody}`, 64),
       opId = `settings-initialize-${digest}`,
       appended = appendInitialization(
         initialization.repository,

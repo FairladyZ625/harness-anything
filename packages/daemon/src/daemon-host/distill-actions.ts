@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import {
@@ -134,7 +135,7 @@ export function prepareDistillCandidate(input: {
 } {
   const taskId = requiredDistillText(input.action.taskId, "taskId"),
     subject = distillSubject(input),
-    candidateId = `distill_${createHash("sha256").update(input.opId).digest("hex").slice(0, 24)}`,
+    candidateId = `distill_${nonCryptoHex(input.opId, 24)}`,
     artifact: DistillCandidateArtifactV1 = {
       schema: "distill-candidate/v1",
       candidateId,
