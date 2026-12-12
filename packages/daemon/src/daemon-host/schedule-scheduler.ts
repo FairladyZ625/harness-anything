@@ -115,6 +115,15 @@ export function makeScheduleScheduler(input: {
     runtimeIneligibleLogged = new Set<string>(),
     repoStates = new Map<string, CachedRepoScheduleState>(),
     reads = new WeakSet<RepoCell>(),
+    delayed = new WeakMap<
+      RepoCell,
+      {
+        generation: number | null;
+        mode: DaemonRepoMode | null;
+        rootDir: string;
+        request: ReturnType<typeof listSchedules>;
+      }
+    >(),
     retryAt = new Map<string, { at: number; delay: number }>(),
     admissionWindowCache = new Map<string, CachedAdmissionWindow>(),
     dirtyRepoIds = new Set<string>();
@@ -183,8 +192,14 @@ export function makeScheduleScheduler(input: {
 
   const refresh = (repoId?: string): Promise<void> => {
     // Explicit invalidations supersede the retry clock. Timer retries keep their own streak.
-    if (repoId === undefined) retryAt.clear();
-    else mapDelete.call(retryAt, repoId);
+    if (repoId === undefined) {
+      retryAt.clear();
+      for (const cell of input.cells.values()) WeakMap.prototype.delete.call(delayed, cell);
+    } else {
+      mapDelete.call(retryAt, repoId);
+      const cell = input.cells.get(repoId);
+      if (cell) WeakMap.prototype.delete.call(delayed, cell);
+    }
     return enqueueWork("refresh", repoId === undefined ? "all" : [repoId]);
   };
 
@@ -380,19 +395,26 @@ export function makeScheduleScheduler(input: {
     const pending = entries.filter((entry) => entry.needsFetch).values();
     const results = new Map<string, { schedules: readonly ScheduleListRow[] } | { error: unknown }>();
     const readNext = async () => {
-      for (const { repoId, cell, target } of pending) {
+      for (const { repoId, cell, target, generation, rootDir, mode } of pending) {
         if (closed) return;
-        // A timed-out read owns its slot until it settles. It cannot publish a stale result.
+        // Keep at most one in-flight list per cell. A consistently slow list must still make
+        // progress: the next timer consumes its answer once, unless explicitly invalidated.
         if (reads.has(cell) || performance.now() >= deadline) continue;
-        reads.add(cell);
-        const request = listSchedules(target).finally(() => WeakSet.prototype.delete.call(reads, cell));
-        results.set(
-          repoId,
-          await withinPass(request, deadline).then(
-            (schedules) => ({ schedules }),
-            (error: unknown) => ({ error }),
-          ),
+        const prior = delayed.get(cell);
+        let request: ReturnType<typeof listSchedules>;
+        if (prior && prior.generation === generation && prior.rootDir === rootDir && prior.mode === mode) {
+          request = prior.request;
+        } else {
+          reads.add(cell);
+          request = listSchedules(target).finally(() => WeakSet.prototype.delete.call(reads, cell));
+          delayed.set(cell, { generation, rootDir, mode, request });
+        }
+        const result = await withinPass(request, deadline).then(
+          (schedules) => ({ schedules }),
+          (error: unknown) => ({ error }),
         );
+        if (!reads.has(cell)) WeakMap.prototype.delete.call(delayed, cell);
+        results.set(repoId, result);
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, entries.length) }, readNext));
