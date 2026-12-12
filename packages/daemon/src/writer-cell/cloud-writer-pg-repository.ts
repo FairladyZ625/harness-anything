@@ -48,8 +48,8 @@ export function openPgCloudWriterRepository(options: {
       projection = makePgTaskProjection({ rootDir: CLOUD_WRITER_ROOT, storage: options.storage, eventStore: store });
     let session: PgNativeAsyncSession | undefined;
     let chain: Promise<void> = Promise.resolve();
-    const nativeSession = () =>
-      (session ??= openPgNativeAsyncSession({
+    const nativeSession = async () =>
+      (session ??= await openPgNativeAsyncSession({
         connectionString: options.storage.connectionString,
         ...(options.storage.authorityConnectionString === undefined
           ? {}
@@ -74,8 +74,8 @@ export function openPgCloudWriterRepository(options: {
             release = resolve;
           });
           await previous;
-          const current = nativeSession();
           try {
+            const current = await nativeSession();
             await current.epoch({
               operation: "begin",
               repoId: options.repoId,
@@ -107,7 +107,8 @@ export function openPgCloudWriterRepository(options: {
           }
         },
         commit: async (bundle: CanonicalWriteBundle) => {
-          await nativeSession().canonical({
+          const current = await nativeSession();
+          await current.canonical({
             operation: "append",
             bundle,
             expectedRevision: bundle.preceding?.[0]?.event.workspaceRevision

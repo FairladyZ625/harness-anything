@@ -4,6 +4,7 @@ import { EventEmitter, getEventListeners } from "node:events";
 import test from "node:test";
 import type { Worker } from "node:worker_threads";
 import { openRepoReadClient, REPO_READ_WORKERS } from "../src/daemon-host/repo-read-pool.ts";
+import type { PgProjectionReadSession } from "@harness-anything/storage/pg/read-only";
 import {
   closeAllRepoReadRuntimes,
   executeRepoReadRequest,
@@ -56,6 +57,63 @@ class Reader extends EventEmitter {
 }
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("PostgreSQL workspace summary uses the host async projection session without creating a reader worker", async () => {
+  let workerCreations = 0,
+    sessionInput:
+      | { readonly repoId: string; readonly scope: { readonly tenantId: string; readonly projectId: string } }
+      | undefined;
+  const client = openRepoReadClient(
+    {
+      repoId: "direct-summary" as never,
+      rootDir: "/unused" as never,
+      ownerId: "test",
+      storage: {
+        backend: "postgres",
+        connectionString: "postgres://fixture",
+        scope: { tenantId: "tenant", projectId: "direct-summary", policyEpoch: 1 },
+      },
+    },
+    () => {
+      workerCreations++;
+      throw new Error("PG workspace summary must not create repo-reader-worker");
+    },
+    async (input, read) => {
+      sessionInput = input;
+      return read({
+        readWorkspaceSummary: async () => ({
+          status: "ready",
+          summary: { tasks: {}, decisions: {} },
+          watermark: 7,
+          sourceRevision: 9,
+        }),
+      } as unknown as PgProjectionReadSession);
+    },
+  );
+  try {
+    const result = await client.request("read", ["repo.workspace.summary.read"]);
+    assert.equal(workerCreations, 0);
+    assert.equal(sessionInput?.repoId, "direct-summary");
+    assert.deepEqual(sessionInput?.scope, {
+      tenantId: "tenant",
+      projectId: "direct-summary",
+      policyEpoch: 1,
+      readers: [],
+    });
+    assert.deepEqual(result, {
+      schema: "daemon.workspace-summary/v1",
+      ok: true,
+      status: "ready",
+      tasks: {},
+      decisions: {},
+      watermark: 7,
+      sourceRevision: 9,
+      warnings: [],
+    });
+  } finally {
+    await client.close();
+  }
+});
 
 test("one reader handles repeated switches among ten PostgreSQL repositories", async () => {
   const workers: Reader[] = [];

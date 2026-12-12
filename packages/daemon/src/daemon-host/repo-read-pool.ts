@@ -1,6 +1,17 @@
 import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { supportsPooledReadRuntimeCache } from "@harness-anything/storage";
+import {
+  createPostgresPool,
+  resolvePostgresEventStoreScope,
+  withPgProjectionReadSession,
+  type PgProjectionReadSession,
+} from "@harness-anything/storage/pg/read-only";
+import {
+  workspaceSummaryFromProjectionRead,
+  workTopologyFromAsyncProjection,
+} from "@harness-anything/application/queries";
+import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import path from "node:path";
@@ -10,6 +21,7 @@ import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import { replicaGenerationReaders } from "../fleet-sync/fleet/replica-generation.ts";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
+import { requiredCellText } from "./repo-cell-settlement.ts";
 import { completeDecisionListReadiness } from "./decision-readiness-async.ts";
 import { completeTaskDeliveryDiff } from "./task-delivery-diff-async.ts";
 import {
@@ -33,6 +45,8 @@ export const REPO_READ_WORKERS = 4;
 export const REPO_READ_QUEUE_LIMIT = storageReadPolicy.defaultValue.pageSizes.sessions;
 const SQLITE_WARM_LRU_LIMIT = storageReadPolicy.defaultValue.readRuntimeCache.sqliteMaxPerWorker;
 const PG_WARM_LRU_LIMIT = storageReadPolicy.defaultValue.pageSizes.sessions;
+const pgProjectionPools = new Map<string, { readonly pool: ReturnType<typeof createPostgresPool>; owners: number }>();
+const mapDelete = Map.prototype.delete;
 export type RepoReadWorkerFactory = (
   url: URL,
   options: {
@@ -47,6 +61,15 @@ export type RepoReadWorkerFactory = (
     };
   },
 ) => Worker;
+export type RepoPgReadSessionRunner = <Result>(
+  input: {
+    readonly scope: ReturnType<typeof resolvePostgresEventStoreScope>;
+    readonly repoId: string;
+    readonly signal: AbortSignal;
+    readonly deadlineAt: number;
+  },
+  read: (projection: PgProjectionReadSession) => Promise<Result>,
+) => Promise<Result>;
 type Owner = { readonly slots: Slot[] };
 type Job = {
   readonly createWorker?: RepoReadWorkerFactory;
@@ -104,8 +127,42 @@ function spliceItem<T>(list: T[], item: T): void {
   if (index >= 0) list.splice(index, 1);
 }
 
+function retainPgProjectionPool(connectionString: string): {
+  readonly pool: ReturnType<typeof createPostgresPool>;
+  readonly release: () => Promise<void>;
+} {
+  let entry = pgProjectionPools.get(connectionString);
+  if (!entry) {
+    entry = {
+      pool: createPostgresPool(connectionString, {
+        max: REPO_READ_WORKERS,
+        statement_timeout: storageReadPolicy.defaultValue.deadlines.query,
+        connectionTimeoutMillis: storageReadPolicy.defaultValue.deadlines.query,
+      }),
+      owners: 0,
+    };
+    // pg removes a disconnected idle client before emitting this event.
+    entry.pool.on("error", consumeKnownError);
+    pgProjectionPools.set(connectionString, entry);
+  }
+  entry.owners++;
+  const retained = entry;
+  return {
+    pool: retained.pool,
+    release: async () => {
+      if (--retained.owners !== 0) return;
+      mapDelete.call(pgProjectionPools, connectionString);
+      await retained.pool.end();
+    },
+  };
+}
+
 /** The writer request/receipt envelope carries whole read operations, never callbacks or per-row RPCs. */
-export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: RepoReadWorkerFactory) {
+export function openRepoReadClient(
+  input: RepoCellOpenInput,
+  createWorker?: RepoReadWorkerFactory,
+  runPgReadSession?: RepoPgReadSessionRunner,
+) {
   const owner: Owner = { slots: [] };
   const readerId = randomUUID(),
     outstanding = new Set<Promise<void>>(),
@@ -120,6 +177,7 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
     };
   let closed = false;
   let closing: Promise<void> | undefined;
+  let pgPoolLease: ReturnType<typeof retainPgProjectionPool> | undefined;
   return {
     request: <T>(
       method: string,
@@ -132,6 +190,42 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
       const dispatchOnce = (): Promise<unknown> => {
         if (closed) return Promise.reject(readError("repo_unavailable", "Repository reader is closed."));
         if (signal?.aborted) return Promise.reject(readAborted());
+        if (
+          method === "read" &&
+          (args[0] === "repo.workspace.summary.read" || args[0] === "repo.work.topology.read") &&
+          args[2] === undefined &&
+          input.mode !== "remote-edge" &&
+          supportsPooledReadRuntimeCache(input.storage) &&
+          input.storage !== undefined &&
+          "connectionString" in input.storage
+        ) {
+          const deadlineAt = Date.now() + storageReadPolicy.defaultValue.deadlines.query,
+            readSignal = signal
+              ? AbortSignal.any([signal, AbortSignal.timeout(storageReadPolicy.defaultValue.deadlines.query)])
+              : AbortSignal.timeout(storageReadPolicy.defaultValue.deadlines.query),
+            sessionInput = {
+              scope: resolvePostgresEventStoreScope(input.storage.scope),
+              repoId: input.repoId,
+              signal: readSignal,
+              deadlineAt,
+            },
+            read = async (projection: PgProjectionReadSession) => {
+              if (args[0] === "repo.workspace.summary.read")
+                return workspaceSummaryFromProjectionRead(await projection.readWorkspaceSummary());
+              const payload = (args[1] ?? {}) as Readonly<Record<string, unknown>>;
+              return workTopologyFromAsyncProjection(projection, {
+                workRootTaskId: requiredCellText(payload.workRootTaskId, "workRootTaskId"),
+              });
+            };
+          if (runPgReadSession) return runPgReadSession(sessionInput, read);
+          const { pool } = (pgPoolLease ??= retainPgProjectionPool(input.storage.connectionString));
+          if (pool.waitingCount >= REPO_READ_QUEUE_LIMIT)
+            return Promise.reject(readError("read_overloaded", "Repository read queue is full; retry the read.", true));
+          return withPgProjectionReadSession(pool, sessionInput, read).catch((error: unknown) => {
+            if (signal?.aborted && readSignal.reason === signal.reason && error === signal.reason) throw readAborted();
+            throw error;
+          });
+        }
         if (queue.length >= REPO_READ_QUEUE_LIMIT && slots.every((slot) => slot.job || slot.starting || slot.stopping))
           return Promise.reject(readError("read_overloaded", "Repository read queue is full; retry the read.", true));
         const requestId = randomUUID(),
@@ -262,6 +356,7 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
       }
       return (closing = (async () => {
         await Promise.all(outstanding);
+        await pgPoolLease?.release();
         // Broadcast targeted closeReader(readerId) to every slot this owner ever touched
         // (queued cleanly behind any in-flight job on that slot) so handles never leak when
         // another repo ran on the same slot (dec_25C40712521008951E7EBDF56B/CH1).
