@@ -212,14 +212,16 @@ async function requestPooledDaemonJsonRpcAt(
     try {
       const hello = client.hello();
       if (hello) assertDaemonAdvertisesMethod(hello, method);
-      return await client.request(method, params, responseTimeoutMs);
-    } catch (error) {
-      evictPooledRpcClient(socketPath, entry.pending);
-      client.close();
-      throw error;
+      try {
+        return await client.request(method, params, responseTimeoutMs);
+      } catch (error) {
+        evictPooledRpcClient(socketPath, entry.pending);
+        client.close();
+        throw error;
+      }
     } finally {
       entry.inFlight = Math.max(0, entry.inFlight - 1);
-      if (!client.isClosed()) {
+      if (!client.isClosed() && entry.inFlight === 0) {
         client.unref();
         armEntryIdleTimer(entry, client, timeoutMs);
       }

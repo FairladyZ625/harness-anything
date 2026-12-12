@@ -7,8 +7,12 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { localUserDaemonEndpoint } from "@harness-anything/daemon/client";
-import { createLocalGuiServiceBridge } from "../src/main/local-composition-root.ts";
+import {
+  closePooledDaemonJsonRpcClients,
+  localUserDaemonEndpoint,
+  requestLocalDaemonJsonRpcForTarget,
+} from "@harness-anything/daemon/client";
+import { closeLocalGuiRpcConnections, createLocalGuiServiceBridge } from "../src/main/local-composition-root.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("GUI names daemon method-set drift before sending the unavailable request", async () => {
@@ -60,7 +64,83 @@ test("GUI names daemon method-set drift before sending the unavailable request",
     else process.env.HARNESS_DAEMON_USER_ROOT = previousUserRoot;
     if (previousDaemonId === undefined) delete process.env.HARNESS_DAEMON_ID;
     else process.env.HARNESS_DAEMON_ID = previousDaemonId;
+    await closeLocalGuiRpcConnections();
     server.close();
+    removeTempRepository(parent);
+  }
+});
+
+test("pooled RPC method-set drift does not close an active shared connection for concurrent requests", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-gui-method-drift-concurrent-")),
+    socketPath = localUserDaemonEndpoint(parent, "method-drift-concurrent"),
+    seen: string[] = [];
+  let connections = 0,
+    serverSocketClosed = false,
+    releaseInFlight!: () => void,
+    serverRef!: net.Server;
+  const inFlightArrived = new Promise<void>((resolve) => {
+    const server = net.createServer((socket) => {
+      connections += 1;
+      socket.on("close", () => {
+        serverSocketClosed = true;
+      });
+      socket.on("data", (chunk: Buffer) => {
+        for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
+          const request = JSON.parse(line) as { readonly id: number; readonly method: string };
+          seen.push(request.method);
+          if (request.method === "protocol.hello") {
+            const result = { ...fixtureDaemonHello(), methods: ["protocol.hello", "daemon.ping"] };
+            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result })}\n`);
+            continue;
+          }
+          if (request.method === "daemon.ping") {
+            releaseInFlight = () => {
+              socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { ok: true, pong: true } })}\n`);
+            };
+            resolve();
+          }
+        }
+      });
+    });
+    mkdirSync(path.dirname(socketPath), { recursive: true });
+    server.listen(socketPath);
+    serverRef = server;
+  });
+  await new Promise<void>((resolve) => {
+    if (serverRef.listening) resolve();
+    else serverRef.once("listening", resolve);
+  });
+  try {
+    const requestA = requestLocalDaemonJsonRpcForTarget(
+      { socketPath, reuseConnection: true },
+      "daemon.ping",
+      {},
+      5_000,
+      5_000,
+    );
+    await inFlightArrived;
+    await assert.rejects(
+      () =>
+        requestLocalDaemonJsonRpcForTarget(
+          { socketPath, reuseConnection: true },
+          "daemon.gui.system.read",
+          {},
+          5_000,
+          5_000,
+        ),
+      (error: unknown) =>
+        error !== null &&
+        typeof error === "object" &&
+        (error as { code?: string }).code === "daemon_method_unavailable",
+    );
+    assert.deepEqual(seen, ["protocol.hello", "daemon.ping"]);
+    assert.equal(serverSocketClosed, false, "unadvertised method rejection must not close the shared pooled socket");
+    releaseInFlight();
+    assert.deepEqual(await requestA, { ok: true, pong: true });
+    assert.equal(connections, 1, "both concurrent requests must share a single pooled connection");
+  } finally {
+    await closePooledDaemonJsonRpcClients();
+    serverRef.close();
     removeTempRepository(parent);
   }
 });
