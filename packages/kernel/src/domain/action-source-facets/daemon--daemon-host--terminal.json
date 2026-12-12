@@ -16,13 +16,6 @@
         "order": 889
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#openTerminalHost.control.operationId:3189a2bd37b074089868be3ad2415f4f",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 888
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#openTerminalHost.input:69ec7e8ffb6b98ecde138b06b0ccd074",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -35,20 +28,6 @@
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
         "order": 891
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#terminalSessionId:43788833235138cd0775808d472a6caf",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 890
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-tmux.ts#terminalTmuxNamespace.digest:30c68830816beb4c06d66f82ed2c16b4",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 892
       }
     ]
   }

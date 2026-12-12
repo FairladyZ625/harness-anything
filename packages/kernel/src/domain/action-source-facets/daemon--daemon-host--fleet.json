@@ -740,13 +740,6 @@
         "order": 1322
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-transport.ts#digestId:27f02d96224502988aa62da9f9cd199b",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 592
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-transport.ts#serve.dispatch:4e1376395a98e799c1d3dd933725132f",
         "route": "daemon-local-state",
         "role": "technical-port",

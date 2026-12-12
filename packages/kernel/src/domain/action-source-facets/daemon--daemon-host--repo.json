@@ -426,6 +426,12 @@
         "order": 427
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-create.ts#prepareTaskCreateAt.opId:e38a030d75845133725d797cc736efe2",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 429
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-create.ts#upgradePresetSnapshot.appended:45d7f1624d843b4db4ce2ba40a15919d",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -719,12 +725,6 @@
         "route": "settings-update",
         "role": "support",
         "order": 0
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-settings-state.ts#makeRepoCellSettingsState.initialize.digest:411148ad2d2fb4f023b190dd56d5f02d",
-        "route": "settings-update",
-        "role": "support",
-        "order": 1
       }
     ],
     "task-amend": [
@@ -749,12 +749,6 @@
         "route": "task-attest",
         "role": "support",
         "order": 0
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-witness-adapters.ts#attestGateWitness.evidence.evidenceId:fed86534c9b2a548f4bc0aa80290d35c",
-        "route": "task-attest",
-        "role": "support",
-        "order": 1
       }
     ],
     "task-create": [
@@ -769,12 +763,6 @@
         "route": "task-create",
         "role": "support",
         "order": 2
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-create.ts#prepareTaskCreateAt.opId:e38a030d75845133725d797cc736efe2",
-        "route": "task-create",
-        "role": "support",
-        "order": 1
       }
     ],
     "task-declare-executor": [

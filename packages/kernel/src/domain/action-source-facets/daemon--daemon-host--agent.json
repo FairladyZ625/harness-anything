@@ -98,12 +98,6 @@
         "order": 1130
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-installation-discovery.ts#discoverRuntimeInstallations.discovered.installationId:c874f7dce72a1902e24c10726990a55a",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1131
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-storage.ts#ensureSharedAuthFile:e7c7fe2694ae129d1aaf336f54ea6b6b",
         "route": "daemon-local-state",
         "role": "technical-port",

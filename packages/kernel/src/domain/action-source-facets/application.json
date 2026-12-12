@@ -74,22 +74,10 @@
     ],
     "channel-deliver": [
       {
-        "candidateId": "action:packages/application:packages/application/src/commands/channel-action.ts#makeEnvelopeId:d011ccf3cf0b855b8851199f1aa88a4d",
-        "route": "channel-deliver",
-        "role": "effect",
-        "order": 2
-      },
-      {
         "candidateId": "action:packages/application:packages/application/src/commands/channel-outbox.ts#channelBodyContent.sha256:b46bd6134bb1a6e160a70fe1b0801eba",
         "route": "channel-deliver",
         "role": "effect",
         "order": 3
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/commands/channel-outbox.ts#channelItemId:a5d70c44a6a638e0060fb4d025820932",
-        "route": "channel-deliver",
-        "role": "effect",
-        "order": 4
       }
     ],
     "channel-send": [
@@ -98,12 +86,6 @@
         "route": "channel-send",
         "role": "effect",
         "order": 1
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/commands/channel-outbox.ts#deliverPeerOutbound.requestId:41bd789cda3754040f811ecc833012cd",
-        "route": "channel-send",
-        "role": "effect",
-        "order": 2
       }
     ],
     "daemon-local-state": [
@@ -122,12 +104,6 @@
         "order": 1220
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/commands/decision-review-awaits.ts#runRelation.opId:f3220783d57d4b8cee48a2565021b256",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1163
-      },
-      {
         "candidateId": "action:packages/application:packages/application/src/commands/entity-action-catalog-executor.ts#executableAction:640630fcf885f9920926519a0012de0f",
         "route": "daemon:bin",
         "role": "support",
@@ -138,12 +114,6 @@
         "route": "daemon:bin",
         "role": "support",
         "order": 1171
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/commands/entity-action-catalog-executor.ts#makeEntityActionCatalogExecutor.repinAll.bundles.memberOpId:9b2b428560348c799a5f73e79ca031b4",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1169
       },
       {
         "candidateId": "action:packages/application:packages/application/src/commands/entity-action-catalog-executor.ts#makeEntityActionCatalogExecutor.run:b9a8c648637d40233464c7c470ec9cc9",
@@ -177,18 +147,6 @@
         "order": 1172
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/commands/entity-action-catalog-receipts.ts#previewReceipt.opId:a29f1d8dc5945125c2c24bf5941ea324",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1174
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/commands/entity-action-relation.ts#derivedRelationOperationId:d6e1a7e93d14804ffeb33a2fa9ae904c",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1175
-      },
-      {
         "candidateId": "action:packages/application:packages/application/src/commands/entity-action-runtime-session.ts#commitRuntimeSessionBundle.appended:aca15e02146445d36e47128025d8565d",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -214,12 +172,6 @@
         "order": 1178
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/commands/fact-archive-document.ts#archiveAllFacts.bundles.memberOpId:64725725ff1c16481a0bdc3af5cca7da",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1179
-      },
-      {
         "candidateId": "action:packages/application:packages/application/src/commands/task-progress-append.ts#appendProgress.appended:67fd293f13744cdb1dd5cb40ed04452a",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -231,13 +183,6 @@
         "route": "daemon:bin",
         "role": "support",
         "order": 1219
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/commands/terminal-awaits-retirement.ts#retireAwaitsInitiatedBy.opId:cccf30449f9ce3be8cdbb6d07b19ac0d",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 885
       },
       {
         "candidateId": "action:packages/application:packages/application/src/decision-service.ts#makeDecisionService.record.appended:0d96d4f5d7a756bd529666dd7878b819",
@@ -281,12 +226,6 @@
         "order": 762
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/queries/schedule-runs-read.ts#missedOccurrenceId.digest:3d43f689ced51a83af4c786209124ef4",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1197
-      },
-      {
         "candidateId": "action:packages/application:packages/application/src/queries/schedule-runs-read.ts#reportTextOf:faec7fcf33e9df802b4f2865557eefd1",
         "route": "daemon:bin",
         "role": "support",
@@ -309,18 +248,6 @@
         "route": "daemon:bin",
         "role": "support",
         "order": 1212
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/queries/task-query-read.ts#projectExecutionEvidence.outputs.evidenceId:79aca20e9f4ef50ef2da1ba9bf211f4b",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1215
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/queries/task-query-read.ts#projectExecutionEvidence.outputs.evidenceId:a7d9cc699b50fdbda858cdfb5a071bb0",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1214
       },
       {
         "candidateId": "action:packages/application:packages/application/src/queries/task-wip-settings.ts#taskRootThresholdError:8ba312f018f153d265fdf06be7131aee",

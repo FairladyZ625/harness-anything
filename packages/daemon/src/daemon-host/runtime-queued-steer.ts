@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   canonicalEventWritePlan,
+  sha256Text,
   type CanonicalContentBlob,
   type CanonicalEventStore,
   type RuntimeSteerMode,
@@ -222,7 +223,7 @@ export async function enqueueQueuedSteer(
     workspaceRevision = headRevision + 1,
     needsBlob = trimmedPrompt.length > INBOX_SUMMARY_LIMIT,
     promptBytes = needsBlob ? Buffer.from(trimmedPrompt, "utf8") : null,
-    promptSha = promptBytes ? nonCryptoHex(trimmedPrompt, 64) : null,
+    promptSha = promptBytes ? sha256Text(trimmedPrompt) : null,
     blobs: CanonicalContentBlob[] =
       promptBytes && promptSha
         ? [

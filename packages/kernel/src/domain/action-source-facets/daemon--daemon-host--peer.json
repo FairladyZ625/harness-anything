@@ -14,12 +14,6 @@
         "route": "peer-ask",
         "role": "effect",
         "order": 1
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/peer-action.ts#makePeerId:d011ccf3cf0b855b8851199f1aa88a4d",
-        "route": "peer-ask",
-        "role": "effect",
-        "order": 2
       }
     ],
     "peer-checkpoint": [

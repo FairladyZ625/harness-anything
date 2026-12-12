@@ -9,7 +9,6 @@ import {
 } from "./runtime-dispatch-owner-evidence.ts";
 import { auditedOrphanTerminal } from "./runtime-orphan-recovery.ts";
 import { createHash } from "node:crypto";
-import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
 import { runtimeSessionCarrierLiveness, sameWriteSource, sha256Text } from "@harness-anything/kernel";
 import type { WriteReceiptDraft } from "@harness-anything/kernel/internal/domain/receipt-domain-registry.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
@@ -126,7 +125,7 @@ export async function cancelRuntime(
       payload.idempotencyKey === undefined
         ? null
         : requiredRuntimeSpawnText(payload.idempotencyKey, "idempotencyKey").trim(),
-    hash = nonCryptoHex(`${context.input.repoId}\0${runtimeSessionId}`, 64),
+    hash = createHash("sha256").update(`${context.input.repoId}\0${runtimeSessionId}`).digest("hex"),
     opId = `runtime-cancel-${hash.slice(0, 32)}`;
   if (ruling === "") throw runtimeSpawnError("invalid_runtime_ruling", "Owner ruling reason must not be empty.");
   if (payload.reason !== undefined && !reason)
@@ -221,7 +220,7 @@ export async function cancelRuntime(
     if (!attempt || !session) throw runtimeSpawnError("runtime_not_running", "Runtime session was not found.");
     if (attempt.attempt.stopProof !== "proven_stopped") {
       const controlRequestId = idempotencyKey ?? opId,
-        eventOpId = `runtime-cancel-req-${nonCryptoHex(`${context.input.repoId}\0${runtimeSessionId}\0${controlRequestId}`, 32)}`,
+        eventOpId = `runtime-cancel-req-${sha256Text(`${context.input.repoId}\0${runtimeSessionId}\0${controlRequestId}`).slice(0, 32)}`,
         existing = context.requiredRuntimeStore(context.input).readEvent(eventOpId);
       if (existing) {
         return {
@@ -1113,8 +1112,8 @@ export async function steerRuntime(
       header.taskId !== null ? view.controlLeafDispatchId : undefined,
     ),
     opId = remoteDedupKey
-      ? `runtime-steer-remote-${nonCryptoHex(`${repoId}\0${runtimeSessionId}\0${remoteDedupKey}`, 32)}`
-      : `runtime-steer-${nonCryptoHex(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${prompt}`, 32)}`;
+      ? `runtime-steer-remote-${sha256Text(`${repoId}\0${runtimeSessionId}\0${remoteDedupKey}`).slice(0, 32)}`
+      : `runtime-steer-${createHash("sha256").update(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${prompt}`).digest("hex").slice(0, 32)}`;
   if (seenOpIds?.has(opId)) {
     return buildUnacceptedSteerReceipt({
       outcome: "no_changes",
@@ -1239,8 +1238,8 @@ async function requestRemoteEdgeSteer(
     runtimeSessionId = dispatchEvent.payload.runtimeSessionId,
     controlRequestId =
       input.idempotencyKey ??
-      `runtime-steer-${nonCryptoHex(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${input.prompt}`, 32)}`,
-    eventOpId = `runtime-steer-req-${nonCryptoHex(`${repoId}\0${runtimeSessionId}\0${controlRequestId}`, 32)}`;
+      `runtime-steer-${sha256Text(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${input.prompt}`).slice(0, 32)}`,
+    eventOpId = `runtime-steer-req-${sha256Text(`${repoId}\0${runtimeSessionId}\0${controlRequestId}`).slice(0, 32)}`;
   // F3: Recover an already-recorded idempotent steer request BEFORE checking expected.version or
   // post-request lifecycle drift, after repo authorization and caller principal ownership hold.
   if (input.idempotencyKey !== null) {

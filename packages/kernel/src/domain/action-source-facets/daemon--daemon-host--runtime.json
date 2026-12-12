@@ -449,13 +449,6 @@
         "order": 781
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-control.ts#cancelRuntime.hash:48d3bad0823a459ec4f5fa0ce3df2240",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 785
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-control.ts#cancelRuntime.resultSha256:f55a7e963406acfe4ea0e843aceee270",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -475,20 +468,6 @@
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/runtime-spawn-types.ts#RuntimeProcess.terminate",
         "order": 787
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-control.ts#steerRuntime.opId:49e476875b50c9d155910cd3dca5691f",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 788
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-fallback.ts#scheduleFallbackContinuation.publishTerminal.result:4c532f984c0c5bc7ef96d032c5062289",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
-        "order": 790
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-process.ts#launchExitNotification:98ad40af9c82a704835ebc2945a71ffb",

@@ -125,6 +125,10 @@ export const ALLOWED_BOUNDARY_FILES = Object.freeze({
     2,
     "② disaster-backup content integrity and ④ stable on-disk namespace",
   ),
+  "packages/daemon/src/daemon-host/fleet/center-disaster-backup.ts": boundary(
+    1,
+    "④ sha256(repoId) is the published disaster-backup directory layout",
+  ),
   "packages/daemon/src/daemon-host/fleet/edge-join.ts": boundary(
     1,
     "① edge-join bearer token digest compared with timingSafeEqual",
@@ -253,7 +257,14 @@ export const ALLOWED_BOUNDARY_FILES = Object.freeze({
     "② runtime result artifact content address",
   ),
   "packages/daemon/src/daemon-host/runtime-spawn-adoption.ts": boundary(1, "② runtime result artifact content address"),
-  "packages/daemon/src/daemon-host/runtime-spawn-control.ts": boundary(2, "② runtime result payload SHA-256 integrity"),
+  "packages/daemon/src/daemon-host/runtime-spawn-control.ts": boundary(
+    8,
+    "② runtime result payload integrity and ④ persisted cancel/steer operation and event ID formats",
+  ),
+  "packages/daemon/src/daemon-host/runtime-queued-steer.ts": boundary(
+    1,
+    "② queued steer prompt content-blob address validated against the exact prompt bytes",
+  ),
   "packages/daemon/src/daemon-host/runtime-spawn-fallback.ts": boundary(
     1,
     "② fallback runtime result artifact content address",

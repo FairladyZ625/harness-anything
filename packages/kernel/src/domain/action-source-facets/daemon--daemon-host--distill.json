@@ -6,12 +6,6 @@
         "route": "daemon:bin",
         "role": "support",
         "order": 1165
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/distill-actions.ts#prepareDistillCandidate.candidateId:422ea38c3785ec237ecee6f48faac090",
-        "route": "daemon:bin",
-        "role": "support",
-        "order": 1164
       }
     ]
   }
