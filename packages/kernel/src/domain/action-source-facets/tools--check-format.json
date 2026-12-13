@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-format.mjs#checkFilesWithPrettierInProcess:3c3b639b0e268e895c5eb283dca1f379",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1026
+      }
+    ]
+  }
+}

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { readPerFileDiskCache, writePerFileDiskCache } from "./ontology/scan-cache.ts";
 import {
   integrationShardCount,
   integrationShardSummaries,
@@ -25,9 +26,11 @@ export function checkIntegrationTestShards({
   workflowText = readFileSync(workflowPath, "utf8"),
   gateManifestText = readFileSync(gateManifestPath, "utf8"),
   deletionAllowlistText,
+  testFiles: suppliedTestFiles,
+  testTierManifest: suppliedTestTierManifest,
 } = {}) {
-  const testFiles = discoverTestFiles(repoRoot);
-  const testTierManifest = discoverTestTierManifest(repoRoot);
+  const testFiles = suppliedTestFiles ?? discoverTestFiles(repoRoot);
+  const testTierManifest = suppliedTestTierManifest ?? discoverTestTierManifest(repoRoot);
   const integrationFiles = testTierManifest.integration;
   const manifestValidation = validateManifest(testFiles, testTierManifest);
   const allowlist = parseDeletionAllowlist(
@@ -131,12 +134,31 @@ function previousIntegrationTestState(repoRoot, requestedRef) {
   try {
     const ref = requestedRef ?? resolveBaselineRef(repoRoot);
     if (ref === null) return { count: null, files: null, ref: null };
+    const sha = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    const cache = existsSync(path.join(repoRoot, "node_modules"))
+      ? readPerFileDiskCache(repoRoot, "integration-baseline-v1.json")
+      : null;
+    if (cache && cache[sha] && typeof cache[sha].count === "number" && Array.isArray(cache[sha].files)) {
+      return { count: cache[sha].count, files: cache[sha].files, ref };
+    }
     const output = execFileSync("git", ["ls-tree", "-r", "--name-only", ref, "--", "packages", "tools"], {
       cwd: repoRoot,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
     const files = output.split(/\r?\n/u).filter((file) => /\.(?:test|spec)\.(?:mjs|js|ts)$/u.test(file));
+    const fastTiers = previousTiersViaGitGrep(repoRoot, ref, files);
+    if (fastTiers !== null) {
+      if (cache) {
+        cache[sha] = { count: fastTiers.length, files: fastTiers };
+        writePerFileDiskCache(repoRoot, "integration-baseline-v1.json", cache);
+      }
+      return { count: fastTiers.length, files: fastTiers, ref };
+    }
     const sources = readGitSources(repoRoot, ref, files);
     const tiers = sources.map((source, index) => {
       const file = files[index];
@@ -155,17 +177,49 @@ function previousIntegrationTestState(repoRoot, requestedRef) {
       missingMarkers === 0
         ? files.filter((_, index) => tiers[index] === "integration")
         : legacyIntegrationFiles(repoRoot, ref, files);
+    if (cache) {
+      cache[sha] = { count: integration.length, files: integration };
+      writePerFileDiskCache(repoRoot, "integration-baseline-v1.json", cache);
+    }
     return { count: integration.length, files: integration, ref };
   } catch {
     return { count: null, files: null, ref: null };
   }
 }
 
+function previousTiersViaGitGrep(repoRoot, ref, files) {
+  try {
+    const fileSet = new Set(files);
+    const out = execFileSync(
+      "git",
+      ["grep", "--full-name", "-E", "^// harness-test-tier:", ref, "--", "packages", "tools"],
+      { cwd: repoRoot, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const integration = [];
+    const seen = new Set();
+    for (const line of out.split(/\r?\n/u)) {
+      if (!line) continue;
+      const prefix = `${ref}:`;
+      const rest = line.startsWith(prefix) ? line.slice(prefix.length) : line;
+      const colon = rest.indexOf(":");
+      if (colon < 0) continue;
+      const file = rest.slice(0, colon);
+      if (!fileSet.has(file) || seen.has(file)) continue;
+      seen.add(file);
+      const tier = parseTestTierMarker(rest.slice(colon + 1), file);
+      if (tier === "integration") integration.push(file);
+    }
+    return seen.size === fileSet.size ? integration : null;
+  } catch {
+    return null;
+  }
+}
+
 function readGitSources(repoRoot, ref, files) {
   const sources = [];
   // The whole-repository frame stream can exceed the 16 MiB child buffer, so read bounded slices.
-  for (let offset = 0; offset < files.length; offset += 32) {
-    sources.push(...readGitSourceBatch(repoRoot, ref, files.slice(offset, offset + 32)));
+  for (let offset = 0; offset < files.length; offset += 512) {
+    sources.push(...readGitSourceBatch(repoRoot, ref, files.slice(offset, offset + 512)));
   }
   return sources;
 }
@@ -174,7 +228,7 @@ function readGitSourceBatch(repoRoot, ref, files) {
   const output = execFileSync("git", ["cat-file", "--batch"], {
     cwd: repoRoot,
     input: files.map((file) => `${ref}:${file}`).join("\n") + "\n",
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ["pipe", "pipe", "ignore"],
   });
   const sources = [];

@@ -314,8 +314,8 @@ test("buildSteps keeps unchanged work fast and forces all extra lanes with full"
     assert.ok(fastScripts.includes(script), `missing manifest gate script: ${script}`);
   }
   assert.ok(fastScripts.includes("lint"));
-  // Positive control: the gate PR #1358 slipped through on must be present.
-  assert.ok(fastScripts.includes("harness:check-cli-help-contract"));
+  // Positive control: the consolidated ontology/contract gate covers CLI help contracts too.
+  assert.ok(fastScripts.includes("harness:verify-ontology"));
   // CI's merged-job exclusions must be honored locally too — and only those.
   assert.deepEqual([...excluded], []);
   assert.deepEqual(fastScripts.slice(-2), ["check:local:derived-contracts", "check:local:schema-closure"]);

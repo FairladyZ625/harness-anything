@@ -4,8 +4,17 @@ import { parseSharedSourceFile } from "./gates/shared-scan-context.mjs";
 
 /** Follow runtime exports, so renderer consumers can use the enforced browser/API boundary. */
 export function judgmentImportResolver(root, sources) {
-  const resolveImport = createSourceImportResolver(root, new Set(sources.keys()));
+  const resolveImportRaw = createSourceImportResolver(root, new Set(sources.keys()));
+  const resolveCache = new Map();
+  const resolveImport = (file, specifier) => {
+    const key = `${file}\0${specifier}`;
+    if (resolveCache.has(key)) return resolveCache.get(key);
+    const res = resolveImportRaw(file, specifier);
+    resolveCache.set(key, res);
+    return res;
+  };
   const parsed = new Map();
+  const verdictCache = new Map();
   function source(file) {
     if (!parsed.has(file)) parsed.set(file, parseSharedSourceFile(file, sources.get(file) ?? ""));
     return parsed.get(file);
@@ -66,5 +75,11 @@ export function judgmentImportResolver(root, sources) {
     }
     return false;
   }
-  return (file, local, canonical, symbol) => imported(file, local, canonical, symbol, new Set());
+  return (file, local, canonical, symbol) => {
+    const cacheKey = `${file}\0${local}\0${canonical}\0${symbol}`;
+    if (verdictCache.has(cacheKey)) return verdictCache.get(cacheKey);
+    const result = imported(file, local, canonical, symbol, new Set());
+    verdictCache.set(cacheKey, result);
+    return result;
+  };
 }

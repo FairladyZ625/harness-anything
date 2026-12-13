@@ -9,6 +9,7 @@ import { Linter } from "eslint";
 import noPollSpin from "../eslint-rules/no-poll-spin.js";
 import noSwallowedFailure from "../eslint-rules/no-swallowed-failure.js";
 import { buildManifestGatePlan, parseManifestGateArgs } from "../../run-manifest-gates.mjs";
+import { verifyOntology } from "../../verify-ontology.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
@@ -30,49 +31,70 @@ function run(script, root, ...args) {
   return spawnSync(process.execPath, [path.join(repoRoot, script), ...args, root], { cwd: repoRoot, encoding: "utf8" });
 }
 
-test("G4 exact-sync rejects new consumeKnownError and online history scan functions", (t) => {
+async function runFallbackCheck(root) {
+  const report = await verifyOntology({ rootDir: root, checks: ["check-fallback-boundaries"] });
+  return {
+    status: report.ok ? 0 : 1,
+    stderr: report.results.flatMap((r) => r.violations).join("\n"),
+  };
+}
+
+function updateFallbackAllowlist(
+  root,
+  entries = { consumeKnownError: [], fullHistoryScans: [], catchSubstitutions: [] },
+) {
+  writeFileSync(
+    path.join(root, "tools/gate-allowlists/check-fallback-boundaries.json"),
+    JSON.stringify({ schema: "harness-anything/gate-allowlist/v1", gateId: "check-fallback-boundaries", entries }),
+  );
+}
+
+test("G4 exact-sync rejects new consumeKnownError and online history scan functions", async (t) => {
   const root = fixture(t);
   writeFileSync(path.join(root, "packages/example/src/clean.ts"), "export const clean = true;\n");
-  assert.equal(run("tools/check-fallback-boundaries.mjs", root, "--update").status, 0);
+  updateFallbackAllowlist(root);
+  assert.equal((await runFallbackCheck(root)).status, 0);
   writeFileSync(
     path.join(root, "packages/example/src/fallback.ts"),
     "export function fallback(e) { consumeKnownError(e); return store.readPendingEvents('x', 0); }\n",
   );
-  const result = run("tools/check-fallback-boundaries.mjs", root);
+  const result = await runFallbackCheck(root);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /fallback\.ts#fallback/u);
 });
 
-test("G4 exact-sync rejects unlisted catch substitutions", (t) => {
+test("G4 exact-sync rejects unlisted catch substitutions", async (t) => {
   const root = fixture(t);
   writeFileSync(path.join(root, "packages/example/src/clean.ts"), "export const clean = true;\n");
-  assert.equal(run("tools/check-fallback-boundaries.mjs", root, "--update").status, 0);
+  updateFallbackAllowlist(root);
+  assert.equal((await runFallbackCheck(root)).status, 0);
   writeFileSync(
     path.join(root, "packages/example/src/fallback.ts"),
     "export async function load() { try { return await primary(); } catch { return fallback(); } }\n",
   );
-  const missing = run("tools/check-fallback-boundaries.mjs", root);
+  const missing = await runFallbackCheck(root);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /unlisted: packages\/example\/src\/fallback\.ts#load/u);
 
-  assert.equal(run("tools/check-fallback-boundaries.mjs", root, "--update").status, 0);
+  updateFallbackAllowlist(root, {
+    consumeKnownError: [],
+    fullHistoryScans: [],
+    catchSubstitutions: ["packages/example/src/fallback.ts#load"],
+  });
   writeFileSync(
     path.join(root, "packages/example/src/unrelated.ts"),
     "export async function unrelated() { try { return await primary(); } catch { return fallback(); } }\n",
   );
-  const unrelated = run("tools/check-fallback-boundaries.mjs", root);
+  const unrelated = await runFallbackCheck(root);
   assert.notEqual(unrelated.status, 0);
   assert.match(unrelated.stderr, /unlisted: packages\/example\/src\/unrelated\.ts#unrelated/u);
 });
 
-// task_1992b2c005f6bb7ee214a265bc & task_630ea18387cad78967f87914c2: runtimeQueryKeys.events is a
-// React Query key builder, runtimeReads.events(payload) delegates to cursor+limit, and dynamic
-// cursor polling (cached?.cursor ?? 'lifecycle:0') does not reset history; omitted, undefined,
-// void 0, zero-arg .events(), and wrapped/literal 'lifecycle:0' resets count as full history scans.
-test("G4 history-scan detection ignores key builders and cursor-bounded polls but flags resets", (t) => {
+test("G4 history-scan detection ignores key builders and cursor-bounded polls but flags resets", async (t) => {
   const root = fixture(t);
   writeFileSync(path.join(root, "packages/example/src/clean.ts"), "export const clean = true;\n");
-  assert.equal(run("tools/check-fallback-boundaries.mjs", root, "--update").status, 0);
+  updateFallbackAllowlist(root);
+  assert.equal((await runFallbackCheck(root)).status, 0);
   writeFileSync(
     path.join(root, "packages/example/src/query-keys.ts"),
     "export const runtimeQueryKeys = { events: (repoId, sessionId) => ['runtime-session-events', repoId, sessionId] };\n" +
@@ -86,7 +108,7 @@ test("G4 history-scan detection ignores key builders and cursor-bounded polls bu
       "  return context.runtimeReads.events(payload);\n" +
       "}\n",
   );
-  const accepted = run("tools/check-fallback-boundaries.mjs", root);
+  const accepted = await runFallbackCheck(root);
   assert.equal(accepted.status, 0, accepted.stderr);
   for (const [label, call] of [
     ["omitted-cursor", "agentRuntimeClient.events(repoId, sessionId)"],
@@ -99,7 +121,7 @@ test("G4 history-scan detection ignores key builders and cursor-bounded polls bu
   ]) {
     const file = `packages/example/src/reset-${label}.ts`;
     writeFileSync(path.join(root, file), `export function poll(repoId, sessionId) { return ${call}; }\n`);
-    const rejected = run("tools/check-fallback-boundaries.mjs", root);
+    const rejected = await runFallbackCheck(root);
     assert.notEqual(rejected.status, 0, `${label} must be rejected`);
     assert.match(rejected.stderr, new RegExp(`unlisted: .*reset-${label}\\.ts#poll`, "u"));
     rmSync(path.join(root, file));
@@ -481,7 +503,7 @@ test("G4 catch-and-substitute rejects another producer unless baselined", () => 
 });
 
 // dec_4190D5EA63D9DD208CE946F133: precise source-process unavailability consumption.
-test("G4 command witness registration authorizes only its named consumer and detects removal", (t) => {
+test("G4 command witness registration authorizes only its named consumer and detects removal", async (t) => {
   const root = fixture(t);
   try {
     const source = "packages/daemon/src/daemon-host/task-witness-runner.ts";
@@ -503,19 +525,19 @@ test("G4 command witness registration authorizes only its named consumer and det
         entries: { consumeKnownError: [key], fullHistoryScans: [], catchSubstitutions: [] },
       }),
     );
-    const accepted = run("tools/check-fallback-boundaries.mjs", root);
+    const accepted = await runFallbackCheck(root);
     assert.equal(accepted.status, 0, accepted.stderr);
     writeFileSync(path.join(root, source), body + "export function unrelated(error) { consumeKnownError(error); }\n");
-    assert.match(run("tools/check-fallback-boundaries.mjs", root).stderr, /unlisted: .*#unrelated/u);
+    assert.match((await runFallbackCheck(root)).stderr, /unlisted: .*#unrelated/u);
     writeFileSync(path.join(root, source), "export {};\n");
-    assert.match(run("tools/check-fallback-boundaries.mjs", root).stderr, /stale: .*#runCompletionSources/u);
+    assert.match((await runFallbackCheck(root)).stderr, /stale: .*#runCompletionSources/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 // dec_5EC2631352B17EE2BF4979E37E: same-generation corruption must surface unchanged.
-test("G4 rejects restoring the retired physical worktree error consumer", (t) => {
+test("G4 rejects restoring the retired physical worktree error consumer", async (t) => {
   const root = fixture(t);
   const source = "packages/storage/src/store/sqlite-task-event-publication.ts";
   const key = `${source}#physicalWorktreeRevision`;
@@ -533,13 +555,13 @@ test("G4 rejects restoring the retired physical worktree error consumer", (t) =>
       entries: { consumeKnownError: [], fullHistoryScans: [], catchSubstitutions: [] },
     }),
   );
-  const accepted = run("tools/check-fallback-boundaries.mjs", root);
+  const accepted = await runFallbackCheck(root);
   assert.equal(accepted.status, 0, accepted.stderr);
   writeFileSync(
     path.join(root, source),
     "export function physicalWorktreeRevision() { try { return readManifest(); } catch(error) { consumeKnownError(error); return 0; } }\n",
   );
-  const rejected = run("tools/check-fallback-boundaries.mjs", root);
+  const rejected = await runFallbackCheck(root);
   assert.notEqual(rejected.status, 0);
   assert.match(rejected.stderr, /unlisted: .*#physicalWorktreeRevision/u);
 });

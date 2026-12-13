@@ -38,6 +38,7 @@ function runNpm(ctx, command) {
   return spawnSync(binary, args, {
     cwd: ctx.root,
     encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
     // npm ships as npm.cmd on Windows, and Node has refused to execute .cmd
     // directly. The audit commands are literals and registry package names have
@@ -48,8 +49,9 @@ function runNpm(ctx, command) {
 
 function run(ctx, command) {
   const result = runNpm(ctx, command);
-  if (result.status !== 0) {
-    const output = [result.stdout, result.stderr].filter(Boolean).join("\n").trim();
+  if (result.status !== 0 || result.error) {
+    const errorMessage = result.error?.message;
+    const output = [errorMessage, result.stderr, result.error ? "" : result.stdout].filter(Boolean).join("\n").trim();
     record(ctx, `${command} failed${output ? `:\n${output}` : ""}`);
     return "";
   }

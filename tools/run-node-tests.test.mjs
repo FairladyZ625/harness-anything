@@ -200,22 +200,13 @@ test("measured file partitions balance durations and preserve the exact discover
   );
 });
 
-test("CI file partitions cover every fast and contract file and share the durable mutation suite only when selected", () => {
+test("CI file partitions cover every fast and contract file", () => {
   const workflow = parse(readFileSync(path.join(repoRoot, ".github/workflows/rewrite-ci.yml"), "utf8"));
   const job = workflow.jobs["fast-contract"];
   assert.equal(job.env.HARNESS_TEST_PARTITION_STRATEGY, "measured");
   assert.equal(job.env.HARNESS_TEST_CONCURRENCY, 4);
-  const sharedFile = "tools/gates/test/ontology-durable-action-authorization.test.mjs";
-  assert.equal(
-    job.env.HARNESS_TEST_PARTITION_SHARED_FILES,
-    `\${{ needs.install.outputs.authorizationGateMeta == 'true' && '${sharedFile}' || '' }}`,
-  );
-  assert.equal(
-    job.env.HARNESS_TEST_EXCLUDED_FILES,
-    `\${{ needs.install.outputs.authorizationGateMeta != 'true' && '${sharedFile}' || '' }}`,
-  );
+  const shared = [];
   const allFiles = discoverTestTierManifest(repoRoot);
-  const shared = [sharedFile];
   const tiers = allFiles;
   assert.deepEqual(Object.values(tiers).flat().sort(), discoverTestFiles(repoRoot).sort());
   const weights = JSON.parse(readFileSync(path.join(repoRoot, "tools/fast-contract-test-weights.json"), "utf8"));

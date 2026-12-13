@@ -4,7 +4,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
-import { AUTHORIZATION_CI_SHARD_COUNT } from "../authorization-ci-shards.mjs";
 import { parseGateWorkflow } from "../../gate-workflow-parser.mjs";
 import { selectGuiSmokeCommand } from "../../gui-e2e/run-smoke.mjs";
 import { parseManifestGateArgs, selectManifestGateIds } from "../../run-manifest-gates.mjs";
@@ -101,8 +100,6 @@ test("push retains only post-merge Windows and clean-build jobs while schedule o
   const jobs = parse(workflowText).jobs;
   for (const jobId of [
     "quick-gates",
-    "authorization-shard",
-    "authorization-summary",
     "fast-contract",
     "integration-shard",
     "gui-build",
@@ -200,7 +197,7 @@ test("CH4 assigns all twelve light gates to the serial quick-gates runner", () =
     "dependency-policy",
     "test-selection",
     "schema-closure",
-    "entity-id-links",
+    "verify-ontology",
     "derived-contracts",
     "canonical-event-compat",
     "cost-budget",
@@ -241,89 +238,16 @@ test("quick-gates keeps every gate while typecheck runs alone and the rest share
   assert.deepEqual(executed, declared, "the separate typecheck step plus the pool cover the same gate set as before");
 });
 
-test("the required quick-gates context depends on the pool and every durable authorization shard", () => {
+test("the required quick-gates context runs the consolidated static toolchain and retires authorization-shard", () => {
   const jobs = parse(workflowText).jobs;
-  const shard = jobs["authorization-shard"],
-    summary = jobs["authorization-summary"];
-  assert.deepEqual(
-    shard.strategy.matrix.shard,
-    Array.from({ length: AUTHORIZATION_CI_SHARD_COUNT }, (_, i) => i),
+  assert.equal(workflow.has("authorization-shard"), false, "4-shard JS authorization interpreter job is retired");
+  assert.equal(workflow.has("authorization-summary"), false, "authorization-summary wrapper job is retired");
+  assert.equal(
+    jobs["quick-gates"].name,
+    "quick-gates",
+    "quick-gates job directly owns the required quick-gates context",
   );
-  assert.equal(shard.strategy["fail-fast"], false);
-  assert.deepEqual(summary.needs, ["install", "quick-gates", "authorization-shard"]);
-  assert.equal(summary.name, "quick-gates");
-  assert.notEqual(jobs["quick-gates"].name, summary.name);
-  assert.match(summary.if, /^always\(\)/u);
-  for (const job of [shard, summary]) {
-    for (const event of ["pull_request", "merge_group", "schedule", "workflow_dispatch"])
-      assert.ok(job.if.includes(`== '${event}'`));
-    assert.equal(job.if.includes("github.event_name == 'push'"), false);
-  }
-  const producer = shard.steps.find((step) => step.env?.AUTHORIZATION_CI_MODE === "shard");
-  const collector = summary.steps.find((step) => step.run?.includes("--workflow-job authorization-summary "));
-  assert.ok(producer && collector);
-  assert.match(
-    collector.env.AUTHORIZATION_CI_MODE,
-    /needs\.install\.result == 'success' && needs\.quick-gates\.result == 'success' && needs\.authorization-shard\.result == 'success' && 'collect' \|\| 'blocked'/u,
-  );
-  assert.equal(producer.env.AUTHORIZATION_CI_DATE, collector.env.AUTHORIZATION_CI_DATE);
-  assert.equal(producer.env.AUTHORIZATION_BASE, collector.env.AUTHORIZATION_BASE);
-  for (const eventName of ["pull_request", "merge_group", "schedule", "workflow_dispatch"]) {
-    const gates = (job) => selectManifestGateIds(manifest, { workflowJob: job, eventName });
-    const gateId = "ontology-durable-action-authorization";
-    assert.ok(!gates("quick-gates").includes(gateId));
-    assert.deepEqual(gates("authorization-shard"), [gateId]);
-    assert.deepEqual(gates("authorization-summary"), [gateId]);
-  }
-});
-
-test("durable authorization mutation tests are selected only for gate changes or full-check events", () => {
-  const jobs = parse(workflowText).jobs;
-  const install = jobs.install;
-  const pathFilter = install.steps.find((step) => step.id === "gate-meta").with.filters;
-  const patterns = pathFilter
-    .split("\n")
-    .map((line) => /^\s+- '([^']+)'$/u.exec(line)?.[1])
-    .filter(Boolean);
-  assert.deepEqual(patterns, [
-    "tools/gates/authorization-*",
-    "tools/gates/ontology-*",
-    "tools/gates/test/authorization-*",
-    "tools/gates/test/ontology-durable-action-authorization*",
-    "tools/gate-manifest.json",
-    "tools/run-manifest-gates.mjs",
-    "tools/run-node-tests.mjs",
-    "tools/node-test-runner-lib.mjs",
-    ".github/workflows/rewrite-ci.yml",
-  ]);
-  const matches = (file) =>
-    patterns.some((pattern) => {
-      const expression = pattern
-        .replace(/[.+?^${}()|[\]\\]/gu, "\\$&")
-        .replace(/\*\*/gu, ".*")
-        .replace(/\*/gu, "[^/]*");
-      return new RegExp(`^${expression}$`, "u").test(file);
-    });
-  assert.equal(matches("packages/daemon/src/task-actions.ts"), false, "business code stays off the gate-meta path");
-  for (const file of [
-    "tools/gates/authorization-durable-action.mjs",
-    "tools/gates/ontology-flow-graph.mjs",
-    "tools/gates/test/authorization-source-proof.test.mjs",
-    "tools/gates/test/ontology-durable-action-authorization.test.mjs",
-    "tools/gate-manifest.json",
-  ])
-    assert.equal(matches(file), true, `${file} must force the mutation suite`);
-
   const fastContract = jobs["fast-contract"];
-  const mutationFile = "tools/gates/test/ontology-durable-action-authorization.test.mjs";
-  assert.equal(
-    fastContract.env.HARNESS_TEST_PARTITION_SHARED_FILES,
-    `\${{ needs.install.outputs.authorizationGateMeta == 'true' && '${mutationFile}' || '' }}`,
-  );
-  assert.equal(
-    fastContract.env.HARNESS_TEST_EXCLUDED_FILES,
-    `\${{ needs.install.outputs.authorizationGateMeta != 'true' && '${mutationFile}' || '' }}`,
-  );
   assert.equal(fastContract.needs, "install");
   assert.match(fastContract.if, /github\.event_name == 'pull_request'/u);
   assert.match(fastContract.if, /github\.event_name == 'merge_group'/u);
@@ -333,12 +257,12 @@ test("durable authorization mutation tests are selected only for gate changes or
   for (const laneEvent of ["pull_request", "merge_group"])
     assert.match(jobs["full-check"].if, new RegExp(`github\\.event_name != '${laneEvent}'`, "u"));
   assert.match(jobs["full-check"].if, /github\.event_name != 'push'/u);
-
-  const shard = jobs["authorization-shard"],
-    summary = jobs["authorization-summary"];
-  assert.equal(shard.if.includes("authorizationGateMeta"), false);
-  assert.equal(summary.if.includes("authorizationGateMeta"), false);
-  assert.deepEqual(summary.needs, ["install", "quick-gates", "authorization-shard"]);
+  for (const gateId of ["verify-ontology", "check-architecture-deps", "check-dead-exports"]) {
+    const gate = manifest.gates.find((g) => g.id === gateId);
+    assert.ok(gate, `${gateId} must exist in gate-manifest`);
+    assert.ok(gate.executionSurfaces.rewriteCi.pullRequestJobs.includes("quick-gates"));
+    assert.deepEqual(gate.githubContext.requiredContexts, ["quick-gates"]);
+  }
 });
 
 test("crlf-checkout runs one partition on PR and four on scheduled/manual coverage", () => {
@@ -446,9 +370,7 @@ test("CH3 leaves the required PR evidence lanes intact and retires duplicate gat
   assert.ok(boundaryGates.length > 0);
   for (const gate of boundaryGates) {
     assert.ok(
-      gate.executionSurfaces.rewriteCi.pullRequestJobs.includes(
-        gate.id === "ontology-durable-action-authorization" ? "authorization-summary" : "quick-gates",
-      ),
+      gate.executionSurfaces.rewriteCi.pullRequestJobs.includes("quick-gates"),
       `${gate.id} must stay on the merged required PR lane`,
     );
     assert.deepEqual(gate.githubContext.requiredContexts, ["quick-gates"], `${gate.id} required context`);

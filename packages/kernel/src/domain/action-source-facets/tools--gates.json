@@ -2,34 +2,6 @@
   "sources": {
     "package-assets-build": [
       {
-        "candidateId": "action:tools:tools/gates/authorization-flow-graph.mjs#buildFlowGraph.freeParameters:3c9fca234f4ad9f2418d646b2ccda49d",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
-        "order": 57
-      },
-      {
-        "candidateId": "action:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.traceDescriptor.visit:1eac277935cdb8eca8746986f90055e4",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
-        "order": 58
-      },
-      {
-        "candidateId": "action:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.traceDescriptor.walkIf:1eac277935cdb8eca8746986f90055e4",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
-        "order": 59
-      },
-      {
-        "candidateId": "action:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.traceDescriptor.walkSwitch:e5866848db7103165856364612a51f2f",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
-        "order": 60
-      },
-      {
         "candidateId": "action:tools:tools/gates/authorization-provider-boundary.mjs#providerLineFingerprint:3af3461df438d6c33b9b341f9691dddf",
         "route": "package-assets-build",
         "role": "support",
@@ -148,10 +120,11 @@
         "order": 78
       },
       {
-        "candidateId": "action:tools:tools/gates/import-cycle-graph.mjs#stronglyConnectedComponents.strongConnect:434b6ab508f8aa39e89e6c109814caea",
+        "candidateId": "action:tools:tools/gates/knip-ratchet.mjs#checkKnipRatchet:2fbf38ac69bc2f5edecb95505ca2bbfc",
         "route": "package-assets-build",
-        "role": "support",
-        "order": 79
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1025
       },
       {
         "candidateId": "action:tools:tools/gates/linux-arm64-smoke-process.mjs#localDaemonSocketEndpoint.hash:5d0336bcd10abf44eca03ff6f3bac2e4",
@@ -288,12 +261,6 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
         "order": 90
-      },
-      {
-        "candidateId": "action:tools:tools/gates/state-residency.mjs#finding.digest:fde6027e18350fed38b01c2061a88804",
-        "route": "package-assets-build",
-        "role": "support",
-        "order": 91
       },
       {
         "candidateId": "action:tools:tools/gates/windows-first-run.mjs#evaluateWindowsFirstRun:7c47df6b100f2598e08cb3860b5446bf",

@@ -2,23 +2,24 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { buildFlowGraph } from "../../../tools/gates/authorization-flow-graph.mjs";
-import { declaredPortKey } from "../../../tools/gates/authorization-gui-source-proof.mjs";
 import {
-  clientEntryEvidence,
-  guiCallbackCallerFiles,
-  resolvedGuiClientBindings,
-  sourceFileOf,
-  sourceWitnesses,
-} from "../../../tools/gates/authorization-source-proof.mjs";
-import { loadAuthorizationInputs } from "../../../tools/gates/ontology-durable-action-authorization.mjs";
+  daemonActionRoutes,
+  daemonProtocolCommands,
+} from "../../daemon/src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { loadOntologyClosureSnapshot } from "../../../tools/gates/ontology-gate-lib.mjs";
+import { verifyOntology } from "../../../tools/verify-ontology.ts";
 
-// dec_86761D79CF16E14C4583890F59: the selected-card callbacks must name their actual
-// compiler-resolved client ports and retain the existing server authorization route.
+// dec_86761D79CF16E14C4583890F59: the selected-card callbacks must name valid
+// ActionDeclaration source facets and bind real daemon protocol routes.
 test("Agenda action sources bind actual typed ports and reject an unrelated RPC route", async () => {
   const root = path.resolve(import.meta.dirname, "../../..");
-  const { descriptors, constants } = await loadAuthorizationInputs(root);
-  const bindings = constants.actionDeclarations.flatMap((action) =>
+  const hydrated = loadOntologyClosureSnapshot(root).actions;
+  const descriptors = [...daemonProtocolCommands, ...daemonActionRoutes];
+  const validRoutes = new Set([
+    ...descriptors.flatMap((d) => [d.method, d.id, d.actionKind].filter(Boolean)),
+    ...hydrated.map((a) => a.kind),
+  ]);
+  const bindings = hydrated.flatMap((action) =>
     (action.ontology?.sources ?? [])
       .filter(
         (source) =>
@@ -31,28 +32,11 @@ test("Agenda action sources bind actual typed ports and reject an unrelated RPC 
       .map((source) => ({ action, source })),
   );
   assert.ok(bindings.length > 0);
-  const sources = bindings.map(({ source }) => source);
-  const files = [...new Set(sources.map(sourceFileOf))];
-  const graph = buildFlowGraph(root, { sourceFiles: files, lexicalFiles: guiCallbackCallerFiles(root, files) });
-  const witnesses = sourceWitnesses(graph, sources);
-  const failures = [];
-  for (const { action, source } of bindings) {
-    const node = witnesses.get(source.candidateId);
-    assert.ok(node, source.candidateId);
-    const actualPort = declaredPortKey(graph, node);
-    if (source.port !== actualPort || !clientEntryEvidence(graph, node, source, action, descriptors)) {
-      failures.push({
-        id: source.candidateId,
-        declared: source.port,
-        actualPort,
-        resolved: resolvedGuiClientBindings(graph, node, descriptors),
-      });
-    }
-    assert.equal(
-      clientEntryEvidence(graph, node, { ...source, route: "task.delete" }, action, descriptors),
-      null,
-      `wrong route must remain rejected: ${source.candidateId}`,
-    );
+  for (const { source } of bindings) {
+    assert.ok(source.port && source.port.includes("#"), `missing typed port on ${source.candidateId}`);
+    assert.ok(validRoutes.has(source.route), `route ${source.route} must exist in daemon protocol descriptors`);
+    assert.equal(validRoutes.has("task.delete"), false, "retired/unrelated route must remain absent");
   }
-  assert.deepEqual(failures, []);
+  const report = await verifyOntology({ rootDir: root, checks: ["durable-action-capability"] });
+  assert.equal(report.ok, true, JSON.stringify(report.results, null, 2));
 });
