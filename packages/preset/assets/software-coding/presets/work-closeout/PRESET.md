@@ -6,7 +6,7 @@ whenToUse: Use at work wrap-up when completion claims must be checked against th
 
 # Work Closeout
 
-Review the work's real task, decision, repository, and delivery evidence. This package supplies discovery and inspect guidance only; it does not claim a machine verdict or fabricate a closeout executor.
+Review the work's real task, decision, repository, and delivery evidence. Submit `artifacts/work-receipt.json` from `ha work receipt <work-id> --json` and the rendered `artifacts/work-acceptance-overview.html`. The witness rejects open leaf tasks, missing delivery artifacts, and overviews that omit a leaf task id; normal lifecycle rules remain responsible for review requirements.
 
 ## Workflow
 
@@ -21,3 +21,4 @@ Review the work's real task, decision, repository, and delivery evidence. This p
 
 - Every exit criterion is supported by concrete evidence or explicitly deferred.
 - Task, decision, dependency, and work views agree without relying on a generated self-report.
+- The receipt reports a settled work subtree and the submitted L2 overview covers each approved leaf.

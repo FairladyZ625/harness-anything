@@ -54,6 +54,16 @@ test("live-acceptance preset validates cleanly, preserves standard-task baseline
     assert.equal(standardBaseline.ok, true);
     if (standardBaseline.ok) assert.deepEqual(standardBaseline.snapshot.profile.completionGateIds, []);
 
+    const gui = await runtime.resolver.resolve({
+      presetId: "gui-development",
+      verticalId: "software/coding",
+      profileId: "baseline",
+      locale: "en-US",
+      purpose: "task-create",
+    });
+    assert.equal(gui.ok, true);
+    if (gui.ok) assert.deepEqual(gui.snapshot.profile.completionGateIds, ["live-acceptance-proof"]);
+
     const live = await runtime.resolver.resolve({
       presetId: "live-acceptance",
       verticalId: "software/coding",

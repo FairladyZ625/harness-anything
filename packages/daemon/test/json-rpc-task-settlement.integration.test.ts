@@ -66,7 +66,7 @@ const repoWriteBinding = withPolicyGroup(
 );
 // prettier-ignore
 
-test("work-closeout uses the normal completion facade, review, and gates exactly once", async () => {
+for (const presetId of ["standard-task", "work-closeout"] as const) test(`${presetId} uses the normal completion facade, review, and gates exactly once`, async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-completion-facade-")); let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   const taskId = "task-complete",
     executionId = "execution-complete",
@@ -81,7 +81,7 @@ test("work-closeout uses the normal completion facade, review, and gates exactly
     }, "contributor"), "maintainer");
   try {
     initRepo(rootDir); mkdirSync(path.join(rootDir, "harness"), { recursive: true }); writeFileSync(path.join(rootDir, "harness/harness.yaml"), "settings:\n  closeout:\n    profile: strict\n"); /* The completion facade is a strict-profile closeout gate. */ cell = await openRepoCell({ repoId: workspaceId("completion-facade"), rootDir: canonicalRoot(rootDir), ownerId: "completion-daemon" }); await seedBuiltinSchedules({ cell, binding: repoWriteBinding }); const store = () => makeTaskEventReader({ repoId: "completion-facade", rootDir });
-    const created = await cell.run({ kind: "task-create", taskId, title: "Completion facade", presetId: "work-closeout", riskTier: "high" }, binding); const createdVisible = await waitForAcceptedReceipt(cell, created, binding); assert.equal(createdVisible.wait?.state, "satisfied", JSON.stringify(createdVisible)); await realizeTaskPlanFixture(rootDir, String((created as Record<string, unknown>).packagePath), (planPath) => cell!.run({ kind: "doc-submit", paths: [planPath] }, binding)); await cell.run({ kind: "task-start", taskId, executionId }, binding);
+    const created = await cell.run({ kind: "task-create", taskId, title: "Completion facade", presetId, riskTier: "high" }, binding); const createdVisible = await waitForAcceptedReceipt(cell, created, binding); assert.equal(createdVisible.wait?.state, "satisfied", JSON.stringify(createdVisible)); await realizeTaskPlanFixture(rootDir, String((created as Record<string, unknown>).packagePath), (planPath) => cell!.run({ kind: "doc-submit", paths: [planPath] }, binding)); await cell.run({ kind: "task-start", taskId, executionId }, binding);
     const activeRow = (await cell.read("repo.tasks.list")).rows.find((row) => row.taskId === taskId)!,
       guiActive = (await cell.read("repo.tasks.completion.read", { taskId }, binding)).completionNext,
       eventsBefore = store().read().events,
@@ -98,6 +98,13 @@ test("work-closeout uses the normal completion facade, review, and gates exactly
 
     await cell.run({ kind: "task-progress-append", taskId, text: "implementation complete", evidence: [] }, binding); await cell.run({ kind: "fact-record", taskId, statement: "Completion uses canonical witnesses.", evidenceSource: "test:completion", confidence: "high", memoryClass: "semantic", memoryTags: [] }, binding);
     const closeoutPath = `${packagePath}/closeout.md`, artifactPath = `${packagePath}/artifacts/evidence.md`; writeFileSync(path.join(rootDir, "harness", closeoutPath), "# Closeout\n\n## Summary\n\nComplete.\n\n## Verification\n\nAll checks passed.\n\n## Residual Risk\n\nNone.\n\n## Same Mechanism Elsewhere\n\nNot applicable to this fixture.\n"); writeFileSync(path.join(rootDir, "harness", artifactPath), "# Evidence\n\nCanonical flow.\n");
+    if (presetId === "work-closeout") {
+      const sample = new URL("../../preset/assets/software-coding/presets/work-closeout/samples/work-closeout-receipt/positive.json", import.meta.url);
+      const { artifacts } = JSON.parse(readFileSync(sample, "utf8")) as { artifacts: Record<string, unknown> };
+      for (const [name, body] of Object.entries(artifacts)) {
+        writeFileSync(path.join(rootDir, "harness", packagePath, name), typeof body === "string" ? body : JSON.stringify(body));
+      }
+    }
     const commitSha = await writeCloseout(
       () => cell!.settlePendingMaterialization("closeout git commit"),
       rootDir,
@@ -177,9 +184,15 @@ test("work-closeout uses the normal completion facade, review, and gates exactly
       (completed.steps as { opId: string }[]).map((step) => store().readEvent(step.opId)?.type),
       ["task_completed"],
     );
-    // work-closeout declares no completion gates: the receipt reports the empty set honestly
-    // instead of inventing a retired code/doc witness.
-    assert.deepEqual(completed.gateChecks, [{ gate: "none", status: "pass", witnessRef: null }]);
+    const witnesses = (await cell.read("repo.tasks.list")).rows.find((row) => row.taskId === taskId)!.snapshot.gateWitnesses;
+    if (presetId === "standard-task") {
+      assert.deepEqual(completed.gateChecks, [{ gate: "none", status: "pass", witnessRef: null }]);
+    } else {
+      assert.deepEqual(witnesses.map(({ gateId, result }) => ({ gateId, result })), [{ gateId: "work-closeout-receipt", result: "pass" }]);
+      assert.equal(witnesses[0]!.predicate.decisionConformant, true);
+      assert.equal(witnesses[0]!.predicate.leafCount, 2);
+      assert.deepEqual(completed.gateChecks, [{ gate: "work-closeout-receipt", status: "pass", witnessRef: `event:${witnesses[0]!.receiptId}` }]);
+    }
     assert.deepEqual(completed.next, []);
     assert.equal(readFileSync(path.join(rootDir, "harness", closeoutPath), "utf8").includes("All checks passed"), true);
     assert.equal(readFileSync(path.join(rootDir, "harness", artifactPath), "utf8").includes("Canonical flow"), true);
@@ -191,7 +204,10 @@ test("work-closeout uses the normal completion facade, review, and gates exactly
     );
     const completeEvent = store().readEvent(String(completed.opId)); assert.equal(completeEvent?.type, "task_completed"); assert.equal(store().read().events.filter((event) => event.type === "task_completed").length, 1); assert.equal(store().read().events.filter((event) => event.type !== "task_completed").every((event) => event.schema !== "task-event/v1" || event.payload.task.status !== "done"), true); const revision = store().read().revision, repeated = await cell.run({ kind: "task-complete", taskId, executionId }, binding); assert.equal(repeated.opId, completed.opId); assert.equal(store().read().revision, revision);
     const completedShow = JSON.parse(String((await cell.run({ kind: "task-show", taskId }, binding)).evidence)) as { task: { status: string; currentNode: string } }, completedList = JSON.parse(String((await cell.run({ kind: "task-list" }, binding)).evidence)) as { rows: { taskId: string; status: string }[] }; assert.deepEqual({ status: completedShow.task.status, currentNode: completedShow.task.currentNode }, { status: "done", currentNode: "review" }); assert.equal(completedList.rows.find((row) => row.taskId === taskId)?.status, "done");
-    await cell.close(); cell = undefined; const rebuilt = makeTaskProjection({ rootDir, eventStore: store() }); rebuilt.close(); rmSync(rebuilt.path, { force: true }); rebuilt.rebuild(); assert.equal(rebuilt.read(taskId).snapshot.task?.status, "done"); assert.equal(rebuilt.read(taskId).snapshot.task?.currentNode, "review"); assert.equal(rebuilt.read(taskId).snapshot.gateWitnesses.length, 0); rebuilt.close();
+    await cell.close(); cell = undefined; const rebuilt = makeTaskProjection({ rootDir, eventStore: store() }); rebuilt.close(); rmSync(rebuilt.path, { force: true }); rebuilt.rebuild(); assert.equal(rebuilt.read(taskId).snapshot.task?.status, "done"); assert.equal(rebuilt.read(taskId).snapshot.task?.currentNode, "review");
+    if (presetId === "standard-task") assert.equal(rebuilt.read(taskId).snapshot.gateWitnesses.length, 0);
+    assert.deepEqual(rebuilt.read(taskId).snapshot.gateWitnesses, witnesses);
+    rebuilt.close();
   } finally { await cell?.close(); removeTempRepository(rootDir); }
 });
 // prettier-ignore

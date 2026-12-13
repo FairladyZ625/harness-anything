@@ -6,7 +6,7 @@ whenToUse: Use when a change is constrained by recorded architecture, policy, pr
 
 # Decision Conformance
 
-This package selects the decision-conformance checker profile and declares its typed builtin vertical script. A conformance result exists only when an explicit script command returns a typed receipt; selecting this preset alone never fabricates a verdict.
+This package selects the decision-conformance checker profile and declares its typed builtin vertical script. A conformance result exists only when an explicit script command returns a typed receipt; selecting this preset alone never fabricates a verdict. Save the typed `vertical-script-result/v1` evidence from `ha script run vertical:software-coding:decision-conformance --task <task-id> --json` to `artifacts/decision-conformance.json`; the completion witness rejects an absent or drift-reporting result.
 
 ## Workflow
 
