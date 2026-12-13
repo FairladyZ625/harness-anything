@@ -189,6 +189,7 @@
   "packages/daemon/test/fleet-center-upload-hardening.integration.test.ts": 49600,
   "packages/daemon/test/fleet-declaration-lifecycle.integration.test.ts": 20752,
   "packages/daemon/test/fleet-device-session.integration.test.ts": 15800,
+  "packages/daemon/test/fleet-edge-dispatch-context-dedupe.integration.test.ts": 25300,
   "packages/daemon/test/fleet-edge-doc-policy.integration.test.ts": 115800,
   "packages/daemon/test/fleet-edge-local-task-list.integration.test.ts": 174800,
   "packages/daemon/test/fleet-edge-sync-config.integration.test.ts": 115000,
