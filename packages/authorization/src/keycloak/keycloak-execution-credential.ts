@@ -1,4 +1,5 @@
 import { executionCredentialRejected } from "@harness-anything/kernel/internal/ports/runtime-execution-credential.ts";
+import { managedClientScopePolicy } from "@harness-anything/kernel/internal/domain/managed-identity-policy.ts";
 import type {
   AuthorizationProvider,
   PruneExpiredExecutionClientsOptions,
@@ -234,6 +235,9 @@ async function readLegacyExecutionPrincipal(
       try {
         const parsed = JSON.parse(client.attributes.harness_execution) as unknown;
         if (isValidExecutionPrincipal(parsed, nowMs)) disabledRole = parsed.role;
+        else if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          disabledRole = readStoredExecutionRole(parsed as Record<string, unknown>);
+        }
       } catch (parseError) {
         throw executionCredentialRejected("revoked", {
           dispatchId,
@@ -276,6 +280,105 @@ async function readLegacyExecutionPrincipal(
   return principal;
 }
 
+function readStoredExecutionRole(
+  stored: Record<string, unknown> | null | typeof unreadableExecutionPrincipal,
+): RuntimeExecutionPrincipal["role"] | undefined {
+  if (stored === null || stored === unreadableExecutionPrincipal) return undefined;
+  const role = stored.role;
+  return role === "implementation" ||
+    role === "coordinator" ||
+    role === "reviewer" ||
+    role === "read-only" ||
+    role === "session"
+    ? role
+    : undefined;
+}
+
+function revocationTombstoneMetadata(
+  dispatchId: string,
+  nowMs: number,
+  role?: RuntimeExecutionPrincipal["role"],
+): Record<string, unknown> {
+  return {
+    dispatchId,
+    revoked: true,
+    revokedAt: new Date(nowMs).toISOString(),
+    ...(role ? { role } : {}),
+  };
+}
+
+/**
+ * Revokes a dispatch credential immediately in the local runtime and persists a disabled
+ * `harness-execution-<dispatchId>` tombstone client in Keycloak so explicit revocation survives
+ * center restarts and is enforced across replicas during `hostSettlement`.
+ */
+export async function revokeRuntimeExecutionCredential(
+  center: ExecutionCenter,
+  dispatchId: string,
+  options?: { readonly nowMs?: number },
+): Promise<void> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const localRole = center.runtime?.executionCapabilities.revokeDispatch(dispatchId, nowMs);
+  const clientId = `${clientPrefix}${dispatchId}`;
+  const readExisting = async (): Promise<ExistingExecutionClient | null> => {
+    const clients: unknown = await (
+      await center.request(`/clients?clientId=${encodeURIComponent(clientId)}&max=2`)
+    ).json();
+    if (!Array.isArray(clients) || clients.length > 1) {
+      throw new Error(`Keycloak Admin REST /clients returned an invalid lookup for ${clientId}.`);
+    }
+    return clients.length === 1 ? (clients[0] as ExistingExecutionClient) : null;
+  };
+  const writeDisabled = async (existing: ExistingExecutionClient): Promise<void> => {
+    const existingMeta = storedExecutionPrincipal(existing.attributes);
+    if (
+      existing.enabled === false &&
+      existingMeta !== null &&
+      existingMeta !== unreadableExecutionPrincipal &&
+      existingMeta.revoked === true
+    ) {
+      return;
+    }
+    if (typeof existing.id !== "string" || existing.id.length === 0) {
+      throw new Error(`Keycloak client ${clientId} is missing an id.`);
+    }
+    const existingAttributes =
+      typeof existing.attributes === "object" && existing.attributes !== null && !Array.isArray(existing.attributes)
+        ? (existing.attributes as Record<string, unknown>)
+        : {};
+    const role = localRole ?? readStoredExecutionRole(existingMeta);
+    await center.request(`/clients/${encodeURIComponent(existing.id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        ...existing,
+        enabled: false,
+        attributes: {
+          ...existingAttributes,
+          harness_execution: JSON.stringify(revocationTombstoneMetadata(dispatchId, nowMs, role)),
+        },
+      }),
+    });
+  };
+  const existing = await readExisting();
+  if (existing) {
+    await writeDisabled(existing);
+    return;
+  }
+  const body = JSON.stringify({
+    clientId,
+    enabled: false,
+    publicClient: false,
+    serviceAccountsEnabled: false,
+    ...managedClientScopePolicy.defaultValue,
+    standardFlowEnabled: false,
+    directAccessGrantsEnabled: false,
+    attributes: {
+      harness_execution: JSON.stringify(revocationTombstoneMetadata(dispatchId, nowMs, localRole)),
+    },
+  });
+  await center.request("/clients", { method: "POST", body });
+}
+
 function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number): string | null {
   if (
     typeof client.id !== "string" ||
@@ -285,7 +388,7 @@ function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number
   )
     return null;
   const stored = storedExecutionPrincipal(client.attributes);
-  if (stored === null || stored === unreadableExecutionPrincipal) return null;
+  if (stored === null || stored === unreadableExecutionPrincipal || stored.revoked === true) return null;
   const expiresMs = typeof stored.expiresAt === "string" ? Date.parse(stored.expiresAt) : Number.NaN;
   return Number.isFinite(expiresMs) && expiresMs <= nowMs ? client.id : null;
 }

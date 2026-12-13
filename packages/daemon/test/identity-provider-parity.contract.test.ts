@@ -131,6 +131,15 @@ for (const kind of ["builtin", "keycloak"] as const) {
     assert.deepEqual(await provider.authenticateExecutionCredential(token, credential), principal);
     assert.deepEqual(await provider.readExecutionPrincipal(token, principal.dispatchId), principal);
     await assert.rejects(provider.authenticateExecutionCredential(token, "invalid-credential"));
+    if (provider.revokeExecutionCredential) {
+      await provider.revokeExecutionCredential(token, principal.dispatchId);
+      await assert.rejects(provider.authenticateExecutionCredential(token, credential), {
+        code: "execution_credential_rejected",
+      });
+      await assert.rejects(provider.readExecutionPrincipal(token, principal.dispatchId, { hostSettlement: true }), {
+        code: "execution_credential_rejected",
+      });
+    }
     const lifetime = provider.sessionLifetimeBounds.minimumSeconds;
     await provider.writeSessionLifetime(token, lifetime);
     assert.equal(await provider.readSessionLifetime(token), lifetime);

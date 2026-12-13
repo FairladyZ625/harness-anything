@@ -190,9 +190,9 @@ export async function fleetFixture(
     hold: owned.hold,
     owners,
     revokeExecutionCredential: async (dispatchId: string): Promise<void> => {
-      const { provider } = await oidc.center();
-      if ("revokeExecutionCredential" in provider && typeof provider.revokeExecutionCredential === "function") {
-        (provider as { revokeExecutionCredential(id: string): void }).revokeExecutionCredential(dispatchId);
+      const { accessToken, provider } = await oidc.center();
+      if (provider.revokeExecutionCredential) {
+        await provider.revokeExecutionCredential(accessToken, dispatchId);
         return;
       }
       throw new Error("Fixture center provider does not support revokeExecutionCredential.");

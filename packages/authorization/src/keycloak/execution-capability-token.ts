@@ -532,10 +532,11 @@ export class ExecutionCapabilityAuthority {
     return entry.principal;
   }
 
-  revokeDispatch(dispatchId: string, nowMs = Date.now()): void {
+  revokeDispatch(dispatchId: string, nowMs = Date.now()): RuntimeExecutionPrincipal["role"] | undefined {
     const entry = this.#dispatches.get(dispatchId, nowMs);
     if (entry) entry.revoked = true;
     this.revocations.revokeDispatch(dispatchId, nowMs);
+    return entry?.principal.role;
   }
 
   clear(): void {

@@ -169,6 +169,11 @@ export interface AuthorizationExecutionCredentialPort {
       readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
     },
   ) => Promise<RuntimeExecutionPrincipal>;
+  readonly revokeExecutionCredential?: (
+    adminAccessToken: string,
+    dispatchId: string,
+    options?: { readonly nowMs?: number },
+  ) => Promise<void>;
   readonly pruneExpiredExecutionClients?: (
     adminAccessToken: string,
     options?: PruneExpiredExecutionClientsOptions,

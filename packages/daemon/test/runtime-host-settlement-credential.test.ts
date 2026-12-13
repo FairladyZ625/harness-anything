@@ -549,9 +549,143 @@ test("center restart wipes in-memory capability store yet permits verified hostS
       );
       assert.equal(workerPrincipal.dispatchId, identity.dispatchId);
 
-      // Simulate Pure Center restart: brand-new KeycloakPolicyAdapter with empty #dispatches store.
+      // Admit a second dispatch BEFORE Pure Center restarts and explicitly revoke it BEFORE creating the replacement center.
+      const revokedCreated = await cell.run(
+        {
+          kind: "task-create",
+          title: "Revoked before center restart task",
+          idempotencyKey: "create-restart-revoked-1",
+        },
+        localAdmin,
+      );
+      assert.equal(revokedCreated.outcome, "applied", JSON.stringify(revokedCreated));
+      const revokedTaskId = String((revokedCreated as unknown as { taskId: string }).taskId);
+      await cell.settlePendingMaterialization("task-create");
+      await realizeTaskPlanFixture(
+        rootDir,
+        String((revokedCreated as Record<string, unknown>).packagePath),
+        (planPath) => cell.run({ kind: "doc-submit", paths: [planPath] }, localAdmin),
+      );
+      const revokedStarted = await cell.run(
+        { kind: "task-start", taskId: revokedTaskId, idempotencyKey: "start-restart-revoked-1" },
+        nodeBindingFor(nodeId, { actor: { principal: { personId }, executor: null } }),
+      );
+      assert.equal(revokedStarted.outcome, "applied", JSON.stringify(revokedStarted));
+      const revokedExecutionId = String((revokedStarted as unknown as { executionId: string }).executionId);
+      const revokedIdentity = runtimeDispatchIdentity(repoId, "center-restart-revoked-dispatch-1");
+      const revokedDispatchReceipt = await cell.runtimeIngress(
+        {
+          kind: "event",
+          type: "runtime_dispatch_requested",
+          opId: "dispatch-restart-revoked-1",
+          payload: {
+            ...revokedIdentity,
+            taskId: revokedTaskId,
+            executionId: revokedExecutionId,
+            role: "implementer",
+            instanceId: definition.instanceId,
+            installationId: definition.installationId,
+            kindId: definition.kindId,
+            dispatchKey: "center-restart-revoked-dispatch-1",
+            definitionSnapshotRef: artifact.ref,
+            definitionSnapshot: definition,
+          },
+          resultBody: artifact.body,
+          dispatchContext: {
+            role: "implementer",
+            taskId: revokedTaskId,
+            executionId: revokedExecutionId,
+            launchGeneration: 1,
+          },
+        },
+        nodeBindingFor(nodeId),
+      );
+      assert.equal(revokedDispatchReceipt.outcome, "applied", JSON.stringify(revokedDispatchReceipt));
+      await beforeRestart.provider.revokeExecutionCredential("center-token", revokedIdentity.dispatchId);
+      assert.equal(
+        policyTestRealm.keycloak.nodeClients.get(`harness-execution-${revokedIdentity.dispatchId}`)?.enabled,
+        false,
+        "explicit revocation must persist a disabled tombstone client in Keycloak",
+      );
+
+      // Simulate Pure Center restart: brand-new KeycloakPolicyAdapter with empty #dispatches and RevocationEpochTracker.
       const afterRestart = makeCenter();
       activeCenter = afterRestart;
+
+      // 0. Revoke-before-restart regression: dispatch revoked on the pre-restart center MUST stay rejected on the replacement center
+      // across exit, outcome, and archive settlement even after expired-client GC sweeps run.
+      await triggerExpiredRuntimeExecutionClientSweep(
+        afterRestart.authority,
+        Date.now() + runtimeExecutionLifetimeMs * 10,
+      );
+      await assert.rejects(
+        cell.runtimeIngress(
+          {
+            kind: "event",
+            type: "runtime_session_exited",
+            opId: "revoked-before-restart-exit",
+            payload: { runtimeSessionId: revokedIdentity.runtimeSessionId, dispatchId: revokedIdentity.dispatchId },
+          },
+          nodeBindingFor(nodeId),
+        ),
+        { code: "execution_credential_rejected" },
+      );
+      await assert.rejects(
+        cell.runtimeIngress(
+          {
+            kind: "event",
+            type: "runtime_session_outcome_observed",
+            opId: "revoked-before-restart-outcome",
+            payload: {
+              runtimeSessionId: revokedIdentity.runtimeSessionId,
+              dispatchId: revokedIdentity.dispatchId,
+              outcome: "failed",
+              exitCode: 1,
+              resultRef: `artifact:runtime-result/sha256/${createHash("sha256").update("revoked").digest("hex")}`,
+              result: {
+                sha256: createHash("sha256").update("revoked").digest("hex"),
+                size: 7,
+                mediaType: "text/plain; charset=utf-8",
+              },
+            },
+            resultBody: "revoked",
+          },
+          nodeBindingFor(nodeId),
+        ),
+        { code: "execution_credential_rejected" },
+      );
+      await assert.rejects(
+        cell.runtimeIngress(
+          {
+            kind: "archive",
+            archive: {
+              dispatchId: revokedIdentity.dispatchId,
+              taskId: revokedTaskId,
+              executionId: revokedExecutionId,
+              instanceId: definition.instanceId,
+              model: definition.model,
+              reasoningEffort: null,
+              fast: false,
+              cwd: rootDir,
+              prompt: "Revoked before restart.",
+              runtimeSessionId: revokedIdentity.runtimeSessionId,
+              providerSessionId: null,
+              startedAt: "2026-12-13T00:00:00.000Z",
+              endedAt: "2026-12-13T00:05:00.000Z",
+              outcome: "failed",
+              exitCode: 1,
+              resultRef: `artifact:runtime-result/sha256/${createHash("sha256").update("revoked").digest("hex")}`,
+              resultText: "revoked",
+              attemptGroupId: "group-restart-revoked-1",
+              attemptIndex: 1,
+              provider: { instance: definition.instanceId, model: definition.model },
+              classification: "failed",
+            },
+          },
+          nodeBindingFor(nodeId),
+        ),
+        { code: "execution_credential_rejected" },
+      );
 
       // 1. Worker-bearing calls (hostSettlement: false) STILL fail closed after restart.
       await assert.rejects(authenticateRuntimeExecutionCredential(await afterRestart.authority(), issuedCredential), {
@@ -584,24 +718,7 @@ test("center restart wipes in-memory capability store yet permits verified hostS
         { code: "execution_credential_rejected" },
       );
 
-      // 3. Negative control: explicitly revoked dispatch fails closed on hostSettlement: true.
-      const revokedDispatchCenter = makeCenter();
-      revokedDispatchCenter.provider.revokeExecutionCredential(identity.dispatchId);
-      activeCenter = revokedDispatchCenter;
-      await assert.rejects(
-        cell.runtimeIngress(
-          {
-            kind: "event",
-            type: "runtime_session_exited",
-            opId: "revoked-dispatch-exit",
-            payload: { runtimeSessionId: identity.runtimeSessionId, dispatchId: identity.dispatchId },
-          },
-          nodeBindingFor(nodeId),
-        ),
-        { code: "execution_credential_rejected" },
-      );
-
-      // 4. Negative control: revoked person authorization fails closed on hostSettlement: true.
+      // 3. Negative control: revoked person authorization fails closed on hostSettlement: true.
       activeCenter = afterRestart;
       revokeTestPolicyGroup(personId, "admin");
       await assert.rejects(
