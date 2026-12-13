@@ -189,6 +189,8 @@ for (const presetId of ["standard-task", "work-closeout"] as const) test(`${pres
       assert.deepEqual(completed.gateChecks, [{ gate: "none", status: "pass", witnessRef: null }]);
     } else {
       assert.deepEqual(witnesses.map(({ gateId, result }) => ({ gateId, result })), [{ gateId: "work-closeout-receipt", result: "pass" }]);
+      assert.equal(witnesses[0]!.predicate.decisionConformant, true);
+      assert.equal(witnesses[0]!.predicate.leafCount, 2);
       assert.deepEqual(completed.gateChecks, [{ gate: "work-closeout-receipt", status: "pass", witnessRef: `event:${witnesses[0]!.receiptId}` }]);
     }
     assert.deepEqual(completed.next, []);

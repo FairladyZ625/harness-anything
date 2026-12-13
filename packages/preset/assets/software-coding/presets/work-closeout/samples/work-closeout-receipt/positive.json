@@ -3,12 +3,13 @@
     "artifacts/work-receipt.json": {
       "schema": "work-settlement-receipt/v1",
       "work": { "taskId": "task_work_001", "title": "Milestone", "status": "done", "counts": { "open": 0, "done": 1, "blocked": 0, "cancelled": 0 }, "settled": true },
-      "tasks": [{ "taskId": "task_leaf_001", "title": "Chapter", "status": "done", "branch": null, "deliveryHeadSha": null, "commitSha": null, "latestReviewVerdict": null, "closeoutPath": "harness/tasks/task_leaf_001/closeout.md", "artifactRefs": ["artifacts/chapter.html"], "updatedAt": "2026-12-13T00:00:00.000Z" }],
+      "tasks": [{ "taskId": "task_leaf_001", "title": "Chapter One", "status": "done", "branch": null, "deliveryHeadSha": null, "commitSha": null, "latestReviewVerdict": null, "closeoutPath": "harness/tasks/task_leaf_001/closeout.md", "artifactRefs": ["artifacts/chapter.html"], "updatedAt": "2026-12-13T00:00:00.000Z" }, { "taskId": "task_leaf_002", "title": "Chapter Two", "status": "done", "branch": null, "deliveryHeadSha": null, "commitSha": null, "latestReviewVerdict": null, "closeoutPath": "harness/tasks/task_leaf_002/closeout.md", "artifactRefs": ["artifacts/chapter-two.html"], "updatedAt": "2026-12-13T00:00:00.000Z" }],
       "status": "ready",
       "watermark": 1,
       "sourceRevision": 1,
       "warnings": []
     },
-    "artifacts/work-acceptance-overview.html": "<!doctype html><html><body><section>task_leaf_001</section></body></html>"
+    "artifacts/work-acceptance-overview.html": "<!doctype html><html><body><section data-task-id=\"task_leaf_001\"><h2>Chapter One</h2><p>Verified command and result for chapter one.</p></section><section data-task-id=\"task_leaf_002\"><h2>Chapter Two</h2><p>Verified command and result for chapter two.</p></section></body></html>",
+    "artifacts/decision-conformance.json": { "schema": "vertical-script-result/v1", "scriptId": "vertical:software-coding:decision-conformance", "mode": "apply", "ok": true, "status": "conformant", "report": { "taskCount": 1, "decisionCount": 1, "states": { "in_effect": 1 }, "issues": [] }, "warnings": [], "documents": [], "planDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
   }
 }

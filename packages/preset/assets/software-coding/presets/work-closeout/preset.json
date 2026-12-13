@@ -27,14 +27,15 @@
         "predicateType": "software-coding/work-closeout-receipt/v1",
         "resultSchema": {
           "type": "object",
-          "required": ["workId", "settled", "openCount", "leafCount", "overviewPath"],
+          "required": ["workId", "settled", "openCount", "leafCount", "overviewPath", "decisionConformant"],
           "additionalProperties": false,
           "properties": {
             "workId": { "type": "string", "minLength": 1 },
             "settled": { "type": "boolean", "const": true },
             "openCount": { "type": "integer", "const": 0 },
             "leafCount": { "type": "integer", "minimum": 1 },
-            "overviewPath": { "type": "string", "const": "artifacts/work-acceptance-overview.html" }
+            "overviewPath": { "type": "string", "const": "artifacts/work-acceptance-overview.html" },
+            "decisionConformant": { "type": "boolean", "const": true }
           }
         }
       }
@@ -43,7 +44,7 @@
       "work-closeout-receipt": {
         "source": "software-coding/work-closeout-receipt",
         "appliesTo": "submission",
-        "subjects": ["artifacts/work-receipt.json", "artifacts/work-acceptance-overview.html"],
+        "subjects": ["artifacts/work-receipt.json", "artifacts/work-acceptance-overview.html", "artifacts/decision-conformance.json"],
         "bindings": {
           "workId": { "artifact": "artifacts/work-receipt.json", "pointer": "/work/taskId" },
           "settled": { "artifact": "artifacts/work-receipt.json", "pointer": "/work/settled" },

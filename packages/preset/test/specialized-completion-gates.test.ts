@@ -61,6 +61,27 @@ for (const sample of [
   });
 }
 
+test("work-closeout rejects an ID-only overview even with settled leaves and conformant decisions", async () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-work-closeout-id-only-"));
+  try {
+    const samples = samplePayloads("work-closeout", "work-closeout-receipt");
+    samples.positive["artifacts/work-acceptance-overview.html"] =
+      "<!doctype html><html><body><section>task_leaf_001 task_leaf_002</section></body></html>";
+    const report = await simulateVerticalPackage({
+      rootDir: repoRoot,
+      source: "software/coding",
+      presetId: "work-closeout",
+      userRoot,
+      samplePayloads: { "work-closeout-receipt": samples },
+    });
+    assert.equal(report.ok, false, JSON.stringify(report, null, 2));
+    assert.equal(report.gates[0]!.positive.result, "fail");
+    assert.equal(report.gates[0]!.positive.blockerCode, "gate_witness_missing");
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
 test("standard-task default baseline remains free of live and work closeout gates", async () => {
   const userRoot = mkdtempSync(path.join(tmpdir(), "ha-standard-task-baseline-"));
   try {
