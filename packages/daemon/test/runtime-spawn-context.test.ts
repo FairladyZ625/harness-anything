@@ -36,6 +36,7 @@ test("an unbound runtime inherits its spawning daemon route and runtime actor", 
   assert.equal(launch.env.HARNESS_CANONICAL_ROOT, "/repo");
   assert.equal(launch.env.HARNESS_ACTOR, "agent:runtime-session:ceo");
   assert.equal(launch.env.HARNESS_TASK_BOUND, undefined);
+  assert.equal(launch.env.HA_TASK_STARTED_AT_EPOCH_MS, undefined);
   assert.equal(launch.env.HOME, prepared.env.HOME);
   assert.equal(launch.env.PATH?.split(path.delimiter)[0], "/installation/bin");
 });
@@ -63,6 +64,7 @@ test("prepareBoundRuntimeLaunch deduplicates mixed-case Path/PATH keys and prese
     ...existingEntries,
   ]);
   assert.equal(launch.env.SYSTEMROOT, "C:\\Windows");
+  assert.ok(Number(launch.env.HA_TASK_STARTED_AT_EPOCH_MS) > 0);
 });
 
 test("a read-only execution credential is delivered through the launch environment", async () => {

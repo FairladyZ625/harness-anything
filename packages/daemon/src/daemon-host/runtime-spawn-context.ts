@@ -203,6 +203,7 @@ export async function prepareBoundRuntimeLaunch(args: {
       HARNESS_ACTOR: args.runtimeActor,
       HARNESS_EXECUTION_CREDENTIAL: credential,
       HARNESS_EXECUTION_EXPIRES_AT: credential ? expiresAt : undefined,
+      HA_TASK_STARTED_AT_EPOCH_MS: taskId ? String(Date.parse(input.now())) : undefined,
       ...(taskId ? { HARNESS_TASK_BOUND: "1" } : {}),
       ...(trustedSchedule
         ? {

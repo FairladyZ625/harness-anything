@@ -35,7 +35,7 @@ import {
 import { type ResolvedAgentSkill } from "./agent-skills.ts";
 import { resolveContainedPath } from "./contained-path.ts";
 import type { GitHistoryPort } from "@harness-anything/application/internal/queries/file-trace-read.ts";
-import { assembleTaskCausalContext } from "./dispatch-causal-context.ts";
+import { assembleTaskCausalContext, reserveCausalContextBytes } from "./dispatch-causal-context.ts";
 import { requiredRuntimeSpawnText, runtimeSpawnError } from "../runtime-engine/runtime-spawn-errors.ts";
 import type {
   RemoteRuntimePersistence,
@@ -790,6 +790,38 @@ export function selfIterationCloseoutSection(
  */
 const workerWorktreeBoundary = "# 写入边界\n只写自己的 worktree，不改主分支；主分支现有环境可读，可用于对比。";
 
+const workerTimeContract = [
+  "# 时间与节奏契约",
+  "时间是一等约束：独立的检索与读写优先并行；内循环用秒级快校验，重验证留到提交前集中跑一次。参考时间只作建议，不得因此跳过必要验证或提前结束。",
+].join("\n");
+
+export function historicalTaskBudgetSecondsForClass(
+  projection: Pick<TaskProjection, "list">,
+  taskId: string,
+  taskClass: string | undefined,
+): number | null {
+  if (!taskClass) return null;
+  const durations: number[] = [],
+    pageSize = 20;
+  let cursor: string | undefined;
+  for (let page = 0; page < 3; page++) {
+    const history = projection.list({ status: "done", limit: pageSize, cursor });
+    for (const row of history.rows) {
+      if (row.taskId === taskId || row.snapshot.task?.taskClass !== taskClass) continue;
+      const duration = row.snapshot.executions.reduce((total, { claimedAt, closedAt }) => {
+        const elapsed = closedAt ? Date.parse(closedAt) - Date.parse(claimedAt) : 0;
+        return elapsed > 0 ? total + elapsed : total;
+      }, 0);
+      if (duration > 0) durations.push(duration / 1_000);
+    }
+    cursor = history.page?.nextCursor ?? undefined;
+    if (!cursor || durations.length >= 5) break;
+  }
+  if (durations.length < 5) return null;
+  durations.sort((left, right) => left - right);
+  return Math.ceil(durations[Math.ceil(durations.length * 0.75) - 1]! * 1.5);
+}
+
 /** Dynamic sections follow the dispatch action: review, delivery, or rework.
  * reviewerBinding is the spawner's existing review judgment; workers owe the delivery contracts. */
 export function taskMissionSections(
@@ -803,18 +835,32 @@ export function taskMissionSections(
   riskTierFlowVersion?: number | null,
   reviewerNote: string | null = null,
   outputShape?: string | null,
+  referenceBudgetSeconds: number | null = null,
 ): string[] {
+  const timeSections = reviewerBinding ? [] : [workerTimeContract];
+  if (!reviewerBinding && referenceBudgetSeconds !== null)
+    timeSections.push(
+      `# 参考时间预算\n同类历史任务 P75 × 1.5：约 ${referenceBudgetSeconds} 秒（仅供规划，不是超时或停止条件）。`,
+    );
   const living = reviewerBinding
     ? null
     : livingDeliverableProtocol(riskTier, taskClass, profileId, riskTierFlowVersion);
   return [
     taskQueryGuidance(taskId),
     reviewerBinding ? unattendedReviewContract : unattendedRulingContract,
+    ...timeSections,
     ...(reviewerBinding || outputShape === "task-package-artifact" ? [] : [workerWorktreeBoundary]),
     ...(reviewerBinding || reviewerNote === null ? [] : [reviewerNote]),
     ...(living === null ? [] : [living]),
     ...(reviewerBinding || outputShape === "task-package-artifact" ? [] : [taskPrPublicationNote]),
-    ...(causalContext === null ? [] : [causalContext]),
+    ...(causalContext === null
+      ? []
+      : [
+          reserveCausalContextBytes(
+            causalContext,
+            timeSections.reduce((bytes, section) => bytes + Buffer.byteLength(section) + 2, 0),
+          ),
+        ]),
     ...(reviewerBinding || ownerReturnBody === null
       ? []
       : [
@@ -840,6 +886,7 @@ export function explicitPromptMission(
   riskTierFlowVersion?: number | null,
   reviewerNote: string | null = null,
   outputShape?: string | null,
+  referenceBudgetSeconds: number | null = null,
 ): string {
   return [
     ...(planBody === null ? [] : [taskPlanSection(planBody)]),
@@ -858,6 +905,7 @@ export function explicitPromptMission(
           riskTierFlowVersion,
           reviewerNote,
           outputShape,
+          referenceBudgetSeconds,
         )),
     prompt,
   ].join("\n\n");
@@ -897,11 +945,18 @@ export function deriveTaskMission(
     missionDocument = missionName
       ? readMissionDocument(rootDir, projection, planDocument.packagePath, taskId, missionName)
       : null,
+    snapshot = projection.read(taskId).snapshot,
+    referenceBudgetSeconds = reviewerBinding
+      ? null
+      : historicalTaskBudgetSecondsForClass(projection, taskId, snapshot.task?.taskClass),
     causalContextResolved =
       causalContext === undefined
-        ? assembleTaskCausalContext({ projection, taskId, gitHistory: causalGitHistory ?? null })
+        ? assembleTaskCausalContext({
+            projection,
+            taskId,
+            gitHistory: causalGitHistory ?? null,
+          })
         : causalContext,
-    snapshot = projection.read(taskId).snapshot,
     outputShape = taskOutputShape(snapshot.task, presetSnapshotReader(projection)),
     mission = [
       taskPlanSection(planDocument.body, packageRoot),
@@ -920,6 +975,7 @@ export function deriveTaskMission(
         snapshot.task?.metadata?.riskTierFlowVersion,
         reviewerBinding ? null : taskReviewerNote(projection, snapshot),
         outputShape,
+        referenceBudgetSeconds,
       ),
       ...(missionDocument ? [`# Mission: ${missionName}\n\n${missionDocument.trim()}`] : []),
     ].join("\n\n");
@@ -963,6 +1019,35 @@ export function missionAt(
   }
   const packageRoot = workerLedgerPath(rootDir, cwd, source.packageRoot);
   return { packageRoot, mission: source.mission(packageRoot), planBody: null };
+}
+
+export function readMirroredMission(
+  taskId: string,
+  missionName: string,
+  packageRoot: string,
+  entries: { has(path: string): boolean },
+  readLocalAuthoredDocument: (path: string) => string | null,
+  edgeRuntimeError: (code: string, message: string) => Error,
+): string {
+  const name = runtimeMissionName(missionName),
+    logicalPath = `${packageRoot}/artifacts/missions/${name}.md`;
+  if (!entries.has(logicalPath))
+    throw edgeRuntimeError(
+      "runtime_mission_unavailable",
+      `Task ${taskId} has no current mirrored mission at ${logicalPath}.`,
+    );
+  let body: string;
+  try {
+    body = readLocalAuthoredDocument(logicalPath) ?? "";
+    if (!body) throw new Error("mission unavailable");
+  } catch {
+    throw edgeRuntimeError(
+      "runtime_mission_unavailable",
+      `Task ${taskId} mission ${name} is unreadable; ` + "run ha daemon fleet edge sync, then retry.",
+    );
+  }
+  if (!body.trim()) throw edgeRuntimeError("runtime_mission_unavailable", `Task ${taskId} mission ${name} is empty.`);
+  return body;
 }
 
 export function runtimeMissionName(value: unknown): string {
@@ -1121,11 +1206,25 @@ export async function resolveRuntimeMission(input: {
             taskSnapshot?.task ?? projection.read(taskId).snapshot.task,
             presetSnapshotReader(projection),
           ),
+    referenceBudgetSeconds =
+      explicitMission === undefined || input.reviewerBinding || taskId === null
+        ? null
+        : remoteTask !== null
+          ? (remoteTask.referenceBudgetSeconds ?? null)
+          : historicalTaskBudgetSecondsForClass(
+              projection,
+              taskId,
+              (taskSnapshot ?? projection.read(taskId).snapshot).task?.taskClass,
+            ),
     causalContext =
       remoteTask === null
         ? taskId === null
           ? null
-          : assembleTaskCausalContext({ projection, taskId, gitHistory: input.causalGitHistory ?? null })
+          : assembleTaskCausalContext({
+              projection,
+              taskId,
+              gitHistory: input.causalGitHistory ?? null,
+            })
         : remoteTask.causalContext,
     // The tier policy version and risk tier are frozen at creation: locally from the projection,
     // remotely from the center's serving read. Historical tasks without the policy version keep
@@ -1196,6 +1295,7 @@ export async function resolveRuntimeMission(input: {
             remoteTask?.riskTierFlowVersion ?? taskSnapshot?.task?.metadata?.riskTierFlowVersion,
             reviewerNote,
             outputShape,
+            referenceBudgetSeconds,
           ),
     mission = renderWorkerRootPaths(baseMission, cwd);
   return {

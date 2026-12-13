@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
+import { createWallClockReceipt, readWallClockReceipt, renderWallClockReceipt } from "./wall-clock-receipt.mjs";
 
 // A bounded wait whose timer never keeps the test process alive on its own.
 function boundedWait(ms) {
@@ -742,6 +743,7 @@ test("runner reports a machine-readable outcome line for every started test file
   // summary from exactly these lines.
   const outcomeLines = output.split(/\r?\n/u).filter((line) => line.startsWith("[node-test-file] "));
   assert.equal(outcomeLines.length, 2, output);
+  assert.match(result.stdout, /^\[wall_clock: step=\d+s \| task_elapsed=\d+s\]$/mu);
 });
 
 test("runsCliEntry finds the CLI entry in a test or in the test-support files it imports", () => {
@@ -918,6 +920,22 @@ test("partitionIntegrationWeightOverruns blocks only overrun files touched in HA
   });
 });
 
+test("wall clock receipt separates step duration from cumulative task elapsed time", () => {
+  let timestamp = 0n,
+    epoch = 0;
+  const receipt = createWallClockReceipt(
+    () => timestamp,
+    0n,
+    0,
+    () => epoch,
+  );
+  timestamp = 42_000_000_000n;
+  epoch = 342_000;
+  assert.equal(renderWallClockReceipt(receipt), "[wall_clock: step=42s | task_elapsed=342s]");
+  assert.deepEqual(JSON.parse(JSON.stringify({ wallClock: readWallClockReceipt(receipt) })), {
+    wallClock: { stepSeconds: 42, taskElapsedSeconds: 342 },
+  });
+});
 test("run-node-tests writes [node-test-duration] lines when HARNESS_INTEGRATION_DURATION_LOG is set", () => {
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), "ha-duration-log-"));
   const durationLog = path.join(tempRoot, "nested", "durations.log");
@@ -934,6 +952,7 @@ test("run-node-tests writes [node-test-duration] lines when HARNESS_INTEGRATION_
       },
     );
     assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /\[wall_clock: step=\d+s \| task_elapsed=\d+s\]/u);
     const written = readFileSync(durationLog, "utf8");
     assert.match(written, /\[node-test-duration\] \d+ tools\/test-fixtures\/runner-output-drain\//u);
   } finally {
