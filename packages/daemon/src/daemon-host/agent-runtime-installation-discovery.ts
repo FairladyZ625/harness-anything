@@ -1,5 +1,5 @@
 import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync, type Stats } from "node:fs";
 import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel";
 import { cmdShellInvocation } from "@harness-anything/storage/cmd-command-line";
@@ -119,6 +119,29 @@ function runtimeCandidateEntryPaths(
   return result;
 }
 
+const ignorableCandidateStatErrorCodes = new Set([
+  "EACCES",
+  "EINVAL",
+  "ELOOP",
+  "ENAMETOOLONG",
+  "ENOENT",
+  "ENOTDIR",
+  "ENXIO",
+  "EPERM",
+]);
+
+function readCandidateExecutableStat(
+  executableEntryPath: string,
+): { readonly ok: true; readonly info: Stats | undefined } | { readonly ok: false } {
+  try {
+    return { ok: true, info: statSync(executableEntryPath, { throwIfNoEntry: false }) };
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (typeof code === "string" && ignorableCandidateStatErrorCodes.has(code)) return { ok: false };
+    throw error;
+  }
+}
+
 export function runtimeInstallationCandidateStamp(
   input: {
     readonly env?: NodeJS.ProcessEnv;
@@ -129,9 +152,9 @@ export function runtimeInstallationCandidateStamp(
     platform = input.platform ?? process.platform,
     rows: string[] = [];
   for (const { executableEntryPath, key } of runtimeCandidateEntryPaths(env, platform)) {
-    const info = statSync(executableEntryPath, { throwIfNoEntry: false });
-    if (!info?.isFile() || (platform !== "win32" && (info.mode & 0o111) === 0)) continue;
-    rows.push(`${key}\0${info.dev}\0${info.ino}\0${info.size}\0${info.mtimeMs}`);
+    const entry = readCandidateExecutableStat(executableEntryPath);
+    if (!entry.ok || !entry.info?.isFile() || (platform !== "win32" && (entry.info.mode & 0o111) === 0)) continue;
+    rows.push(`${key}\0${entry.info.dev}\0${entry.info.ino}\0${entry.info.size}\0${entry.info.mtimeMs}`);
   }
   return rows.sort((left, right) => left.localeCompare(right)).join("\n");
 }
