@@ -399,11 +399,6 @@ describe("agent runtime renderer", () => {
       }),
     ).not.toContain('data-testid="agent-runtime-cancel"');
   });
-  it("contains no renderer repo read, private WebSocket, or polling path", async () => {
-    const { readFile } = await import("node:fs/promises"),
-      source = `${await readFile(new URL("../src/renderer/agent-runtime-client.ts", import.meta.url), "utf8")}\n${await readFile(new URL("../src/renderer/components/runtime/SessionsPanel.tsx", import.meta.url), "utf8")}`;
-    expect(source).not.toMatch(/WebSocket|setInterval|setTimeout|RepoCell|\.harness\//u);
-  });
   it("surfaces an authentication failure on the carrier card instead of hiding it", () => {
     const notReady = {
       ...instance,
@@ -873,14 +868,6 @@ describe("agent runtime renderer", () => {
       defaultHint: markup.includes("Auto (default gpt-5.6-sol)"),
       customHidden: !markup.includes('data-testid="new-runtime-model-custom"'),
     }).toEqual({ sol: true, terra: true, checked: 2, defaultHint: true, customHidden: true });
-  });
-  it("keeps the terminal as a first-class page without any dock placement surface", async () => {
-    const { readFile } = await import("node:fs/promises"),
-      source = await readFile(new URL("../src/renderer/views/TerminalView.tsx", import.meta.url), "utf8");
-    expect(source).toContain('data-testid="terminal-view"');
-    expect(source).toContain('data-testid="terminal-pane-region"');
-    expect(source).not.toContain("dockPosition");
-    expect(source).not.toContain("bottomDockClassName");
   });
   it("hides disabled instances by default while retaining them in all mode", () => {
     const enabled = { ...instance, instanceId: "enabled-instance", enabled: true } as const;

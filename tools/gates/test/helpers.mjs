@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after } from "node:test";
+import { cloneGoldenGitRepo } from "../../fixtures/golden-ledger.ts";
 
 // Repos made by this helper are throwaway fixtures; the module-level after hook removes them
 // once the file's tests finish (it runs after a timeout too, where try/finally inside a test would not).
@@ -51,9 +52,7 @@ export function replaceSourceOnce(text, from, to, file = "source") {
 export function makeRepo(files) {
   const rootDir = mkdtempSync(path.join(tmpdir(), "rebuild-gate-test-"));
   trackFixtureRoot(rootDir);
-  runGit(rootDir, ["init", "--quiet"]);
-  runGit(rootDir, ["config", "user.name", "Gate Test"]);
-  runGit(rootDir, ["config", "user.email", "gate-test@example.invalid"]);
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
   for (const [filePath, body] of Object.entries(files)) writeRepoFile(rootDir, filePath, body);
   runGit(rootDir, ["add", "."]);
   runGit(rootDir, ["commit", "--quiet", "-m", "fixture base"]);

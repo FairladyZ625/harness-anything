@@ -17,6 +17,8 @@ import {
   readDaemonStorageConfig,
 } from "@harness-anything/storage";
 import { makeSqliteTaskEventStore } from "@harness-anything/storage/sqlite";
+import { sqliteLedgerPath } from "../../storage/src/store/sqlite-ledger-layout.ts";
+import { cloneGoldenSqliteStoreFiles } from "../../../tools/fixtures/golden-ledger.ts";
 import { daemonRegistryPaths } from "../../storage/test/store/canonical-generation.fixtures.ts";
 import { defaultAssets } from "@harness-anything/preset/internal/preset-resolver-common";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -126,6 +128,9 @@ export function seedSettingsEvent(input: {
   // settings record; attaching a detached async Git follower here leaves `void store.drain()`
   // racing `removeTempRepository` -> `closeSqliteEventStoresUnder` (`Error: database is not open`).
   const usePureSqliteSeed = !input.keepOpen && (!input.storage || input.storage.backend === "sqlite");
+  if (usePureSqliteSeed && !input.authoredBranch && !existsSync(sqliteLedgerPath(rootDir, 3))) {
+    cloneGoldenSqliteStoreFiles(rootDir, repoId, { variant: "store" });
+  }
   const store = usePureSqliteSeed
       ? makeSqliteTaskEventStore({
           storage: input.storage,

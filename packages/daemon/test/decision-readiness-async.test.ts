@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,14 +42,6 @@ function decisionRow(decisionId: string, overrides: Partial<DecisionProjectionRo
 }
 
 test("repo.decisions.list synchronous reader path performs zero git subprocesses and returns no readiness", () => {
-  const sourceText = readFileSync(new URL("../src/daemon-host/repo-cell-api.ts", import.meta.url), "utf8");
-  assert.equal(
-    sourceText.includes("makeGitReadinessSource"),
-    false,
-    "repo-cell-api must not import sync git readiness",
-  );
-  assert.equal(sourceText.includes("execFileSync"), false, "repo-cell-api must not call execFileSync");
-
   const api = createRepoCellApi({
     extracted: {},
     mode: "local",

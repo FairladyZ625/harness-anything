@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
   compileTaskLifecycleWrite,
   applyTransition,
@@ -114,21 +115,25 @@ async function seedHistoricalCut(f: Awaited<ReturnType<typeof fixture>>, legacy:
 }
 
 for (const legacy of [false, true]) {
-  for (const invalid of ["json", "schema", "unreadable"] as const) {
-    test(`${legacy ? "legacy" : "assessed"} frozen resume survives ${invalid} manifest; changed amendment refuses`, async (t) => {
-      const { f, closeout } = await deliveryFixture(t),
-        submitted = await f.run({ kind: "task-submit", taskId, executionId });
-      assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
-      await seedHistoricalCut(f, legacy);
-      const cuts = () => f.events().filter((event) => event.type === "execution_submitted"),
-        frozen = cuts().at(-1)!;
-      assert.ok(frozen.type === "execution_submitted");
-      assert.equal(frozen.payload.execution.submission?.riskTierAssessment === undefined, legacy);
-      const count = cuts().length,
-        manifest = path.join(f.root, "tools", "task-risk-manifest.json");
-      mkdirSync(path.dirname(manifest), { recursive: true });
+  test(`${legacy ? "legacy" : "assessed"} frozen resume survives json/schema/unreadable manifests; changed amendment refuses`, async (t) => {
+    const { f, closeout } = await deliveryFixture(t),
+      submitted = await f.run({ kind: "task-submit", taskId, executionId });
+    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+    await seedHistoricalCut(f, legacy);
+    const cuts = () => f.events().filter((event) => event.type === "execution_submitted"),
+      frozen = cuts().at(-1)!;
+    assert.ok(frozen.type === "execution_submitted");
+    assert.equal(frozen.payload.execution.submission?.riskTierAssessment === undefined, legacy);
+    const count = cuts().length,
+      manifest = path.join(f.root, "tools", "task-risk-manifest.json");
+    mkdirSync(path.dirname(manifest), { recursive: true });
+    const writeInvalidManifest = (invalid: "json" | "schema" | "unreadable") => {
+      removeTempRepository(manifest);
       if (invalid === "unreadable") mkdirSync(manifest);
       else writeFileSync(manifest, invalid === "json" ? "{" : '{"schema":"invalid","scripts":[]}');
+    };
+    for (const invalid of ["json", "schema", "unreadable"] as const) {
+      writeInvalidManifest(invalid);
       for (const kind of ["task-submit", "task-settle"] as const) {
         const resumed = await f.run({ kind, taskId, executionId });
         assert.equal(resumed.outcome, "applied", JSON.stringify(resumed));
@@ -139,7 +144,10 @@ for (const legacy of [false, true]) {
           submissionDigest(frozen.payload.execution.submission!),
         );
       }
-      writeFileSync(closeout, readFileSync(closeout, "utf8").replace("Frozen delivery.", "Changed delivery claim."));
+    }
+    writeFileSync(closeout, readFileSync(closeout, "utf8").replace("Frozen delivery.", "Changed delivery claim."));
+    for (const invalid of ["json", "schema", "unreadable"] as const) {
+      writeInvalidManifest(invalid);
       const changed = await f.run({ kind: "task-submit", taskId, executionId, amend: true });
       assert.equal(changed.outcome, "op_rejected", JSON.stringify(changed));
       assert.match(JSON.stringify(changed), /task-risk-manifest\.json/u);
@@ -147,8 +155,8 @@ for (const legacy of [false, true]) {
       console.log(
         `[manifest-resume:${legacy ? "legacy" : "assessed"}:${invalid}] submit/settle=same-op changed=${changed.code}`,
       );
-    });
-  }
+    }
+  });
 }
 
 test("an invalid manifest refuses a first submission", async (t) => {

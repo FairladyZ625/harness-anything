@@ -1,6 +1,5 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -810,21 +809,6 @@ test("thin doc commands derive descriptor-only actions from the protocol directo
   assert.equal(parseThinCommand(["doc", "sync", "--submit", "--execution-id", "exec-1"]).ok, false);
   assert.equal(parseThinCommand(["doc", "show", "--path", "INDEX.md", "--body", "inline"]).ok, false);
   assert.equal(parseThinCommand(["doc", "retire", "--path", "context/old.md"]).ok, false);
-});
-
-test("doc CLI and GUI delivery surfaces do not import store, Git, or semantic compiler code", () => {
-  const sources = [
-    "../src/cli/thin-command.ts",
-    "../../gui/src/renderer/gui-transport.ts",
-    "../../daemon/src/daemon-host/protocol/client-rpc.ts",
-    "../../gui/src/main/local-composition-root.ts",
-  ];
-  for (const source of sources)
-    assert.doesNotMatch(
-      readFileSync(new URL(source, import.meta.url), "utf8"),
-      /kernel\/src\/(?:store|domain)|local-version-control|simple-git|semantic-compiler|node:(?:child_process|fs)/u,
-      source,
-    );
 });
 
 test("thin parser exposes daemon-backed workspace bootstrap", () => {

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { makeTaskEventReader } from "@harness-anything/storage";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 
 import type { RuntimeInstanceSummary } from "../src/daemon-host/agent-runtime-instances.ts";
 import type { RepoCell } from "../src/daemon-host/repo-cell.ts";
@@ -29,12 +30,7 @@ export const git = (rootDir: string, ...args: readonly string[]): string =>
   execFileSync("git", args, { cwd: rootDir, encoding: "utf8", windowsHide: true }).trim();
 
 export function initRepo(rootDir: string): void {
-  git(rootDir, "init", "--quiet");
-  git(rootDir, "config", "user.name", "RepoCell Test");
-  git(rootDir, "config", "user.email", "repo-cell@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "config", "maintenance.auto", "false");
-  git(rootDir, "commit", "--allow-empty", "--quiet", "-m", "fixture base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
   writeFileSync(path.join(rootDir, "README.md"), "# Review fixture delivery\n");
   git(rootDir, "add", "README.md");
   git(rootDir, "commit", "--quiet", "-m", "fixture delivery");

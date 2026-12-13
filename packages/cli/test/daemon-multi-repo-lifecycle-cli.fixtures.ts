@@ -14,6 +14,7 @@ import { makeTaskEventReader, openPersistentWriterEpoch } from "@harness-anythin
 import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { ownDaemonFixture, waitForDaemonProcessExitSync } from "./daemon-cleanup.fixture.ts";
 
 const realm = await spawnKeycloak();
@@ -178,6 +179,7 @@ export async function waitForRun(root: string, userRoot: string, runId: string, 
   throw new Error(`run ${runId} did not reach ${phase}`);
 }
 export function initialize(root: string): void {
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   writeFileSync(path.join(root, ".gitignore"), ".home/\n", "utf8");
   writeFileSync(path.join(root, "harness/harness.yaml"), "layout:\n  authoredRoot: harness\n", "utf8");
@@ -186,7 +188,6 @@ export function initialize(root: string): void {
     `schema: harness-people/v1\npeople:\n  - personId: owner\n    displayName: Owner\n    primaryEmail: owner@example.test\n    roles: [owner]\n    credentials:\n      - kind: unix-socket-owner-boundary\n        issuer: host:${hostname()}\n        subject: ${process.getuid?.() ?? 0}\nroles:\n  - roleId: owner\n    commandClasses: [admin, repo-write, repo-read, arbiter]\n`,
     "utf8",
   );
-  git(root, "init", "--quiet");
   git(root, "add", ".gitignore", "harness/harness.yaml", "harness/people.yaml");
   git(root, "commit", "--quiet", "-m", "fixture");
 }

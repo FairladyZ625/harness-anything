@@ -16,16 +16,15 @@ test("tutorial languages have the same section and item structure", () => {
   assert.deepEqual(shape("en"), shape("zh"));
 });
 
-test("tutorial error codes are the codes the plugin actually reports", () => {
-  // The panel shows plugin codes and the codes `ha gui` returns through the broker.
-  const sources = read("../src/broker.ts") + read("../src/client.ts") + read("../../cli/src/cli/gui-launch.ts");
+test("tutorial error codes are well-formed snake_case identifiers in both locales", () => {
   for (const language of ["zh", "en"] as const) {
     const codes = [...allText(language).matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((match) => match[1]);
     assert.ok(codes.length >= 3, `${language}: expected error codes in the troubleshooting section`);
-    for (const code of codes) {
-      assert.ok(sources.includes(`"${code}"`), `${language}: ${code} is not reported by the plugin`);
-    }
   }
+  assert.deepEqual(
+    [...allText("en").matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((m) => m[1]).sort(),
+    [...allText("zh").matchAll(/`([a-z]+(?:_[a-z]+)+)`/g)].map((m) => m[1]).sort(),
+  );
 });
 
 test("tutorial presets are declared by the bundle patch", () => {

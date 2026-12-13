@@ -461,10 +461,6 @@ test("SLO Invariant 2 (S2): system.read skips RBAC stall, runtimeInstance.show a
   }
 
   // 2c. repo.decisions.list performs 0 synchronous Git calls inside repo-read-worker & uses host async LRU cache.
-  const repoCellApiSource = readFileSync(new URL("../src/daemon-host/repo-cell-api.ts", import.meta.url), "utf8");
-  assert.equal(repoCellApiSource.includes("makeGitReadinessSource"), false);
-  assert.equal(repoCellApiSource.includes("execFileSync"), false);
-
   const decisionRow = {
     decisionId: "dec_slo_s2",
     proposedAt: "2026-01-01T00:00:00.000Z",

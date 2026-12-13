@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runCliInProcess } from "./fixtures/in-process-cli.ts";
 import {
   auditGenesisChainHash,
   buildDeliveryCertificate,
@@ -20,7 +21,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
-test("thin command parser routes ledger audit-export and task delivery-certificate with strict flags", () => {
+test("thin command parser routes ledger audit-export and task delivery-certificate with strict flags", async () => {
   const exportParsed = parseThinCommand([
     "ledger",
     "audit-export",
@@ -342,28 +343,36 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     assert.equal(certRes.ok, true);
     assert.equal(certRes.outputPath, certPath);
 
-    // Real zero-daemon offline CLI subprocess invocation (empty HOME, no daemon, no DB!)
-    const runOfflineCli = (args: readonly string[], json = true) => {
-      const child = spawnSync(
-        process.execPath,
-        ["packages/cli/src/index.ts", "ledger", "audit-verify", ...args, ...(json ? ["--json"] : [])],
-        {
+    // Real zero-daemon offline CLI subprocess invocation (1 real spawn smoke + fast in-process calls)
+    let firstSpawned = false;
+    const runOfflineCli = async (args: readonly string[], json = true) => {
+      const fullArgs = ["ledger", "audit-verify", ...args, ...(json ? ["--json"] : [])];
+      if (!firstSpawned) {
+        firstSpawned = true;
+        const child = spawnSync(process.execPath, ["packages/cli/src/index.ts", ...fullArgs], {
           cwd: repoRoot,
           encoding: "utf8",
           env: { PATH: process.env.PATH ?? "", HOME: emptyHome },
           timeout: 30_000,
-        },
-      );
+        });
+        return {
+          status: child.status,
+          stdout: child.stdout,
+          stderr: child.stderr,
+          body: json ? (JSON.parse(child.stdout.trim()) as Record<string, unknown>) : null,
+        };
+      }
+      const res = await runCliInProcess(fullArgs, { HOME: emptyHome });
       return {
-        status: child.status,
-        stdout: child.stdout,
-        stderr: child.stderr,
-        body: json ? (JSON.parse(child.stdout.trim()) as Record<string, unknown>) : null,
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        body: json ? (JSON.parse(res.stdout.trim()) as Record<string, unknown>) : null,
       };
     };
 
     // G4-01 & G4-02 Positive: verify chained SM3 slice1+slice2 + SHA-256 cert with pinned trust anchors!
-    const okRun = runOfflineCli([
+    const okRun = await runOfflineCli([
       "--manifest",
       manifest1Path,
       "--manifest",
@@ -395,7 +404,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     });
 
     // DM-06: Single-artifact pinning (pinning ONLY rootHash when verifying chain+cert) MUST NOT claim pinned or strictVerified!
-    const rootOnlyPin = runOfflineCli([
+    const rootOnlyPin = await runOfflineCli([
       "--manifest",
       manifest1Path,
       "--manifest",
@@ -421,7 +430,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     );
 
     // DM-06: Pinning ONLY certificateHash when verifying chain+cert MUST ALSO report partially-pinned and strictVerified=false!
-    const certOnlyPin = runOfflineCli([
+    const certOnlyPin = await runOfflineCli([
       "--manifest",
       manifest1Path,
       "--manifest",
@@ -461,7 +470,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     if (parsedCompletionOnly.ok) {
       const compRes = await runLedgerAuditExport(parsedCompletionOnly.command, mockExportDaemon(fixture.events, "sm3"));
       const compManifest = compRes.manifest as AuditExportManifestV1;
-      const partialRun = runOfflineCli([
+      const partialRun = await runOfflineCli([
         "--manifest",
         path.join(completionOnlyDir, "audit-manifest.json"),
         "--certificate",
@@ -479,7 +488,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
       assert.equal(partialRun.body?.selfConsistent, true);
       assert.equal(partialRun.body?.strictVerified, false);
       assert.equal(partialRun.body?.certificateChainCoverage, "partial");
-      const partialHuman = runOfflineCli(
+      const partialHuman = await runOfflineCli(
         [
           "--manifest",
           path.join(completionOnlyDir, "audit-manifest.json"),
@@ -512,7 +521,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
       });
       const emptyCertPath = path.join(workDir, "delivery-certificate-empty.json");
       writeFileSync(emptyCertPath, `${JSON.stringify(emptyCert, null, 2)}\n`, "utf8");
-      const emptyPartialRun = runOfflineCli([
+      const emptyPartialRun = await runOfflineCli([
         "--manifest",
         path.join(completionOnlyDir, "audit-manifest.json"),
         "--certificate",
@@ -555,7 +564,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     assert.equal(forgedParsed.ok, true);
     if (forgedParsed.ok) {
       await runLedgerAuditExport(forgedParsed.command, mockExportDaemon(forgedEvents, "sm3"));
-      const forgedReject = runOfflineCli([
+      const forgedReject = await runOfflineCli([
         "--manifest",
         path.join(forgedDir, "audit-manifest.json"),
         "--expected-root-hash",
@@ -569,12 +578,12 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     const tamperedEntries1 = originalEntries1.replace("task_cli_001", "task_cli_002");
     assert.equal(Buffer.byteLength(tamperedEntries1), Buffer.byteLength(originalEntries1));
     writeFileSync(entries1Path, tamperedEntries1, "utf8");
-    const badByte = runOfflineCli(["--manifest", manifest1Path]);
+    const badByte = await runOfflineCli(["--manifest", manifest1Path]);
     assert.equal(badByte.status, 1);
     assert.equal(badByte.body?.code, "audit_entry_digest_mismatch");
     assert.equal(badByte.body?.line, 1);
 
-    const humanBadByte = runOfflineCli(["--manifest", manifest1Path], false);
+    const humanBadByte = await runOfflineCli(["--manifest", manifest1Path], false);
     assert.equal(humanBadByte.status, 1);
     assert.match(humanBadByte.stderr, /audit_entry_digest_mismatch/u);
     assert.match(humanBadByte.stderr, /line=1/u);
@@ -583,13 +592,13 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
 
     // G4-04 Negative: deleting trailing LF byte or replacing LF with CRLF MUST fail!
     writeFileSync(entries1Path, originalEntries1.slice(0, -1), "utf8");
-    const badNoLf = runOfflineCli(["--manifest", manifest1Path]);
+    const badNoLf = await runOfflineCli(["--manifest", manifest1Path]);
     assert.equal(badNoLf.status, 1);
     assert.equal(badNoLf.body?.code, "audit_manifest_entries_digest_mismatch");
     assert.equal(badNoLf.body?.line, 3);
 
     writeFileSync(entries1Path, originalEntries1.replace("\n", "\r\n"), "utf8");
-    const badCrlf = runOfflineCli(["--manifest", manifest1Path]);
+    const badCrlf = await runOfflineCli(["--manifest", manifest1Path]);
     assert.equal(badCrlf.status, 1);
     assert.equal(badCrlf.body?.code, "audit_manifest_entries_digest_mismatch");
     assert.equal(badCrlf.body?.line, 1);
@@ -598,7 +607,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
     // G4-04 Negative: deleting last line reports expected line=3
     const split1 = originalEntries1.slice(0, -1).split("\n");
     writeFileSync(entries1Path, `${split1[0]}\n${split1[1]}\n`, "utf8");
-    const badTail = runOfflineCli(["--manifest", manifest1Path]);
+    const badTail = await runOfflineCli(["--manifest", manifest1Path]);
     assert.equal(badTail.status, 1);
     assert.equal(badTail.body?.code, "audit_manifest_count_mismatch");
     assert.equal(badTail.body?.line, 3);
@@ -627,7 +636,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
         parsedOtherRepo.command,
         mockExportDaemon(fixture.events, "sm3", manifest1.rootHash, "repo-different"),
       );
-      const crossRepoFail = runOfflineCli([
+      const crossRepoFail = await runOfflineCli([
         "--manifest",
         manifest1Path,
         "--manifest",
@@ -664,13 +673,13 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
       assert.ok(Array.isArray(unattrExport.warnings) && unattrExport.warnings.length > 0);
       const unattrManifestPath = path.join(unattrDir, "audit-manifest.json");
 
-      const strictFail = runOfflineCli(["--manifest", unattrManifestPath]);
+      const strictFail = await runOfflineCli(["--manifest", unattrManifestPath]);
       assert.equal(strictFail.status, 1);
       assert.equal(strictFail.body?.ok, false);
       assert.equal(strictFail.body?.code, "audit_person_attribution_missing");
       assert.equal(strictFail.body?.line, 2);
 
-      const diagRun = runOfflineCli(["--manifest", unattrManifestPath, "--allow-unattributed"]);
+      const diagRun = await runOfflineCli(["--manifest", unattrManifestPath, "--allow-unattributed"]);
       assert.equal(diagRun.status, 1);
       assert.equal(diagRun.body?.ok, false);
       assert.equal(diagRun.body?.diagnostic, true);
@@ -679,7 +688,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
       assert.equal(diagRun.body?.chainIntegrityOk, true);
       assert.equal(diagRun.body?.attributionVerified, false);
 
-      const diagHuman = runOfflineCli(["--manifest", unattrManifestPath, "--allow-unattributed"], false);
+      const diagHuman = await runOfflineCli(["--manifest", unattrManifestPath, "--allow-unattributed"], false);
       assert.equal(diagHuman.status, 1);
       assert.match(diagHuman.stderr, /diagnostic_incomplete_attribution/u);
     }
@@ -728,7 +737,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
         (JSON.parse(readFileSync(shaManifestPath, "utf8")) as AuditExportManifestV1).rootHash,
         shaManifest.rootHash,
       );
-      const shaOk = runOfflineCli(["--manifest", shaManifestPath, "--algorithm", "sha256"]);
+      const shaOk = await runOfflineCli(["--manifest", shaManifestPath, "--algorithm", "sha256"]);
       assert.equal(shaOk.status, 0);
       assert.equal(shaOk.body?.ok, true);
       assert.equal(shaOk.body?.selfConsistent, true);
@@ -765,7 +774,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
         );
         assert.equal(res.ok, true);
         assert.equal(readFileSync(siblingPath, "utf8"), "do-not-delete\n");
-        const verifyAfter = runOfflineCli(["--manifest", corruptManifestPath, "--algorithm", "sha256"]);
+        const verifyAfter = await runOfflineCli(["--manifest", corruptManifestPath, "--algorithm", "sha256"]);
         assert.equal(verifyAfter.status, 0, JSON.stringify(verifyAfter.body));
       }
     }
@@ -794,7 +803,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
       assert.notEqual(newManifestObj.entriesFile, priorManifestObj.entriesFile);
       // Old content-addressed entries file still readable for any concurrent reader that read v1 manifest before switch
       assert.ok(readFileSync(priorEntriesPath, "utf8").length > 0);
-      const verifyV2 = runOfflineCli(["--manifest", corruptManifestPath, "--algorithm", "sha256"]);
+      const verifyV2 = await runOfflineCli(["--manifest", corruptManifestPath, "--algorithm", "sha256"]);
       assert.equal(verifyV2.status, 0, JSON.stringify(verifyV2.body));
     }
 
@@ -851,7 +860,7 @@ test("CLI multi-page streaming audit-export, atomic staging, pinned anchors, mix
       assert.equal(cursorManifest.window.fromRevision, 5);
       assert.equal(cursorManifest.window.toRevision, 6);
       assert.equal(cursorManifest.window.cursorTruncated, true);
-      const verifyCursor = runOfflineCli(["--manifest", cursorManifestPath, "--algorithm", "sha256"]);
+      const verifyCursor = await runOfflineCli(["--manifest", cursorManifestPath, "--algorithm", "sha256"]);
       assert.equal(verifyCursor.status, 0, JSON.stringify(verifyCursor.body));
     }
   } finally {

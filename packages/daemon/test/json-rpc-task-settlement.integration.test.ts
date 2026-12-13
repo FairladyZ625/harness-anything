@@ -1,5 +1,6 @@
 // harness-test-tier: integration
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { readDispatchStreamHeaders } from "../src/daemon-host/dispatch-stream.ts";
 import assert from "node:assert/strict";
@@ -748,14 +749,7 @@ async function writeCloseout(
   return commitSha;
 }
 function initRepo(rootDir: string): void {
-  git(rootDir, "init", "--quiet");
-  git(rootDir, "config", "user.name", "RepoCell Test");
-  git(rootDir, "config", "user.email", "repo-cell@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "config", "maintenance.auto", "false");
-  writeFileSync(path.join(rootDir, "README.md"), "# Fixture\n");
-  git(rootDir, "add", "README.md");
-  git(rootDir, "commit", "--quiet", "-m", "fixture base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
 }
 function decisionProposal(title: string, question: string) {
   return {

@@ -65,7 +65,7 @@ export function writeCodexTurnStub(
   const statePath = path.join(parent, options.stateFileName ?? "codex-pilot-turns.json");
   const threadPrefix = options.threadPrefix ?? "ceo-pilot";
   const fallbackText = options.fallbackText ?? "fallback advisory response";
-  const delayMs = options.delayMs ?? 15;
+  const delayMs = options.delayMs ?? 1;
   const holdOpenWorker = options.holdOpenWorker === true;
   writeFileSync(statePath, JSON.stringify({ turn: 0, responses }));
 
@@ -254,7 +254,7 @@ export async function waitForResidentCeoPeerSettled(
       if (status.ok !== true || status.profile?.lastWake?.status === "running") return undefined;
       return peer;
     },
-    { timeoutMs, intervalMs: 120, label: `peer ${requestId} reply` },
+    { timeoutMs, intervalMs: 20, label: `peer ${requestId} reply` },
   );
 }
 
