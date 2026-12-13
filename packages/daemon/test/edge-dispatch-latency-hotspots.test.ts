@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -631,3 +631,205 @@ test("createRuntimeDiscoveryRefresher skips caching partial CLI failures so reco
     removeTempRepository(root);
   }
 });
+
+test("runtimeInstallationCandidateStamp and createRuntimeDiscoveryRefresher skip non-traversable PATH/HOME entries while stamping readable candidates", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-p10-candidate-stamp-nontraversable-"));
+  try {
+    const binDir = path.join(root, "bin");
+    const cleanHome = path.join(root, "clean-home");
+    const fileAsDir = path.join(root, "not-a-directory");
+    const overlongDir = path.join(root, "a".repeat(300));
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cleanHome, { recursive: true });
+    writeFileSync(fileAsDir, "regular file\n");
+
+    writeProviderExecutable(
+      path.join(binDir, "codex"),
+      [
+        `if (process.argv.includes("--version")) {`,
+        `  console.log("codex 9.9.9");`,
+        `  process.exit(0);`,
+        `}`,
+        `process.exit(1);`,
+      ].join("\n"),
+    );
+
+    const cleanEnv = { PATH: binDir, HOME: cleanHome };
+    const hostileEnv = {
+      PATH: [fileAsDir, overlongDir, binDir].join(path.delimiter),
+      HOME: fileAsDir,
+    };
+
+    const cleanStamp = runtimeInstallationCandidateStamp({ env: cleanEnv });
+    const hostileStamp = runtimeInstallationCandidateStamp({ env: hostileEnv });
+    assert.ok(cleanStamp.length > 0, "readable codex candidate must produce a non-empty stamp");
+    assert.equal(
+      hostileStamp,
+      cleanStamp,
+      "non-traversable ENOTDIR/ENAMETOOLONG entries must be skipped without altering readable candidate stamps",
+    );
+
+    let clockMs = 900_000;
+    let discoverCalls = 0;
+    const refresher = createRuntimeDiscoveryRefresher({
+      discover: async () => {
+        discoverCalls += 1;
+        let complete = false;
+        const witnessed = await discoverRuntimeInstallations({
+          env: hostileEnv,
+          now: () => "2026-12-13T00:00:00.000Z",
+          onOutcome: (outcome) => {
+            complete = outcome.complete;
+          },
+        });
+        return { witnessed, complete };
+      },
+      candidateStamp: () => runtimeInstallationCandidateStamp({ env: hostileEnv }),
+      burstCacheMs: RUNTIME_DISCOVERY_BURST_CACHE_MS,
+      nowMs: () => clockMs,
+    });
+
+    const first = await refresher.refresh();
+    assert.deepEqual(
+      first.map((entry) => entry.kindId),
+      ["codex"],
+      "discovery refresher must succeed for readable providers despite non-traversable PATH/HOME entries",
+    );
+    assert.equal(discoverCalls, 1);
+
+    clockMs += 100;
+    await refresher.refresh();
+    assert.equal(discoverCalls, 1, "burst cache must remain active when non-traversable entries are skipped");
+
+    writeProviderExecutable(
+      path.join(binDir, "agy"),
+      [
+        `if (process.argv.includes("--version")) {`,
+        `  console.log("agy 9.9.9");`,
+        `  process.exit(0);`,
+        `}`,
+        `process.exit(1);`,
+      ].join("\n"),
+    );
+    clockMs += 100;
+    const afterInstall = await refresher.refresh();
+    assert.deepEqual(
+      afterInstall.map((entry) => entry.kindId).sort(),
+      ["agy", "codex"],
+      "new readable provider must still invalidate candidateStamp while non-traversable entries remain present",
+    );
+    assert.equal(discoverCalls, 2);
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test(
+  "runtimeInstallationCandidateStamp and createRuntimeDiscoveryRefresher ignore EACCES unreadable candidate directories",
+  {
+    skip:
+      process.platform === "win32"
+        ? "requires POSIX directory mode 0o000 traversal denial semantics"
+        : process.getuid?.() === 0
+          ? "requires non-root uid so POSIX chmod 0o000 enforces EACCES"
+          : false,
+  },
+  async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-p10-candidate-stamp-eacces-"));
+    const lockedHome = path.join(root, "home");
+    const lockedOpencodeRoot = path.join(lockedHome, ".opencode");
+    const lockedOpencodeBin = path.join(lockedOpencodeRoot, "bin");
+    const lockedPathDir = path.join(root, "locked-path");
+    const binDir = path.join(root, "bin");
+    const cleanHome = path.join(root, "clean-home");
+
+    const restorePermissions = () => {
+      for (const dir of [lockedOpencodeRoot, lockedPathDir]) {
+        try {
+          chmodSync(dir, 0o700);
+        } catch {
+          // Directory may not have been created yet on early setup failure.
+        }
+      }
+    };
+    t.after(() => {
+      restorePermissions();
+      removeTempRepository(root);
+    });
+
+    mkdirSync(lockedOpencodeBin, { recursive: true });
+    mkdirSync(lockedPathDir, { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(cleanHome, { recursive: true });
+
+    writeProviderExecutable(
+      path.join(binDir, "codex"),
+      [
+        `if (process.argv.includes("--version")) {`,
+        `  console.log("codex 9.9.9");`,
+        `  process.exit(0);`,
+        `}`,
+        `process.exit(1);`,
+      ].join("\n"),
+    );
+
+    // Reproduce the live incident: unreadable ~/.opencode (e.g. root-owned drwx------)
+    // and an unreadable directory on PATH must not abort unrelated provider discovery.
+    chmodSync(lockedOpencodeRoot, 0o000);
+    chmodSync(lockedPathDir, 0o000);
+
+    const cleanEnv = { PATH: binDir, HOME: cleanHome };
+    const bundledOnlyRestrictedEnv = { PATH: binDir, HOME: lockedHome };
+    const restrictedEnv = {
+      PATH: [lockedPathDir, binDir].join(path.delimiter),
+      HOME: lockedHome,
+    };
+
+    const cleanStamp = runtimeInstallationCandidateStamp({ env: cleanEnv });
+    const bundledOnlyStamp = runtimeInstallationCandidateStamp({ env: bundledOnlyRestrictedEnv });
+    const restrictedStamp = runtimeInstallationCandidateStamp({ env: restrictedEnv });
+    assert.ok(cleanStamp.length > 0, "readable codex candidate must produce a non-empty stamp");
+    assert.equal(
+      bundledOnlyStamp,
+      cleanStamp,
+      "EACCES on bundled ~/.opencode/bin alone must be skipped without affecting readable stamps",
+    );
+    assert.equal(
+      restrictedStamp,
+      cleanStamp,
+      "EACCES on ~/.opencode/bin and unreadable PATH dirs must be skipped without affecting readable stamps",
+    );
+
+    let clockMs = 950_000;
+    let discoverCalls = 0;
+    const refresher = createRuntimeDiscoveryRefresher({
+      discover: async () => {
+        discoverCalls += 1;
+        let complete = false;
+        const witnessed = await discoverRuntimeInstallations({
+          env: restrictedEnv,
+          now: () => "2026-12-13T00:00:00.000Z",
+          onOutcome: (outcome) => {
+            complete = outcome.complete;
+          },
+        });
+        return { witnessed, complete };
+      },
+      candidateStamp: () => runtimeInstallationCandidateStamp({ env: restrictedEnv }),
+      burstCacheMs: RUNTIME_DISCOVERY_BURST_CACHE_MS,
+      nowMs: () => clockMs,
+    });
+
+    const discovered = await refresher.refresh();
+    assert.deepEqual(
+      discovered.map((entry) => entry.kindId),
+      ["codex"],
+      "unrelated provider discovery must succeed when ~/.opencode/bin and a PATH directory return EACCES",
+    );
+    assert.equal(discoverCalls, 1);
+
+    clockMs += 100;
+    await refresher.refresh();
+    assert.equal(discoverCalls, 1, "burst cache must reuse healthy discovery despite unreadable candidate dirs");
+  },
+);
