@@ -5,15 +5,21 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const installScript = path.join(repoRoot, "scripts/install-source.sh");
@@ -74,7 +80,10 @@ exit 0
 
 const npmStub = `#!/bin/sh
 printf 'npm %s\\n' "$*" >> "$STUB_NPM_LOG"
-if [ "$1" = "ci" ]; then mkdir -p node_modules; fi
+if [ "$1" = "ci" ]; then
+  node "$STUB_CI_HELPER"
+  exit $?
+fi
 if [ "$1" = "link" ] && [ "\${STUB_SKIP_LINK:-}" != 1 ]; then
   if [ "\${STUB_WIN_PREFIX:-}" = 1 ]; then
     mkdir -p "$STUB_NPM_PREFIX"
@@ -468,6 +477,215 @@ test("native argv bootstrap rehydrates multiline process.argv and removes the ar
   }
 });
 
+const stubElectronInstallSource = String.raw`const fs=require("node:fs");
+const mirror=process.env.ELECTRON_MIRROR||"";
+if(process.env.STUB_ELECTRON_LOG){fs.appendFileSync(process.env.STUB_ELECTRON_LOG,"mirror="+(mirror||"<default>")+"\n");}
+if(process.env.STUB_CUSTOM_ELECTRON_FAILURE==="1"||(process.env.STUB_DEFAULT_ELECTRON_FAILURE==="1"&&!mirror))process.exit(1);
+`;
+
+const stubNpmCiHelperSource = String.raw`import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+if (process.env.STUB_NPM_PWD_LOG) {
+  writeFileSync(process.env.STUB_NPM_PWD_LOG, process.cwd() + "\n", { flag: "a" });
+}
+if (process.env.STUB_REQUIRE_PREPARE_PROBE === "1") {
+  if (!existsSync(path.join("packages", "cli", "prepare-probe.mjs"))) {
+    process.stderr.write("missing packages/cli/prepare-probe.mjs in staging\n");
+    process.exit(1);
+  }
+  writeFileSync(path.join("packages", "cli", "prepared-in-cwd.txt"), process.cwd());
+}
+rmSync("node_modules", { recursive: true, force: true });
+if (process.env.STUB_NPM_CI_FAIL === "1") {
+  mkdirSync(path.join("node_modules", "@harness-anything"), { recursive: true });
+  process.stderr.write("simulated npm ci failure\n");
+  process.exit(1);
+}
+const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+const hiddenPackages = {};
+for (const [key, entry] of Object.entries(lock.packages ?? {})) {
+  if (key === "" || entry?.optional) continue;
+  hiddenPackages[key] = entry;
+  if (entry?.link === true && typeof entry.resolved === "string") {
+    mkdirSync(path.dirname(key), { recursive: true });
+    const target =
+      process.env.STUB_ABSOLUTE_WS_LINK === "1"
+        ? path.resolve(entry.resolved)
+        : path.relative(path.dirname(key), entry.resolved);
+    symlinkSync(target, key, process.platform === "win32" ? "junction" : "dir");
+    continue;
+  }
+  if (key.startsWith("node_modules/")) {
+    mkdirSync(key, { recursive: true });
+    const name = key.slice("node_modules/".length);
+    writeFileSync(path.join(key, "package.json"), JSON.stringify({ name, version: entry?.version ?? "0.0.0", type: "module" }));
+    writeFileSync(
+      path.join(key, "index.js"),
+      "export const pkgName = " + JSON.stringify(name) + ";\nexport const pkgVersion = " + JSON.stringify(entry?.version ?? "0.0.0") + ";\n",
+    );
+  }
+}
+mkdirSync(path.join("node_modules", "typescript", "bin"), { recursive: true });
+writeFileSync(path.join("node_modules", "typescript", "bin", "tsc"), "");
+const electronRoot = path.join("node_modules", "electron");
+mkdirSync(path.join(electronRoot, "dist"), { recursive: true });
+writeFileSync(path.join(electronRoot, "package.json"), JSON.stringify({ name: "electron", version: "0.0.0" }));
+const binName = process.platform === "win32" ? "electron.exe" : "electron";
+writeFileSync(path.join(electronRoot, "path.txt"), binName + "\n");
+writeFileSync(path.join(electronRoot, "install.js"), process.env.STUB_ELECTRON_INSTALL_SOURCE || "process.exit(0);\n");
+writeFileSync(path.join(electronRoot, "dist", binName), process.platform === "win32" ? "stub" : "#!/bin/sh\nexit 0\n");
+if (process.platform !== "win32") {
+  chmodSync(path.join(electronRoot, "dist", binName), 0o755);
+}
+writeFileSync(
+  path.join("node_modules", ".package-lock.json"),
+  JSON.stringify({ name: lock.name, lockfileVersion: lock.lockfileVersion, requires: lock.requires, packages: hiddenPackages }),
+);
+`;
+
+test(
+  "failing npm ci in staging preserves live node_modules and cleans staging artifacts",
+  { skip: skipOnWindows },
+  () => {
+    withFixture((fixture) => {
+      seedCompleteNodeModules(fixture.installRoot, { yamlVersion: "2.8.0" });
+      const orphanStaging = path.join(fixture.installRoot, ".harness-npm-staging-99999");
+      mkdirSync(orphanStaging, { recursive: true });
+      writeFileSync(path.join(orphanStaging, "stale.txt"), "orphan");
+
+      const result = runInstall(fixture, ["--offline", "--force-deps"], { STUB_NPM_CI_FAIL: "1" });
+      assert.notEqual(result.status, 0);
+      assert.equal(existsSync(orphanStaging), false, "orphan staging dir must be cleaned on startup");
+      const leftoverStaging = readdirSync(fixture.installRoot).filter(
+        (name) => name.startsWith(".harness-npm-staging-") || name.startsWith("node_modules.old."),
+      );
+      assert.deepEqual(leftoverStaging, [], "failed install must not leave staging or backup directories behind");
+
+      const yamlPkg = JSON.parse(
+        readFileSync(path.join(fixture.installRoot, "node_modules/yaml/package.json"), "utf8"),
+      );
+      const cittyPkg = JSON.parse(
+        readFileSync(path.join(fixture.installRoot, "node_modules/citty/package.json"), "utf8"),
+      );
+      assert.equal(yamlPkg.version, "2.8.0");
+      assert.equal(cittyPkg.name, "citty");
+      assert.equal(
+        realpathSync(path.join(fixture.installRoot, "node_modules/@harness-anything/cli")),
+        realpathSync(path.join(fixture.installRoot, "packages/cli")),
+      );
+      const pwdLines = readLines(fixture.npmPwdLog);
+      assert.equal(pwdLines.length, 1);
+      assert.notEqual(path.resolve(pwdLines[0]), realpathSync(fixture.installRoot));
+      assert.equal(realpathSync(path.dirname(pwdLines[0])), realpathSync(fixture.installRoot));
+      assert.match(path.basename(pwdLines[0]), /^\.harness-npm-staging-/u);
+    });
+  },
+);
+
+test(
+  "skips npm ci and restores stamp when stamp is missing but lockfile, key deps, and workspace links match",
+  { skip: skipOnWindows },
+  () => {
+    withFixture((fixture) => {
+      seedCompleteNodeModules(fixture.installRoot, { yamlVersion: "2.9.0", includeStamp: false });
+      const stampPath = path.join(fixture.installRoot, "node_modules/.harness-install-deps.sha256");
+      assert.equal(existsSync(stampPath), false);
+
+      const result = runInstall(fixture, ["--offline"]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(
+        readLines(fixture.npmLog).filter((line) => line === "npm ci").length,
+        0,
+        "matching lockfile and key deps must skip npm ci even without stamp file",
+      );
+      assert.equal(existsSync(stampPath), true, "missing stamp file must be restored");
+
+      // Negative check: removing a key dependency without the stamp must detect the gap and reinstall.
+      rmSync(stampPath, { force: true });
+      rmSync(path.join(fixture.installRoot, "node_modules/yaml"), { recursive: true, force: true });
+      writeFileSync(fixture.npmLog, "");
+      const repaired = runInstall(fixture, ["--offline"]);
+      assert.equal(repaired.status, 0, repaired.stderr);
+      assert.equal(readLines(fixture.npmLog).filter((line) => line === "npm ci").length, 1);
+      assert.equal(existsSync(path.join(fixture.installRoot, "node_modules/yaml/package.json")), true);
+    });
+  },
+);
+
+test(
+  "dependency change swaps staged node_modules atomically and keeps relative workspace symlinks working",
+  { skip: skipOnWindows },
+  async () => {
+    await withFixtureAsync(async (fixture) => {
+      seedCompleteNodeModules(fixture.installRoot, { yamlVersion: "2.8.0" });
+      writeFileSync(
+        path.join(fixture.installRoot, "package.json"),
+        JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }) + "\n",
+      );
+      writeFileSync(
+        path.join(fixture.installRoot, "packages/cli/package.json"),
+        JSON.stringify({ name: "@harness-anything/cli", version: "0.1.0" }) + "\n",
+      );
+      writeFileSync(
+        path.join(fixture.installRoot, "package-lock.json"),
+        JSON.stringify({
+          name: "fixture",
+          lockfileVersion: 3,
+          requires: true,
+          packages: {
+            "": { name: "fixture", workspaces: ["packages/*"] },
+            "packages/cli": { name: "@harness-anything/cli", version: "0.1.0" },
+            "node_modules/@harness-anything/cli": { resolved: "packages/cli", link: true },
+            "node_modules/yaml": { version: "2.9.0", integrity: "sha512-yaml-290" },
+            "node_modules/citty": { version: "0.2.2", integrity: "sha512-citty-022" },
+            "node_modules/new-dep": { version: "1.2.3", integrity: "sha512-new-dep" },
+          },
+        }) + "\n",
+      );
+
+      // Force stub npm ci to emit an absolute symlink into staging to prove post-swap link repair normalizes it.
+      const result = runInstall(fixture, ["--offline"], { STUB_ABSOLUTE_WS_LINK: "1" });
+      assert.equal(result.status, 0, result.stderr);
+
+      const pwdLines = readLines(fixture.npmPwdLog);
+      assert.equal(pwdLines.length, 1);
+      assert.match(path.basename(pwdLines[0]), /^\.harness-npm-staging-/u);
+
+      const leftover = readdirSync(fixture.installRoot).filter(
+        (name) =>
+          name.startsWith(".harness-npm-staging-") ||
+          name.startsWith(".harness-node_modules-old-") ||
+          name.startsWith("node_modules.old."),
+      );
+      assert.deepEqual(leftover, []);
+
+      const wsLink = path.join(fixture.installRoot, "node_modules/@harness-anything/cli");
+      assert.equal(lstatSync(wsLink).isSymbolicLink(), true);
+      assert.equal(path.isAbsolute(readlinkSync(wsLink)), false, "workspace link must be relative after swap");
+      assert.equal(realpathSync(wsLink), realpathSync(path.join(fixture.installRoot, "packages/cli")));
+
+      // Also verify staged workspace prepare script runs in staging without mutating live packages/.
+      writeFileSync(
+        path.join(fixture.installRoot, "packages/cli/prepare-probe.mjs"),
+        'import { writeFileSync } from "node:fs"; writeFileSync("prepared-in-cwd.txt", process.cwd());\n',
+      );
+      const rerun = runInstall(fixture, ["--offline", "--force-deps"], { STUB_REQUIRE_PREPARE_PROBE: "1" });
+      assert.equal(rerun.status, 0, rerun.stderr);
+      assert.equal(existsSync(path.join(fixture.installRoot, "packages/cli/prepared-in-cwd.txt")), false);
+
+      const yamlMod = await import(pathToFileURL(path.join(fixture.installRoot, "node_modules/yaml/index.js")).href);
+      const cittyMod = await import(pathToFileURL(path.join(fixture.installRoot, "node_modules/citty/index.js")).href);
+      const newDepMod = await import(
+        pathToFileURL(path.join(fixture.installRoot, "node_modules/new-dep/index.js")).href
+      );
+      assert.equal(yamlMod.pkgVersion, "2.9.0");
+      assert.equal(cittyMod.pkgName, "citty");
+      assert.equal(newDepMod.pkgVersion, "1.2.3");
+    });
+  },
+);
+
 test(
   "installer fails before printing hints when npm link creates no executable CLI entry",
   { skip: skipOnWindows },
@@ -528,13 +746,17 @@ function createPowerShellFixture(root) {
   writeFileSync(path.join(electronRoot, "path.txt"), "electron.exe\n");
   writeFileSync(path.join(electronRoot, "install.js"), "process.exit(0);\n");
   writeFileSync(path.join(electronRoot, "dist", "electron.exe"), "stub");
+  writeFileSync(path.join(root, "stub-npm-ci.mjs"), stubNpmCiHelperSource);
   writeFileSync(path.join(binDir, "git.cmd"), '@echo off\r\nif "%1"=="-C" shift\r\nexit /b 0\r\n');
   writeFileSync(
     path.join(binDir, "npm.cmd"),
     [
       "@echo off",
       'echo npm %*>> "%STUB_NPM_LOG%"',
-      'if "%1"=="ci" if not exist node_modules mkdir node_modules',
+      'if "%1"=="ci" (',
+      '  node "%STUB_CI_HELPER%"',
+      "  exit /b %ERRORLEVEL%",
+      ")",
       'if "%1"=="link" (',
       '  if not exist "%STUB_NPM_PREFIX%" mkdir "%STUB_NPM_PREFIX%"',
       '  echo @echo off> "%STUB_NPM_PREFIX%\\ha.cmd"',
@@ -550,6 +772,7 @@ function createPowerShellFixture(root) {
     installRoot,
     npmPrefix,
     npmLog: path.join(root, "npm.log"),
+    ciHelper: path.join(root, "stub-npm-ci.mjs"),
   };
 }
 
@@ -567,6 +790,7 @@ function runPowerShellInstall(fixture) {
         HARNESS_NPM_PREFIX: fixture.npmPrefix,
         STUB_NPM_LOG: fixture.npmLog,
         STUB_NPM_PREFIX: fixture.npmPrefix,
+        STUB_CI_HELPER: fixture.ciHelper,
       },
     },
   );
@@ -578,6 +802,64 @@ function withFixture(fn) {
     fn(createFixture(root));
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function withFixtureAsync(fn) {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-install-source-"));
+  try {
+    await fn(createFixture(root));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function seedCompleteNodeModules(installRoot, options = {}) {
+  const yamlVersion = options.yamlVersion ?? "2.9.0";
+  const includeStamp = options.includeStamp ?? true;
+  writeFileSync(
+    path.join(installRoot, "package.json"),
+    JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }) + "\n",
+  );
+  writeFileSync(
+    path.join(installRoot, "packages/cli/package.json"),
+    JSON.stringify({ name: "@harness-anything/cli", version: "0.1.0" }) + "\n",
+  );
+  const packages = {
+    "": { name: "fixture", workspaces: ["packages/*"] },
+    "packages/cli": { name: "@harness-anything/cli", version: "0.1.0" },
+    "node_modules/@harness-anything/cli": { resolved: "packages/cli", link: true },
+    "node_modules/yaml": { version: yamlVersion, integrity: `sha512-yaml-${yamlVersion}` },
+    "node_modules/citty": { version: "0.2.2", integrity: "sha512-citty-022" },
+  };
+  writeFileSync(
+    path.join(installRoot, "package-lock.json"),
+    JSON.stringify({ name: "fixture", lockfileVersion: 3, requires: true, packages }) + "\n",
+  );
+  const hiddenPackages = { ...packages };
+  delete hiddenPackages[""];
+  writeFileSync(
+    path.join(installRoot, "node_modules/.package-lock.json"),
+    JSON.stringify({ name: "fixture", lockfileVersion: 3, requires: true, packages: hiddenPackages }) + "\n",
+  );
+  for (const [name, version] of [
+    ["yaml", yamlVersion],
+    ["citty", "0.2.2"],
+  ]) {
+    const dir = path.join(installRoot, "node_modules", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version, type: "module" }));
+    writeFileSync(
+      path.join(dir, "index.js"),
+      `export const pkgName = ${JSON.stringify(name)};\nexport const pkgVersion = ${JSON.stringify(version)};\n`,
+    );
+  }
+  const wsLink = path.join(installRoot, "node_modules/@harness-anything/cli");
+  mkdirSync(path.dirname(wsLink), { recursive: true });
+  rmSync(wsLink, { recursive: true, force: true });
+  symlinkSync("../../packages/cli", wsLink, "dir");
+  if (!includeStamp) {
+    rmSync(path.join(installRoot, "node_modules/.harness-install-deps.sha256"), { force: true });
   }
 }
 
@@ -613,23 +895,19 @@ function createFixture(root) {
   mkdirSync(path.join(electronRoot, "dist"), { recursive: true });
   writeFileSync(path.join(electronRoot, "package.json"), '{"name":"electron","version":"0.0.0"}\n');
   writeFileSync(path.join(electronRoot, "path.txt"), "electron\n");
-  writeExecutable(
-    path.join(electronRoot, "install.js"),
-    String.raw`const fs=require("node:fs");
-const mirror=process.env.ELECTRON_MIRROR||"";
-fs.appendFileSync(process.env.STUB_ELECTRON_LOG,"mirror="+(mirror||"<default>")+"\n");
-if(process.env.STUB_CUSTOM_ELECTRON_FAILURE==="1"||(process.env.STUB_DEFAULT_ELECTRON_FAILURE==="1"&&!mirror))process.exit(1);
-`,
-  );
+  writeExecutable(path.join(electronRoot, "install.js"), stubElectronInstallSource);
   writeExecutable(path.join(electronRoot, "dist", "electron"), "#!/bin/sh\nexit 0\n");
+  writeFileSync(path.join(root, "stub-npm-ci.mjs"), stubNpmCiHelperSource);
   writeExecutable(path.join(binDir, "git"), gitStub);
   writeExecutable(path.join(binDir, "npm"), npmStub);
   return {
     binDir,
     installRoot,
     npmPrefix,
+    ciHelper: path.join(root, "stub-npm-ci.mjs"),
     gitLog: path.join(root, "git.log"),
     npmLog: path.join(root, "npm.log"),
+    npmPwdLog: path.join(root, "npm-pwd.log"),
   };
 }
 
@@ -653,6 +931,9 @@ function runInstall(fixture, args, env = {}) {
       HARNESS_NPM_PREFIX: fixture.npmPrefix,
       STUB_GIT_LOG: fixture.gitLog,
       STUB_NPM_LOG: fixture.npmLog,
+      STUB_NPM_PWD_LOG: fixture.npmPwdLog,
+      STUB_CI_HELPER: fixture.ciHelper,
+      STUB_ELECTRON_INSTALL_SOURCE: stubElectronInstallSource,
       STUB_ELECTRON_LOG: path.join(path.dirname(fixture.gitLog), "electron.log"),
       STUB_NPM_PREFIX: fixture.npmPrefix,
       ...env,
