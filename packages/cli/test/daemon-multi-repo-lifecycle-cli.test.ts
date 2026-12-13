@@ -11,6 +11,7 @@ import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import {
   cli,
+  git,
   register,
   run,
   runMaybe,
@@ -19,6 +20,7 @@ import {
   stop,
   trackLedgerReaders,
 } from "./daemon-multi-repo-lifecycle-cli.fixtures.ts";
+import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("daemon stop requires a mounted root unless --daemon-id is explicit", async (t) => {
