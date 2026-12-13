@@ -451,6 +451,7 @@ function listEffectiveStandingPolicies(
       state: "in_effect",
       decisionClass: "standing_policy",
       withBody: false,
+      withRelations: false,
       limit: STANDING_SCAN_PAGE_SIZE,
       ...(cursor === undefined ? {} : { cursor }),
     });

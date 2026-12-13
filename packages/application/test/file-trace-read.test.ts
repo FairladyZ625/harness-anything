@@ -718,3 +718,63 @@ test("review with a disabled Decision section performs no Decision reads", () =>
   assert.ok(calls.some((call) => call.method === "searchFacts"));
   assert.ok(calls.every((call) => call.method !== "listDecisions"));
 });
+
+test("trace and review trace pass withRelations: false on every listDecisions call with identical output", () => {
+  const withRelationsRow = {
+      ...decision("dec_MOD_REL", "in_effect", ["packages/daemon/src"], "Never bypass canonical writes."),
+      decisionClass: "standing_policy" as const,
+      relations: [
+        {
+          relation_id: "rel_1",
+          source: "decision/dec_MOD_REL",
+          target: "task/task_00000000000000000000000001",
+          type: "derives",
+          direction: "directed",
+          strength: "strong",
+          origin: "declared",
+          rationale: "unused by trace",
+          state: "active",
+        },
+      ],
+    },
+    withoutRelationsRow = { ...withRelationsRow, relations: [] };
+
+  const runWith = (respectFlag: boolean) => {
+    const { projection, calls } = fixture();
+    const wrapped = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        const row = respectFlag && filters.withRelations === false ? withoutRelationsRow : withRelationsRow;
+        return { ...cut(), decisions: filters.state === "in_effect" ? [row] : [] };
+      },
+    } as unknown as TraceProjection;
+    const gitHistory = port().gitHistory;
+    const fileTrace = traceFileCausalHistory({ projection: wrapped, path: PATH, gitHistory });
+    const passive = selectPassiveTraceContext({
+      projection: wrapped,
+      planBody: `Edit \`${PATH}\`.`,
+      gitHistory,
+      excludeDecisionIds: [],
+      excludeFactRefs: [],
+      maxDecisions: 2,
+      maxFacts: 3,
+    });
+    const review = selectReviewTraceContext({ projection: wrapped, changedPaths: [PATH] });
+    const listCalls = calls.filter((call) => call.method === "listDecisions");
+    assert.ok(listCalls.length >= 4);
+    for (const call of listCalls) {
+      assert.equal((call.args as Record<string, unknown>).withRelations, false);
+      assert.equal((call.args as Record<string, unknown>).withBody, false);
+    }
+    const cutSummary = (reads: readonly { status: string; watermark: number; sourceRevision: number }[]) =>
+      reads.map(({ status, watermark, sourceRevision }) => ({ status, watermark, sourceRevision }));
+    return {
+      fileTrace,
+      passive: passive === null ? null : { ...passive, reads: cutSummary(passive.reads) },
+      review: { ...review, reads: cutSummary(review.reads) },
+    };
+  };
+
+  assert.deepEqual(runWith(true), runWith(false));
+});

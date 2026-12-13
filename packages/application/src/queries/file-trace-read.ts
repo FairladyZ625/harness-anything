@@ -437,6 +437,7 @@ function traceGraph(input: {
       state: "in_effect",
       modulePrefixes: prefixes,
       withBody: false,
+      withRelations: false,
       limit: sectionRows,
     });
   reads.push(moduleRead);
@@ -573,6 +574,7 @@ function traceStandingPolicies(
       state: "superseded",
       modulePrefixes: prefixes,
       withBody: false,
+      withRelations: false,
       limit: TRACE_SECTION_ROWS,
     });
   reads.push(supersededRead);
@@ -583,6 +585,7 @@ function traceStandingPolicies(
         state,
         search: topic,
         withBody: false,
+        withRelations: false,
         limit: TRACE_SECTION_ROWS,
       });
       reads.push(read);
@@ -917,6 +920,7 @@ export function selectReviewTraceContext(input: {
           state: "in_effect",
           modulePrefixes: prefixes,
           withBody: false,
+          withRelations: false,
           limit: decisionLimit,
         })
       : null;
