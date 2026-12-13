@@ -145,10 +145,12 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     (command === "fleet" && argv[firstCliCommandIndex(argv) + 1] === "center")
   ) {
     const control = await loadControl();
-    return control.runCittyControlDomain(command, argv, emit, {
-      runDaemonControl: control.runDaemonControl,
-      runFeishuBridgeControl: control.runFeishuBridgeControl,
-    });
+    const resolved = await control.resolveCittyControlDomain(command);
+    if (resolved === "doctor") return control.runDoctorCommand(argv, emit);
+    if (resolved === "backup") return control.runBackupRetentionCommand(argv, emit);
+    if (resolved === "ledger") return control.runLedgerAuditVerifyCommand(argv, emit);
+    if (resolved === "channel") return control.runFeishuBridgeControl(argv, emit);
+    if (resolved !== undefined) return control.runDaemonControl(argv, emit);
   }
   const parseStartedAt = cliPhaseStart(),
     parsed = parseThinCommand(explainHelpOverlay?.argv ?? argv);

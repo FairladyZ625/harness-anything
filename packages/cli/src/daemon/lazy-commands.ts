@@ -7,37 +7,42 @@ export async function runProofCommand(argv: readonly string[]): Promise<number> 
 }
 
 type ControlReceiptEmitter = (receipt: Record<string, unknown>, json: boolean) => void;
+export type CittyControlDomain =
+  | "doctor"
+  | "backup"
+  | "ledger"
+  | "channel"
+  | "daemon"
+  | "gui"
+  | "fde"
+  | "edge"
+  | "fleet";
 
-/** Route local control-plane domains through citty lazy subcommands without eager static imports. */
-export async function runCittyControlDomain(
-  domain: string,
-  argv: readonly string[],
-  emit: ControlReceiptEmitter,
-  handlers: {
-    readonly runDaemonControl: (argv: readonly string[], emit: ControlReceiptEmitter) => Promise<number>;
-    readonly runFeishuBridgeControl: (argv: readonly string[], emit: ControlReceiptEmitter) => Promise<number>;
-  },
-): Promise<number> {
-  let exitCode = 0;
-  const capture = async (fn: () => Promise<number>) => {
-    exitCode = await fn();
-  };
+/** Resolve a local control-plane domain through citty lazy subcommands without obscuring static call edges. */
+export async function resolveCittyControlDomain(domain: string): Promise<CittyControlDomain | undefined> {
+  let selected: CittyControlDomain | undefined;
+  const pick = (name: CittyControlDomain) =>
+    defineCommand({
+      run() {
+        selected = name;
+      },
+    });
   const root = defineCommand({
     meta: { name: "ha", description: "Harness Anything lazy control router" },
     subCommands: {
-      doctor: defineCommand({ run: () => capture(() => runDoctorCommand(argv, emit)) }),
-      backup: defineCommand({ run: () => capture(() => runBackupRetentionCommand(argv, emit)) }),
-      ledger: defineCommand({ run: () => capture(() => runLedgerAuditVerifyCommand(argv, emit)) }),
-      channel: defineCommand({ run: () => capture(() => handlers.runFeishuBridgeControl(argv, emit)) }),
-      daemon: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
-      gui: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
-      fde: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
-      edge: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
-      fleet: defineCommand({ run: () => capture(() => handlers.runDaemonControl(argv, emit)) }),
+      doctor: pick("doctor"),
+      backup: pick("backup"),
+      ledger: pick("ledger"),
+      channel: pick("channel"),
+      daemon: pick("daemon"),
+      gui: pick("gui"),
+      fde: pick("fde"),
+      edge: pick("edge"),
+      fleet: pick("fleet"),
     },
   });
   await runCommand(root, { rawArgs: [domain] });
-  return exitCode;
+  return selected;
 }
 
 export async function runOfflineCommandLazy(argv: readonly string[], emit: ControlReceiptEmitter): Promise<number> {
