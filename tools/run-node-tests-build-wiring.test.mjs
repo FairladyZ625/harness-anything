@@ -30,6 +30,7 @@ function runnerFixture(linked = true) {
     "integration-test-weights.json",
     "fast-contract-test-weights.json",
     "test-quarantine.mjs",
+    "wall-clock-receipt.mjs",
     "test-quarantine.json",
     "node-test-file-activity-reporter.mjs",
     "node-test-failure-reporter.mjs",
