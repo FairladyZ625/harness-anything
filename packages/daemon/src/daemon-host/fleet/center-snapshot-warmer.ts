@@ -15,7 +15,43 @@ export const DEFAULT_SNAPSHOT_WARM_INTERVAL_MS = 10 * 60 * 1000;
 /** Default revision lag past the latest warm snapshot that triggers a background rolling refresh. */
 export const DEFAULT_SNAPSHOT_WARM_LAG_REVISIONS = 10_000;
 
+/** Default spacing between consecutive repository snapshot builds in one warm sweep. */
+export const DEFAULT_SNAPSHOT_WARM_INTER_REPO_DELAY_MS = 2_000;
+
 export type SnapshotWarmAction = "skip" | "build_cold" | "build_rolling";
+
+interface SnapshotWarmRepoCandidate {
+  readonly repoId: string;
+  readonly state: string;
+  readonly mode?: string | null;
+}
+
+/**
+ * Selects attached repositories with edge-replication demand for background snapshot warming:
+ * - `"remote-center"` repositories always serve remote edges and pre-warm even before the first edge joins.
+ * - `"local"` (or omitted mode) repositories are warmed only once at least one durable replication slot exists,
+ *   keeping startup warm cost O(K) in edge-served repositories rather than O(N) in local repositories.
+ * - Non-attached, `"remote-edge"`, `"remote-proxy"`, and excluded (relocated/migrating) repositories are skipped.
+ */
+export function selectSnapshotWarmRepoIds(input: {
+  readonly repos: readonly SnapshotWarmRepoCandidate[];
+  readonly replicationSlots: readonly { readonly repoId: string }[];
+  readonly isExcluded?: (repoId: string) => boolean;
+}): readonly string[] {
+  const slottedRepoIds = new Set<string>();
+  for (const slot of input.replicationSlots) slottedRepoIds.add(slot.repoId);
+  const eligible: string[] = [];
+  for (const repo of input.repos) {
+    if (repo.state !== "attached") continue;
+    const isRemoteCenter = repo.mode === "remote-center";
+    const isLocal = repo.mode === undefined || repo.mode === "local";
+    if (!isRemoteCenter && !isLocal) continue;
+    if (!isRemoteCenter && !slottedRepoIds.has(repo.repoId)) continue;
+    if (input.isExcluded?.(repo.repoId)) continue;
+    eligible.push(repo.repoId);
+  }
+  return eligible;
+}
 
 /**
  * Pure decision rule for whether a repository's v4 basebackup cache needs a background warm build:
@@ -63,6 +99,7 @@ export interface CenterSnapshotWarmerOptions {
   readonly enabled: boolean;
   readonly initialDelayMs: number;
   readonly intervalMs: number;
+  readonly interRepoDelayMs?: number;
   readonly warmLagRevisions: number;
   readonly boundaryRevisions: number;
   readonly retentionWindowCommits: number;
@@ -100,8 +137,11 @@ const WARM_MODE: BaseBackupMode = "split";
  */
 export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions): CenterSnapshotWarmer {
   const nowMs = options.nowMs ?? (() => Date.now());
+  const rawInterRepoDelayMs = options.interRepoDelayMs ?? DEFAULT_SNAPSHOT_WARM_INTER_REPO_DELAY_MS;
+  const interRepoDelayMs = Number.isFinite(rawInterRepoDelayMs) ? Math.max(0, Math.floor(rawInterRepoDelayMs)) : 0;
   let activeRepoId: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let finishInterRepoDelay: (() => void) | null = null;
   let inFlightSweep: Promise<void> | null = null;
   let started = false;
   let stopped = false;
@@ -119,10 +159,36 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
     timer = null;
   };
 
+  const clearInterRepoDelay = (): void => {
+    const finish = finishInterRepoDelay;
+    finishInterRepoDelay = null;
+    finish?.();
+  };
+
+  const waitInterRepoDelay = (delayMs: number): Promise<void> => {
+    if (delayMs <= 0 || stopped || options.signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(delayTimer);
+        options.signal.removeEventListener("abort", done);
+        if (finishInterRepoDelay === done) finishInterRepoDelay = null;
+        resolve();
+      };
+      const delayTimer = setTimeout(done, delayMs);
+      delayTimer.unref?.();
+      finishInterRepoDelay = done;
+      options.signal.addEventListener("abort", done, { once: true });
+    });
+  };
+
   const stop = (): void => {
     if (stopped) return;
     stopped = true;
     clearScheduledTimer();
+    clearInterRepoDelay();
     options.signal.removeEventListener("abort", stop);
   };
 
@@ -150,8 +216,7 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
     options.onError?.(repoId, error);
   };
 
-  const warmRepo = async (repoId: string): Promise<void> => {
-    if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return;
+  const planWarm = (repoId: string) => {
     const currentHead = options.readReplicationHead(repoId);
     const segmentRevision = segmentBoundaryForRevision(currentHead.revision, options.boundaryRevisions);
     const cacheKey = snapshotCacheKey(repoId, WARM_FORMAT, WARM_MODE, segmentRevision);
@@ -170,20 +235,33 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
       warmLagRevisions: options.warmLagRevisions,
       nowMs: nowMs(),
     });
-    if (action === "skip") return;
+    return { currentHead, segmentRevision, cacheKey, cached, action };
+  };
+
+  const warmRepo = async (repoId: string, shouldDelayBeforeBuild: boolean): Promise<boolean> => {
+    if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return false;
+    let plan = planWarm(repoId);
+    if (plan.action === "skip") return false;
+    if (shouldDelayBeforeBuild && interRepoDelayMs > 0) {
+      await waitInterRepoDelay(interRepoDelayMs);
+      if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return false;
+      plan = planWarm(repoId);
+      if (plan.action === "skip") return false;
+    }
     activeRepoId = repoId;
     try {
       const built = options.startWarmBuild({
         repoId,
         mode: WARM_MODE,
         format: WARM_FORMAT,
-        segmentRevision,
-        cacheKey,
-        history: currentHead.history,
-        publishImmediately: action === "build_cold",
-        ...(action === "build_rolling" && cached && !cached.retired ? { superseding: cached } : {}),
+        segmentRevision: plan.segmentRevision,
+        cacheKey: plan.cacheKey,
+        history: plan.currentHead.history,
+        publishImmediately: plan.action === "build_cold",
+        ...(plan.action === "build_rolling" && plan.cached && !plan.cached.retired ? { superseding: plan.cached } : {}),
       });
       await built.archive;
+      return true;
     } finally {
       activeRepoId = null;
     }
@@ -192,11 +270,14 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
   const runSweep = async (): Promise<void> => {
     if (stopped || options.signal.aborted || options.isDraining()) return;
     const repoIds = options.listEligibleRepoIds();
+    let builtInSweep = false;
     for (const repoId of repoIds) {
       if (stopped || options.signal.aborted || options.isDraining()) break;
-      await warmRepo(repoId).catch((error: unknown) => {
+      const didBuild = await warmRepo(repoId, builtInSweep).catch((error: unknown) => {
         reportError(repoId, error);
+        return false;
       });
+      if (didBuild) builtInSweep = true;
     }
   };
 

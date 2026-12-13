@@ -71,6 +71,8 @@ export interface FleetCenterOptions {
   readonly replicationSnapshotWarmIntervalMs?: number;
   /** Revision lag past the latest warm snapshot that triggers a background rolling refresh (default 10,000). */
   readonly replicationSnapshotWarmLagRevisions?: number;
+  /** Delay between consecutive repository warm snapshot builds during a single sweep (default 2s). */
+  readonly replicationSnapshotWarmInterRepoDelayMs?: number;
   /**
    * Positive byte floor for cold-eligible terminal-task payloads in v4.
    * Omit or set 0 (the default) to defer every such payload regardless of size.

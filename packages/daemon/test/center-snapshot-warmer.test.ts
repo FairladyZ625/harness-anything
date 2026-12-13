@@ -10,6 +10,7 @@ import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task
 import {
   activateEmptyCanonicalGeneration,
   openReplicaProjection,
+  openReplicationSlots,
   openSqliteEventStore,
   startBaseBackup,
   type BaseBackupArchive,
@@ -17,7 +18,11 @@ import {
 } from "@harness-anything/storage";
 import { listenFleetTls } from "../src/daemon-host/fleet/center-listener.ts";
 import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
-import { createCenterSnapshotWarmer, snapshotWarmAction } from "../src/daemon-host/fleet/center-snapshot-warmer.ts";
+import {
+  createCenterSnapshotWarmer,
+  selectSnapshotWarmRepoIds,
+  snapshotWarmAction,
+} from "../src/daemon-host/fleet/center-snapshot-warmer.ts";
 import type { CachedBackupEntry } from "../src/daemon-host/fleet/snapshot-segments.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -83,8 +88,8 @@ function makeCachedEntry(overrides: Partial<CachedBackupEntry> = {}): CachedBack
   };
 }
 
-async function seedWarmRepo(root: string, repoId: string) {
-  const repoRoot = path.join(root, "center-repo");
+async function seedWarmRepo(root: string, repoId: string, subdir = "center-repo") {
+  const repoRoot = path.join(root, subdir);
   mkdirSync(repoRoot, { recursive: true });
   activateEmptyCanonicalGeneration({ rootInput: repoRoot, repoId });
   const ledgerPath = path.join(repoRoot, ".harness", "store", "generations", "3", "ledger.sqlite");
@@ -303,6 +308,30 @@ test("createCenterSnapshotWarmer respects enabled=false and drains cleanly on cl
   assert.equal(warmStarts, 0, "disabled warmer must never trigger builds");
 });
 
+test("selectSnapshotWarmRepoIds selects remote-center and slotted local repos while skipping unslotted local, edge, and excluded repos", () => {
+  const selected = selectSnapshotWarmRepoIds({
+    repos: [
+      { repoId: "pure-center", state: "attached", mode: "remote-center" },
+      { repoId: "local-slotted", state: "attached", mode: "local" },
+      { repoId: "local-unslotted", state: "attached", mode: "local" },
+      { repoId: "omitted-slotted", state: "attached" },
+      { repoId: "omitted-unslotted", state: "attached" },
+      { repoId: "edge-with-stale-slot", state: "attached", mode: "remote-edge" },
+      { repoId: "proxy-repo", state: "attached", mode: "remote-proxy" },
+      { repoId: "warming-center", state: "warming", mode: "remote-center" },
+      { repoId: "relocated-center", state: "attached", mode: "remote-center" },
+    ],
+    replicationSlots: [
+      { repoId: "local-slotted" },
+      { repoId: "local-slotted" },
+      { repoId: "omitted-slotted" },
+      { repoId: "edge-with-stale-slot" },
+    ],
+    isExcluded: (repoId) => repoId === "relocated-center",
+  });
+  assert.deepEqual(selected, ["pure-center", "local-slotted", "omitted-slotted"]);
+});
+
 test(
   "center pre-warms v4 snapshot in background so first edge hits warm cache, and rolls on revision lag",
   { timeout: 60_000 },
@@ -358,7 +387,7 @@ test(
             daemonId: "center",
             version: "test",
             startedAt: "2026-12-07T00:00:00.000Z",
-            repos: [{ repoId, rootDir: seeded.repoRoot, state: "attached", mode: "local" }],
+            repos: [{ repoId, rootDir: seeded.repoRoot, state: "attached", mode: "remote-center" }],
           }) as never,
         replica: () => ({
           ledgerCut: () => ({ repoId, revision: 1, headDigest: `sha256:${"0".repeat(64)}` }),
@@ -458,8 +487,8 @@ test(
 
     await waitUntil(() => {
       const pins = listPinnedSnapshots(stateRoot, repoId);
-      return pins.some((pin) => pin.snapshotId !== firstPin.snapshotId && pin.position.revision >= 3);
-    }, "rolling warm snapshot refresh after revision lag");
+      return pins.length === 1 && pins[0]!.snapshotId !== firstPin.snapshotId && pins[0]!.position.revision >= 3;
+    }, "rolling warm snapshot refresh and retirement of superseded idle pin");
 
     assert.equal(backupBuildCount, 2, "warmer rolls exactly one new snapshot when lag reaches threshold");
     const rolledPins = listPinnedSnapshots(stateRoot, repoId);
@@ -516,7 +545,7 @@ test(
             daemonId: "center",
             version: "test",
             startedAt: "2026-12-07T00:00:00.000Z",
-            repos: [{ repoId, rootDir: seeded.repoRoot, state: "attached", mode: "local" }],
+            repos: [{ repoId, rootDir: seeded.repoRoot, state: "attached", mode: "remote-center" }],
           }) as never,
         replica: () => ({
           ledgerCut: () => ({ repoId, revision: 1, headDigest: `sha256:${"0".repeat(64)}` }),
@@ -568,5 +597,313 @@ test(
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(unhandled.length, 0, "aborted background warm build must not emit unhandledRejection");
     assert.equal(listPinnedSnapshots(stateRoot, repoId).length, 0, "aborted build leaves no pinned snapshot");
+  },
+);
+
+test(
+  "center skips pure local repos without replication slots, warms slotted local repos, adopts newly joined local repos, and reuses valid persisted pins on restart",
+  { timeout: 60_000 },
+  async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-center-warm-demand-"));
+    let center: Awaited<ReturnType<typeof listenFleetTls>> | null = null;
+    t.after(async () => {
+      await center?.close();
+      removeTempRepository(root);
+    });
+
+    const idleRepoIds = ["local-idle-1", "local-idle-2", "local-idle-3", "local-idle-4", "local-idle-5"] as const;
+    const slottedRepoId = "local-slotted";
+    const allRepoIds = [...idleRepoIds, slottedRepoId] as const;
+    const seededById = new Map<string, Awaited<ReturnType<typeof seedWarmRepo>>>();
+    for (const id of allRepoIds) {
+      seededById.set(id, await seedWarmRepo(root, id, `repo-${id}`));
+    }
+
+    const tls = makeSelfSignedTls(path.join(root, "tls"));
+    const stateRoot = path.join(root, "center-state");
+    mkdirSync(stateRoot, { recursive: true });
+    // Pre-register a durable replication slot ONLY for `local-slotted`.
+    const initialSlots = openReplicationSlots(path.join(stateRoot, "replication-slots.sqlite"));
+    try {
+      initialSlots.claim({ repoId: slottedRepoId, nodeId: "edge-existing" }, "hist-existing");
+    } finally {
+      initialSlots.close();
+    }
+
+    const buildCounts = new Map<string, number>();
+    const totalBuilds = () => [...buildCounts.values()].reduce((sum, count) => sum + count, 0);
+    const startCenter = () =>
+      listenFleetTls({
+        stateRoot,
+        key: tls.key,
+        cert: tls.cert,
+        replicaDiskQuotaBytes: 64 * 1024 * 1024,
+        replicationSnapshotSegmentBoundaryRevisions: 50,
+        replicationSnapshotWarmInitialDelayMs: 20,
+        replicationSnapshotWarmIntervalMs: 50,
+        replicationSnapshotWarmLagRevisions: 2,
+        replicationSnapshotWarmInterRepoDelayMs: 0,
+        replicationSnapshotMaxPins: 8,
+        authenticate: (nodeId, credential) => credential === `secret-${nodeId}`,
+        nodeOwner: () => "owner",
+        verifyReplica: async (auth) => ({
+          transportKind: "fleet-tls",
+          fleetReplicaPrincipal: {
+            personId: auth.nodePrincipal!.personId,
+            nodeId: auth.nodePrincipal!.nodeId,
+            expiresAt: Date.now() + 60_000,
+          },
+          oidcPrincipal: {
+            personId: auth.nodePrincipal!.personId,
+            issuer: "https://auth.example.test",
+            subject: auth.nodePrincipal!.personId,
+            accessToken: "tok",
+            expiresAt: Date.now() + 60_000,
+            scopes: ["repository-read"],
+          },
+        }),
+        host: {
+          status: () =>
+            ({
+              ok: true,
+              daemonId: "workstation-center",
+              version: "test",
+              startedAt: "2026-12-13T00:00:00.000Z",
+              repos: allRepoIds.map((repoId) => ({
+                repoId,
+                rootDir: seededById.get(repoId)!.repoRoot,
+                state: "attached",
+                mode: "local",
+              })),
+            }) as never,
+          replica: (repoId) => ({
+            ledgerCut: () => ({ repoId, revision: 1, headDigest: `sha256:${"0".repeat(64)}` }),
+            backup: async (request, signal): Promise<BaseBackupArchive> => {
+              buildCounts.set(repoId, (buildCounts.get(repoId) ?? 0) + 1);
+              const seeded = seededById.get(repoId)!;
+              const started = await startBaseBackup(
+                {
+                  ledgerPath: seeded.ledgerPath,
+                  projectionPath: seeded.projectionPath,
+                  directory: request.directory,
+                  mode: request.mode,
+                  format: request.format,
+                  hotSetThresholdBytes: request.hotSetThresholdBytes,
+                },
+                signal,
+              );
+              return await started.complete;
+            },
+            kick: () => undefined,
+            close: () => undefined,
+          }),
+          pruneReplicationLog: async () => undefined,
+          run: async () => {
+            throw new Error("unused");
+          },
+          read: async () => {
+            throw new Error("unused");
+          },
+          awaitRuntimeSessions: async () => undefined,
+          runtimeIngress: async () => {
+            throw new Error("unused");
+          },
+          settleMaterialization: async () => undefined,
+          authorize: async () => ({ outcome: "allowed" }) as never,
+          readDispatchLifecycle: async () => {
+            throw new Error("unused");
+          },
+          readNodeAutoClaimCandidates: async () => {
+            throw new Error("unused");
+          },
+          readNodeAutoDispatchCandidates: async () => {
+            throw new Error("unused");
+          },
+        },
+      });
+
+    center = await startCenter();
+
+    // 1. Negative control: ONLY the 1 slotted local repo is warmed; all 5 pure-local repos have 0 builds.
+    await waitUntil(() => listPinnedSnapshots(stateRoot, slottedRepoId).length === 1, "slotted local repo warm build");
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    assert.equal(totalBuilds(), 1, "startup sweep must warm only the 1 slotted repo, not all 6");
+    assert.equal(buildCounts.get(slottedRepoId), 1);
+    for (const idleId of idleRepoIds) {
+      assert.equal(buildCounts.get(idleId) ?? 0, 0, `pure local repo ${idleId} must not be warmed`);
+      assert.equal(listPinnedSnapshots(stateRoot, idleId).length, 0);
+    }
+
+    // 2. First edge joins a previously pure-local repo (`local-idle-1`) -> creates replication slot ->
+    //    subsequent warmer sweeps roll snapshots for it when head advances.
+    const joinedRepoId = idleRepoIds[0];
+    const controller = new AbortController();
+    let appliedPos: ReplicationPosition | null = null;
+    await runFleetReplicaStream({
+      hostname: "127.0.0.1",
+      port: center.port,
+      ca: tls.ca,
+      servername: "localhost",
+      nodeId: "edge-new-join",
+      credential: "secret-edge-new-join",
+      readAccessToken: async () => "device-token-edge-new-join",
+      repoId: joinedRepoId,
+      viewRoot: path.join(root, "edge-new-join-views"),
+      diskQuotaBytes: 64 * 1024 * 1024,
+      signal: controller.signal,
+      onApplied: (pos) => {
+        appliedPos = pos;
+        controller.abort(new Error("synced"));
+      },
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) throw error;
+    });
+    assert.ok(appliedPos, "first edge must sync local-idle-1");
+    const joinedBuildsAfterSync = buildCounts.get(joinedRepoId) ?? 0;
+    assert.equal(joinedBuildsAfterSync, 1, "first edge triggers one on-demand basebackup");
+
+    const joinedSeeded = seededById.get(joinedRepoId)!;
+    await joinedSeeded.appendTask("task_warm_join_2", "Join Advance 2");
+    await joinedSeeded.appendTask("task_warm_join_3", "Join Advance 3");
+    await waitUntil(
+      () => listPinnedSnapshots(stateRoot, joinedRepoId).some((pin) => pin.position.revision >= 3),
+      "newly slotted local repo rolled by warmer",
+    );
+    assert.equal(
+      buildCounts.get(joinedRepoId),
+      joinedBuildsAfterSync + 1,
+      "warmer adopts previously pure-local repo once a replication slot exists",
+    );
+    for (const stillIdleId of idleRepoIds.slice(1)) {
+      assert.equal(buildCounts.get(stillIdleId) ?? 0, 0, `unslotted local repo ${stillIdleId} stays skipped`);
+    }
+
+    // 3. Restarting center with the same stateRoot reuses valid persisted pins on disk with 0 rebuilds.
+    await center.close();
+    center = null;
+    buildCounts.clear();
+    center = await startCenter();
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.equal(totalBuilds(), 0, "restart must reuse valid persisted v4 pins without rebuilding");
+  },
+);
+
+test(
+  "createCenterSnapshotWarmer spaces consecutive builds by interRepoDelayMs and cancels wait immediately on abort or close",
+  { timeout: 10_000 },
+  async () => {
+    // Part A: spaces consecutive real builds by interRepoDelayMs, with no delay for skipped fresh repos.
+    const built: Array<{ readonly repoId: string; readonly startedAt: number; readonly finishedAt: number }> = [];
+    const head: ReplicationPosition = { history: "h1", sequence: 10, revision: 10 };
+    const freshCached = makeCachedEntry({
+      repoId: "repo-fresh",
+      positionHistory: "h1",
+      positionSequence: 10,
+      positionRevision: 10,
+      expiresAtMs: Date.now() + 60_000,
+    });
+    const controllerA = new AbortController();
+    const warmerA = createCenterSnapshotWarmer({
+      enabled: true,
+      initialDelayMs: 5,
+      intervalMs: 60_000,
+      interRepoDelayMs: 80,
+      warmLagRevisions: 5,
+      boundaryRevisions: 100,
+      retentionWindowCommits: 1000,
+      snapshotPinTtlMs: 60_000,
+      snapshotMaxPins: 4,
+      snapshotMaxBytes: 1024 * 1024,
+      signal: controllerA.signal,
+      isDraining: () => false,
+      listEligibleRepoIds: () => ["repo-1", "repo-fresh", "repo-2"],
+      readReplicationHead: () => head,
+      getCachedBackup: (key) => (key.startsWith("repo-fresh:") ? freshCached : undefined),
+      isWalAvailable: () => true,
+      retireBackup: () => undefined,
+      evictSnapshotsIfNeeded: () => undefined,
+      startWarmBuild: ({ repoId }) => {
+        const startedAt = Date.now();
+        const finishedAt = startedAt;
+        built.push({ repoId, startedAt, finishedAt });
+        return makeCachedEntry({ repoId });
+      },
+    });
+    warmerA.start();
+    await waitUntil(() => built.length === 2, "both non-fresh repos to build");
+    await warmerA.close();
+    assert.deepEqual(
+      built.map((item) => item.repoId),
+      ["repo-1", "repo-2"],
+    );
+    const gapMs = built[1]!.startedAt - built[0]!.finishedAt;
+    assert.ok(gapMs >= 60, `expected inter-repo delay >= 60ms between repo-1 and repo-2, got ${gapMs}ms`);
+
+    // Part B: AbortSignal immediately cancels an in-flight 60s interRepoDelayMs wait (well inside 10s test timeout).
+    const builtB: string[] = [];
+    const controllerB = new AbortController();
+    const warmerB = createCenterSnapshotWarmer({
+      enabled: true,
+      initialDelayMs: 5,
+      intervalMs: 60_000,
+      interRepoDelayMs: 60_000,
+      warmLagRevisions: 5,
+      boundaryRevisions: 100,
+      retentionWindowCommits: 1000,
+      snapshotPinTtlMs: 60_000,
+      snapshotMaxPins: 4,
+      snapshotMaxBytes: 1024 * 1024,
+      signal: controllerB.signal,
+      isDraining: () => false,
+      listEligibleRepoIds: () => ["repo-a", "repo-b"],
+      readReplicationHead: () => head,
+      getCachedBackup: () => undefined,
+      isWalAvailable: () => true,
+      retireBackup: () => undefined,
+      evictSnapshotsIfNeeded: () => undefined,
+      startWarmBuild: ({ repoId }) => {
+        builtB.push(repoId);
+        return makeCachedEntry({ repoId });
+      },
+    });
+    warmerB.start();
+    await waitUntil(() => builtB.length === 1, "first repo build before aborting delay");
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    controllerB.abort();
+    await warmerB.close();
+    assert.deepEqual(builtB, ["repo-a"], "aborted wait must not start second repo build");
+
+    // Part C: close() without aborting signal also cancels an in-flight 60s interRepoDelayMs wait immediately.
+    const builtC: string[] = [];
+    const controllerC = new AbortController();
+    const warmerC = createCenterSnapshotWarmer({
+      enabled: true,
+      initialDelayMs: 5,
+      intervalMs: 60_000,
+      interRepoDelayMs: 60_000,
+      warmLagRevisions: 5,
+      boundaryRevisions: 100,
+      retentionWindowCommits: 1000,
+      snapshotPinTtlMs: 60_000,
+      snapshotMaxPins: 4,
+      snapshotMaxBytes: 1024 * 1024,
+      signal: controllerC.signal,
+      isDraining: () => false,
+      listEligibleRepoIds: () => ["repo-x", "repo-y"],
+      readReplicationHead: () => head,
+      getCachedBackup: () => undefined,
+      isWalAvailable: () => true,
+      retireBackup: () => undefined,
+      evictSnapshotsIfNeeded: () => undefined,
+      startWarmBuild: ({ repoId }) => {
+        builtC.push(repoId);
+        return makeCachedEntry({ repoId });
+      },
+    });
+    warmerC.start();
+    await waitUntil(() => builtC.length === 1, "first repo build before close()");
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await warmerC.close();
+    assert.deepEqual(builtC, ["repo-x"], "close() must not start second repo build");
   },
 );

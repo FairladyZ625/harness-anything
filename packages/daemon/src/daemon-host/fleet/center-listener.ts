@@ -88,8 +88,10 @@ import {
 import {
   createCenterSnapshotWarmer,
   DEFAULT_SNAPSHOT_WARM_INITIAL_DELAY_MS,
+  DEFAULT_SNAPSHOT_WARM_INTER_REPO_DELAY_MS,
   DEFAULT_SNAPSHOT_WARM_INTERVAL_MS,
   DEFAULT_SNAPSHOT_WARM_LAG_REVISIONS,
+  selectSnapshotWarmRepoIds,
 } from "./center-snapshot-warmer.ts";
 import type { Delivery, FleetCenterOptions, FleetTlsCenter, SessionWindow } from "./center-types.ts";
 import { FleetFault } from "./center-types.ts";
@@ -653,6 +655,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     enabled: options.replicationSnapshotWarmEnabled ?? true,
     initialDelayMs: options.replicationSnapshotWarmInitialDelayMs ?? DEFAULT_SNAPSHOT_WARM_INITIAL_DELAY_MS,
     intervalMs: options.replicationSnapshotWarmIntervalMs ?? DEFAULT_SNAPSHOT_WARM_INTERVAL_MS,
+    interRepoDelayMs: options.replicationSnapshotWarmInterRepoDelayMs ?? DEFAULT_SNAPSHOT_WARM_INTER_REPO_DELAY_MS,
     warmLagRevisions: options.replicationSnapshotWarmLagRevisions ?? DEFAULT_SNAPSHOT_WARM_LAG_REVISIONS,
     boundaryRevisions: segmentBoundaryRevisions,
     retentionWindowCommits,
@@ -662,15 +665,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     signal: closing.signal,
     isDraining: () => options.buildDraining?.() ?? false,
     listEligibleRepoIds: () =>
-      (options.host?.status?.().repos ?? [])
-        .filter(
-          (repo) =>
-            repo.state === "attached" &&
-            (repo.mode === undefined || repo.mode === "local" || repo.mode === "remote-center") &&
-            readListenerCenterRelocated(options, repo.repoId) === null &&
-            readListenerCenterMigrating(options, repo.repoId) === null,
-        )
-        .map((repo) => repo.repoId),
+      selectSnapshotWarmRepoIds({
+        repos: options.host?.status?.().repos ?? [],
+        replicationSlots: replicationSlots.list(),
+        isExcluded: (repoId) =>
+          readListenerCenterRelocated(options, repoId) !== null ||
+          readListenerCenterMigrating(options, repoId) !== null,
+      }),
     readReplicationHead,
     getCachedBackup: (cacheKey) => backupCache.get(cacheKey),
     isWalAvailable: (cached) => inspectCachedBackup(cached).available,
