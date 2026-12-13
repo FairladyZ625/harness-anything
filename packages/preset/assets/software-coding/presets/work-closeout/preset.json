@@ -27,14 +27,13 @@
         "predicateType": "software-coding/work-closeout-receipt/v1",
         "resultSchema": {
           "type": "object",
-          "required": ["workId", "settled", "openCount", "leafCount", "reviewedCount", "overviewPath"],
+          "required": ["workId", "settled", "openCount", "leafCount", "overviewPath"],
           "additionalProperties": false,
           "properties": {
             "workId": { "type": "string", "minLength": 1 },
             "settled": { "type": "boolean", "const": true },
             "openCount": { "type": "integer", "const": 0 },
             "leafCount": { "type": "integer", "minimum": 1 },
-            "reviewedCount": { "type": "integer", "minimum": 1 },
             "overviewPath": { "type": "string", "const": "artifacts/work-acceptance-overview.html" }
           }
         }

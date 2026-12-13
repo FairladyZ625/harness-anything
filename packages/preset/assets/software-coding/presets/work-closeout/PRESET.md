@@ -6,7 +6,7 @@ whenToUse: Use at work wrap-up when completion claims must be checked against th
 
 # Work Closeout
 
-Review the work's real task, decision, repository, and delivery evidence. Submit `artifacts/work-receipt.json` from `ha work receipt <work-id> --json` and the rendered `artifacts/work-acceptance-overview.html`. The witness rejects open or unreviewed leaf tasks, missing delivery artifacts, and overviews that omit a leaf task id.
+Review the work's real task, decision, repository, and delivery evidence. Submit `artifacts/work-receipt.json` from `ha work receipt <work-id> --json` and the rendered `artifacts/work-acceptance-overview.html`. The witness rejects open leaf tasks, missing delivery artifacts, and overviews that omit a leaf task id; normal lifecycle rules remain responsible for review requirements.
 
 ## Workflow
 

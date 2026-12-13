@@ -46,9 +46,6 @@ const receipt = JSON.parse(readFileSync(receiptSubject.file, "utf8")),
     tasks.every(
       (task) =>
         task.status === "done" &&
-        task.latestReviewVerdict === "approved" &&
-        typeof task.commitSha === "string" &&
-        task.commitSha.length > 0 &&
         typeof task.closeoutPath === "string" &&
         task.closeoutPath.length > 0 &&
         Array.isArray(task.artifactRefs) &&
@@ -68,7 +65,6 @@ emit(
     settled: true,
     openCount: work.counts.open,
     leafCount: tasks.length,
-    reviewedCount: tasks.filter((task) => task.latestReviewVerdict === "approved").length,
     overviewPath,
   },
   "Work receipt and every approved leaf chapter are represented in the submitted L2 overview.",

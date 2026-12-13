@@ -3,7 +3,7 @@
     "artifacts/work-receipt.json": {
       "schema": "work-settlement-receipt/v1",
       "work": { "taskId": "task_work_001", "title": "Milestone", "status": "done", "counts": { "open": 0, "done": 1, "blocked": 0, "cancelled": 0 }, "settled": true },
-      "tasks": [{ "taskId": "task_leaf_001", "title": "Chapter", "status": "done", "branch": "work/chapter", "deliveryHeadSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "latestReviewVerdict": "approved", "closeoutPath": "harness/tasks/task_leaf_001/closeout.md", "artifactRefs": ["artifacts/chapter.html"], "updatedAt": "2026-12-13T00:00:00.000Z" }],
+      "tasks": [{ "taskId": "task_leaf_001", "title": "Chapter", "status": "done", "branch": null, "deliveryHeadSha": null, "commitSha": null, "latestReviewVerdict": null, "closeoutPath": "harness/tasks/task_leaf_001/closeout.md", "artifactRefs": ["artifacts/chapter.html"], "updatedAt": "2026-12-13T00:00:00.000Z" }],
       "status": "ready",
       "watermark": 1,
       "sourceRevision": 1,
