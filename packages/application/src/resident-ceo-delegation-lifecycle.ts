@@ -61,8 +61,8 @@ export function makeResidentCeoDelegationLifecycle(ports: LifecyclePorts) {
       ),
     );
     if (!hasOpenPromotedTasks) return profile;
-    await syncPromotedTasks(profile);
-    return requiredProfile(profile.principalPersonId, profile.repoId);
+    const reconciled = await syncPromotedTasks(profile);
+    return reconciled ?? requiredProfile(profile.principalPersonId, profile.repoId);
   };
 
   const getDelegation = async (person: string, id: string, repo?: string) => {

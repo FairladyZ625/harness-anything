@@ -274,7 +274,7 @@ export interface ResidentCeoServiceInput {
   readonly approvalGate?: ResidentCeoApprovalGatePort;
   readonly now: () => string;
   readonly createId: () => string;
-  readonly syncPromotedTasks?: (profile: ResidentCeoProfile) => Promise<void>;
+  readonly syncPromotedTasks?: (profile: ResidentCeoProfile) => Promise<ResidentCeoProfile | void>;
 }
 
 export interface ResidentCeoProposalDraft {

@@ -87,6 +87,88 @@ test("promoted task outcome sync captures terminal delivery from execution annot
   ]);
 });
 
+test("execution-credential task reconciliation returns completed delivery without writing the profile", async () => {
+  const delegation = {
+    delegationId: "delegation-terminal-window",
+    idempotencyKey: "terminal-window",
+    submittedAt: "2026-12-13T00:00:00.000Z",
+    caller: { id: "sender", kind: "agent" },
+    status: "running",
+    wake: { wakeId: "wake-terminal-window", status: "succeeded", cause: "delegation" },
+    delivery: null,
+  };
+  const proposal = {
+    proposalId: "proposal-terminal-window",
+    peerRequestId: "peer-terminal-window",
+    fromPersonId: personId,
+    summary: "summary",
+    proposedTitle: "completed child",
+    proposedWorkId: "work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "reason",
+    wakeId: "wake-terminal-window",
+    delegationId: delegation.delegationId,
+    status: "promoted",
+    approvalMode: "manual",
+    createdAt: "2026-12-13T00:00:00.000Z",
+    decidedAt: "2026-12-13T00:00:01.000Z",
+    decidedByPersonId: personId,
+    promotedTaskId: "task-terminal-window",
+    dispatchRuntimeSessionId: null,
+    dispatchError: null,
+    rejectionReason: null,
+    terminalOutcome: null,
+  };
+  const profile = {
+    schema: "resident-ceo-profile/v1",
+    principalPersonId: personId,
+    runtimeInstanceId: "runtime",
+    model: "model",
+    heartbeatIntervalSec: 0,
+    persistentSessionId: null,
+    status: "running",
+    lastWake: null,
+    delegations: [delegation],
+    proposals: [proposal],
+    updatedAt: "2026-12-13T00:00:00.000Z",
+  };
+  for (const role of ["read-only", "implementation"] as const) {
+    let writes = 0;
+    const result = await syncResidentCeoPromotedTaskOutcomes({
+      host: {
+        run: async (_repoId, _action, receivedAuth) => {
+          assert.equal(receivedAuth.executionPrincipal.role, role);
+          return {
+            outcome: "applied",
+            evidence: JSON.stringify({
+              task: { status: "done", title: "completed child" },
+              executions: [
+                {
+                  executionId: "execution-terminal-window",
+                  annotations: [{ note: "merge_commit_sha:" + "c".repeat(40) }],
+                },
+              ],
+            }),
+          };
+        },
+      } as never,
+      repoId: "repo",
+      profile: profile as never,
+      auth: { executionPrincipal: { role } } as never,
+      persistOutcome: false,
+      now: () => "2026-12-13T00:00:02.000Z",
+      reportOutcome: async () => {
+        writes++;
+      },
+    });
+    assert.equal(writes, 0);
+    assert.equal(result.delegations?.[0]?.status, "completed");
+    assert.equal(result.delegations?.[0]?.delivery?.deliveryCommitSha, "c".repeat(40));
+    assert.equal(result.delegations?.[0]?.delivery?.taskDeliveries?.[0]?.taskId, "task-terminal-window");
+  }
+});
+
 test(
   "RPC retry, external policy, proposal lineage, integrated delivery and restricted reads",
   { timeout: 90000 },
