@@ -250,20 +250,19 @@ test("runtime installation probes are asynchronous and parallel across providers
   });
   try {
     mkdirSync(bin);
-    for (const kindId of ["codex", "claude", "agy"] as const)
-      writeProviderExecutable(path.join(bin, kindId), "// probe output is controlled by the test\n");
+    for (const command of ["codex", "claude", "agy", "zcode", "devin", "opencode", "pi"] as const)
+      writeProviderExecutable(path.join(bin, command), "// probe output is controlled by the test\n");
     const discovery = discoverRuntimeInstallations({ env: { PATH: bin } });
-    assert.equal(probes.length, 2, "two probes must start before either result is released");
+    assert.equal(probes.length, 6, "six probes must start before any result is released");
     // A paused parent cannot expire these probes: the fake process boundary owns completion.
-    probes[0]!.finish();
-    probes[1]!.finish();
+    for (let index = 0; index < 6; index += 1) probes[index]!.finish();
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(probes.length, 3, "completing probes must release a queue slot");
-    probes[2]!.finish();
+    assert.equal(probes.length, 7, "completing probes must release a queue slot");
+    probes[6]!.finish();
     const rows = await discovery;
     assert.deepEqual(
       rows.map(({ kindId }) => kindId),
-      ["agy", "claude", "codex"],
+      ["agy", "claude", "codex", "devin", "opencode", "pi", "zcode"],
     );
   } finally {
     for (const probe of probes) probe.finish();
