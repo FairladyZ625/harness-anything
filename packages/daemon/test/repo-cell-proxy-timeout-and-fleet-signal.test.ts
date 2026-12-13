@@ -8,8 +8,10 @@ import path from "node:path";
 import test from "node:test";
 import { connect } from "node:tls";
 import type { Worker } from "node:worker_threads";
-import { CONTRACT_VERSION_1_0 } from "@harness-anything/kernel";
+import { CONTRACT_VERSION_1_0, INITIAL_SETTINGS_V1, TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
+import { activateEmptyCanonicalGeneration, openSqliteEventStore } from "@harness-anything/storage";
 import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
+import { WRITER_IDLE_TIMEOUT_MS } from "../src/daemon-host/writer-supervisor.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import type {
   RepoWriterCancelV1,
@@ -20,6 +22,7 @@ import type {
 import { createNodeRetirement } from "../src/daemon-host/fleet/node-retirement.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
 import { serializeFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
+import { parseReplicationFrame, serializeReplicationFrame } from "../src/fleet-sync/fleet/protocol.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 class ProxyMockWriter extends EventEmitter {
@@ -53,7 +56,7 @@ class ProxyMockWriter extends EventEmitter {
         schema: "harness-repo-writer-receipt/v1",
         requestId: message.requestId,
         outcome: "ok",
-        value: null,
+        value: message.command === "hibernate" ? true : null,
       });
       return;
     }
@@ -391,4 +394,339 @@ test("listenFleetTls propagates connectionSignal to writerAuth and host writes o
   await aborted.promise;
   assert.equal(seenSignals[1]?.signal?.aborted, true);
   void createNodeRetirement;
+});
+
+test("openRepoCellProxy catalog reads and reread use the read pool without waking a hibernated writer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = mkdtempSync(path.join(tmpdir(), "ha-proxy-catalog-idle-"));
+  mkdirSync(path.join(root, "harness"), { recursive: true });
+  t.after(() => removeTempRepository(root));
+
+  const writers: ProxyMockWriter[] = [];
+  const readMethods: string[] = [];
+  const input = {
+    repoId: workspaceId("proxy-catalog-idle"),
+    rootDir: canonicalRoot(root),
+    ownerId: "test",
+  };
+  const cell = await openRepoCellProxy(input, {
+    createReadWorker: () => {
+      const worker = new EventEmitter() as EventEmitter & {
+        postMessage: (msg: unknown) => void;
+        terminate: () => Promise<number>;
+        ref: () => void;
+        unref: () => void;
+      };
+      worker.postMessage = (raw: unknown) => {
+        const message = raw as {
+          readonly schema?: string;
+          readonly requestId?: string;
+          readonly payload?: { readonly method?: string; readonly args?: readonly unknown[] };
+        };
+        if (message.schema !== "harness-repo-writer-request/v1" || !message.requestId) return;
+        if (message.payload?.method === "closeReader") {
+          worker.emit("message", {
+            schema: "harness-repo-writer-receipt/v1",
+            requestId: message.requestId,
+            outcome: "ok",
+            value: undefined,
+          });
+          return;
+        }
+        const readMethod = String(message.payload?.args?.[0] ?? message.payload?.method ?? "");
+        readMethods.push(readMethod);
+        worker.emit("message", {
+          schema: "harness-repo-writer-receipt/v1",
+          requestId: message.requestId,
+          outcome: "ok",
+          value: { schema: "settings-read/v1", ok: true, settings: INITIAL_SETTINGS_V1 },
+        });
+      };
+      worker.terminate = () => Promise.resolve(0);
+      worker.ref = () => {};
+      worker.unref = () => {};
+      queueMicrotask(() =>
+        worker.emit("message", {
+          schema: "harness-repo-writer-status/v1",
+          kind: "attach-progress",
+        }),
+      );
+      return worker as never;
+    },
+    createWriterWorker: () => {
+      const worker = new ProxyMockWriter(true);
+      writers.push(worker);
+      queueMicrotask(() => {
+        worker.emit("message", {
+          schema: "harness-repo-writer-status/v1",
+          kind: "ready",
+          status: {
+            repoId: input.repoId,
+            rootDir: input.rootDir,
+            mode: "local",
+            state: "attached",
+            generation: writers.length,
+            queueDepth: 0,
+            lastError: null,
+            causeClass: null,
+            recoveryMs: null,
+            materialization: null,
+          },
+        });
+      });
+      return worker as unknown as Worker;
+    },
+  });
+  t.after(() => cell.close());
+
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(writers[0]!.terminated, 1);
+  assert.equal(writers.length, 1);
+
+  const snapshot = await cell.catalog.snapshot();
+  assert.ok(snapshot.presets.length > 0);
+  const preset = await cell.catalog.preset({ presetId: snapshot.presets[0]!.id });
+  assert.equal(preset.ok, true);
+  const reread = await cell.catalog.reread({ expectedDigest: snapshot.catalogDigest });
+  assert.equal(reread.ok, true);
+
+  assert.equal(writers.length, 1, "catalog snapshot/preset/reread must not wake a hibernated writer");
+  assert.ok(readMethods.includes("repo.settings.read"));
+
+  // A subsequent real write wakes the writer on demand.
+  await cell.run(
+    { kind: "task-amend", taskId: "task-1", patches: [] },
+    { actor: { principal: { personId: "test-person" }, executor: null }, source: "local" },
+  );
+  assert.equal(writers.length, 2);
+});
+
+test("listenFleetTls skips no-op pruneReplicationLog on idle keepalive ACKs until sequence advances", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-prune-dedupe-"));
+  const stateRoot = path.join(root, "state");
+  const repoId = "fleet-prune-repo";
+  mkdirSync(path.join(root, "harness"), { recursive: true });
+  mkdirSync(stateRoot, { recursive: true });
+
+  activateEmptyCanonicalGeneration({ repoId, rootInput: root });
+  const ledger = openSqliteEventStore({ repoId, rootInput: root });
+  ledger.claimWriter({ repoId, holder: "center-test", epoch: 1 });
+  ledger.appendCommand({
+    fence: { repoId, holder: "center-test", epoch: 1 },
+    events: [],
+    rejectionCode: "seed",
+    intent: { opId: "op-seed-1", intentDigest: `sha256:${"a".repeat(64)}`, summary: "seed-1" },
+  });
+  const initialPos = ledger.replicationPosition();
+  assert.ok(initialPos.sequence >= 1);
+
+  const keyFile = path.join(root, "tls.key");
+  const certFile = path.join(root, "tls.crt");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
+  const key = readFileSync(keyFile);
+  const cert = readFileSync(certFile);
+  const opened: {
+    center?: Awaited<ReturnType<typeof listenFleetTls>>;
+    socket?: ReturnType<typeof connect>;
+  } = {};
+  t.after(async () => {
+    opened.socket?.destroy();
+    await opened.center?.close();
+    ledger.close();
+    removeTempRepository(root);
+  });
+
+  const pruneCalls: number[] = [];
+  let publishHint: ((hint: { readonly repoId: string; readonly headRevision: number }) => void) | undefined;
+  const host = {
+    replica: () => ({ ledgerCut: () => ({ revision: 0, headDigest: `sha256:${"0".repeat(64)}` }) }),
+    pruneReplicationLog: async (_repoId: string, beforeSequence: number) => {
+      pruneCalls.push(beforeSequence);
+    },
+    run: async () => ({ outcome: "applied", opId: "unused" }) as never,
+    read: async () => ({}) as never,
+    awaitRuntimeSessions: async () => ({}) as never,
+    runtimeIngress: async () => ({}) as never,
+    settleMaterialization: async () => {},
+    status: () => ({
+      repos: [{ repoId, rootDir: root, state: "attached" as const, mode: "local" as const }],
+    }),
+    authorize: async () => ({ outcome: "allowed" as const }),
+    readDispatchLifecycle: async () => ({ dispatches: [] }) as never,
+    readNodeAutoClaimCandidates: async () => [],
+    readNodeAutoDispatchCandidates: async () => [],
+  };
+
+  const center = (opened.center = await listenFleetTls({
+    host: host as never,
+    stateRoot,
+    key,
+    cert,
+    authenticate: () => true,
+    nodeOwner: () => "person-owner",
+    replicaDiskQuotaBytes: 64 * 1024 * 1024,
+    verifyHuman: async (auth) => ({
+      ...auth,
+      oidcPrincipal: {
+        personId: "person-owner",
+        subject: "sub-owner",
+        expiresAt: Date.now() + 60_000,
+        accessToken: "tok",
+        provider: {} as never,
+        authority: { url: "http://127.0.0.1:8080", realm: "harness", clientId: "harness-center" },
+      },
+    }),
+    replicationKeepaliveMs: 40,
+    subscribeReplicationHints: (listener) => {
+      publishHint = listener;
+      return () => {
+        publishHint = undefined;
+      };
+    },
+  }));
+
+  const socket = (opened.socket = connect({
+    host: "127.0.0.1",
+    port: center.port,
+    ca: cert,
+    servername: "localhost",
+  }));
+  await new Promise<void>((resolve, reject) => {
+    socket.once("secureConnect", resolve);
+    socket.once("error", reject);
+  });
+
+  const lines: string[] = [];
+  const waiters: Array<(line: string) => void> = [];
+  socket.on("error", () => undefined);
+  const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  let buffer = "";
+  socket.on("data", (chunk) => {
+    buffer += chunk.toString("utf8");
+    for (;;) {
+      const end = buffer.indexOf("\n");
+      if (end < 0) break;
+      const line = buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+      const waiter = waiters.shift();
+      if (waiter) waiter(line);
+      else lines.push(line);
+    }
+  });
+  const nextLine = () =>
+    lines.length > 0
+      ? Promise.resolve(lines.shift()!)
+      : Promise.race([
+          new Promise<string>((resolve) => waiters.push(resolve)),
+          closed.then(() => {
+            throw new Error("Replication socket closed before next frame");
+          }),
+        ]);
+
+  socket.write(
+    serializeFleetFrame({
+      schema: "fleet.session.hello/v1",
+      messageId: "m-hello",
+      protocolVersion: CONTRACT_VERSION_1_0,
+      nodeId: "edge-prune",
+      credential: "node-cred",
+      accessToken: "tok",
+    }),
+  );
+  await nextLine();
+
+  socket.write(
+    serializeReplicationFrame({
+      type: "replica.start",
+      repoId,
+      position: initialPos,
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    }),
+  );
+  const accepted = parseReplicationFrame(await nextLine());
+  assert.equal(accepted.type, "replica.accept");
+
+  // Initial catch-up progress + 2 idle keepalive progress frames at the same sequence.
+  for (let round = 0; round < 3; round++) {
+    const frame = parseReplicationFrame(await nextLine());
+    assert.equal(frame.type, "replica.progress");
+    assert.equal(frame.head.sequence, initialPos.sequence);
+    socket.write(
+      serializeReplicationFrame({
+        type: "replica.ack",
+        durable: frame.head,
+        applied: frame.head,
+      }),
+    );
+  }
+  // Wait for one more keepalive progress so round 2's ACK has finished server-side retention.advance.
+  const keepaliveConfirm = parseReplicationFrame(await nextLine());
+  assert.equal(keepaliveConfirm.type, "replica.progress");
+  assert.deepEqual(
+    pruneCalls,
+    [initialPos.sequence],
+    "idle keepalive ACKs at an unchanged sequence must not invoke pruneReplicationLog repeatedly",
+  );
+  socket.write(
+    serializeReplicationFrame({
+      type: "replica.ack",
+      durable: keepaliveConfirm.head,
+      applied: keepaliveConfirm.head,
+    }),
+  );
+
+  // Append a real commit so replication sequence advances -> pruneReplicationLog must run again.
+  ledger.appendCommand({
+    fence: { repoId, holder: "center-test", epoch: 1 },
+    events: [],
+    rejectionCode: "seed",
+    intent: { opId: "op-seed-2", intentDigest: `sha256:${"b".repeat(64)}`, summary: "seed-2" },
+  });
+  const nextSeq = ledger.replicationPosition().sequence;
+  assert.ok(nextSeq > initialPos.sequence);
+  publishHint?.({ repoId, headRevision: 0 });
+
+  let advancedHead = initialPos;
+  for (;;) {
+    const frame = parseReplicationFrame(await nextLine());
+    if (frame.type === "replica.progress" && frame.head.sequence === nextSeq) {
+      advancedHead = frame.head;
+      break;
+    }
+    if (frame.type === "replica.progress") {
+      socket.write(serializeReplicationFrame({ type: "replica.ack", durable: frame.head, applied: frame.head }));
+    }
+  }
+  socket.write(serializeReplicationFrame({ type: "replica.ack", durable: advancedHead, applied: advancedHead }));
+  // Wait for the next keepalive progress to guarantee the new-sequence ACK retention.advance completed.
+  const afterAdvance = parseReplicationFrame(await nextLine());
+  assert.equal(afterAdvance.type, "replica.progress");
+  assert.equal(afterAdvance.head.sequence, nextSeq);
+  assert.deepEqual(
+    pruneCalls,
+    [initialPos.sequence, nextSeq],
+    "advancing sequence must invoke pruneReplicationLog with the new floor",
+  );
 });

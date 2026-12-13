@@ -85,8 +85,7 @@ export interface RepoWriterRequestV1 {
     | "settlePendingMaterialization"
     | "backup"
     | "pruneReplicationLog"
-    | "fleetBackup"
-    | "catalog";
+    | "fleetBackup";
   readonly writeRequest?: { readonly state: Int32Array; readonly id: number };
   readonly payload: unknown;
   readonly binding?: SerializableRepoCellBindingV1;

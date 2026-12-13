@@ -340,6 +340,13 @@ export async function openWriterSupervisor(
       signal?: AbortSignal,
       timeoutOptions?: WriterRequestTimeoutOptions,
     ) => {
+      // Builtin executors live in-process inside the writer and veto hibernation while active.
+      // A cleanly hibernated writer cannot own one, so answer false without cold-starting a worker.
+      if (method === "hasBuiltinExecutor") {
+        await ready;
+        if (closed) throw new Error("RepoWriterCell is closed");
+        if (!worker && status.state === "attached") return false as T;
+      }
       users++;
       clearTimeout(idleTimer);
       try {
@@ -973,7 +980,7 @@ export async function openWriterSupervisor(
 }
 
 function phaseForWriterMethod(method: RepoWriterRequestV1["method"]): string {
-  return method === "catalog" || method === "hasBuiltinExecutor" ? "projection-read" : "write-execution";
+  return method === "hasBuiltinExecutor" ? "projection-read" : "write-execution";
 }
 
 function statusWithCurrentRetryElapsed(status: RepoCellStatus, observedAt: number): RepoCellStatus {

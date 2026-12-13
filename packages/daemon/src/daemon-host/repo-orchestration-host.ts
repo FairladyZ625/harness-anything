@@ -627,11 +627,6 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
             );
             break;
           }
-          case "catalog": {
-            const payload = request.payload as { method: keyof typeof cell.catalog; args: unknown[] };
-            value = await (cell.catalog[payload.method] as (...args: unknown[]) => unknown)(...payload.args);
-            break;
-          }
         }
         // A drain that lands while this request is in flight closes the cell and posts "closed" itself.
         // Settlement already pushes updated follower health via onMaterializationHealthChange when publication runs;
