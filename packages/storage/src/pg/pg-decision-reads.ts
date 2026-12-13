@@ -35,11 +35,15 @@ export async function readPgDecisionRows(
     readonly review_summary?: PgDecisionReviewSummary | null;
   }[],
   withBody: boolean,
+  withRelations = true,
 ): Promise<readonly DecisionProjectionRow[]> {
   if (rows.length === 0) return [];
+  const withReview = rows[0]!.review_summary !== undefined;
+  if (!withRelations && !withBody && !withReview) {
+    return rows.map(({ decision_id, value }) => decisionProjectionRow(decision_id, value));
+  }
   const ids = rows.map((row) => row.decision_id),
     readers = [...(scope.readers ?? [])],
-    withReview = rows[0]!.review_summary !== undefined,
     relations = await client.query<{ value: Record<string, unknown> }>(
       getClientDialectCapabilities(client).supportsLateralJoin
         ? `SELECT edge.value FROM unnest($4::text[]) AS requested(root)

@@ -119,6 +119,8 @@ export const DEFAULT_DECISION_LIST_PAGE_SIZE = 100;
 
 export interface DecisionListFilters {
   readonly withBody?: boolean;
+  /** Skip relation/document hydration (returning empty `relations`, `body: null`, and omitting `materializationState`) when `false` (ignored if `withBody` is `true` or `selection === "review"`). Defaults to `true`. */
+  readonly withRelations?: boolean;
   readonly search?: string;
   readonly legacyId?: string;
   readonly legacyRange?: { readonly start: number; readonly end: number };

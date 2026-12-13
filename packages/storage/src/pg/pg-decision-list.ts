@@ -151,7 +151,14 @@ export async function listPgDecisionRows(
             workspaceRevision: Number(revision),
           };
         })
-      : await readPgDecisionRows(client, scope, repoId, selected, selection !== "review" && filters.withBody === true);
+      : await readPgDecisionRows(
+          client,
+          scope,
+          repoId,
+          selected,
+          selection !== "review" && filters.withBody === true,
+          selection === "review" || filters.withBody === true || filters.withRelations !== false,
+        );
   const last = decisions.at(-1);
   return {
     decisions,

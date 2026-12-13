@@ -11,6 +11,7 @@ import {
   type TaskProjectionReader,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
+import { hasDeviceSpendLimit } from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { makeDaemonProjectionReader, makeTaskEventReader } from "@harness-anything/storage";
 import { closeReaderQuietly, isPoisonedReaderError, readerIsClosed, releaseReaderQuietly } from "./pg-reader-poison.ts";
@@ -29,8 +30,12 @@ import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
 import { readReplicaHealth } from "../fleet-sync/fleet/replica-health.ts";
 import { readObserveEventTail } from "./observe-tail.ts";
 import { nodeReworkDispatchCandidate } from "./task-return-dispatch.ts";
-import { readNodeAutoClaimTaskBasisFromProjection, type NodeAutoClaimTaskBasisQuery } from "./node-auto-claim-basis.ts";
-import type { NodeAutoDispatchQuery } from "./node-auto-dispatch.ts";
+import {
+  readNodeAutoClaimTaskBasisFromProjection,
+  type NodeAutoClaimTaskBasis,
+  type NodeAutoClaimTaskBasisQuery,
+} from "./node-auto-claim-basis.ts";
+import type { NodeAutoDispatchCandidate, NodeAutoDispatchQuery } from "./node-auto-dispatch.ts";
 import { nodeReviewDispatchCandidate } from "./task-review-dispatch.ts";
 import { makePersonActionRuntime } from "./person-action-runtime.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
@@ -49,7 +54,13 @@ import { cellCodedError } from "./repo-cell-errors.ts";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import { makeRepoCellSettingsState } from "./repo-cell-settings-state.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
-import type { RepoCell, RepoCellBinding, RepoCellStatus, RepoTaskAction } from "./repo-cell-types.ts";
+import type {
+  RepoCell,
+  RepoCellAutoClaimAssignment,
+  RepoCellBinding,
+  RepoCellStatus,
+  RepoTaskAction,
+} from "./repo-cell-types.ts";
 import { repoCellTaskQueryJudgmentsFor } from "./repo-cell.ts";
 import { readRepoHomeSummaryFromProjection } from "./home/home-summary-read.ts";
 import type { RepoHomeSummaryQuery } from "./home/home-overview-types.ts";
@@ -62,6 +73,42 @@ import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-r
 import { explainAuthenticationRequired } from "./task-action-explanation-read.ts";
 import { makeTaskQueryReadModel } from "./task-query-read.ts";
 import { readTaskDeliveryDiffBasis } from "./task-delivery-diff-read.ts";
+
+const mapDelete = Map.prototype.delete;
+const MAX_EVENT_WITNESS_ACTOR_CACHE_ENTRIES = 512;
+const MAX_ASSIGNMENTS_CACHE_ENTRIES = 32;
+const MAX_TASK_BASIS_CACHE_ENTRIES = 64;
+const MAX_AUTO_DISPATCH_CANDIDATES_CACHE_ENTRIES = 64;
+const AUTO_DISPATCH_CANDIDATES_CACHE_TTL_MS = 10_000;
+
+function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  if (!cache.has(key)) return undefined;
+  const value = cache.get(key)!;
+  mapDelete.call(cache, key);
+  cache.set(key, value);
+  return value;
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V, maxEntries: number): void {
+  if (cache.has(key)) mapDelete.call(cache, key);
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    mapDelete.call(cache, oldestKey);
+  }
+}
+
+function bindingScopeKey(binding: RepoCellBinding | undefined): string {
+  if (binding === undefined) return "";
+  return JSON.stringify([
+    binding.actor.principal.personId,
+    binding.actor.executor?.id ?? "",
+    binding.sourceNodeId ?? "",
+    binding.fleetReplicaPrincipal?.nodeId ?? "",
+    binding.fleetReplicaPrincipal?.personId ?? "",
+  ]);
+}
 
 /** Query-only runtime. Created exclusively inside the bounded reader workers. */
 export function makeRepoReadRuntime(
@@ -103,6 +150,33 @@ export function makeRepoReadRuntime(
       }
     | undefined;
   let closed = false;
+  const now = input.now ?? (() => new Date().toISOString());
+  const eventWitnessActorCache = new Map<string, string | null>();
+  const autoClaimAssignmentsCache = new Map<string, readonly RepoCellAutoClaimAssignment[]>();
+  const autoClaimTaskBasisCache = new Map<
+    string,
+    { readonly basis: NodeAutoClaimTaskBasis; readonly earliestLeaseExpiryMs: number | null }
+  >();
+  const autoDispatchCandidatesCache = new Map<
+    string,
+    { readonly candidates: readonly NodeAutoDispatchCandidate[]; readonly cachedAtMs: number }
+  >();
+  const clearReadCaches = (): void => {
+    eventWitnessActorCache.clear();
+    autoClaimAssignmentsCache.clear();
+    autoClaimTaskBasisCache.clear();
+    autoDispatchCandidatesCache.clear();
+  };
+  const storageScopeKey = (): string => {
+    const scope = input.storage?.scope;
+    return JSON.stringify([
+      input.mode ?? "local",
+      scope?.tenantId ?? "",
+      scope?.projectId ?? "",
+      scope?.policyEpoch ?? 0,
+      ...(scope?.readers ?? []),
+    ]);
+  };
   const openProjectionReader = (): TaskProjectionReader =>
     input.openProjectionReader?.() ??
     makeDaemonProjectionReader({
@@ -116,6 +190,7 @@ export function makeRepoReadRuntime(
     if (reader !== expected) return;
     reader = null;
     cachedRuntime = undefined;
+    clearReadCaches();
     closeReaderQuietly(expected);
   };
   const ensureReader = (): TaskProjectionReader => {
@@ -290,8 +365,7 @@ export function makeRepoReadRuntime(
         throw cellCodedError("repo_unavailable", "A query-only RepoCell reader cannot start writer work.");
       };
     let actionRuntimes: EntityActionCatalogRuntimes = Object.freeze({});
-    const runtimeReads = repositoryRuntimeReads(writableProjection, readStore, input.now, input.rootDir),
-      now = input.now ?? (() => new Date().toISOString());
+    const runtimeReads = repositoryRuntimeReads(writableProjection, readStore, input.now, input.rootDir);
     const runtimeSpawner: RepoCellRuntimeContext["runtimeSpawner"] = {
         prepareWorktree: unsupportedWrite,
         prepareProgress: unsupportedWrite,
@@ -602,7 +676,16 @@ export function makeRepoReadRuntime(
             return collected.rows;
           }),
     readNodeAutoClaimAssignments: (binding?: RepoCellBinding) => {
-      const readAssignments = (projection: TaskProjectionQueries) => {
+      const readAssignments = (projection: TaskProjectionQueries, cutDigest = "") => {
+        const cut = typeof projection.readCut === "function" ? projection.readCut() : null;
+        const scopeKey = storageScopeKey();
+        const readersKey = `${scopeKey}\0${cutDigest}\0${bindingScopeKey(binding)}`;
+        const cacheKey =
+          cut !== null && cut.status === "ready" ? `${cut.sourceRevision}:${cut.watermark}\0${readersKey}` : null;
+        if (cacheKey !== null) {
+          const cached = lruGet(autoClaimAssignmentsCache, cacheKey);
+          if (cached !== undefined) return cached;
+        }
         const graph = readAtCut(
           projection,
           "repo.triadic.relationGraph",
@@ -613,21 +696,75 @@ export function makeRepoReadRuntime(
             limit: storageReadPolicy.defaultValue.pageSizes.standard,
           },
           binding,
-        ) as { readonly edges: readonly import("./repo-cell-types.ts").RepoCellAutoClaimRelation[] };
-        return graph.edges.map((relation) => ({
-          relation,
-          assignedByPersonId:
-            relation.workspaceRevision === null
-              ? null
-              : (projection.readEventWitness(relation.workspaceRevision)?.actor.principal.personId ?? null),
-        }));
+        ) as {
+          readonly status?: string;
+          readonly edges: readonly import("./repo-cell-types.ts").RepoCellAutoClaimRelation[];
+        };
+        const witnessScopeKey =
+          input.mode === "remote-edge"
+            ? `${scopeKey}\0${cutDigest}\0${binding?.actor.principal.personId ?? ""}`
+            : scopeKey;
+        const assignments = graph.edges.map((relation) => {
+          const revision = relation.workspaceRevision;
+          if (revision === null) return { relation, assignedByPersonId: null };
+          const canCacheWitness = cut !== null && cut.status === "ready" && revision <= cut.watermark;
+          const witnessKey = `${witnessScopeKey}\0${revision}`;
+          if (canCacheWitness && eventWitnessActorCache.has(witnessKey)) {
+            return { relation, assignedByPersonId: lruGet(eventWitnessActorCache, witnessKey) ?? null };
+          }
+          const assignedByPersonId = projection.readEventWitness(revision)?.actor.principal.personId ?? null;
+          if (canCacheWitness) {
+            lruSet(eventWitnessActorCache, witnessKey, assignedByPersonId, MAX_EVENT_WITNESS_ACTOR_CACHE_ENTRIES);
+          }
+          return { relation, assignedByPersonId };
+        });
+        if (cacheKey !== null && (graph.status === undefined || graph.status === "ready")) {
+          lruSet(autoClaimAssignmentsCache, cacheKey, assignments, MAX_ASSIGNMENTS_CACHE_ENTRIES);
+        }
+        return assignments;
       };
       return input.mode === "remote-edge"
-        ? edgeReplicaRead(binding, (projection) => readAssignments(projection))
+        ? edgeReplicaRead(binding, (projection, frame) => readAssignments(projection, frame.cut.headDigest))
         : query(readAssignments);
     },
     readNodeAutoClaimTaskBasis: (basisQuery: NodeAutoClaimTaskBasisQuery) =>
-      query((projection) => readNodeAutoClaimTaskBasisFromProjection(projection, basisQuery)),
+      query((projection) => {
+        const cut = typeof projection.readCut === "function" ? projection.readCut() : null;
+        const bypassSpendCache =
+          basisQuery.deviceSpendLimit !== undefined && hasDeviceSpendLimit(basisQuery.deviceSpendLimit);
+        const cutReady = cut !== null && cut.status === "ready";
+        const cacheKey =
+          !bypassSpendCache && cutReady
+            ? `${cut.sourceRevision}:${cut.watermark}\0${storageScopeKey()}\0${JSON.stringify([
+                basisQuery.repoId,
+                basisQuery.nodeId,
+                [...new Set(basisQuery.candidateTaskIds)],
+              ])}`
+            : null;
+        const nowMs = Date.parse(now());
+        if (cacheKey !== null) {
+          const cached = lruGet(autoClaimTaskBasisCache, cacheKey);
+          if (
+            cached !== undefined &&
+            (cached.earliestLeaseExpiryMs === null || !Number.isFinite(nowMs) || nowMs < cached.earliestLeaseExpiryMs)
+          )
+            return cached.basis;
+        }
+        const basis = readNodeAutoClaimTaskBasisFromProjection(projection, basisQuery);
+        if (cacheKey !== null && basis.candidates.status === "ready") {
+          let earliestLeaseExpiryMs: number | null = null;
+          for (const row of basis.candidates.rows) {
+            const expiresAt = row.snapshot.lease?.expiresAt;
+            if (typeof expiresAt !== "string") continue;
+            const parsed = Date.parse(expiresAt);
+            if (Number.isFinite(parsed) && (earliestLeaseExpiryMs === null || parsed < earliestLeaseExpiryMs)) {
+              earliestLeaseExpiryMs = parsed;
+            }
+          }
+          lruSet(autoClaimTaskBasisCache, cacheKey, { basis, earliestLeaseExpiryMs }, MAX_TASK_BASIS_CACHE_ENTRIES);
+        }
+        return basis;
+      }),
     readHomeSummary: (summaryQuery: RepoHomeSummaryQuery, binding?: RepoCellBinding) => {
       const readSummary = (projection: TaskProjectionQueries) =>
         readRepoHomeSummaryFromProjection({
@@ -652,8 +789,25 @@ export function makeRepoReadRuntime(
     },
     readNodeAutoDispatchCandidates: (dispatchQuery: NodeAutoDispatchQuery) =>
       query((projection) => {
+        const cut = typeof projection.readCut === "function" ? projection.readCut() : null;
+        const nowMs = Date.parse(now());
+        const queryKey = dispatchQuery.kind === "node" ? `node:${dispatchQuery.nodeId}` : "center-review-fallback";
+        const cacheKey =
+          cut !== null && cut.status === "ready" && Number.isFinite(nowMs)
+            ? `${cut.sourceRevision}:${cut.watermark}\0${storageScopeKey()}\0${queryKey}`
+            : null;
+        if (cacheKey !== null) {
+          const cached = lruGet(autoDispatchCandidatesCache, cacheKey);
+          if (
+            cached !== undefined &&
+            nowMs >= cached.cachedAtMs &&
+            nowMs - cached.cachedAtMs < AUTO_DISPATCH_CANDIDATES_CACHE_TTL_MS
+          )
+            return cached.candidates;
+        }
         const cell = readRuntime(projection).actionContext,
           rows: import("@harness-anything/kernel").TaskProjectionListRow[] = [];
+        let allPagesReady = true;
         for (const status of dispatchQuery.kind === "center-review-fallback"
           ? (["in_review"] as const)
           : (["in_review", "active"] as const)) {
@@ -667,13 +821,16 @@ export function makeRepoReadRuntime(
               limit: storageReadPolicy.defaultValue.pageSizes.standard,
               ...(cursor ? { cursor } : {}),
             });
+            if (page.status !== "ready" || (cut !== null && page.sourceRevision !== cut.sourceRevision)) {
+              allPagesReady = false;
+            }
             rows.push(...page.rows);
             const next = page.page?.nextCursor;
             if (!next) break;
             cursor = next;
           }
         }
-        return rows.flatMap((row) => {
+        const candidates = rows.flatMap((row) => {
           const taskId = row.taskId;
           const review =
             dispatchQuery.kind === "center-review-fallback"
@@ -696,6 +853,15 @@ export function makeRepoReadRuntime(
           });
           return rework ? [rework] : [];
         });
+        if (cacheKey !== null && allPagesReady) {
+          lruSet(
+            autoDispatchCandidatesCache,
+            cacheKey,
+            { candidates, cachedAtMs: nowMs },
+            MAX_AUTO_DISPATCH_CANDIDATES_CACHE_ENTRIES,
+          );
+        }
+        return candidates;
       }),
     observeTail: (
       payload: Parameters<RepoCell["observeTail"]>[0],
@@ -735,6 +901,7 @@ export function makeRepoReadRuntime(
       closed = true;
       taskAuthAncestryCache = undefined;
       cachedRuntime = undefined;
+      clearReadCaches();
       const projection = reader;
       const ledger = ledgerReader;
       reader = null;

@@ -80,13 +80,31 @@ function readDecisionCollection(
   withBody: boolean,
   withReview: boolean,
   readBlob?: EventStreamPort["readContentBlob"],
+  withRelations = true,
 ): readonly DecisionProjectionRow[] {
-  const bodyColumn = withBody ? "COALESCE(document.value_json, document_history.value_json)" : "NULL",
-    bodyJoin =
-      "LEFT JOIN document ON document.path = 'decisions/decision-' || decision.decision_id || '/decision.md' " +
-      (withBody
-        ? "LEFT JOIN document_history ON document_history.path = 'decisions/decision-' || decision.decision_id || '/decision.md'"
-        : "");
+  const skipHydration = !withRelations && !withBody && !withReview,
+    bodyColumn = withBody ? "COALESCE(document.value_json, document_history.value_json)" : "NULL",
+    bodyJoin = skipHydration
+      ? ""
+      : "LEFT JOIN document ON document.path = 'decisions/decision-' || decision.decision_id || '/decision.md' " +
+        (withBody
+          ? "LEFT JOIN document_history ON document_history.path = 'decisions/decision-' || decision.decision_id || '/decision.md'"
+          : ""),
+    materializationSql = skipHydration
+      ? "NULL"
+      : `CASE WHEN (decision.state IN ('rejected', 'superseded', 'outcome_retired')
+        OR (decision.state = 'in_effect' AND decision.decision_class = 'ordinary'))
+        AND document.path IS NULL
+        AND NOT EXISTS (SELECT 1 FROM materialization_hold WHERE owner_ref = 'decision/' || decision.decision_id)
+        THEN 'dematerialized_terminal' ELSE 'materialized' END`,
+    relationsSql = skipHydration
+      ? "'[]'"
+      : `COALESCE((
+        SELECT json_group_array(row_json) FROM (
+          SELECT row_json FROM relation_edge
+          WHERE owner_ref = 'decision/' || decision.decision_id ORDER BY relation_id
+        )
+      ), '[]')`;
   const sql = `WITH requested_decisions(request_order, decision_id) AS MATERIALIZED (
       ${requestedDecisions}
     )
@@ -110,11 +128,7 @@ function readDecisionCollection(
       decision.workspace_revision,
       ${bodyColumn} AS body_document_json,
       ${withReview ? "decision.review_summary_json" : "NULL"} AS review_summary_json,
-      CASE WHEN (decision.state IN ('rejected', 'superseded', 'outcome_retired')
-        OR (decision.state = 'in_effect' AND decision.decision_class = 'ordinary'))
-        AND document.path IS NULL
-        AND NOT EXISTS (SELECT 1 FROM materialization_hold WHERE owner_ref = 'decision/' || decision.decision_id)
-        THEN 'dematerialized_terminal' ELSE 'materialized' END AS materialization_state,
+      ${materializationSql} AS materialization_state,
       COALESCE((
         SELECT json_group_array(
           json_object('kind', kind, 'option_id', option_id, 'text', text, 'rationale', rationale)
@@ -174,12 +188,7 @@ function readDecisionCollection(
           WHERE decision_id = decision.decision_id AND kind = 'override' ORDER BY workspace_revision
         )
       ), '[]') AS review_overrides_json
-      , COALESCE((
-        SELECT json_group_array(row_json) FROM (
-          SELECT row_json FROM relation_edge
-          WHERE owner_ref = 'decision/' || decision.decision_id ORDER BY relation_id
-        )
-      ), '[]') AS relations_json
+      , ${relationsSql} AS relations_json
     FROM requested_decisions JOIN decision ON decision.decision_id = requested_decisions.decision_id ${bodyJoin}`;
   // The request already assigns a unique position to each occurrence. Ordering
   // the joined payload in SQLite would copy all history and text into a temp B-tree.
@@ -210,7 +219,7 @@ interface DecisionCollectionRecord extends ProjectionSqlRow {
   readonly workspace_revision: number;
   readonly body_document_json: string | null;
   readonly review_summary_json: string | null;
-  readonly materialization_state: NonNullable<DecisionProjectionRow["materializationState"]>;
+  readonly materialization_state: NonNullable<DecisionProjectionRow["materializationState"]> | null;
   readonly options_json: string;
   readonly claims_json: string;
   readonly consents_json: string;
@@ -323,7 +332,7 @@ function decisionCollectionRow(
             row.review_summary_json === null ? null : (JSON.parse(row.review_summary_json) as DecisionListReview),
         }
       : {}),
-    materializationState: row.materialization_state,
+    ...(row.materialization_state === null ? {} : { materializationState: row.materialization_state }),
     capabilities: decisionCapabilities(state),
     claimsOpen: decisionClaimsOpen(state),
   } as DecisionProjectionRow;
@@ -463,6 +472,7 @@ function listDecisionRowsPageFromIndex(
             selection !== "review" && filters.withBody === true,
             selection === "review",
             readBlob,
+            selection === "review" || filters.withBody === true || filters.withRelations !== false,
           ),
     rows = pageLimit === null ? raw : raw.slice(0, pageLimit),
     last = rows.at(-1);
