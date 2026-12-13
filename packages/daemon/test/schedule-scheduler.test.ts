@@ -1255,3 +1255,64 @@ test("reconciliation preserves a live builtin and recovers only an executor abse
   assert.equal(repo.actions.filter((kind) => kind === "schedule-settle").length, 1);
   scheduler.close();
 });
+
+test("rejected builtin recovery settlement does not retry on a 30s timer until explicit refresh", async () => {
+  const clock = fakeClock("2026-08-27T10:00:00.000Z"),
+    builtin = schedule("builtin-ledger-backup");
+  builtin.spec.target = { kind: "builtin", builtinId: "ledger-backup" };
+  builtin.status.activeRun = {
+    occurrenceId: "orphan-occurrence",
+    kind: "scheduled",
+    scheduledFor: "2026-08-26T03:17:00.000Z",
+    claimedAt: "2026-08-26T03:17:00.250Z",
+    nodeId: "local",
+    claimFence: "claim-orphan",
+    attemptIndex: 0,
+  };
+  const repo = fixtureRepo("rejected-builtin-recovery", "local", [builtin]);
+  let allowSettle = false;
+  const originalRun = repo.cell.run;
+  repo.cell.run = async (action, binding, signal) => {
+    if (action.kind === "schedule-settle" && !allowSettle) {
+      repo.actions.push("schedule-settle");
+      return {
+        outcome: "op_rejected",
+        opId: "op:rejected-settle",
+        code: "authentication_required",
+        origin: "daemon",
+        evidence: "rejection:authentication_required",
+      } as Awaited<ReturnType<RepoCell["run"]>>;
+    }
+    return originalRun(action, binding, signal);
+  };
+  const warnings: string[] = [],
+    originalWarn = console.warn;
+  console.warn = (message?: unknown) => warnings.push(String(message));
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[repo.repoId, repo.cell]]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(repo.actions.filter((kind) => kind === "schedule-settle").length, 1);
+    assert.equal(
+      clock.liveTimers().length,
+      0,
+      "rejected builtin recovery must not arm a 30s retry loop that repeatedly wakes a hibernated writer",
+    );
+    assert.equal(warnings.length, 1);
+
+    // Explicit refresh (e.g. after sign-in) clears the rejection latch and completes recovery.
+    allowSettle = true;
+    await scheduler.refresh(repo.repoId);
+    assert.equal(repo.actions.filter((kind) => kind === "schedule-settle").length, 2);
+    assert.equal(builtin.status.activeRun, null);
+    assert.equal(builtin.status.lastRun!.outcome, "unknown");
+  } finally {
+    console.warn = originalWarn;
+    scheduler.close();
+  }
+});

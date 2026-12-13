@@ -339,6 +339,25 @@ export async function openRepoCellProxy(
     requireEdgeAccess();
     return supervisor.request<T>(...args);
   };
+  let latestCatalogSettings: import("@harness-anything/kernel").SettingsV1 | undefined;
+  let catalogPromise: Promise<ReturnType<typeof import("./gui-catalog.ts").openGuiCatalog>> | undefined;
+  const withCatalog = async <T>(
+    runCatalog: (catalog: ReturnType<typeof import("./gui-catalog.ts").openGuiCatalog>) => Promise<T>,
+  ): Promise<T> => {
+    const read = await query<
+      import("./protocol/daemon-protocol-results.ts").DaemonGuiReadResultMap["repo.settings.read"]
+    >("read", ["repo.settings.read", {}]);
+    latestCatalogSettings = read.settings;
+    const catalog = await (catalogPromise ??= import("./gui-catalog.ts").then(({ openGuiCatalog }) =>
+      openGuiCatalog({
+        repoId: input.repoId,
+        rootDir: input.rootDir,
+        readSettings: () => latestCatalogSettings!,
+        ...(input.now ? { now: input.now } : {}),
+      }),
+    ));
+    return runCatalog(catalog);
+  };
   const run: RepoCell["run"] = async (action, binding, signal) => {
     if (closed)
       return {
@@ -520,9 +539,9 @@ export async function openRepoCellProxy(
     runtimeIngress: (action, binding, _queueObservation, _onExecutionStart, signal) =>
       requestWriter("runtimeIngress", { action }, binding, signal),
     catalog: {
-      snapshot: () => requestWriter("catalog", { method: "snapshot", args: [] }),
-      preset: (payload) => requestWriter("catalog", { method: "preset", args: [payload] }),
-      reread: (payload) => requestWriter("catalog", { method: "reread", args: [payload] }),
+      snapshot: () => withCatalog((catalog) => catalog.snapshot()),
+      preset: (payload) => withCatalog((catalog) => catalog.preset(payload)),
+      reread: (payload) => withCatalog((catalog) => catalog.reread(payload)),
     },
     terminal,
     read: async (method, payload = {}, binding, signal) => {

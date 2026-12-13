@@ -73,6 +73,7 @@ interface EvaluationScope {
 
 const HUMAN_BLOCK_RETRY_MS = 60_000;
 const mapDelete = Map.prototype.delete;
+const setDelete = Set.prototype.delete;
 
 function isHumanSessionBlockCode(code: string | null | undefined): boolean {
   return (
@@ -112,6 +113,7 @@ export function makeScheduleScheduler(input: {
     attempted = new Set<string>(),
     humanBlocked = new Map<string, number>(),
     sessionBlocked = new Map<string, number>(),
+    builtinRecoveryRejected = new Set<string>(),
     runtimeIneligibleLogged = new Set<string>(),
     repoStates = new Map<string, CachedRepoScheduleState>(),
     reads = new WeakSet<RepoCell>(),
@@ -194,9 +196,12 @@ export function makeScheduleScheduler(input: {
     // Explicit invalidations supersede the retry clock. Timer retries keep their own streak.
     if (repoId === undefined) {
       retryAt.clear();
+      builtinRecoveryRejected.clear();
       for (const cell of input.cells.values()) WeakMap.prototype.delete.call(delayed, cell);
     } else {
       mapDelete.call(retryAt, repoId);
+      for (const key of builtinRecoveryRejected)
+        if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
       const cell = input.cells.get(repoId);
       if (cell) WeakMap.prototype.delete.call(delayed, cell);
     }
@@ -369,6 +374,8 @@ export function makeScheduleScheduler(input: {
         mapDelete.call(admissionWindowCache, cached.rootDir);
         mapDelete.call(sessionBlocked, repoId);
         mapDelete.call(retryAt, repoId);
+        for (const key of builtinRecoveryRejected)
+          if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
       }
     }
 
@@ -525,6 +532,7 @@ export function makeScheduleScheduler(input: {
 
         let repoPending = false;
         const resolvedSchedules: ScheduleListRow[] = [];
+        const activeBuiltinRecoveryKeys = new Set<string>();
         for (let schedule of schedules) {
           try {
             if (schedule.state !== "invalid") {
@@ -608,23 +616,49 @@ export function makeScheduleScheduler(input: {
             }
             if (schedule.state !== "invalid" && mode !== "remote-edge") {
               const builtin = schedule.spec.target.kind === "builtin";
-              if (
-                builtin &&
-                schedule.status.activeRun &&
-                !(await cell.hasBuiltinExecutor((schedule.status.activeRun as ScheduleActiveRunV1).claimFence))
-              ) {
-                const active = schedule.status.activeRun as ScheduleActiveRunV1;
-                await target.execute({
-                  kind: "schedule-settle",
-                  scheduleId: schedule.scheduleId,
-                  claimFence: active.claimFence,
-                  outcome: "unknown",
-                  endedAt: observedAt,
-                  detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
-                  idempotencyKey: `builtin-recovery:${active.claimFence}`,
-                });
-                repoPending = true;
-                continue;
+              if (builtin && schedule.status.activeRun) {
+                const active = schedule.status.activeRun as ScheduleActiveRunV1,
+                  recoveryKey = `${repoId}:${schedule.scheduleId}:${active.claimFence}`;
+                activeBuiltinRecoveryKeys.add(recoveryKey);
+                if (builtinRecoveryRejected.has(recoveryKey)) continue;
+                if (!(await cell.hasBuiltinExecutor(active.claimFence))) {
+                  let rawSettlement: Awaited<ReturnType<ScheduleTarget["execute"]>>;
+                  try {
+                    rawSettlement = await target.execute({
+                      kind: "schedule-settle",
+                      scheduleId: schedule.scheduleId,
+                      claimFence: active.claimFence,
+                      outcome: "unknown",
+                      endedAt: observedAt,
+                      detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
+                      idempotencyKey: `builtin-recovery:${active.claimFence}`,
+                    });
+                  } catch (error) {
+                    if (error === readDeadline) throw error;
+                    consumeKnownError(error);
+                    console.warn(
+                      `[schedule-scheduler] ${repoId}/${schedule.scheduleId} builtin recovery failed: ${errorMessage(error)}`,
+                    );
+                    if (isHumanSessionBlockCode(cellErrorCode(error))) {
+                      builtinRecoveryRejected.add(recoveryKey);
+                      continue;
+                    }
+                    repoPending = true;
+                    continue;
+                  }
+                  const rejectionCode = daemonCommandReceiptRejectionCode(
+                    makeDaemonCommandReceipt("schedule-settle", rawSettlement),
+                  );
+                  if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
+                    repoPending = true;
+                    continue;
+                  }
+                  builtinRecoveryRejected.add(recoveryKey);
+                  console.warn(
+                    `[schedule-scheduler] ${repoId}/${schedule.scheduleId} builtin recovery rejected: ${rejectionCode}.`,
+                  );
+                  continue;
+                }
               }
             }
             resolvedSchedules.push(schedule);
@@ -634,6 +668,11 @@ export function makeScheduleScheduler(input: {
             repoPending = true;
             break;
           }
+        }
+        if (!repoPending) {
+          for (const key of builtinRecoveryRejected)
+            if (key.startsWith(`${repoId}:`) && !activeBuiltinRecoveryKeys.has(key))
+              setDelete.call(builtinRecoveryRejected, key);
         }
 
         repoState = {

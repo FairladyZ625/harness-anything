@@ -223,19 +223,37 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   // costs a full base backup. A busy center writes thousands of commits a day; keep months of them.
   const retentionWindowCommits = options.replicationRetentionWindowCommits ?? 1_000_000;
   const retentions = new Map<string, ReturnType<typeof createReplicationRetention>>();
+  const lastPruned = new Map<string, { readonly history: string; readonly beforeSequence: number }>();
   // Slots hold the log back to their slowest ACK, capped by the window; pruning is a write, so it
   // runs on the repository's single writer, never on a replication reader's read-only connection.
+  // Skip no-op prunes so 15s keepalive ACKs do not cold-start a hibernated repo-writer.
   const retentionFor = (repoId: string) => {
     let retention = retentions.get(repoId);
-    if (!retention)
-      retentions.set(
-        repoId,
-        (retention = createReplicationRetention({
-          windowCommits: retentionWindowCommits,
-          slotFloor: (head) => replicationSlots.minimumAck(repoId, head.history),
-          prune: (beforeSequence) => options.host.pruneReplicationLog(repoId, beforeSequence),
-        })),
-      );
+    if (!retention) {
+      let activeHistory = "";
+      const inner = createReplicationRetention({
+        windowCommits: retentionWindowCommits,
+        slotFloor: (head) => replicationSlots.minimumAck(repoId, head.history),
+        prune: async (beforeSequence) => {
+          const history = activeHistory,
+            previous = lastPruned.get(repoId);
+          if (beforeSequence <= 0 || (previous?.history === history && beforeSequence <= previous.beforeSequence))
+            return;
+          await options.host.pruneReplicationLog(repoId, beforeSequence);
+          const current = lastPruned.get(repoId);
+          if (!current || current.history !== history || beforeSequence > current.beforeSequence)
+            lastPruned.set(repoId, { history, beforeSequence });
+        },
+      });
+      retention = {
+        pin: inner.pin,
+        advance: async (head) => {
+          activeHistory = head.history;
+          await inner.advance(head);
+        },
+      };
+      retentions.set(repoId, retention);
+    }
     return retention;
   };
   const repoRoot = (repoId: string) => {

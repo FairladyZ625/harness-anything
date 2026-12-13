@@ -113,12 +113,14 @@ test(
       await assertRecoverable("first-idle", ["A", "B"]);
 
       assert.equal(await supervisor.request("hasBuiltinExecutor", { claimFence: "none" }), false);
+      assert.equal(workers.length, 1, "read-only hasBuiltinExecutor probe must not wake a hibernated writer");
+      await supervisor.control("recover");
       assert.ok(supervisor.status().generation! > firstGeneration);
       spawn(host, "C");
       await retire();
       await assertRecoverable("second-idle", ["A", "B", "C"]);
 
-      assert.equal(await supervisor.request("hasBuiltinExecutor", { claimFence: "none" }), false);
+      await supervisor.control("recover");
       spawn(host, "D");
       await supervisor.close();
       await assertRecoverable("drain", ["A", "B", "C", "D"]);

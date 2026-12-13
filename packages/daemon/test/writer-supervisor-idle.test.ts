@@ -237,3 +237,57 @@ test("a failed idle drain preserves its error and cannot re-admit work on a clos
   await assert.rejects(supervisor.close(), { code: "writer_drain_failed" });
   assert.equal(writer.terminated, 1);
 });
+
+test("hasBuiltinExecutor probe on a hibernated writer returns false without waking a new worker", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = new Writer(),
+    next = new Writer();
+  const { supervisor, created } = await open(old, [next]);
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  await turn();
+  assert.equal(old.terminated, 1);
+  assert.equal(created.length, 1);
+
+  // Read-only probe against a hibernated writer must short-circuit without spawning a successor.
+  assert.equal(await supervisor.request("hasBuiltinExecutor", { claimFence: "stale-claim" }), false);
+  assert.equal(created.length, 1, "hasBuiltinExecutor must not cold-start a hibernated writer");
+  assert.equal(old.writes.length, 0);
+  assert.equal(supervisor.status().generation, 1);
+
+  // A subsequent real write must still wake the writer on demand and preserve generation/queue semantics.
+  assert.equal(await supervisor.request("run", "real-write"), "real-write");
+  assert.equal(created.length, 2);
+  assert.equal(next.writes.length, 1);
+  assert.equal(supervisor.status().generation, 2);
+  await supervisor.close();
+});
+
+test("hasBuiltinExecutor waits for an in-flight hibernation barrier and queries a live vetoing writer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const writer = new Writer();
+  writer.hibernate = "hold";
+  const { supervisor, created } = await open(writer);
+
+  // Vetoed hibernation (e.g. active builtinRuns inside writer): probe must forward to the live worker.
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  const liveProbe = supervisor.request("hasBuiltinExecutor", { claimFence: "live-claim" });
+  await turn();
+  assert.equal(writer.controls.length, 1);
+  writer.receipt(writer.controls[0]!.requestId, false);
+  await turn();
+  assert.equal(writer.writes.length, 1);
+  assert.equal(writer.writes[0]!.method, "hasBuiltinExecutor");
+  assert.deepEqual(await liveProbe, { claimFence: "live-claim" });
+  assert.equal(created.length, 1);
+
+  // Completed hibernation during in-flight drain: probe waits for retirement and returns false without spawning.
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  const retiredProbe = supervisor.request("hasBuiltinExecutor", { claimFence: "retired-claim" });
+  await turn();
+  assert.equal(writer.controls.length, 2);
+  writer.receipt(writer.controls[1]!.requestId, true);
+  assert.equal(await retiredProbe, false);
+  assert.equal(writer.terminated, 1);
+  assert.equal(created.length, 1);
+  await supervisor.close();
+});
