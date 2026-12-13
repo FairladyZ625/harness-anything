@@ -3,13 +3,59 @@
   "id": "work-closeout",
   "title": "Work Closeout",
   "vertical": "software/coding",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "kind": "process-action",
   "outputShape": "repository-diff",
   "kernelVersionRange": { "min": "1.0.0", "maxExclusive": "2.0.0" },
-  "capabilityImports": [],
+  "capabilityImports": [{ "id": "completion-witness", "kind": "checker", "version": "1", "required": true }],
+  "entrypoints": {
+    "verify-work-receipt": {
+      "type": "script",
+      "intent": "Verify the settled Work receipt and the aggregated L2 overview artifact.",
+      "inputs": [{ "name": "witnessInput", "type": "string", "required": true }],
+      "requires": [],
+      "produces": [{ "id": "completion-witness", "kind": "checker", "version": "1" }],
+      "sideEffects": [],
+      "command": "checks/verify-work-receipt.mjs"
+    }
+  },
+  "completion": {
+    "sources": {
+      "software-coding/work-closeout-receipt": {
+        "kind": "command",
+        "entrypoint": "work-closeout/verify-work-receipt",
+        "predicateType": "software-coding/work-closeout-receipt/v1",
+        "resultSchema": {
+          "type": "object",
+          "required": ["workId", "settled", "openCount", "leafCount", "reviewedCount", "overviewPath"],
+          "additionalProperties": false,
+          "properties": {
+            "workId": { "type": "string", "minLength": 1 },
+            "settled": { "type": "boolean", "const": true },
+            "openCount": { "type": "integer", "const": 0 },
+            "leafCount": { "type": "integer", "minimum": 1 },
+            "reviewedCount": { "type": "integer", "minimum": 1 },
+            "overviewPath": { "type": "string", "const": "artifacts/work-acceptance-overview.html" }
+          }
+        }
+      }
+    },
+    "gates": {
+      "work-closeout-receipt": {
+        "source": "software-coding/work-closeout-receipt",
+        "appliesTo": "submission",
+        "subjects": ["artifacts/work-receipt.json", "artifacts/work-acceptance-overview.html"],
+        "bindings": {
+          "workId": { "artifact": "artifacts/work-receipt.json", "pointer": "/work/taskId" },
+          "settled": { "artifact": "artifacts/work-receipt.json", "pointer": "/work/settled" },
+          "openCount": { "artifact": "artifacts/work-receipt.json", "pointer": "/work/counts/open" }
+        }
+      }
+    },
+    "closeoutDefaults": { "review": false, "consent": false, "factDisposition": false }
+  },
   "profiles": [
-    { "id": "baseline", "title": "Baseline", "completionGates": [], "templateSelections": [] }
+    { "id": "baseline", "title": "Baseline", "completionGates": ["work-closeout-receipt"], "templateSelections": [] }
   ],
   "defaultProfile": "baseline"
 }

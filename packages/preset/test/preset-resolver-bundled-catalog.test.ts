@@ -317,8 +317,20 @@ test("all fourteen bundled packages resolve through one valid catalog", async ()
       ["github-issue-repair", "repository-diff", [], ["task.plan", "task.closeout"], []],
       ["legacy-migration", "repository-diff", [], ["task.plan", "task.closeout"], []],
       ["create-work", "repository-diff", [], ["task.plan", "task.closeout"], []],
-      ["work-closeout", "repository-diff", [], ["task.plan", "task.closeout"], []],
-      ["decision-conformance", "repository-diff", [], ["task.plan", "task.closeout"], []],
+      [
+        "work-closeout",
+        "repository-diff",
+        ["work-closeout-receipt"],
+        ["task.plan", "task.closeout"],
+        ["verify-work-receipt"],
+      ],
+      [
+        "decision-conformance",
+        "repository-diff",
+        ["decision-conformance"],
+        ["task.plan", "task.closeout"],
+        ["verify-decision-conformance"],
+      ],
       ["subtask-expansion", "task-package-artifact", [], ["task.plan", "task.closeout"], []],
     ] as const;
     for (const [presetId, outputShape, completionGateIds, slots, entrypoints] of matrix) {
@@ -398,7 +410,7 @@ for (const sample of [
   },
   {
     presetId: "gui-development",
-    gates: [],
+    gates: ["live-acceptance-proof"],
     addedPath: "worker-flow.md",
   },
   { presetId: "architecture-rot-audit", gates: [], addedPath: null },
@@ -415,12 +427,12 @@ for (const sample of [
   },
   {
     presetId: "work-closeout",
-    gates: [],
+    gates: ["work-closeout-receipt"],
     addedPath: null,
   },
   {
     presetId: "decision-conformance",
-    gates: [],
+    gates: ["decision-conformance"],
     addedPath: null,
   },
   {

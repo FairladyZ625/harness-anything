@@ -1,0 +1,14 @@
+{
+  "artifacts": {
+    "artifacts/work-receipt.json": {
+      "schema": "work-settlement-receipt/v1",
+      "work": { "taskId": "task_work_001", "title": "Milestone", "status": "in_progress", "counts": { "open": 1, "done": 0, "blocked": 0, "cancelled": 0 }, "settled": false },
+      "tasks": [{ "taskId": "task_leaf_001", "title": "Chapter", "status": "submitted", "latestReviewVerdict": null, "closeoutPath": null, "artifactRefs": [] }],
+      "status": "ready",
+      "watermark": 1,
+      "sourceRevision": 1,
+      "warnings": []
+    },
+    "artifacts/work-acceptance-overview.html": "<!doctype html><html><body>Incomplete</body></html>"
+  }
+}

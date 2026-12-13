@@ -6,4 +6,4 @@ whenToUse: Use when implementing or changing Harness Anything GUI pages or share
 
 # GUI Development
 
-Adds a GUI worker flow referencing the repository's harness-gui skill and live component catalog. It preserves the standard task lifecycle and completion gates. The task plan defines the actual product outcome; the skill supplies shared layout and interaction contracts.
+Adds a GUI worker flow referencing the repository’s harness-gui skill and live component catalog, and requires a passing `live-acceptance-proof` completion witness at submission. Run the live GUI/CLI acceptance flow outside headless PR CI and include `artifacts/live-proof-manifest.json` with its proof artifacts. The task plan defines the product outcome; the skill supplies shared layout and interaction contracts.

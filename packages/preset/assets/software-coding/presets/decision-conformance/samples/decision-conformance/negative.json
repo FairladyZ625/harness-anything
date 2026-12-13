@@ -1,0 +1,15 @@
+{
+  "artifacts": {
+    "artifacts/decision-conformance.json": {
+      "schema": "vertical-script-result/v1",
+      "scriptId": "vertical:software-coding:decision-conformance",
+      "mode": "apply",
+      "ok": true,
+      "status": "attention-required",
+      "report": { "taskCount": 1, "decisionCount": 1, "states": { "proposed": 1 }, "issues": [{ "code": "proposed-decision", "path": "decisions/unresolved.md" }] },
+      "warnings": [],
+      "documents": [],
+      "planDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  }
+}

@@ -3,13 +3,56 @@
   "id": "decision-conformance",
   "title": "Decision Conformance",
   "vertical": "software/coding",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "kind": "template-content",
   "outputShape": "repository-diff",
   "kernelVersionRange": { "min": "1.0.0", "maxExclusive": "2.0.0" },
-  "capabilityImports": [],
+  "capabilityImports": [{ "id": "completion-witness", "kind": "checker", "version": "1", "required": true }],
+  "entrypoints": {
+    "verify-decision-conformance": {
+      "type": "script",
+      "intent": "Verify the typed decision-conformance result has no unresolved drift.",
+      "inputs": [{ "name": "witnessInput", "type": "string", "required": true }],
+      "requires": [],
+      "produces": [{ "id": "completion-witness", "kind": "checker", "version": "1" }],
+      "sideEffects": [],
+      "command": "checks/verify-decision-conformance.mjs"
+    }
+  },
+  "completion": {
+    "sources": {
+      "software-coding/decision-conformance": {
+        "kind": "command",
+        "entrypoint": "decision-conformance/verify-decision-conformance",
+        "predicateType": "software-coding/decision-conformance/v1",
+        "resultSchema": {
+          "type": "object",
+          "required": ["schema", "scriptId", "mode", "ok", "status", "taskCount", "decisionCount", "issues"],
+          "additionalProperties": false,
+          "properties": {
+            "schema": { "type": "string", "const": "vertical-script-result/v1" },
+            "scriptId": { "type": "string", "const": "vertical:software-coding:decision-conformance" },
+            "mode": { "type": "string", "const": "apply" },
+            "ok": { "type": "boolean", "const": true },
+            "status": { "type": "string", "const": "conformant" },
+            "taskCount": { "type": "integer", "minimum": 0 },
+            "decisionCount": { "type": "integer", "minimum": 0 },
+            "issues": { "type": "array", "maxItems": 0 }
+          }
+        }
+      }
+    },
+    "gates": {
+      "decision-conformance": {
+        "source": "software-coding/decision-conformance",
+        "appliesTo": "submission",
+        "subjects": ["artifacts/decision-conformance.json"]
+      }
+    },
+    "closeoutDefaults": { "review": false, "consent": false, "factDisposition": false }
+  },
   "profiles": [
-    { "id": "baseline", "title": "Baseline", "completionGates": [], "templateSelections": [] }
+    { "id": "baseline", "title": "Baseline", "completionGates": ["decision-conformance"], "templateSelections": [] }
   ],
   "defaultProfile": "baseline"
 }
