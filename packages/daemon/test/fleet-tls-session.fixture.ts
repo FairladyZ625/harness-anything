@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
 import { connect, type TLSSocket } from "node:tls";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import {
   fleetHostWriterOptions,
   fleetLedgerRevision,
@@ -337,12 +338,7 @@ export async function fleetFixture(
   };
 }
 export function initRepo(rootDir: string): void {
-  // The fixture's default branch is part of its contract: the center binds it during registration and
-  // later work compares it with the hosted remote. Never inherit the host's init.defaultBranch.
-  git(rootDir, "init", "-q", "-b", "main");
-  git(rootDir, "config", "user.name", "Fleet Test");
-  git(rootDir, "config", "user.email", "fleet@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
 }
 export function git(rootDir: string, ...args: string[]): string {
   return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();

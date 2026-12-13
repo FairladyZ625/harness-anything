@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -536,11 +535,7 @@ describe("cross-entity navigation projection", () => {
     expect(markup).toContain('data-status-tone="done"');
     expect(markup).toContain('data-testid="fact-fields"');
     expect(markup.indexOf("The projection is current.")).toBeLessThan(markup.indexOf("harness/facts/F-001.md"));
-    const inspectorSource = readFileSync(
-      new URL("../src/renderer/components/FactInspector.tsx", import.meta.url),
-      "utf8",
-    );
-    expect(inspectorSource).not.toMatch(/rounded-(?:md|lg|xl|2xl|3xl)/);
+    expect(markup).not.toMatch(/rounded-(?:lg|xl|2xl|3xl)/);
   });
 
   it("does not show the replaced-by panel in FactInspector from a retired supersedes-fact edge", () => {

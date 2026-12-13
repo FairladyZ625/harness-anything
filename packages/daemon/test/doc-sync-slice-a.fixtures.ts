@@ -8,6 +8,7 @@ import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { openBootstrappedRepoCell } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import {
   MIGRATION_IMPORT_SOURCE,
   migrationImportWritePlan,
@@ -107,11 +108,7 @@ export function write(rootDir: string, target: string, body: string): void {
   writeFileSync(file, body);
 }
 export function initRepo(rootDir: string): void {
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Doc A Test");
-  git(rootDir, "config", "user.email", "doc-a@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "config", "maintenance.auto", "false");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
   write(
     rootDir,
     "harness.yaml",

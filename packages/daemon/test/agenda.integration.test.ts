@@ -21,6 +21,7 @@ import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 
 const ciBin = mkdtempSync(path.join(tmpdir(), "ha-submit-ci-bin-"));
 const originalPath = process.env.PATH;
@@ -1493,13 +1494,7 @@ function decisionProposal() {
   } as const;
 }
 function initRepo(rootDir: string): void {
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Agenda Test");
-  git(rootDir, "config", "user.email", "agenda@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
-  writeFileSync(path.join(rootDir, "README.md"), "# Agenda fixture delivery\n");
-  git(rootDir, "add", "README.md");
-  git(rootDir, "commit", "-qm", "fixture delivery");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
   git(rootDir, "tag", "fixture-delivery");
 }
 function git(rootDir: string, ...args: readonly string[]): string {

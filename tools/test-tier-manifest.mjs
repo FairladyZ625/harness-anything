@@ -148,14 +148,42 @@ export function discoverTestFileTimeouts(repoRoot, options = {}) {
   return Object.fromEntries(files.map((file) => [file, parseTestFileTimeoutMarker(readSource(file), file)]));
 }
 
+export function findTestSourceTextGrepViolations({ files, readSource }) {
+  const sourceReadPattern =
+    /\b(?:readFileSync|readFile)\s*\([^)]*(?:\.\.\/src\/|packages\/[^/]+\/src\/)[^)"']*\.(?:ts|tsx)/u;
+  const transpileUsagePattern = /ts\.transpileModule\s*\(\s*readFileSync\s*\(/u;
+  const violations = [];
+  for (const file of files) {
+    if (!file.startsWith("packages/")) continue;
+    const source = readSource(file);
+    for (const line of source.split(/\r?\n/u)) {
+      if (sourceReadPattern.test(line) && !transpileUsagePattern.test(line)) {
+        violations.push({ file, line: line.trim() });
+        break;
+      }
+    }
+  }
+  return violations;
+}
+
 async function main() {
   const repositoryRoot = path.resolve(import.meta.dirname, "..");
   const manifest = discoverTestTierManifest(repositoryRoot);
+  const guiFiles = discoverGuiVitestFiles(repositoryRoot);
+  const allPackageTests = [...testTierNames.flatMap((tier) => manifest[tier]), ...guiFiles];
+  const sourceGrepViolations = findTestSourceTextGrepViolations({
+    files: allPackageTests,
+    readSource: (file) => readFileSync(path.join(repositoryRoot, file), "utf8"),
+  });
+  if (sourceGrepViolations.length > 0) {
+    throw new Error(
+      `package tests must not read src/*.ts(x) source text for whitebox assertions: ${sourceGrepViolations.map((v) => `${v.file} (${v.line})`).join("; ")}`,
+    );
+  }
   // Loaded lazily: the boundary parses imports with TypeScript, which library consumers of this
   // module (runners, lint rules) must not pay for.
-  const { findManagedRuntimeTierViolations, formatManagedRuntimeTierViolation } = await import(
-    "./managed-runtime-tier-boundary.mjs"
-  );
+  const { findManagedRuntimeTierViolations, formatManagedRuntimeTierViolation } =
+    await import("./managed-runtime-tier-boundary.mjs");
   const violations = findManagedRuntimeTierViolations({
     repoRoot: repositoryRoot,
     manifest,

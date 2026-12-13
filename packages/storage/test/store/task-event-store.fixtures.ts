@@ -23,6 +23,7 @@ import { serializeEventHead } from "@harness-anything/kernel/internal/domain/wri
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { eventObjectRelativePath } from "@harness-anything/kernel/internal/layout/ledger-object-layout.ts";
 import { makeTaskEventStore, type CanonicalWriteBundle } from "../../src/store/task-event-store.ts";
+import { cloneGoldenGitRepo } from "../../../../tools/fixtures/golden-ledger.ts";
 import { realizedDecisionBody } from "../../../../tools/fixtures/task-plan.mjs";
 
 export const event: TaskCreatedEvent = {
@@ -63,15 +64,7 @@ export const event: TaskCreatedEvent = {
 // byte-faithful when the host global is core.autocrlf=true. The fixture builds its repository by
 // hand, so it has to seed the same file or it measures the developer's git config, not the product.
 export function initRepo(rootDir: string): void {
-  git(rootDir, "init", "-q");
-  mkdirSync(path.join(rootDir, "harness"), { recursive: true });
-  writeFileSync(path.join(rootDir, "harness/.gitattributes"), "* -text\n");
-  git(rootDir, "config", "user.name", "Store Test");
-  git(rootDir, "config", "user.email", "store@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "config", "maintenance.auto", "false");
-  git(rootDir, "add", "harness/.gitattributes");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
+  cloneGoldenGitRepo(rootDir, { variant: "store" });
 }
 export function flatLedgerFixture(
   rootDir: string,

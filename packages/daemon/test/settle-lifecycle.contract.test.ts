@@ -1,5 +1,6 @@
 // harness-test-tier: contract
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -32,15 +33,7 @@ const worker = {
   peerBinding = withPolicyGroup({ actor: peer, source: "local" as const }, "contributor");
 
 function initRepo(rootDir: string): void {
-  const git = (...args: readonly string[]) =>
-    execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  git("init", "--quiet", "-b", "main");
-  git("config", "user.name", "Settle Lifecycle Test");
-  git("config", "user.email", "settle@example.invalid");
-  git("config", "gc.auto", "0");
-  writeFileSync(path.join(rootDir, "README.md"), "# Fixture\n");
-  git("add", "README.md");
-  git("commit", "--quiet", "-m", "fixture base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
 }
 
 async function reachDeliverable(

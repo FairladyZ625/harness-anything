@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { daemonBuildStamp } from "../../src/daemon-host/build-identity.ts";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type AgentDefinitionSnapshot } from "@harness-anything/kernel";
 import { type RuntimeInstallationWitness } from "../../src/daemon-host/agent-runtime-instances.ts";
@@ -9,6 +8,7 @@ import { openDaemonHost } from "../../src/daemon-host/daemon-host.ts";
 import { createJsonRpcProtocolServer } from "../../src/daemon-host/protocol/json-rpc-server.ts";
 import { currentDaemonProtocolVersion } from "../../src/daemon-host/protocol/version.ts";
 import { writeProviderExecutable } from "./runtime-stub.ts";
+import { cloneGoldenGitRepo } from "../../../../tools/fixtures/golden-ledger.ts";
 import { waitForValue } from "../../../../tools/fixtures/wait-for-condition.ts";
 
 export const cli = path.resolve("packages/cli/src/index.ts");
@@ -35,20 +35,7 @@ export const installation: RuntimeInstallationWitness = {
 };
 
 export function initIngressRepo(root: string, _uid: number): void {
-  mkdirSync(path.join(root, "harness"), { recursive: true });
-  git(root, "init", "-q");
-  git(root, "config", "user.name", "Spawn Test");
-  git(root, "config", "user.email", "spawn@example.invalid");
-  writeFileSync(
-    path.join(root, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nname: runtime-spawn-ingress\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n" +
-      "settings:\n" +
-      "" +
-      "  runtime:\n    allowedInstances:\n      - codex-review\n      - claude-provider\n      - codex-provider\n      - codex-read-only\n      - claude-resume\n      - codex-resume\n      - codex-cancel\n      - agy-provider\n      - claude-effort-provider\n      - codex-fast-provider\n",
-  );
-
-  git(root, "add", "harness");
-  git(root, "commit", "-qm", "fixture");
+  cloneGoldenGitRepo(root, { variant: "ingress" });
 }
 export async function rpc(
   host: Awaited<ReturnType<typeof openDaemonHost>>,

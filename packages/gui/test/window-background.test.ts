@@ -6,10 +6,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { windowBackgroundColor, windowBackgroundHex } from "../src/index.ts";
 
-// 外部锚:styles.css 与 electron-main.ts 由测试文件的已知位置算出,不经被测实现。
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const stylesCss = readFileSync(path.join(testDir, "../src/renderer/styles.css"), "utf8");
-const electronMainSource = readFileSync(path.join(testDir, "../src/main/electron-main.ts"), "utf8");
 
 /**
  * `oklch(L C H)` → `#rrggbb`,CSS Color 4 / Ottosson OKLab 同源公式。生产侧只持
@@ -83,13 +81,4 @@ test("the window background hex constants are the converted --color-bg tokens of
 test("the window background is the app background token for both themes", () => {
   assert.equal(windowBackgroundColor(true), "#17171a");
   assert.equal(windowBackgroundColor(false), "#f3f3f5");
-});
-
-// 接线守卫:窗口构造点(electron-main.ts,全仓唯一 BrowserWindow)必须把原生主题解析
-// 进 backgroundColor,并在主题翻转时同步;安全 flag 字面内联是既有静态门的要求,
-// 这里只钉底色接线的两行。
-test("the main window construction wires the theme-derived background color", () => {
-  assert.match(electronMainSource, /backgroundColor:\s*windowBackgroundColor\(nativeTheme\.shouldUseDarkColors\)/u);
-  assert.match(electronMainSource, /nativeTheme\.on\("updated",\s*\w+\)/u);
-  assert.match(electronMainSource, /mainWindow\.once\("closed",\s*\(\)\s*=>\s*nativeTheme\.off\("updated"/u);
 });

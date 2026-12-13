@@ -17,6 +17,7 @@ import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/clien
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 
 const cli = path.resolve("packages/cli/src/index.ts"),
   clientCount = 8,
@@ -388,14 +389,12 @@ function setup(index: number): Fixture {
     userRoot = path.join(parent, "user"),
     daemonId = `cli-stress-${index}`,
     repoId = `cli-stress-repo-${index}`;
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   writeFileSync(path.join(root, "README.md"), "# CLI lifecycle stress fixture\n");
   writeFileSync(path.join(root, "harness/harness.yaml"), "layout:\n  authoredRoot: harness\n");
   realm.bind(userRoot);
   signInAt(userRoot, "owner");
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "CLI lifecycle stress");
-  git(root, "config", "user.email", "cli-lifecycle-stress@example.test");
   git(root, "add", ".");
   git(root, "commit", "--quiet", "-m", "fixture");
   seedSettingsEvent({ rootDir: root, repoId });

@@ -17,6 +17,7 @@ import { openRepoCell } from "../src/daemon-host/repo-cell-open.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 
 type FleetTestSubject = {
   nodeId: string;
@@ -129,12 +130,6 @@ test("production Fleet TLS entry sustains 3/10/32 Git-less edge processes across
   }
 });
 
-function initRepo(rootDir: string): void {
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Fleet Test");
-  git(rootDir, "config", "user.email", "fleet@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
-}
 function git(rootDir: string, ...args: string[]): string {
   return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
 }
@@ -195,8 +190,8 @@ async function scaleFixture(t: TestContext) {
     rootDir: path.join(root, `repo-${index}`),
   }));
   for (const repo of repos) {
+    cloneGoldenGitRepo(repo.rootDir, { variant: "basic" });
     mkdirSync(path.join(repo.rootDir, "harness"), { recursive: true });
-    initRepo(repo.rootDir);
     writeFileSync(
       path.join(repo.rootDir, "harness/harness.yaml"),
       `schema: harness-anything/v1\nname: ${repo.repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,

@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import {
   activateEmptyCanonicalGeneration,
   createEntityStore,
@@ -140,11 +140,7 @@ function entityAction(input: TestEntityAction): Readonly<Record<string, unknown>
 
 export function initRepo(rootDir: string): void {
   if (existsSync(path.join(rootDir, ".git"))) return;
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Agent Entities Test");
-  git(rootDir, "config", "user.email", "agent-entities@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
   // Shared fixture declarations name these skills, so the fixture repo owns both directories.
   for (const skill of ["review", "gui"]) {
     mkdirSync(path.join(rootDir, "harness", "skills", skill), { recursive: true });
@@ -152,10 +148,6 @@ export function initRepo(rootDir: string): void {
   }
   // Production reads run against an initialized accepting ledger, even when it is empty.
   activateEmptyCanonicalGeneration({ repoId: "agent-entities", rootInput: rootDir });
-}
-
-function git(rootDir: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
 }
 
 export function writeEntity(

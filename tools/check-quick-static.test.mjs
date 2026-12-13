@@ -1,7 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,6 +123,7 @@ it("pre-push leaves room in the managed Git output buffer and rejects failed che
   mkdirSync(path.join(checkout, ".githooks"), { recursive: true });
   mkdirSync(path.join(checkout, "tools"));
   copyFileSync(new URL("../.githooks/pre-push", import.meta.url), path.join(checkout, ".githooks/pre-push"));
+  chmodSync(path.join(checkout, ".githooks/pre-push"), 0o755);
   const runGit = (args, options) => spawnSync("git", args, { cwd: checkout, encoding: "utf8", ...options });
   const git = (...args) => {
     const result = runGit(args);

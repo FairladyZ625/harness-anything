@@ -7,6 +7,7 @@ import path from "node:path";
 import { type TestContext } from "node:test";
 import { connect, type TLSSocket } from "node:tls";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
@@ -279,14 +280,7 @@ export async function fleetFixture(
   };
 }
 export function initRepo(rootDir: string): void {
-  // The fixture's default branch is part of its contract: the center binds it during registration and
-  // later work compares it with the hosted remote. Never inherit the host's init.defaultBranch.
-  git(rootDir, "init", "-q", "-b", "main");
-  git(rootDir, "config", "user.name", "Fleet Test");
-  git(rootDir, "config", "user.email", "fleet@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "config", "maintenance.auto", "false");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
 }
 export function git(rootDir: string, ...args: string[]): string {
   // Git ranks these four variables above every config file, so a caller's ambient identity would

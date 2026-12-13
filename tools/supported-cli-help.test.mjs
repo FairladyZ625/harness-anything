@@ -14,9 +14,44 @@ import {
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 
-test("every supported CLI and tool entrypoint exposes non-empty --help", { timeout: 30_000 }, () => {
+async function captureCliHelp(argv) {
+  const cliModulePath = "../packages/cli/src/index.ts";
+  const { main: runCli } = await import(cliModulePath);
+  const originalLog = console.log;
+  const originalError = console.error;
+  const originalStdoutWrite = process.stdout.write.bind(process.stdout);
+  const originalStderrWrite = process.stderr.write.bind(process.stderr);
+  const chunks = [];
+  console.log = (...args) => chunks.push(args.join(" "));
+  console.error = (...args) => chunks.push(args.join(" "));
+  process.stdout.write = (chunk) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  };
+  process.stderr.write = (chunk) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  };
+  try {
+    const code = await runCli(argv);
+    return { code, output: chunks.join("\n") };
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+  }
+}
+
+test("every supported CLI and tool entrypoint exposes non-empty --help", { timeout: 30_000 }, async () => {
+  // L2 smoke: verify the real CLI process entrypoint handles --help cleanly.
+  assertHelp(["packages/cli/src/index.ts", "--help"], "cli-entrypoint");
+
+  // L1 in-process router: verify all protocol commands render non-empty --help without 100+ cold spawns.
   for (const descriptor of daemonProtocolCommands) {
-    assertHelp(["packages/cli/src/index.ts", ...descriptor.path, "--help"], descriptor.id);
+    const { code, output } = await captureCliHelp([...descriptor.path, "--help"]);
+    assert.equal(code, 0, `${descriptor.id}: ${output}`);
+    assert.ok(output.trim().length > 0, `${descriptor.id}: help output was empty`);
   }
   for (const descriptor of supportedToolCommands) {
     assertHelp([descriptor.entry, "--help"], descriptor.id);

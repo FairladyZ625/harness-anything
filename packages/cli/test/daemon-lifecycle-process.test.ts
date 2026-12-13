@@ -1,5 +1,6 @@
 // harness-test-tier: integration
 import { fixtureDaemonHello } from "../../daemon/test/fixtures/daemon-hello.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -728,13 +729,11 @@ function setup(): { parent: string; root: string; userRoot: string } {
   const parent = mkdtempSync(path.join(tmpdir(), "ha-daemon-singleton-cli-")),
     root = path.join(parent, "repo"),
     userRoot = path.join(parent, "user");
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   writeFileSync(path.join(root, "README.md"), "# Fixture\n", "utf8");
   writeFileSync(path.join(root, "harness/harness.yaml"), "layout:\n  authoredRoot: harness\n", "utf8");
 
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "Singleton Test");
-  git(root, "config", "user.email", "singleton@example.test");
   git(root, "add", "README.md", "harness/harness.yaml");
   git(root, "commit", "--quiet", "-m", "fixture");
   realm.bind(userRoot);
@@ -1193,16 +1192,8 @@ function runCli(
 }
 
 function initializeRepo(rootDir: string, repoId: string): void {
-  mkdirSync(rootDir, { recursive: true });
-  for (const args of [
-    ["init", "--quiet"],
-    ["config", "user.name", "Daemon Stop Drain Window Test"],
-    ["config", "user.email", "daemon-stop-drain-window@example.invalid"],
-    ["config", "gc.auto", "0"],
-    ["commit", "--allow-empty", "--quiet", "-m", "fixture base"],
-  ])
-    execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" });
-  mkdirSync(path.join(rootDir, "harness"));
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
+  mkdirSync(path.join(rootDir, "harness"), { recursive: true });
   writeFileSync(
     path.join(rootDir, "harness/harness.yaml"),
     `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,

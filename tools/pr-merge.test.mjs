@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { cloneGoldenGitRepo } from "./fixtures/golden-ledger.ts";
 import { reviewDigest, submissionDigest } from "@harness-anything/kernel";
 
 const helper = fileURLToPath(new URL("./pr-merge.mjs", import.meta.url));
@@ -261,6 +263,46 @@ function resolveRealGit() {
 // haState shapes the fake `ha` fixture: { fail: true } answers every task-show with an
 // unreachable-daemon exit, { receipt: <task-show evidence payload> } answers with that payload.
 // A fake ha always shadows any real one so tests never reach the production daemon.
+const defaultPrMergeTemplate = (() => {
+  let cached = null;
+  return () => {
+    if (cached) return cached;
+    const tplRoot = mkdtempSync(path.join(tmpdir(), "pr-merge-tpl-"));
+    process.once("exit", () => rmSync(tplRoot, { recursive: true, force: true }));
+    const remote = path.join(tplRoot, "origin.git"),
+      seed = path.join(tplRoot, "seed"),
+      main = path.join(tplRoot, "main"),
+      branch = "codex/pr-123";
+    git(tplRoot, "init", "--bare", "--initial-branch=main", remote);
+    cloneGoldenGitRepo(seed, { variant: "basic" });
+    writeFileSync(path.join(seed, "base.txt"), "base\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-m", "base");
+    const baseSha = git(seed, "rev-parse", "HEAD");
+    git(seed, "remote", "add", "origin", remote);
+    git(seed, "push", "-u", "origin", "main");
+    git(tplRoot, "clone", remote, main);
+    git(main, "config", "user.name", "PR Merge Test");
+    git(main, "config", "user.email", "pr-merge@example.test");
+    git(seed, "checkout", "-b", branch);
+    writeFileSync(path.join(seed, "feature.txt"), "feature\n");
+    git(seed, "add", "feature.txt");
+    git(seed, "commit", "-m", "feature");
+    const headRefOid = git(seed, "rev-parse", "HEAD");
+    git(seed, "push", "-u", "origin", branch);
+    git(seed, "checkout", "main");
+    writeFileSync(path.join(seed, "base.txt"), "base\nupstream\n");
+    git(seed, "add", "base.txt");
+    git(seed, "commit", "-m", "upstream");
+    const upstreamHead = git(seed, "rev-parse", "HEAD");
+    git(seed, "push", "origin", "main");
+    git(main, "fetch", "origin", branch);
+    git(main, "branch", branch, `origin/${branch}`);
+    cached = { tplRoot, baseSha, headRefOid, upstreamHead };
+    return cached;
+  };
+})();
+
 function fixture(
   t,
   {
@@ -284,75 +326,90 @@ function fixture(
   const haStatePath = path.join(root, "ha-state.json");
   const buildLogPath = path.join(root, "build.log");
 
-  git(root, "init", "--bare", "--initial-branch=main", remote);
-  git(root, "init", "--initial-branch=main", seed);
-  git(seed, "config", "user.name", "PR Merge Test");
-  git(seed, "config", "user.email", "pr-merge@example.test");
-  writeFileSync(path.join(seed, "base.txt"), "base\n");
-  if (nearbyContextChange)
-    writeFileSync(path.join(seed, "shared.txt"), Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join(""));
-  if (workspaceLinks) {
-    writeFileSync(path.join(seed, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
-    for (const packageName of ["daemon", "cli"]) {
-      mkdirSync(path.join(seed, "packages", packageName), { recursive: true });
-      writeFileSync(
-        path.join(seed, "packages", packageName, "package.json"),
-        JSON.stringify({ name: `@harness-anything/${packageName}` }),
-      );
-    }
-  }
-  if (duplicateBlocks) {
-    const block = [
-      "// repeated policy block",
-      ...Array.from({ length: 8 }, (_, index) => `// padding ${index}`),
-      "enabled: false;",
-      ...Array.from({ length: 4 }, (_, index) => `// tail ${index}`),
-      "// end repeated policy block",
-    ].join("\n");
-    writeFileSync(path.join(seed, "policy.js"), `${block}\n\n${block}\n`);
-  }
-  git(seed, "add", ".");
-  git(seed, "commit", "-m", "base");
-  const baseSha = git(seed, "rev-parse", "HEAD");
-  git(seed, "remote", "add", "origin", remote);
-  git(seed, "push", "-u", "origin", "main");
-  git(root, "clone", remote, main);
-  git(main, "config", "user.name", "PR Merge Test");
-  git(main, "config", "user.email", "pr-merge@example.test");
-
-  git(seed, "checkout", "-b", branch);
-  if (duplicateBlocks) {
-    const policyPath = path.join(seed, "policy.js"),
-      policy = readFileSync(policyPath, "utf8");
-    writeFileSync(policyPath, policy.replace("enabled: false;", "enabled: true;"));
-    git(seed, "add", "policy.js");
-  } else if (nearbyContextChange) {
-    const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
-    lines[10] = "reviewed change\n";
-    writeFileSync(path.join(seed, "shared.txt"), lines.join(""));
-    git(seed, "add", "shared.txt");
+  let baseSha, headRefOid, upstreamHead;
+  const isDefaultTemplate =
+    branch === "codex/pr-123" &&
+    !duplicateBlocks &&
+    !nearbyContextChange &&
+    !workspaceLinks &&
+    featureContent === "feature\n";
+  if (isDefaultTemplate) {
+    const tpl = defaultPrMergeTemplate();
+    cpSync(path.join(tpl.tplRoot, "origin.git"), remote, { recursive: true });
+    cpSync(path.join(tpl.tplRoot, "seed"), seed, { recursive: true });
+    cpSync(path.join(tpl.tplRoot, "main"), main, { recursive: true });
+    git(seed, "remote", "set-url", "origin", remote);
+    git(main, "remote", "set-url", "origin", remote);
+    ({ baseSha, headRefOid, upstreamHead } = tpl);
   } else {
-    writeFileSync(path.join(seed, "feature.txt"), featureContent);
-    git(seed, "add", "feature.txt");
-  }
-  git(seed, "commit", "-m", "feature");
-  const headRefOid = git(seed, "rev-parse", "HEAD");
-  git(seed, "push", "-u", "origin", branch);
-  git(seed, "checkout", "main");
-  writeFileSync(path.join(seed, "base.txt"), "base\nupstream\n");
-  if (nearbyContextChange) {
-    const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
-    lines[12] = "independent main change\n";
-    writeFileSync(path.join(seed, "shared.txt"), lines.join(""));
-    git(seed, "add", "shared.txt");
-  }
-  git(seed, "add", "base.txt");
-  git(seed, "commit", "-m", "upstream");
-  const upstreamHead = git(seed, "rev-parse", "HEAD");
-  git(seed, "push", "origin", "main");
+    git(root, "init", "--bare", "--initial-branch=main", remote);
+    cloneGoldenGitRepo(seed, { variant: "basic" });
+    writeFileSync(path.join(seed, "base.txt"), "base\n");
+    if (nearbyContextChange)
+      writeFileSync(path.join(seed, "shared.txt"), Array.from({ length: 30 }, (_, i) => `line ${i}\n`).join(""));
+    if (workspaceLinks) {
+      writeFileSync(path.join(seed, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
+      for (const packageName of ["daemon", "cli"]) {
+        mkdirSync(path.join(seed, "packages", packageName), { recursive: true });
+        writeFileSync(
+          path.join(seed, "packages", packageName, "package.json"),
+          JSON.stringify({ name: `@harness-anything/${packageName}` }),
+        );
+      }
+    }
+    if (duplicateBlocks) {
+      const block = [
+        "// repeated policy block",
+        ...Array.from({ length: 8 }, (_, index) => `// padding ${index}`),
+        "enabled: false;",
+        ...Array.from({ length: 4 }, (_, index) => `// tail ${index}`),
+        "// end repeated policy block",
+      ].join("\n");
+      writeFileSync(path.join(seed, "policy.js"), `${block}\n\n${block}\n`);
+    }
+    git(seed, "add", ".");
+    git(seed, "commit", "-m", "base");
+    baseSha = git(seed, "rev-parse", "HEAD");
+    git(seed, "remote", "add", "origin", remote);
+    git(seed, "push", "-u", "origin", "main");
+    git(root, "clone", remote, main);
+    git(main, "config", "user.name", "PR Merge Test");
+    git(main, "config", "user.email", "pr-merge@example.test");
 
-  git(main, "fetch", "origin", branch);
-  git(main, "branch", branch, `origin/${branch}`);
+    git(seed, "checkout", "-b", branch);
+    if (duplicateBlocks) {
+      const policyPath = path.join(seed, "policy.js"),
+        policy = readFileSync(policyPath, "utf8");
+      writeFileSync(policyPath, policy.replace("enabled: false;", "enabled: true;"));
+      git(seed, "add", "policy.js");
+    } else if (nearbyContextChange) {
+      const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
+      lines[10] = "reviewed change\n";
+      writeFileSync(path.join(seed, "shared.txt"), lines.join(""));
+      git(seed, "add", "shared.txt");
+    } else {
+      writeFileSync(path.join(seed, "feature.txt"), featureContent);
+      git(seed, "add", "feature.txt");
+    }
+    git(seed, "commit", "-m", "feature");
+    headRefOid = git(seed, "rev-parse", "HEAD");
+    git(seed, "push", "-u", "origin", branch);
+    git(seed, "checkout", "main");
+    writeFileSync(path.join(seed, "base.txt"), "base\nupstream\n");
+    if (nearbyContextChange) {
+      const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
+      lines[12] = "independent main change\n";
+      writeFileSync(path.join(seed, "shared.txt"), lines.join(""));
+      git(seed, "add", "shared.txt");
+    }
+    git(seed, "add", "base.txt");
+    git(seed, "commit", "-m", "upstream");
+    upstreamHead = git(seed, "rev-parse", "HEAD");
+    git(seed, "push", "origin", "main");
+
+    git(main, "fetch", "origin", branch);
+    git(main, "branch", branch, `origin/${branch}`);
+  }
   git(main, "worktree", "add", prWorktree, branch);
   writeFileSync(
     statePath,

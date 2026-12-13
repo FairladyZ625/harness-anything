@@ -1,5 +1,6 @@
 // harness-test-tier: integration
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import assert from "node:assert/strict";
 import { withPolicyGroup, signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -1816,13 +1817,8 @@ function builtRuntime(runtimeRoot: string, buildId: string): string {
 }
 
 function initializeRepo(rootDir: string, repoId: string): void {
-  mkdirSync(rootDir, { recursive: true });
-  git(rootDir, "init", "--quiet");
-  git(rootDir, "config", "user.name", "Daemon Build Drain Test");
-  git(rootDir, "config", "user.email", "daemon-build-drain@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "commit", "--allow-empty", "--quiet", "-m", "fixture base");
-  mkdirSync(path.join(rootDir, "harness"));
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
+  mkdirSync(path.join(rootDir, "harness"), { recursive: true });
   writeFileSync(
     path.join(rootDir, "harness/harness.yaml"),
     `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,

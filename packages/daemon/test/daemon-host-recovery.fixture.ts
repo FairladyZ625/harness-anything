@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 
 export const auth = {
   transportKind: "unix-socket",
@@ -9,14 +10,8 @@ export const auth = {
 } as const;
 
 export function rosterRepo(rootDir: string, repoId: string): void {
-  mkdirSync(rootDir, { recursive: true });
-  git(rootDir, "init", "--quiet");
-  git(rootDir, "config", "user.name", "Host Recovery Test");
-  git(rootDir, "config", "user.email", "host-recovery@example.invalid");
-  git(rootDir, "config", "gc.auto", "0");
-  git(rootDir, "config", "core.autocrlf", "false");
-  git(rootDir, "commit", "--allow-empty", "--quiet", "-m", "fixture base");
-  mkdirSync(path.join(rootDir, "harness"));
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
+  mkdirSync(path.join(rootDir, "harness"), { recursive: true });
   writeFileSync(
     path.join(rootDir, "harness/harness.yaml"),
     `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,

@@ -1,7 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -34,19 +33,11 @@ import {
 import { evidence } from "./task-surface.fixtures.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.ts";
 
-function git(root: string, ...args: string[]): void {
-  execFileSync("git", ["-C", root, ...args]);
-}
-
 function initGitRepo(root: string): void {
-  git(root, "init", "-q");
-  git(root, "config", "user.name", "Commander PR1 Test");
-  git(root, "config", "user.email", "commander-pr1@example.invalid");
-  writeFileSync(path.join(root, "README.md"), "fixture\n", "utf8");
-  git(root, "add", "README.md");
-  git(root, "commit", "-qm", "base");
+  cloneGoldenGitRepo(root, { variant: "basic" });
 }
 
 function makeAgyInstance(instanceId: string): RuntimeInstanceSummary {
