@@ -308,28 +308,44 @@ test("createCenterSnapshotWarmer respects enabled=false and drains cleanly on cl
   assert.equal(warmStarts, 0, "disabled warmer must never trigger builds");
 });
 
-test("selectSnapshotWarmRepoIds selects remote-center and slotted local repos while skipping unslotted local, edge, and excluded repos", () => {
-  const selected = selectSnapshotWarmRepoIds({
-    repos: [
-      { repoId: "pure-center", state: "attached", mode: "remote-center" },
-      { repoId: "local-slotted", state: "attached", mode: "local" },
-      { repoId: "local-unslotted", state: "attached", mode: "local" },
-      { repoId: "omitted-slotted", state: "attached" },
-      { repoId: "omitted-unslotted", state: "attached" },
-      { repoId: "edge-with-stale-slot", state: "attached", mode: "remote-edge" },
-      { repoId: "proxy-repo", state: "attached", mode: "remote-proxy" },
-      { repoId: "warming-center", state: "warming", mode: "remote-center" },
-      { repoId: "relocated-center", state: "attached", mode: "remote-center" },
-    ],
-    replicationSlots: [
-      { repoId: "local-slotted" },
-      { repoId: "local-slotted" },
-      { repoId: "omitted-slotted" },
-      { repoId: "edge-with-stale-slot" },
-    ],
-    isExcluded: (repoId) => repoId === "relocated-center",
-  });
-  assert.deepEqual(selected, ["pure-center", "local-slotted", "omitted-slotted"]);
+test("selectSnapshotWarmRepoIds filters unslotted local repos by default and includes them when includeUnslottedLocal=true", () => {
+  const repos = [
+    { repoId: "pure-center", state: "attached", mode: "remote-center" },
+    { repoId: "local-slotted", state: "attached", mode: "local" },
+    { repoId: "local-unslotted", state: "attached", mode: "local" },
+    { repoId: "omitted-slotted", state: "attached" },
+    { repoId: "omitted-unslotted", state: "attached" },
+    { repoId: "edge-with-stale-slot", state: "attached", mode: "remote-edge" },
+    { repoId: "proxy-repo", state: "attached", mode: "remote-proxy" },
+    { repoId: "warming-center", state: "warming", mode: "remote-center" },
+    { repoId: "relocated-center", state: "attached", mode: "remote-center" },
+  ];
+  const replicationSlots = [
+    { repoId: "local-slotted" },
+    { repoId: "local-slotted" },
+    { repoId: "omitted-slotted" },
+    { repoId: "edge-with-stale-slot" },
+  ];
+  const isExcluded = (repoId: string) => repoId === "relocated-center";
+
+  assert.deepEqual(
+    selectSnapshotWarmRepoIds({
+      repos,
+      replicationSlots,
+      isExcluded,
+    }),
+    ["pure-center", "local-slotted", "omitted-slotted"],
+  );
+
+  assert.deepEqual(
+    selectSnapshotWarmRepoIds({
+      repos,
+      replicationSlots,
+      includeUnslottedLocal: true,
+      isExcluded,
+    }),
+    ["pure-center", "local-slotted", "local-unslotted", "omitted-slotted", "omitted-unslotted"],
+  );
 });
 
 test(
@@ -356,7 +372,6 @@ test(
       cert: tls.cert,
       replicaDiskQuotaBytes: 64 * 1024 * 1024,
       replicationSnapshotSegmentBoundaryRevisions: 50,
-      replicationSnapshotWarmEnabled: true,
       replicationSnapshotWarmInitialDelayMs: 20,
       replicationSnapshotWarmIntervalMs: 50,
       replicationSnapshotWarmLagRevisions: 2,
@@ -632,13 +647,16 @@ test(
 
     const buildCounts = new Map<string, number>();
     const totalBuilds = () => [...buildCounts.values()].reduce((sum, count) => sum + count, 0);
-    const startCenter = () =>
+    const startCenter = (overrides?: { readonly replicationSnapshotWarmEnabled?: boolean }) =>
       listenFleetTls({
         stateRoot,
         key: tls.key,
         cert: tls.cert,
         replicaDiskQuotaBytes: 64 * 1024 * 1024,
         replicationSnapshotSegmentBoundaryRevisions: 50,
+        ...(overrides?.replicationSnapshotWarmEnabled !== undefined
+          ? { replicationSnapshotWarmEnabled: overrides.replicationSnapshotWarmEnabled }
+          : {}),
         replicationSnapshotWarmInitialDelayMs: 20,
         replicationSnapshotWarmIntervalMs: 50,
         replicationSnapshotWarmLagRevisions: 2,
@@ -785,6 +803,28 @@ test(
     center = await startCenter();
     await new Promise((resolve) => setTimeout(resolve, 180));
     assert.equal(totalBuilds(), 0, "restart must reuse valid persisted v4 pins without rebuilding");
+
+    // 4. Explicit full-repository warming (`replicationSnapshotWarmEnabled: true`) warms remaining
+    //    unslotted local repos while still reusing already-persisted valid pins.
+    await center.close();
+    center = null;
+    buildCounts.clear();
+    center = await startCenter({ replicationSnapshotWarmEnabled: true });
+    const remainingUnslottedIds = idleRepoIds.slice(1);
+    await waitUntil(
+      () => remainingUnslottedIds.every((id) => listPinnedSnapshots(stateRoot, id).length === 1),
+      "explicit full warming of remaining unslotted local repos",
+    );
+    assert.equal(
+      totalBuilds(),
+      remainingUnslottedIds.length,
+      "explicit replicationSnapshotWarmEnabled=true warms every remaining unslotted local repo without rebuilding valid pins",
+    );
+    for (const id of remainingUnslottedIds) {
+      assert.equal(buildCounts.get(id), 1, `explicit full warming must warm unslotted local repo ${id}`);
+    }
+    assert.equal(buildCounts.get(slottedRepoId) ?? 0, 0, "already persisted slotted repo pin is reused");
+    assert.equal(buildCounts.get(joinedRepoId) ?? 0, 0, "already persisted joined repo pin is reused");
   },
 );
 
@@ -905,5 +945,61 @@ test(
     await new Promise((resolve) => setTimeout(resolve, 15));
     await warmerC.close();
     assert.deepEqual(builtC, ["repo-x"], "close() must not start second repo build");
+
+    // Part D: a failed started build still paces the next repository by interRepoDelayMs.
+    const attemptedD: Array<{ readonly repoId: string; readonly startedAt: number }> = [];
+    const errorsD: Array<{ readonly repoId: string | null; readonly error: unknown }> = [];
+    let failSettledAt = 0;
+    const controllerD = new AbortController();
+    const warmerD = createCenterSnapshotWarmer({
+      enabled: true,
+      initialDelayMs: 5,
+      intervalMs: 60_000,
+      interRepoDelayMs: 80,
+      warmLagRevisions: 5,
+      boundaryRevisions: 100,
+      retentionWindowCommits: 1000,
+      snapshotPinTtlMs: 60_000,
+      snapshotMaxPins: 4,
+      snapshotMaxBytes: 1024 * 1024,
+      signal: controllerD.signal,
+      isDraining: () => false,
+      listEligibleRepoIds: () => ["repo-fail", "repo-after-fail"],
+      readReplicationHead: () => head,
+      getCachedBackup: () => undefined,
+      isWalAvailable: () => true,
+      retireBackup: () => undefined,
+      evictSnapshotsIfNeeded: () => undefined,
+      onError: (repoId, error) => {
+        errorsD.push({ repoId, error });
+      },
+      startWarmBuild: ({ repoId }) => {
+        attemptedD.push({ repoId, startedAt: Date.now() });
+        if (repoId === "repo-fail") {
+          const rejectedArchive = new Promise<BaseBackupArchive>((_resolve, reject) => {
+            setTimeout(() => {
+              failSettledAt = Date.now();
+              reject(new Error("simulated warm build failure"));
+            }, 20);
+          });
+          return makeCachedEntry({ repoId, archive: rejectedArchive });
+        }
+        return makeCachedEntry({ repoId });
+      },
+    });
+    warmerD.start();
+    await waitUntil(() => attemptedD.length === 2, "second repo build after failed first build");
+    await warmerD.close();
+    assert.deepEqual(
+      attemptedD.map((item) => item.repoId),
+      ["repo-fail", "repo-after-fail"],
+    );
+    assert.equal(errorsD.length, 1, "failed build error is reported");
+    assert.equal(errorsD[0]!.repoId, "repo-fail");
+    const failGapMs = attemptedD[1]!.startedAt - failSettledAt;
+    assert.ok(
+      failGapMs >= 60,
+      `expected inter-repo delay >= 60ms after failed build before repo-after-fail, got ${failGapMs}ms`,
+    );
   },
 );

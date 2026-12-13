@@ -668,6 +668,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       selectSnapshotWarmRepoIds({
         repos: options.host?.status?.().repos ?? [],
         replicationSlots: replicationSlots.list(),
+        includeUnslottedLocal: options.replicationSnapshotWarmEnabled === true,
         isExcluded: (repoId) =>
           readListenerCenterRelocated(options, repoId) !== null ||
           readListenerCenterMigrating(options, repoId) !== null,

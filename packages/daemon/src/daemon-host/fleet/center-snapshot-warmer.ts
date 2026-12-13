@@ -27,26 +27,28 @@ interface SnapshotWarmRepoCandidate {
 }
 
 /**
- * Selects attached repositories with edge-replication demand for background snapshot warming:
+ * Selects attached repositories eligible for background snapshot warming:
  * - `"remote-center"` repositories always serve remote edges and pre-warm even before the first edge joins.
- * - `"local"` (or omitted mode) repositories are warmed only once at least one durable replication slot exists,
- *   keeping startup warm cost O(K) in edge-served repositories rather than O(N) in local repositories.
+ * - `"local"` (or omitted mode) repositories are warmed only once at least one durable replication slot exists
+ *   unless `includeUnslottedLocal` is explicitly set (explicit full-repository warming), keeping default
+ *   startup warm cost O(K) in edge-served repositories rather than O(N) in local repositories.
  * - Non-attached, `"remote-edge"`, `"remote-proxy"`, and excluded (relocated/migrating) repositories are skipped.
  */
 export function selectSnapshotWarmRepoIds(input: {
   readonly repos: readonly SnapshotWarmRepoCandidate[];
   readonly replicationSlots: readonly { readonly repoId: string }[];
+  readonly includeUnslottedLocal?: boolean;
   readonly isExcluded?: (repoId: string) => boolean;
 }): readonly string[] {
-  const slottedRepoIds = new Set<string>();
-  for (const slot of input.replicationSlots) slottedRepoIds.add(slot.repoId);
+  const includeUnslottedLocal = input.includeUnslottedLocal === true;
+  const slottedRepoIds = includeUnslottedLocal ? null : new Set(input.replicationSlots.map((slot) => slot.repoId));
   const eligible: string[] = [];
   for (const repo of input.repos) {
     if (repo.state !== "attached") continue;
     const isRemoteCenter = repo.mode === "remote-center";
     const isLocal = repo.mode === undefined || repo.mode === "local";
     if (!isRemoteCenter && !isLocal) continue;
-    if (!isRemoteCenter && !slottedRepoIds.has(repo.repoId)) continue;
+    if (!isRemoteCenter && !includeUnslottedLocal && !slottedRepoIds!.has(repo.repoId)) continue;
     if (input.isExcluded?.(repo.repoId)) continue;
     eligible.push(repo.repoId);
   }
@@ -238,17 +240,22 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
     return { currentHead, segmentRevision, cacheKey, cached, action };
   };
 
-  const warmRepo = async (repoId: string, shouldDelayBeforeBuild: boolean): Promise<boolean> => {
-    if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return false;
+  const warmRepo = async (
+    repoId: string,
+    shouldDelayBeforeBuild: boolean,
+    markBuildAttempted: () => void,
+  ): Promise<void> => {
+    if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return;
     let plan = planWarm(repoId);
-    if (plan.action === "skip") return false;
+    if (plan.action === "skip") return;
     if (shouldDelayBeforeBuild && interRepoDelayMs > 0) {
       await waitInterRepoDelay(interRepoDelayMs);
-      if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return false;
+      if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return;
       plan = planWarm(repoId);
-      if (plan.action === "skip") return false;
+      if (plan.action === "skip") return;
     }
     activeRepoId = repoId;
+    markBuildAttempted();
     try {
       const built = options.startWarmBuild({
         repoId,
@@ -261,7 +268,6 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
         ...(plan.action === "build_rolling" && plan.cached && !plan.cached.retired ? { superseding: plan.cached } : {}),
       });
       await built.archive;
-      return true;
     } finally {
       activeRepoId = null;
     }
@@ -273,11 +279,11 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
     let builtInSweep = false;
     for (const repoId of repoIds) {
       if (stopped || options.signal.aborted || options.isDraining()) break;
-      const didBuild = await warmRepo(repoId, builtInSweep).catch((error: unknown) => {
+      await warmRepo(repoId, builtInSweep, () => {
+        builtInSweep = true;
+      }).catch((error: unknown) => {
         reportError(repoId, error);
-        return false;
       });
-      if (didBuild) builtInSweep = true;
     }
   };
 
