@@ -9,6 +9,7 @@ import {
 } from "../src/daemon-host/task-review-dispatch.ts";
 import { nodeReworkDispatchCandidate } from "../src/daemon-host/task-return-dispatch.ts";
 import { openNodeAutoDispatchLoop, type NodeAutoDispatchCandidate } from "../src/daemon-host/node-auto-dispatch.ts";
+import { makeRepoReadRuntime } from "../src/daemon-host/repo-read-runtime.ts";
 import { lifecycleReadForSync } from "./dispatch-lifecycle-read.fixtures.ts";
 
 function deferredCompletion() {
@@ -48,8 +49,26 @@ function makeReviewCell(options: {
   readonly reviewDispatchIntent?: Record<string, unknown>;
   readonly intentAmendmentRevision?: number;
   readonly repositoryDefaultReviewer?: string;
+  readonly ownerVerify?: boolean;
 }) {
   const { taskId, executionId } = options,
+    priorReview = {
+      reviewId: "review-owner-verify",
+      iteration: 0,
+      verdict: "changes_requested",
+      commitSha: "b".repeat(40),
+      reviewedAt: "2026-12-01T00:00:00.000Z",
+      findings: [
+        {
+          findingId: "F-owner-verify",
+          blocking: true,
+          text: "Owner must verify this finding.",
+          category: "evidence",
+          reverify: "owner-verify",
+        },
+      ],
+      resolutions: [],
+    },
     submission = {
       commitSha: "a".repeat(40),
       completionClaim: "Complete.",
@@ -64,7 +83,7 @@ function makeReviewCell(options: {
     execution = {
       schema: "execution/v1",
       executionId,
-      iteration: 0,
+      iteration: options.ownerVerify ? 1 : 0,
       state: "submitted",
       submission,
     } as unknown as ExecutionV1,
@@ -77,7 +96,7 @@ function makeReviewCell(options: {
         status: "in_review",
         graph: REPLAY_TASK_GRAPH,
         currentNode: "review",
-        iteration: 0,
+        iteration: options.ownerVerify ? 1 : 0,
         createdBy: { principal: { personId: "owner" }, executor: null },
         completionGateIds: [],
         presetSnapshotDigest: null,
@@ -86,14 +105,17 @@ function makeReviewCell(options: {
       },
       revision: 10,
       executions: [execution],
-      reviews: options.reviews ?? [],
-      reviewResponses: [],
+      reviews: [...(options.ownerVerify ? [priorReview] : []), ...(options.reviews ?? [])],
+      reviewResponses: options.ownerVerify
+        ? [{ reviewId: priorReview.reviewId, findingId: "F-owner-verify", disposition: "adopt" }]
+        : [],
       edgesTaken: [],
       lease: null,
     },
     dispatchesByKey = options.dispatchesByKey ?? new Map(),
     dispatchesBySession = new Map<string, { readonly event: Record<string, unknown>; readonly settled: boolean }>(),
-    taskReads = { count: 0 };
+    taskReads = { count: 0 },
+    queryReads = { placement: 0, dispatches: 0, settings: 0 };
   for (const row of dispatchesByKey.values()) {
     const payload = row.event.payload as { readonly runtimeSessionId: string };
     dispatchesBySession.set(payload.runtimeSessionId, row);
@@ -107,15 +129,22 @@ function makeReviewCell(options: {
         taskReads.count++;
         return { snapshot, packagePath: `tasks/${taskId}`, watermark: 10, sourceRevision: 10 };
       },
-      readLatestLeaseIntervalForExecution: () => ({
-        taskId,
-        executionId,
-        acquiredRevision: 1,
-        holder: { source: { kind: "node", nodeId: "node-edge" }, actor: { executor: null } },
-      }),
-      readRuntimeDispatchesByTaskExecution: () => [],
+      readLatestLeaseIntervalForExecution: () => {
+        queryReads.placement++;
+        return {
+          taskId,
+          executionId,
+          acquiredRevision: 1,
+          holder: { source: { kind: "node", nodeId: "node-edge" }, actor: { executor: null } },
+        };
+      },
+      readRuntimeDispatchesByTaskExecution: () => {
+        queryReads.dispatches++;
+        return [];
+      },
       readRuntimeDispatchesByTaskIds: () => [],
       readRuntimeDispatchByDispatchKey: (key: string) => {
+        queryReads.dispatches++;
         const found = dispatchesByKey.get(key);
         return found ? { event: found.event } : null;
       },
@@ -168,10 +197,13 @@ function makeReviewCell(options: {
             },
     },
     settings: {
-      readRepository: () => ({
-        defaultVertical: "software/coding",
-        roles: { defaultReviewer: options.repositoryDefaultReviewer ?? "closeout-reviewer" },
-      }),
+      readRepository: () => {
+        queryReads.settings++;
+        return {
+          defaultVertical: "software/coding",
+          roles: { defaultReviewer: options.repositoryDefaultReviewer ?? "closeout-reviewer" },
+        };
+      },
     },
     store: {
       readHead: () => ({ revision: 10 }),
@@ -192,6 +224,7 @@ function makeReviewCell(options: {
     execution,
     digest: submissionDigest(submission as never),
     taskReads,
+    queryReads,
     taskRow: { taskId, packagePath: `tasks/${taskId}`, snapshot },
   };
 }
@@ -221,6 +254,48 @@ function makeReviewDispatchRow(
     },
   };
 }
+
+test("auto-dispatch candidate scan requests only active packages and decision relations", async () => {
+  const listQueries: Record<string, unknown>[] = [],
+    projection = {
+      list: (query: Record<string, unknown>) => {
+        listQueries.push(query);
+        return { status: "ready", rows: [], warnings: [], watermark: 1, sourceRevision: 1, page: { nextCursor: null } };
+      },
+    },
+    reader = {
+      path: "unused",
+      withSession: <A>(read: (queries: never) => A) => read(projection as never),
+      close: () => undefined,
+    },
+    runtime = makeRepoReadRuntime({
+      repoId: "repo-auto-dispatch-options",
+      rootDir: process.cwd(),
+      mode: "local",
+      openProjectionReader: () => reader as never,
+    });
+  try {
+    await runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-edge" });
+    assert.deepEqual(listQueries, [
+      {
+        status: "in_review",
+        activePackagesOnly: true,
+        presentationStatus: false,
+        decisionRelationsOnly: true,
+        limit: 500,
+      },
+      {
+        status: "active",
+        activePackagesOnly: true,
+        presentationStatus: false,
+        decisionRelationsOnly: true,
+        limit: 500,
+      },
+    ]);
+  } finally {
+    await runtime.close();
+  }
+});
 
 test("nodeReviewDispatchCandidate short-circuits once current cut is reviewed, allows 1 explicit intent, and caps auto retries", async () => {
   const taskId = "task-rev",
@@ -273,6 +348,11 @@ test("nodeReviewDispatchCandidate short-circuits once current cut is reviewed, a
   });
   assert.equal(nodeReviewDispatchCandidate(reviewed.cell, { taskId, requiredNodeId: "node-edge" }), null);
   assert.equal(nodeReviewDispatchCandidate(reviewed.cell, { taskId, centerFallback: true }), null);
+  assert.deepEqual(reviewed.queryReads, { placement: 0, dispatches: 0, settings: 0 });
+
+  const ownerVerify = makeReviewCell({ taskId, executionId, ownerVerify: true });
+  assert.equal(nodeReviewDispatchCandidate(ownerVerify.cell, { taskId, requiredNodeId: "node-edge" }), null);
+  assert.deepEqual(ownerVerify.queryReads, { placement: 0, dispatches: 0, settings: 0 });
 
   // 3. Positive + negative control for explicit intent naming another reviewer (reviewer):
   //    allows 1 dispatch for reviewer, then stops once reviewer settles/records its review.

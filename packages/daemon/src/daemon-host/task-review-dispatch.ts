@@ -139,20 +139,25 @@ export function nodeReviewDispatchCandidate(
     (candidate) => candidate.state === "submitted" && candidate.submission !== null,
   );
   if (!execution || !read.packagePath) return null;
-  const placement = taskExecutionPlacement(cell, input.taskId, execution.executionId);
-  if (placement.kind !== "node") return null;
   const centerFallback = "centerFallback" in input;
   const intent =
       snapshot.task.reviewDispatchIntent?.executionId === execution.executionId
         ? snapshot.task.reviewDispatchIntent
         : undefined,
-    reviewerNodeId = intent?.targetNodeId ?? placement.nodeId;
-  if (requiresIndependentReview(execution) && reviewerNodeId === placement.nodeId) return null;
-  if (!centerFallback && reviewerNodeId !== input.requiredNodeId) return null;
-  const reverify = cutReverifyRoute(snapshot, execution);
+    digest = submissionDigest(execution.submission!),
+    cutReviews = snapshot.reviews.filter(
+      (review) => review.executionId === execution.executionId && review.submissionDigest === digest,
+    );
   if (centerFallback && intent?.targetNodeId) return null;
+  const reverify = cutReverifyRoute(snapshot, execution);
   // An owner-verify cut waits on the owner, not a reviewer; only an explicit owner request dispatches one.
   if (reverify.kind === "owner-verify" && !intent) return null;
+  if (!intent && cutReviews.length > 0) return null;
+  const placement = taskExecutionPlacement(cell, input.taskId, execution.executionId);
+  if (placement.kind !== "node") return null;
+  const reviewerNodeId = intent?.targetNodeId ?? placement.nodeId;
+  if (requiresIndependentReview(execution) && reviewerNodeId === placement.nodeId) return null;
+  if (!centerFallback && reviewerNodeId !== input.requiredNodeId) return null;
   if (!intent && cutSubmissionCircuitBreaker(cell, input.taskId, snapshot, execution.executionId).tripped) return null;
   const selection = intent
     ? {
@@ -164,11 +169,6 @@ export function nodeReviewDispatchCandidate(
   const { reviewerId } = selection.seat,
     dispatchKey = reviewDispatchKey(input.taskId, execution, reviewerId),
     failure = snapshot.task.reviewDispatchFailure,
-    cutReviews = snapshot.reviews.filter(
-      (review) =>
-        review.executionId === execution.executionId &&
-        review.submissionDigest === submissionDigest(execution.submission!),
-    ),
     { key, ids, existing, settledDispatches } = reviewDispatchAttempt(cell, dispatchKey);
   if (intent) {
     const intentRevision = latestReviewDispatchIntentRevision(cell, input.taskId),
@@ -228,7 +228,7 @@ export function nodeReviewDispatchCandidate(
       kind: "task",
       taskId: input.taskId,
       executionId: execution.executionId,
-      digest: submissionDigest(execution.submission!),
+      digest,
     },
     dispatchKey: key,
     prompt:
