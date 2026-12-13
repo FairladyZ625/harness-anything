@@ -18,8 +18,10 @@ import { unknownFieldViolation, type JsonObject } from "./protocol/json-rpc-type
 import { requiredRuntimeSpawnText, runtimeSpawnError } from "../runtime-engine/runtime-spawn-errors.ts";
 import { consumeDurableOutput } from "./runtime-spawn-provider-stream.ts";
 import { adoptRuntimes, ownedByRuntimeSpawner, assertRuntimeRecoveryReady } from "./runtime-spawn-adoption.ts";
+import { readDispatchEvidenceState, writeDispatchEvidenceState } from "./dispatch-evidence-state.ts";
 import {
   appendRuntimeWorkerRecord,
+  archiveDispatchStream,
   findLiveDispatchStreamPath,
   isValidDispatchStreamId,
   readDispatchStream,
@@ -316,6 +318,24 @@ export async function cancelRuntime(
         : {}),
     }),
     probeOwnerGroup = (pid: number | null) => (groupStop ??= probeProcessGroup(ownerGroupIdentity(pid)));
+  const liveDispatchSummary =
+      hasLiveDispatch && ruling !== null && targetDispatchId !== undefined
+        ? readDispatchStreamSummary(context.input.rootDir, targetDispatchId)
+        : null,
+    streamProcessPid = liveDispatchSummary?.process?.pid ?? null,
+    streamProcessObservation =
+      !crossNodeCenterRuling && streamProcessPid !== null
+        ? observeRecordedProcessGroup(ownerGroupIdentity(streamProcessPid))
+        : null,
+    hasProcessLostLiveDispatch =
+      hasLiveDispatch &&
+      liveDispatchSummary !== null &&
+      !attempt?.attempt.executionTarget &&
+      attempt?.attempt.outcome === null &&
+      attempt.attempt.stopProof !== "proven_stopped" &&
+      streamProcessObservation !== "running" &&
+      streamProcessObservation !== "proven_stopped" &&
+      liveDispatchSummary.records.some((record) => record.kind === "process_lost");
   if (
     owned &&
     !remoteEdgeCancelOwned &&
@@ -399,7 +419,7 @@ export async function cancelRuntime(
     orphanStop = orphanRuntimeStopDisposition({
       hasLiveOwner: hasActiveHandle || localObservation === "running",
       stopProven: attempt?.attempt.stopProof === "proven_stopped" || localObservation === "proven_stopped",
-      unreachableRuling: ruling !== null && !hasLiveDispatch,
+      unreachableRuling: ruling !== null && (!hasLiveDispatch || hasProcessLostLiveDispatch),
     });
     if (orphanStop === null)
       throw runtimeSpawnError(
@@ -421,9 +441,12 @@ export async function cancelRuntime(
         context.exiting.has(runtimeSessionId) ||
         context.ownsModelSlot?.(runtimeSessionId) === true,
       recordedGroupPid = crossNodeCenterRuling ? null : (await readOwnerGroup()).pid,
-      hasLiveProcessGroup =
-        recordedGroupPid !== null && observeRecordedProcessGroup(ownerGroupIdentity(recordedGroupPid)) === "running";
-    if (hasLocalOwner || hasLiveDispatch || hasLiveProcessGroup)
+      recordedGroupObservation =
+        recordedGroupPid !== null ? observeRecordedProcessGroup(ownerGroupIdentity(recordedGroupPid)) : null,
+      hasLiveProcessGroup = recordedGroupObservation === "running" || streamProcessObservation === "running",
+      hasBlockingLiveDispatch =
+        hasLiveDispatch && (!hasProcessLostLiveDispatch || recordedGroupObservation === "proven_stopped");
+    if (hasLocalOwner || hasBlockingLiveDispatch || hasLiveProcessGroup)
       throw runtimeSpawnError(
         "runtime_ruling_not_allowed",
         "Owner ruling requires no local runtime owner, no live dispatch stream, and no observably live process group.",
@@ -433,6 +456,7 @@ export async function cancelRuntime(
   // to the same fenced process-group observer below; absence never releases a reservation by itself.
   if (
     owned &&
+    ruling === null &&
     matchingHeader &&
     hasLiveDispatch &&
     !active &&
@@ -554,6 +578,16 @@ export async function cancelRuntime(
           rulingBinding,
           resultBody,
         );
+        context.dispatchState?.deactivate(runtimeSessionId);
+        if (hasLiveDispatch && targetDispatchId !== undefined && isValidDispatchStreamId(targetDispatchId)) {
+          if (
+            liveDispatchSummary?.header.evidenceTrackingVersion === 1 &&
+            readDispatchEvidenceState(context.input.rootDir, targetDispatchId) !== "pending"
+          ) {
+            writeDispatchEvidenceState(context.input.rootDir, targetDispatchId, "stored", "ruling_resolved");
+          }
+          archiveDispatchStream(context.input.rootDir, targetDispatchId);
+        }
         return context.controlReceipt(
           binding.orphanRecovery ? `${opId}-ruling-resolved` : opId,
           runtimeSessionId,
