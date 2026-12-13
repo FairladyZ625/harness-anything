@@ -6,6 +6,7 @@ import {
   effectiveResidentCeoProposalSourceChannel,
   explainResidentCeoProposalBlock,
   parseResidentCeoTurnActions,
+  recordResidentCeoProposalTerminalOutcome,
   RESIDENT_CEO_GATE_ABSTAIN_OPTION_ID,
   RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN,
   RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN,
@@ -562,17 +563,17 @@ export async function syncResidentCeoPromotedTaskOutcomes(input: {
     proposalId: string,
     taskStatus: ResidentCeoPromotedTaskTerminalState,
     summary: string,
-  ) => Promise<unknown>;
-}): Promise<number> {
+    deliveryCommitSha: string | null,
+    executionId: string | null,
+  ) => Promise<ResidentCeoProfile | void>;
+  readonly persistOutcome?: boolean;
+  readonly now?: () => string;
+}): Promise<ResidentCeoProfile> {
   const pendingOutcome = (input.profile.proposals ?? []).filter(
     (entry): entry is ResidentCeoDelegationProposal & { readonly promotedTaskId: string } =>
-      entry.status === "promoted" &&
-      entry.promotedTaskId !== null &&
-      entry.terminalOutcome === null &&
-      effectiveResidentCeoProposalSourceChannel(entry) === "peer-request" &&
-      effectiveResidentCeoProposalActionKind(entry) === "promote_and_dispatch",
+      entry.status === "promoted" && entry.promotedTaskId !== null && entry.terminalOutcome === null,
   );
-  let reported = 0;
+  let profile = input.profile;
   for (const proposal of pendingOutcome) {
     const shown = await input.host.run(
       input.repoId,
@@ -588,10 +589,47 @@ export async function syncResidentCeoPromotedTaskOutcomes(input: {
     if (task?.status !== "done" && task?.status !== "cancelled") continue;
     const title =
       typeof task.title === "string" && task.title.trim().length > 0 ? task.title.trim() : proposal.proposedTitle;
-    await input.reportOutcome(proposal.proposalId, task.status, title);
-    reported += 1;
+    const executions = Array.isArray(parsed?.executions) ? parsed.executions : [];
+    const latestExecution = executions.at(-1) as
+      | {
+          readonly executionId?: unknown;
+          readonly annotations?: readonly { readonly note?: unknown }[];
+          readonly submission?: { readonly commitSha?: unknown } | null;
+        }
+      | undefined;
+    const mergeCommitSha = latestExecution?.annotations
+      ?.map((annotation) => annotation.note)
+      .filter((note): note is string => typeof note === "string")
+      .findLast((note) => /merge_commit_sha:([0-9a-f]{7,40})/i.test(note))
+      ?.match(/merge_commit_sha:([0-9a-f]{7,40})/i)?.[1];
+    const submissionCommitSha = latestExecution?.submission?.commitSha;
+    const deliveryCommitSha = mergeCommitSha ?? (typeof submissionCommitSha === "string" ? submissionCommitSha : null);
+    const executionId = typeof latestExecution?.executionId === "string" ? latestExecution.executionId : null;
+    const outcome = {
+      taskStatus: task.status as ResidentCeoPromotedTaskTerminalState,
+      summary: title,
+      reportedAt: input.now?.() ?? new Date().toISOString(),
+      deliveryCommitSha,
+      executionId,
+    };
+    const reconciled = recordResidentCeoProposalTerminalOutcome(profile, proposal.proposalId, outcome);
+    if (input.persistOutcome === false) {
+      profile = reconciled;
+      continue;
+    }
+    const [settled] = await Promise.allSettled([
+      input.reportOutcome(proposal.proposalId, task.status, title, deliveryCommitSha, executionId),
+    ]);
+    if (settled.status === "fulfilled") {
+      profile = settled.value ?? reconciled;
+      continue;
+    }
+    const reason = settled.reason;
+    if (!(reason && typeof reason === "object" && "code" in reason && reason.code === "authorization_denied"))
+      throw reason;
+    profile = reconciled;
   }
-  return reported;
+  return profile;
 }
 
 const RESIDENT_CEO_APPROVAL_GATE_QUESTION_SET_VERSION = "resident-ceo-approval-gate/v1" as const;

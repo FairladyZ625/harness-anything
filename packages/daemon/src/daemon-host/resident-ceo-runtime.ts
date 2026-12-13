@@ -286,6 +286,23 @@ export function createResidentCeoRuntimeController(input: {
     const service = makeResidentCeoService({
       profiles,
       history,
+      syncPromotedTasks: async (profile) =>
+        syncResidentCeoPromotedTaskOutcomes({
+          host: context.host,
+          repoId,
+          profile,
+          auth,
+          persistOutcome: auth.executionPrincipal == null,
+          now: context.now,
+          reportOutcome: async (proposalId, taskStatus, summary, deliveryCommitSha, executionId) => {
+            const result = await residentCeoService(repoId, auth).reportPromotedTaskOutcome(
+              profile.principalPersonId,
+              { proposalId, taskStatus, summary, deliveryCommitSha, executionId },
+              repoId,
+            );
+            return result.profile;
+          },
+        }),
       delegation: makeResidentCeoDelegationExecutor(
         {
           host: context.host,
@@ -670,12 +687,14 @@ export function createResidentCeoRuntimeController(input: {
           repoId,
           profile,
           auth: boundAuth,
-          reportOutcome: (proposalId, taskStatus, summary) =>
-            residentCeoService(repoId, boundAuth).reportPromotedTaskOutcome(
-              principalPersonId,
-              { proposalId, taskStatus, summary },
-              repoId,
-            ),
+          reportOutcome: async (proposalId, taskStatus, summary, deliveryCommitSha, executionId) =>
+            (
+              await residentCeoService(repoId, boundAuth).reportPromotedTaskOutcome(
+                principalPersonId,
+                { proposalId, taskStatus, summary, deliveryCommitSha, executionId },
+                repoId,
+              )
+            ).profile,
         });
         if (afterRevision === undefined) {
           const page = await context.host.read(repoId, "repo.events.read", { afterRevision: 0, limit: 1 }, boundAuth);

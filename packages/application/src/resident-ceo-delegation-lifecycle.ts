@@ -1,9 +1,11 @@
 import {
   RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS,
+  RESIDENT_CEO_MAX_DELEGATIONS,
   admitResidentCeoDelegation,
   assertResidentCeoWakeActive,
   delegationProposals,
   requireResidentCeoDelegation,
+  isResidentCeoDelegationOpen,
   residentCeoCallerKinds,
   residentCeoDelegationStatuses,
   updateResidentCeoDelegation,
@@ -21,6 +23,7 @@ interface LifecyclePorts extends ResidentCeoServiceInput {
     person: string,
     repo: string | undefined,
     change: Mutation,
+    preflight?: (current: ResidentCeoProfile) => Promise<void>,
   ) => Promise<ResidentCeoProfile>;
   readonly wake: (
     person: string,
@@ -47,10 +50,23 @@ function field(value: unknown, name: string) {
 }
 
 export function makeResidentCeoDelegationLifecycle(ports: LifecyclePorts) {
-  const { requiredProfile, commitProfileMutation, runtime, now } = ports;
+  const { requiredProfile, commitProfileMutation, runtime, now, syncPromotedTasks } = ports;
+
+  const synchronizeOpenTasks = async (profile: ResidentCeoProfile) => {
+    if (!syncPromotedTasks) return profile;
+    const hasOpenPromotedTasks = (profile.delegations ?? []).some((record) =>
+      delegationProposals(profile, record).some(
+        (proposal) =>
+          proposal.status === "promoted" && proposal.promotedTaskId !== null && proposal.terminalOutcome === null,
+      ),
+    );
+    if (!hasOpenPromotedTasks) return profile;
+    const reconciled = await syncPromotedTasks(profile);
+    return reconciled ?? requiredProfile(profile.principalPersonId, profile.repoId);
+  };
 
   const getDelegation = async (person: string, id: string, repo?: string) => {
-    const profile = await requiredProfile(person, repo);
+    const profile = await synchronizeOpenTasks(await requiredProfile(person, repo));
     const delegation = requireResidentCeoDelegation(profile, id);
     return { profile, delegation, proposals: delegationProposals(profile, delegation), delivery: delegation.delivery };
   };
@@ -61,7 +77,7 @@ export function makeResidentCeoDelegationLifecycle(ports: LifecyclePorts) {
       invalid("Invalid delegation status.");
     if (limit !== undefined && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1))
       invalid("Expected a positive integer limit.");
-    const profile = await requiredProfile(person, repo);
+    const profile = await synchronizeOpenTasks(await requiredProfile(person, repo));
     return {
       profile,
       delegations: (profile.delegations ?? [])
@@ -219,11 +235,35 @@ export function makeResidentCeoDelegationLifecycle(ports: LifecyclePorts) {
       },
     };
     let deduplicated = false;
-    const saved = await commitProfileMutation(person, repo, (current) => {
-      const next = admitResidentCeoDelegation(current, candidate);
-      deduplicated = next === current;
-      return next;
-    });
+    let activeRuntimeSessionIds = new Set<string>();
+    const saved = await commitProfileMutation(
+      person,
+      repo,
+      (current) => {
+        const next = admitResidentCeoDelegation(current, candidate, activeRuntimeSessionIds);
+        deduplicated = next === current;
+        return next;
+      },
+      async (current) => {
+        activeRuntimeSessionIds = new Set();
+        const hasIdempotencyReplay =
+          idempotencyKey !== null && current.delegations?.some((entry) => entry.idempotencyKey === idempotencyKey);
+        if (
+          hasIdempotencyReplay ||
+          (current.delegations?.length ?? 0) < RESIDENT_CEO_MAX_DELEGATIONS ||
+          !runtime.isActive
+        )
+          return;
+        const sessions = (current.delegations ?? [])
+          .filter((entry) => !isResidentCeoDelegationOpen(current, entry))
+          .flatMap((entry) => [entry.wake.runtimeSessionId, ...entry.childRuntimeSessionIds])
+          .filter((sessionId): sessionId is string => sessionId !== null);
+        const active = await Promise.all(
+          sessions.map(async (sessionId) => [sessionId, await runtime.isActive!(sessionId)] as const),
+        );
+        for (const [sessionId, isActive] of active) if (isActive) activeRuntimeSessionIds.add(sessionId);
+      },
+    );
     const prior =
       idempotencyKey === null ? undefined : saved.delegations?.find((r) => r.idempotencyKey === idempotencyKey);
     if (prior && deduplicated)

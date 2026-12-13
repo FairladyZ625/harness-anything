@@ -1145,6 +1145,22 @@ export const daemonResidentCeoPolicySources = [
 
 export const residentCeoJudgments = [
   {
+    id: "resident-ceo-delegation-open",
+    symbol: "packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#isResidentCeoDelegationOpen",
+    inputs: ["ResidentCeoProfile", "ResidentCeoDelegationRecord", "activeRuntimeSessionIds"],
+    output: "boolean",
+    failureCodes: [],
+    explain: "Open delegations retain their slot while wake, proposal, child task, or runtime work remains active.",
+    consumers: ["packages/application/src/resident-ceo-delegation-lifecycle.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#isResidentCeoDelegationOpen:6eb5e880ba9b396bd1a784f7a977275e",
+        route: "isResidentCeoDelegationOpen",
+      },
+    ],
+  },
+  {
     id: "resident-ceo-wake-active",
     symbol: "packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#assertResidentCeoWakeActive",
     inputs: ["ResidentCeoProfile", "wakeId"],

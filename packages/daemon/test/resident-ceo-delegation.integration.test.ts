@@ -13,11 +13,161 @@ import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/versio
 import { requireExecutionRequestScope } from "../src/daemon-host/runtime-execution-scope.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { openResidentCeoDaemonHarness } from "./fixtures/daemon-pilot-harness.ts";
+import { syncResidentCeoPromotedTaskOutcomes } from "../src/daemon-host/resident-ceo-delegation.ts";
 import { eventuallyValue } from "./fixtures/runtime-ingress.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 
 const personId = "person_owner";
 const config = { runtimeInstanceId: "codex-provider", model: "test-model", heartbeatIntervalSec: 0 };
+
+test("promoted task outcome sync captures terminal delivery from execution annotations or submission", async () => {
+  const base = (proposalId: string, taskId: string) => ({
+    proposalId,
+    peerRequestId: "peer-" + proposalId,
+    fromPersonId: personId,
+    summary: "summary",
+    proposedTitle: "task",
+    proposedWorkId: null,
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "reason",
+    wakeId: "wake",
+    status: "promoted" as const,
+    approvalMode: "manual" as const,
+    createdAt: "2026-12-13T00:00:00.000Z",
+    decidedAt: "2026-12-13T00:00:01.000Z",
+    decidedByPersonId: personId,
+    promotedTaskId: taskId,
+    dispatchRuntimeSessionId: null,
+    dispatchError: null,
+    rejectionReason: null,
+    terminalOutcome: null,
+  });
+  const profile = {
+    schema: "resident-ceo-profile/v1" as const,
+    principalPersonId: personId,
+    runtimeInstanceId: "runtime",
+    model: "model",
+    heartbeatIntervalSec: 0,
+    persistentSessionId: null,
+    status: "running" as const,
+    lastWake: null,
+    proposals: [base("annotation", "task-annotation"), base("submission", "task-submission")],
+    updatedAt: "2026-12-13T00:00:00.000Z",
+  };
+  const outcomes: unknown[][] = [];
+  const reports = [
+    {
+      task: { status: "done", title: "merged" },
+      executions: [
+        {
+          executionId: "exec-annotation",
+          annotations: [{ note: "merge_commit_sha:" + "a".repeat(40) }],
+          submission: { commitSha: "b".repeat(40) },
+        },
+      ],
+    },
+    {
+      task: { status: "cancelled", title: "cancelled" },
+      executions: [{ executionId: "exec-submission", annotations: [], submission: { commitSha: "c".repeat(40) } }],
+    },
+  ];
+  await syncResidentCeoPromotedTaskOutcomes({
+    host: {
+      run: async () => ({ outcome: "applied", evidence: JSON.stringify(reports.shift()) }),
+    } as never,
+    repoId: "repo",
+    profile: profile as never,
+    auth: {} as never,
+    reportOutcome: async (...args) => void outcomes.push(args),
+  });
+  assert.deepEqual(outcomes, [
+    ["annotation", "done", "merged", "a".repeat(40), "exec-annotation"],
+    ["submission", "cancelled", "cancelled", "c".repeat(40), "exec-submission"],
+  ]);
+});
+
+test("execution-credential task reconciliation returns completed delivery without writing the profile", async () => {
+  const delegation = {
+    delegationId: "delegation-terminal-window",
+    idempotencyKey: "terminal-window",
+    submittedAt: "2026-12-13T00:00:00.000Z",
+    caller: { id: "sender", kind: "agent" },
+    status: "running",
+    wake: { wakeId: "wake-terminal-window", status: "succeeded", cause: "delegation" },
+    delivery: null,
+  };
+  const proposal = {
+    proposalId: "proposal-terminal-window",
+    peerRequestId: "peer-terminal-window",
+    fromPersonId: personId,
+    summary: "summary",
+    proposedTitle: "completed child",
+    proposedWorkId: "work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "reason",
+    wakeId: "wake-terminal-window",
+    delegationId: delegation.delegationId,
+    status: "promoted",
+    approvalMode: "manual",
+    createdAt: "2026-12-13T00:00:00.000Z",
+    decidedAt: "2026-12-13T00:00:01.000Z",
+    decidedByPersonId: personId,
+    promotedTaskId: "task-terminal-window",
+    dispatchRuntimeSessionId: null,
+    dispatchError: null,
+    rejectionReason: null,
+    terminalOutcome: null,
+  };
+  const profile = {
+    schema: "resident-ceo-profile/v1",
+    principalPersonId: personId,
+    runtimeInstanceId: "runtime",
+    model: "model",
+    heartbeatIntervalSec: 0,
+    persistentSessionId: null,
+    status: "running",
+    lastWake: null,
+    delegations: [delegation],
+    proposals: [proposal],
+    updatedAt: "2026-12-13T00:00:00.000Z",
+  };
+  for (const role of ["read-only", "implementation"] as const) {
+    let writes = 0;
+    const result = await syncResidentCeoPromotedTaskOutcomes({
+      host: {
+        run: async (_repoId, _action, receivedAuth) => {
+          assert.equal(receivedAuth.executionPrincipal.role, role);
+          return {
+            outcome: "applied",
+            evidence: JSON.stringify({
+              task: { status: "done", title: "completed child" },
+              executions: [
+                {
+                  executionId: "execution-terminal-window",
+                  annotations: [{ note: "merge_commit_sha:" + "c".repeat(40) }],
+                },
+              ],
+            }),
+          };
+        },
+      } as never,
+      repoId: "repo",
+      profile: profile as never,
+      auth: { executionPrincipal: { role } } as never,
+      persistOutcome: false,
+      now: () => "2026-12-13T00:00:02.000Z",
+      reportOutcome: async () => {
+        writes++;
+      },
+    });
+    assert.equal(writes, 0);
+    assert.equal(result.delegations?.[0]?.status, "completed");
+    assert.equal(result.delegations?.[0]?.delivery?.deliveryCommitSha, "c".repeat(40));
+    assert.equal(result.delegations?.[0]?.delivery?.taskDeliveries?.[0]?.taskId, "task-terminal-window");
+  }
+});
 
 test(
   "RPC retry, external policy, proposal lineage, integrated delivery and restricted reads",
@@ -55,10 +205,10 @@ test(
     const delegationId = String(first.delegationId);
     const shown = await ceo("delegation.read", { delegationId });
     const record = shown.delegation as ResidentCeoDelegationRecord;
-    assert.equal(record.status, "completed");
+    assert.equal(record.status, "running");
     assert.equal(record.wake.cause, "delegation");
     assert.deepEqual(record.caller, { id: "sender", kind: "agent" });
-    assert.equal(record.delivery?.response, first.response);
+    assert.equal(record.delivery, null);
     assert.deepEqual(shown.delivery, record.delivery);
     const proposals = shown.proposals as ResidentCeoDelegationProposal[];
     assert.equal(proposals.length, 2, JSON.stringify(shown));
@@ -122,7 +272,7 @@ test(
         assert.equal(read.ok, true, JSON.stringify(read));
         assert.equal(read.profile, null);
         assert.deepEqual(read.delivery, shown.delivery);
-        const list = await call("delegations.list", { status: "completed", limit: 1 });
+        const list = await call("delegations.list", { status: "running", limit: 1 });
         assert.deepEqual(list.delegations, [record]);
         for (const [op, payload] of [
           ["chat", request],

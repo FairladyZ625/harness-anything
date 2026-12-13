@@ -37,6 +37,7 @@ import {
 
 import {
   bindResidentCeoProposal,
+  reconcileResidentCeoDelegation,
   residentCeoDelegationForWake,
   type ResidentCeoDelegationBinding,
   type ResidentCeoDelegationRecord,
@@ -129,6 +130,8 @@ export interface ResidentCeoProposalTerminalOutcome {
   readonly taskStatus: ResidentCeoPromotedTaskTerminalState;
   readonly summary: string;
   readonly reportedAt: string;
+  readonly deliveryCommitSha?: string | null;
+  readonly executionId?: string | null;
 }
 
 export interface ResidentCeoDelegationProposal extends ResidentCeoDelegationBinding {
@@ -1210,11 +1213,12 @@ export function upsertResidentCeoProposal(
   const next = existing.some((entry) => entry.proposalId === proposal.proposalId)
     ? existing.map((entry) => (entry.proposalId === proposal.proposalId ? proposal : entry))
     : [...existing, proposal];
-  return {
+  const updated = {
     ...profile,
     proposals: retainBoundedProposals(next),
     updatedAt,
   };
+  return proposal.delegationId ? reconcileResidentCeoDelegation(updated, proposal.delegationId, updatedAt) : updated;
 }
 
 export function findResidentCeoProposal(
