@@ -20,6 +20,18 @@ export interface ReplicaConfirmFailure {
   readonly code: string;
   readonly message: string;
   readonly dirtyPaths: readonly string[];
+  readonly stage?: "materialize" | "reconcile" | "trigger";
+}
+
+export interface ReplicaConfirmRoundProgress {
+  materialized: boolean;
+  materializeError?: unknown;
+  reconciled: boolean;
+  readonly completedTriggers: Set<number>;
+}
+
+export function createReplicaConfirmRoundProgress(): ReplicaConfirmRoundProgress {
+  return { materialized: false, reconciled: false, completedTriggers: new Set() };
 }
 
 export interface ActiveReplicaConfirmFailure extends ReplicaConfirmFailure {
@@ -44,6 +56,12 @@ const DETERMINISTIC_CONFIRM_CODES = new Set([
   "edge_origin_mismatch",
   "edge_push_url_mismatch",
   "edge_git_metadata_unavailable",
+  "authentication_required",
+  "authentication_failed",
+  "authorization_denied",
+  "human_confirmation_required",
+  "oidc_device_expired",
+  "oidc_session_unavailable",
   "execution_credential_rejected",
   "fleet_edge_config_invalid",
   "fleet_edge_config_missing",
@@ -69,16 +87,18 @@ export function deterministicReplicaConfirmFailure(error: unknown): ReplicaConfi
       dirtyPaths: [...new Set(confirmed.flatMap((entry) => entry.dirtyPaths))],
     };
   }
-  const rawCode = runtimeErrorCode(error),
-    code = isDeterministicReplicaFailure(error)
-      ? (rawCode ?? "replica_confirm_failed")
-      : rawCode !== null && DETERMINISTIC_CONFIRM_CODES.has(rawCode)
-        ? rawCode
-        : error instanceof Error && error.name === "TaskEventStoreError" && rawCode !== "publication_indeterminate"
-          ? (rawCode ?? "task_event_store_error")
-          : error instanceof SyntaxError
-            ? "invalid_json"
-            : null;
+  const rawCode = runtimeErrorCode(error);
+  if (error instanceof Error && rawCode === "runtime_recovery_failed" && error.cause instanceof AggregateError)
+    return deterministicReplicaConfirmFailure(error.cause);
+  const code = isDeterministicReplicaFailure(error)
+    ? (rawCode ?? "replica_confirm_failed")
+    : rawCode !== null && DETERMINISTIC_CONFIRM_CODES.has(rawCode)
+      ? rawCode
+      : error instanceof Error && error.name === "TaskEventStoreError" && rawCode !== "publication_indeterminate"
+        ? (rawCode ?? "task_event_store_error")
+        : error instanceof SyntaxError
+          ? "invalid_json"
+          : null;
   if (code === null) return null;
   const dirtyPaths =
     typeof error === "object" &&
@@ -229,29 +249,53 @@ export async function runReplicaConfirmedRound(input: {
   readonly reconcile: () => Promise<void>;
   readonly observeRecovery: (failures: readonly RuntimeRecoveryFailure[] | null) => void;
   readonly triggers: readonly (() => Promise<void>)[];
+  readonly progress?: ReplicaConfirmRoundProgress;
 }): Promise<void> {
-  const errors: unknown[] = [];
+  const errors: unknown[] = [],
+    progress = input.progress;
   let materializedOk = true,
     confirmFailure: ReplicaConfirmFailure | null = null;
   if (input.materialize) {
-    const [materialized] = await Promise.allSettled([Promise.resolve().then(() => input.materialize!())]);
-    if (materialized!.status === "rejected") {
+    if (progress?.materializeError !== undefined) {
       materializedOk = false;
-      errors.push(materialized!.reason);
-      confirmFailure = deterministicReplicaConfirmFailure(materialized!.reason);
+      errors.push(progress.materializeError);
+      const deterministic = deterministicReplicaConfirmFailure(progress.materializeError);
+      if (deterministic !== null) confirmFailure = { ...deterministic, stage: "materialize" };
+    } else if (!progress?.materialized) {
+      const [materialized] = await Promise.allSettled([Promise.resolve().then(() => input.materialize!())]);
+      if (materialized!.status === "rejected") {
+        materializedOk = false;
+        errors.push(materialized!.reason);
+        const deterministic = deterministicReplicaConfirmFailure(materialized!.reason);
+        if (deterministic !== null) {
+          confirmFailure = { ...deterministic, stage: "materialize" };
+          if (progress) progress.materializeError = materialized!.reason;
+        }
+      } else if (progress) {
+        progress.materialized = true;
+      }
     }
   }
-  const [reconciled] = await Promise.allSettled([input.reconcile()]);
-  input.observeRecovery(reconciled!.status === "fulfilled" ? [] : runtimeRecoveryFailuresOf(reconciled!.reason));
-  if (reconciled!.status === "rejected") {
-    errors.push(reconciled!.reason);
-    confirmFailure ??= deterministicReplicaConfirmFailure(reconciled!.reason);
+  if (!progress?.reconciled) {
+    const [reconciled] = await Promise.allSettled([input.reconcile()]);
+    input.observeRecovery(reconciled!.status === "fulfilled" ? [] : runtimeRecoveryFailuresOf(reconciled!.reason));
+    if (reconciled!.status === "rejected") {
+      errors.push(reconciled!.reason);
+      const deterministic = deterministicReplicaConfirmFailure(reconciled!.reason);
+      if (confirmFailure === null && deterministic !== null) confirmFailure = { ...deterministic, stage: "reconcile" };
+    } else if (progress) {
+      progress.reconciled = true;
+    }
   }
-  for (const trigger of input.triggers) {
-    const [triggered] = await Promise.allSettled([trigger()]);
+  for (let index = 0; index < input.triggers.length; index += 1) {
+    if (progress?.completedTriggers.has(index)) continue;
+    const [triggered] = await Promise.allSettled([input.triggers[index]!()]);
     if (triggered!.status === "rejected") {
       errors.push(triggered!.reason);
-      confirmFailure ??= deterministicReplicaConfirmFailure(triggered!.reason);
+      const deterministic = deterministicReplicaConfirmFailure(triggered!.reason);
+      if (confirmFailure === null && deterministic !== null) confirmFailure = { ...deterministic, stage: "trigger" };
+    } else {
+      progress?.completedTriggers.add(index);
     }
   }
   if (confirmFailure !== null) input.observeConfirm?.(confirmFailure);

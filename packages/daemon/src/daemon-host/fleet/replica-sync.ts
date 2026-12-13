@@ -3,7 +3,11 @@ import { consumeKnownError } from "@harness-anything/kernel";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import type { CenterMovedDetails } from "@harness-anything/storage";
 import { runDaemonRetry } from "../daemon-retry.ts";
-import { deterministicReplicaConfirmFailure } from "../runtime-recovery-watch.ts";
+import {
+  createReplicaConfirmRoundProgress,
+  deterministicReplicaConfirmFailure,
+  type ReplicaConfirmRoundProgress,
+} from "../runtime-recovery-watch.ts";
 import { runFleetReplicaStream, type FleetReplicaStreamOptions } from "./peer.ts";
 import { readReplicaGeneration, replicaQuarantinePresent } from "../../fleet-sync/fleet/replica-generation.ts";
 import { recordReplicaHealth, replicaFailure } from "../../fleet-sync/fleet/replica-health.ts";
@@ -30,7 +34,11 @@ export interface ReplicaSyncOptions extends Omit<FleetReplicaStreamOptions, "onA
   readonly onConfirmed?: (
     changedPaths?: readonly string[],
     signal?: AbortSignal,
-    meta?: { readonly heartbeatOnly: boolean },
+    meta?: {
+      readonly heartbeatOnly: boolean;
+      readonly samePosition?: boolean;
+      readonly progress?: ReplicaConfirmRoundProgress;
+    },
   ) => void | Promise<void>;
   readonly onConfirmedFailure?: (error: unknown) => void;
   readonly onFailure?: (error: unknown) => void;
@@ -415,7 +423,8 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
               }
             };
             options.signal?.addEventListener("abort", onStreamStop, { once: true });
-            const roundHeartbeatOnly = heartbeatOnly && !unconfirmedCut;
+            const roundHeartbeatOnly = heartbeatOnly && !unconfirmedCut,
+              roundProgress = createReplicaConfirmRoundProgress();
             const run = runDaemonRetry({
               signal: roundController.signal,
               run: async () => {
@@ -423,6 +432,8 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
                 try {
                   await options.onConfirmed!(roundChangedPaths, confirmController.signal, {
                     heartbeatOnly: roundHeartbeatOnly,
+                    samePosition: heartbeatOnly,
+                    progress: roundProgress,
                   });
                 } finally {
                   inCallback = false;

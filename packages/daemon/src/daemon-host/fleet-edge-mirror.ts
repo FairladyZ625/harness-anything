@@ -31,6 +31,7 @@ import {
   readReplicaGeneration,
   registerReplicaGenerationCacheCloser,
   replicaObjectRoots,
+  replicaQuarantinePresent,
   withReplicaGeneration,
   type ReplicaGeneration,
 } from "../fleet-sync/fleet/replica-generation.ts";
@@ -140,6 +141,108 @@ export function pullBlockedMirrorError(
       : "Local workspace changes conflict with the canonical mirror cut.",
     paths,
   );
+}
+
+interface FleetMirrorCutSnapshot {
+  readonly viewDir: string;
+  readonly workspaceRoot: string;
+  readonly generationId: string;
+  readonly ledgerGeneration: number;
+  readonly projectionSchema: number;
+  readonly history: string;
+  readonly sequence: number;
+  readonly revision: number;
+  readonly mirrorMode: NodeTaskMaterializationPolicy;
+  readonly markerStat: string;
+}
+
+interface FleetMirrorCutTarget {
+  readonly repoId: string;
+  readonly viewRoot: string;
+  readonly workspaceRoot: string;
+  readonly viewId: string;
+}
+
+function readFleetMirrorCutSnapshot(target: FleetMirrorCutTarget): FleetMirrorCutSnapshot | null {
+  const viewDir = path.join(target.viewRoot, "repos", target.repoId, "views", target.viewId);
+  if (replicaQuarantinePresent(viewDir)) return null;
+  const generation = readReplicaGeneration(viewDir);
+  if (!generation) return null;
+  const layout = resolveHarnessLayout(target.workspaceRoot),
+    mirrorMode = readLocalState(
+      target.workspaceRoot,
+      nodeMaterializationPolicyForMode("remote-edge"),
+      layout.settingsLocalPath,
+    ).value.nodeTaskMaterializationPolicy,
+    markerPath = path.join(layout.localRoot, "fleet-materialized.json"),
+    marker = lstatSync(markerPath, { bigint: true, throwIfNoEntry: false }),
+    markerStat = marker ? `${marker.dev}:${marker.ino}:${marker.size}:${marker.mtimeNs}:${marker.ctimeNs}` : "missing";
+  return {
+    viewDir,
+    workspaceRoot: target.workspaceRoot,
+    generationId: generation.id,
+    ledgerGeneration: generation.metadata.ledgerGeneration,
+    projectionSchema: generation.metadata.projectionSchema,
+    history: generation.metadata.position.history,
+    sequence: generation.metadata.position.sequence,
+    revision: generation.metadata.position.revision,
+    mirrorMode,
+    markerStat,
+  };
+}
+
+function sameMirrorCut(left: FleetMirrorCutSnapshot, right: FleetMirrorCutSnapshot): boolean {
+  return (
+    left.viewDir === right.viewDir &&
+    left.workspaceRoot === right.workspaceRoot &&
+    left.generationId === right.generationId &&
+    left.ledgerGeneration === right.ledgerGeneration &&
+    left.projectionSchema === right.projectionSchema &&
+    left.history === right.history &&
+    left.sequence === right.sequence &&
+    left.revision === right.revision &&
+    left.mirrorMode === right.mirrorMode
+  );
+}
+
+/** Per-daemon in-memory guard that skips repeat mirror worker runs for an already cleanly materialized cut. */
+export function createConfirmedMirrorCutCache() {
+  const confirmedByRepo = new Map<string, FleetMirrorCutSnapshot>();
+  return {
+    snapshot: (target: FleetMirrorCutTarget): FleetMirrorCutSnapshot | null => readFleetMirrorCutSnapshot(target),
+    matchesCut: (
+      target: FleetMirrorCutTarget & { readonly changedPaths?: readonly string[]; readonly samePosition?: boolean },
+    ): boolean => {
+      const confirmed = confirmedByRepo.get(target.repoId),
+        unchangedPaths =
+          target.changedPaths !== undefined ? target.changedPaths.length === 0 : target.samePosition === true,
+        current = confirmed && unchangedPaths ? readFleetMirrorCutSnapshot(target) : null;
+      return (
+        confirmed !== undefined &&
+        current !== null &&
+        sameMirrorCut(confirmed, current) &&
+        confirmed.markerStat === current.markerStat
+      );
+    },
+    recordApplied: (
+      repoId: string,
+      before: FleetMirrorCutSnapshot | null,
+      after: FleetMirrorCutSnapshot | null,
+      result: Pick<FleetMirrorApplyResult, "outcome" | "toRevision" | "dirtyPaths">,
+    ): void => {
+      const appliedCleanly =
+        result.outcome === "applied" && result.dirtyPaths.length === 0 && result.toRevision !== null;
+      if (!appliedCleanly || before === null || after === null || !sameMirrorCut(before, after)) {
+        mapDelete.call(confirmedByRepo, repoId);
+        return;
+      }
+      confirmedByRepo.set(repoId, after);
+    },
+    invalidate: (repoId?: string): void => {
+      if (repoId === undefined) confirmedByRepo.clear();
+      else mapDelete.call(confirmedByRepo, repoId);
+    },
+  };
 }
 
 export function mirrorPathsFingerprint(workspaceRoot: string, paths: readonly string[]): string {
