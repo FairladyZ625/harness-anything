@@ -929,16 +929,22 @@ test("partitionIntegrationWeightOverruns blocks only overrun files touched in HA
   });
 });
 
-test("wall clock receipt has text fields that remain valid JSON values when composed", () => {
-  let timestamp = 0n;
-  const receipt = createWallClockReceipt(() => timestamp, 0n);
+test("wall clock receipt separates step duration from cumulative task elapsed time", () => {
+  let timestamp = 0n,
+    epoch = 0;
+  const receipt = createWallClockReceipt(
+    () => timestamp,
+    0n,
+    0,
+    () => epoch,
+  );
   timestamp = 42_000_000_000n;
-  assert.equal(renderWallClockReceipt(receipt), "[wall_clock: step=42s | task_elapsed=42s]");
+  epoch = 342_000;
+  assert.equal(renderWallClockReceipt(receipt), "[wall_clock: step=42s | task_elapsed=342s]");
   assert.deepEqual(JSON.parse(JSON.stringify({ wallClock: readWallClockReceipt(receipt) })), {
-    wallClock: { stepSeconds: 42, taskElapsedSeconds: 42 },
+    wallClock: { stepSeconds: 42, taskElapsedSeconds: 342 },
   });
 });
-
 test("run-node-tests writes [node-test-duration] lines when HARNESS_INTEGRATION_DURATION_LOG is set", () => {
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), "ha-duration-log-"));
   const durationLog = path.join(tempRoot, "nested", "durations.log");

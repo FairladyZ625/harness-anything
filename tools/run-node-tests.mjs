@@ -38,7 +38,9 @@ import { readTestQuarantine } from "./test-quarantine.mjs";
 import { createWallClockReceipt, renderWallClockReceipt } from "./wall-clock-receipt.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const wallClock = createWallClockReceipt();
+const inheritedTaskStart = Number(process.env.HA_TASK_STARTED_AT_EPOCH_MS),
+  taskStartedAt = Number.isFinite(inheritedTaskStart) && inheritedTaskStart > 0 ? inheritedTaskStart : Date.now(),
+  wallClock = createWallClockReceipt(undefined, undefined, taskStartedAt);
 const DEFAULT_TEST_FILE_TIMEOUT_MS = 900_000;
 const PROCESS_TREE_KILL_GRACE_MS = 1_000;
 const CONCURRENCY_DISABLED = 0;
@@ -380,7 +382,7 @@ for (const file of [...startedFiles].sort()) console.log(`[node-test-file] ${fil
 // pipe (CI log shipping): the inline ✖ lines survive because they were written earlier, while
 // the failing-tests recap — the assertion details a red lane exists to show — is written last
 // and is exactly what gets lost. Exit naturally so pending writes drain first.
-console.log(renderWallClockReceipt(wallClock));
+console.log(renderWallClockReceipt(wallClock, taskStartedAt));
 process.exitCode = blockingWeightOverruns.length > 0 && exitCode === 0 ? 1 : exitCode;
 
 function fileOutcome(file) {

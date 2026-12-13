@@ -898,6 +898,21 @@ export function withCrossTaskSurfaceOverlaps(context: string | null, read: Cross
         '<warning ref="task-overlap-scan">Cross-task overlap scan was truncated by its bounded read budget.</warning>',
       ),
     );
+  return repackContext(context, overlaps, 0);
+}
+
+export function reserveCausalContextBytes(context: string, reserved: number): string {
+  const end = context.indexOf(`\n${ROOT_CLOSE}`);
+  if (
+    !reserved ||
+    end < 0 ||
+    byteLength(context.slice(0, end + 1 + ROOT_CLOSE.length)) + reserved <= CAUSAL_CONTEXT_MAX_BYTES
+  )
+    return context;
+  return repackContext(context, [], reserved);
+}
+
+function repackContext(context: string | null, overlaps: readonly DetailLine[], reserved: number): string {
   const end = context?.indexOf(`\n${ROOT_CLOSE}`) ?? -1;
   if (end < 0 || context === null || !/^<task-context(?: truncated="yes")?>\n/u.test(context)) {
     const block = renderWithinBudget(overlaps, [...new Set(overlaps.map(({ ref }) => ref))], null);
@@ -920,11 +935,13 @@ export function withCrossTaskSurfaceOverlaps(context: string | null, read: Cross
       const ref = /^<[a-z-]+ ref="([^"]+)"/u.exec(line)?.[1];
       return ref === undefined ? [] : [detail(ref, line)];
     }),
-    details = [
-      ...kept.filter(({ line }) => line.startsWith("<redline ")),
-      ...overlaps,
-      ...kept.filter(({ line }) => !line.startsWith("<redline ")),
-    ],
+    details = reserved
+      ? kept
+      : [
+          ...kept.filter(({ line }) => line.startsWith("<redline ")),
+          ...overlaps,
+          ...kept.filter(({ line }) => !line.startsWith("<redline ")),
+        ],
     partitioned = partitionContextRefs([...refs, ...overlaps.map(({ ref }) => ref)], details),
     block = renderWithinBudget(
       details,
@@ -933,6 +950,7 @@ export function withCrossTaskSurfaceOverlaps(context: string | null, read: Cross
       open === TRUNCATED_OPEN,
       omitted,
       partitioned.deferredRefs,
+      reserved,
     );
   return block + context.slice(end + 1 + ROOT_CLOSE.length);
 }
@@ -974,8 +992,9 @@ function renderWithinBudget(
   previouslyTruncated = false,
   priorOmissions: readonly string[] = [],
   deferredRefs: readonly string[] = [],
+  reserved = 0,
 ): string {
-  const note = factsNote === null ? 0 : byteLength(factsNote) + 1;
+  const note = reserved + (factsNote === null ? 0 : byteLength(factsNote) + 1);
   const mutable = [...refs];
   let refsLine = `<refs>${mutable.join(" ")}</refs>`;
   // Reserve the widest root the render can emit: shedding a detail — and so marking the
@@ -994,7 +1013,17 @@ function renderWithinBudget(
   // would overshoot the cap and cut `</task-context>` off a details-only shed. A whole-root
   // fit that sheds nothing is emitted as measured.
   if (!previouslyTruncated && priorOmissions.length === 0 && deferredRefs.length === 0) {
-    const whole = fitWithinBudget(details, refsLine, ROOT_OPEN, factsNote, [], [], mutable, baseRefsTruncated);
+    const whole = fitWithinBudget(
+      details,
+      refsLine,
+      ROOT_OPEN,
+      factsNote,
+      [],
+      [],
+      mutable,
+      baseRefsTruncated,
+      reserved,
+    );
     if (!whole.dropped) return renderBlock(ROOT_OPEN, whole.refsLine, whole.kept, whole.omittedLine, factsNote);
   }
   const truncated = fitWithinBudget(
@@ -1006,6 +1035,7 @@ function renderWithinBudget(
     baseRefsTruncated ? [] : deferredRefs,
     mutable,
     baseRefsTruncated,
+    reserved,
   );
   return renderBlock(TRUNCATED_OPEN, truncated.refsLine, truncated.kept, truncated.omittedLine, factsNote);
 }
@@ -1020,8 +1050,10 @@ function fitWithinBudget(
   deferredRefs: readonly string[] = [],
   baseMutableRefs: readonly string[] = [],
   baseRefsTruncated = false,
+  reserved = 0,
 ): BudgetFitResult {
   let used =
+    reserved +
     byteLength(open) +
     1 +
     (factsNote === null ? 0 : byteLength(factsNote) + 1) +

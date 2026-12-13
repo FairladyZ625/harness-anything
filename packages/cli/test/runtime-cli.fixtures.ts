@@ -545,7 +545,10 @@ export async function eventuallyRuntimeReaderReuse(
 /** The archived mission is the prompt as the worker received it, so the ruling artifact path's
  * dispatch token is already rendered to the dispatch id (runtime-spawn-prompt renders at launch). */
 export function renderedRulingContract(dispatchId: string): string {
-  return renderDispatchPrompt(unattendedRulingContract, dispatchId, false);
+  return [
+    renderDispatchPrompt(unattendedRulingContract, dispatchId, false),
+    "# 时间与节奏契约\n时间是一等约束：独立的检索与读写优先并行；内循环用秒级快校验，重验证留到提交前集中跑一次。参考时间只作建议，不得因此跳过必要验证或提前结束。",
+  ].join("\n\n");
 }
 export function assertTaskMissionPrompt(
   prompt: string,

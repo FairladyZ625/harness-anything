@@ -112,10 +112,10 @@ import { readScheduleAction, dispatchClaimedSchedule } from "./schedule-action-r
 import { orchestrateRuntimeSessionsAwait } from "./runtime-orchestration.ts";
 import { prepareScheduleOccurrenceWorkspace, scheduleSettlementDetail } from "./schedule-occurrence-workspace.ts";
 import {
-  historicalTaskBudgetSeconds,
+  historicalTaskBudgetSecondsForClass,
   taskMissionSections,
   taskPlanSection,
-  runtimeMissionName,
+  readMirroredMission,
 } from "./runtime-spawn-mission.ts";
 import { presetSnapshotReader, taskOutputShape } from "./task-worktree.ts";
 import { readRuntimeDispatchOwnerEvidence } from "./runtime-dispatch-owner-evidence.ts";
@@ -572,9 +572,13 @@ export function openFleetEdgeRuntime(input: {
         let current = runtimeContext.snapshot;
         if (!current.task) throw edgeRuntimeError("task_read_failed", "Task context is unavailable.");
         const taskForOutputShape = current.task;
-        const outputShape = await readRuntimeProjection(request, (projection) =>
-          taskOutputShape(taskForOutputShape, presetSnapshotReader(projection)),
-        );
+        const { outputShape, referenceBudgetSeconds } = await readRuntimeProjection(request, (projection) => ({
+          outputShape: taskOutputShape(taskForOutputShape, presetSnapshotReader(projection)),
+          referenceBudgetSeconds:
+            review || purpose === "settlement"
+              ? null
+              : historicalTaskBudgetSecondsForClass(projection, taskId, taskForOutputShape.taskClass),
+        }));
         let executionId = review
           ? selectReviewTarget(taskId, review.executionId, current, false)?.executionId
           : current.lease?.phase === "held"
@@ -779,28 +783,14 @@ export function openFleetEdgeRuntime(input: {
               .filter((value): value is string => value !== null)
               .join("\n\n") || null;
         const mission = missionName
-            ? (() => {
-                const name = runtimeMissionName(missionName),
-                  logicalPath = `${candidates[0]!}/artifacts/missions/${name}.md`;
-                if (!view.entries.has(logicalPath))
-                  throw edgeRuntimeError(
-                    "runtime_mission_unavailable",
-                    `Task ${taskId} has no current mirrored mission at ${logicalPath}.`,
-                  );
-                let body: string;
-                try {
-                  body = readLocalAuthoredDocument(logicalPath) ?? "";
-                  if (!body) throw new Error("mission unavailable");
-                } catch {
-                  throw edgeRuntimeError(
-                    "runtime_mission_unavailable",
-                    `Task ${taskId} mission ${name} is unreadable; ` + "run ha daemon fleet edge sync, then retry.",
-                  );
-                }
-                if (!body.trim())
-                  throw edgeRuntimeError("runtime_mission_unavailable", `Task ${taskId} mission ${name} is empty.`);
-                return body;
-              })()
+            ? readMirroredMission(
+                taskId,
+                missionName,
+                candidates[0]!,
+                view.entries,
+                readLocalAuthoredDocument,
+                edgeRuntimeError,
+              )
             : null,
           missionAfterPackage = [
             ...taskMissionSections(
@@ -814,7 +804,7 @@ export function openFleetEdgeRuntime(input: {
               riskTierFlowVersion,
               review !== undefined ? null : reviewerNote,
               outputShape,
-              historicalTaskBudgetSeconds(current.executions),
+              referenceBudgetSeconds,
             ),
             ...(mission ? [`# Mission: ${missionName}\n\n${mission.trim()}`] : []),
           ];
@@ -901,6 +891,7 @@ export function openFleetEdgeRuntime(input: {
           mission: (reachedPackageRoot) =>
             [taskPlanSection(plan, reachedPackageRoot), ...missionAfterPackage].join("\n\n"),
           causalContext,
+          referenceBudgetSeconds,
           worktree,
         };
       },

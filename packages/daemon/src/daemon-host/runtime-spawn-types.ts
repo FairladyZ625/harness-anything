@@ -470,6 +470,7 @@ export interface RemoteRuntimePersistence {
      * cut; null when the task has no causal neighborhood. The block is also
      * embedded in the mission so task-bound remote spawns carry it verbatim. */
     readonly causalContext: string | null;
+    readonly referenceBudgetSeconds?: number | null;
     /** The mirrored managed rework record (`returns/iteration-N.md`) of the iteration a
      * re-dispatched worker answers; null on a first dispatch. Re-dispatched missions carry
      * it verbatim; the mirrored document stays the single storage of the instruction. */
