@@ -18,7 +18,7 @@ import {
   fleetNodeOwners,
   waitForFleetPublication,
 } from "./fleet-store.fixture.ts";
-import { signInAt } from "./keycloak.fixtures.ts";
+import { IdentitySessionPort, signInAt } from "./keycloak.fixtures.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { scheduleRepositoryDocument } from "./schedule-actions.fixtures.ts";
 import { reclaimer } from "./fleet-tls-session.fixture.ts";
@@ -100,9 +100,11 @@ export async function fleetFixture(
       owners: { "node-one": "person-owner", "node-two": "person-owner", "node-slow": "person-owner" },
       repoIds: ["fleet-repo"],
     }),
+    oidc = IdentitySessionPort(userRoot),
     host = await openDaemonHost({
       daemonId: "fleet-center",
       userRoot,
+      oidc,
       // This fixture authors task plans through Git before running the fleet protocol.
       storage: { "fleet-repo": { nodeTaskMaterializationPolicy: "include_done" } },
       runtimeInstanceCapacities,
@@ -187,6 +189,14 @@ export async function fleetFixture(
     track: owned.track,
     hold: owned.hold,
     owners,
+    revokeExecutionCredential: async (dispatchId: string): Promise<void> => {
+      const { provider } = await oidc.center();
+      if ("revokeExecutionCredential" in provider && typeof provider.revokeExecutionCredential === "function") {
+        (provider as { revokeExecutionCredential(id: string): void }).revokeExecutionCredential(dispatchId);
+        return;
+      }
+      throw new Error("Fixture center provider does not support revokeExecutionCredential.");
+    },
     setOwner: (personId: string) => owners.reassign(subject.nodeId, personId),
     setOwnerLookupDelay: (value: number) => {
       ownerLookupDelayMs = value;
