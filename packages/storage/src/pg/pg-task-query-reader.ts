@@ -255,7 +255,9 @@ export function createPgTaskQueryReader(
     Atomics.store(state, 2, id);
     const write =
       op === "canonical"
-        ? ["append", "reject", "prune"].includes((args![0] as PostgresTaskEventStoreRequest).operation)
+        ? ["append", "reject", "prune", "record-attach-migration-watermarks"].includes(
+            (args![0] as PostgresTaskEventStoreRequest).operation,
+          )
         : !["begin", "query", "end", "close", "replication"].includes(op);
     if (Atomics.load(state, 0) !== -1)
       worker.postMessage({

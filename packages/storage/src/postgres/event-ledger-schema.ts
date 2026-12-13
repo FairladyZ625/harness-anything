@@ -24,6 +24,7 @@ export const POSTGRES_EVENT_LEDGER_TABLES = Object.freeze([
   "ha_replication_positions",
   "ha_replication_slots",
   "ha_repo_sync_watermarks",
+  "ha_attach_migration_watermarks",
 ] as const);
 
 /** Shared by cold ledger creation and the existing schema-owner read-index upgrade. */
@@ -374,6 +375,16 @@ export function postgresEventLedgerSchemaStatements(
     tenant_id text NOT NULL, project_id text NOT NULL, repo_id text NOT NULL, node_id text NOT NULL,
     fence bigint NOT NULL, history text NOT NULL, ack text, acked_at text,
     ${scopeColumns()}, PRIMARY KEY(tenant_id,project_id,repo_id,node_id)
+  )`,
+    /* @gate-identity state-store/task.source.storage.src.postgres.event-ledger-schema.postgres-database */ `CREATE TABLE IF NOT EXISTS ha_attach_migration_watermarks (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    repo_id text NOT NULL,
+    migration_name text NOT NULL,
+    scanned_revision bigint NOT NULL CHECK (scanned_revision >= 0),
+    ${scopeColumns()},
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id, project_id, repo_id, migration_name)
   )`,
     ...POSTGRES_EVENT_LEDGER_TABLES.flatMap((tableName) =>
       postgresScopeRlsStatements(tableName, { ifNotExists: true, capabilities }),

@@ -21,6 +21,11 @@ import {
   type CanonicalEventWriteBundle,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import {
+  executePostgresReadAttachMigrationWatermarks,
+  executePostgresRecordAttachMigrationWatermarks,
+  type AttachMigrationWatermarkEntry,
+} from "./pg-attach-migration-watermarks.ts";
+import {
   executePostgresAppend,
   executePostgresRead,
   type HeadRow,
@@ -74,9 +79,15 @@ export type PostgresTaskEventStoreRequest =
   | { readonly operation: "outcome"; readonly opId: string }
   | { readonly operation: "content"; readonly sha256: string }
   | { readonly operation: "content-range"; readonly sha256: string; readonly offset: number; readonly maxBytes: number }
-  | { readonly operation: "content-size"; readonly sha256: string };
+  | { readonly operation: "content-size"; readonly sha256: string }
+  | { readonly operation: "attach-migration-watermarks" }
+  | {
+      readonly operation: "record-attach-migration-watermarks";
+      readonly watermarks: readonly AttachMigrationWatermarkEntry[];
+    };
 export type PostgresTaskEventStoreResult =
   | readonly import("@harness-anything/kernel/internal/ports/entity-declarations.ts").EntityDeclarationState[]
+  | readonly (readonly [string, number])[]
   | CanonicalEventAppendReceipt
   | CanonicalCommandOutcome
   | ReturnType<CanonicalEventStore["readHead"]>
@@ -225,6 +236,11 @@ export function makePostgresTaskEventStore(options: PostgresTaskEventCapabilityO
           blobStore: options.blobStore,
           signal,
         })) as number | null;
+      case "attach-migration-watermarks":
+        return executePostgresReadAttachMigrationWatermarks(pool, scope, repoId);
+      case "record-attach-migration-watermarks":
+        await executePostgresRecordAttachMigrationWatermarks(pool, scope, repoId, request.watermarks);
+        return null;
       default:
         return assertNever(request);
     }
