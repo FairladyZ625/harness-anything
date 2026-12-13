@@ -726,7 +726,19 @@ test("Admin REST surfaces a still-rejected 401 refresh once", async () => {
 
 test("local execution capability tokens issue and authenticate with zero Keycloak HTTP calls and reject rotation or revocation", async () => {
   let httpCalls = 0;
-  const adapter = new KeycloakPolicyAdapter(config, async () => {
+  let allowRevocationPersistence = false;
+  const persistedClients: Record<string, unknown>[] = [];
+  const adapter = new KeycloakPolicyAdapter(config, async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (allowRevocationPersistence && url.pathname.endsWith("/admin/realms/harness/clients")) {
+        if (method === "GET") return Response.json(persistedClients);
+        if (method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          persistedClients.push({ id: "revoked-1", ...body });
+          return new Response(null, { status: 201 });
+        }
+      }
       httpCalls += 1;
       throw new Error("Local execution capability tokens must not call Keycloak");
     }),
@@ -759,8 +771,12 @@ test("local execution capability tokens issue and authenticate with zero Keycloa
   });
   assert.deepEqual(await adapter.authenticateExecutionCredential("center-token", second), p);
 
-  // Explicit dispatch revocation rejects the unexpired capability token immediately.
-  adapter.revokeExecutionCredential(p.dispatchId);
+  // Explicit dispatch revocation persists a disabled tombstone and rejects the unexpired capability token locally.
+  allowRevocationPersistence = true;
+  await adapter.revokeExecutionCredential("center-token", p.dispatchId);
+  allowRevocationPersistence = false;
+  assert.equal(persistedClients.length, 1);
+  assert.equal(persistedClients[0]?.enabled, false);
   await assert.rejects(adapter.authenticateExecutionCredential("center-token", second), {
     code: "execution_credential_rejected",
   });

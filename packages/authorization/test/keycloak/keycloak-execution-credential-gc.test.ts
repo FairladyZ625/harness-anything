@@ -92,6 +92,20 @@ test("pruneExpiredExecutionClients deletes expired execution clients across page
       makeExecutionClient("e-3", "dispatch-expired-boundary", "2026-11-29T12:00:00.000Z"),
       // Active revoked (disabled) but unexpired execution client must be preserved for audit reporting.
       makeExecutionClient("l-revoked", "dispatch-disabled-live", "2026-11-29T18:00:00.000Z", false),
+      // Explicit revocation tombstones (revoked: true) must never be deleted even when expiresAt is absent or past.
+      {
+        id: "t-revoked",
+        clientId: "harness-execution-dispatch-revoked-tombstone",
+        enabled: false,
+        attributes: {
+          harness_execution: JSON.stringify({
+            dispatchId: "dispatch-revoked-tombstone",
+            revoked: true,
+            revokedAt: "2020-01-01T00:00:00.000Z",
+            expiresAt: "2020-01-01T00:00:00.000Z",
+          }),
+        },
+      },
       // Malformed / unreadable metadata must never be deleted blindly.
       {
         id: "m-1",
@@ -123,6 +137,7 @@ test("pruneExpiredExecutionClients deletes expired execution clients across page
       "other-harness-execution-decoy",
       "harness-execution-dispatch-live-1",
       "harness-execution-dispatch-disabled-live",
+      "harness-execution-dispatch-revoked-tombstone",
       "harness-execution-malformed-json",
       "harness-execution-missing-expiry",
     ],

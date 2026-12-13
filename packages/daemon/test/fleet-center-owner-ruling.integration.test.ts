@@ -436,11 +436,10 @@ test(
     });
     assert.equal(coordCancelled.ok, true, JSON.stringify(coordCancelled));
 
-    // 3. Dead local session + invalidated center dispatch credential -> owner --ruling forwards to center and succeeds.
+    // 3. Dead local session + explicitly revoked center dispatch credential -> owner --ruling forwards to center and succeeds.
     runtime.close();
     assert.equal(existsSync(dispatchStreamPath(workspaceRoot, dispatchId)), true);
-    fixture.owners.keycloak.nodeClients.delete(`harness-execution-${dispatchId}`);
-    writeFileSync(path.join(fixture.root, "user", "rbac", "center-client-secret"), "migrated-center-secret");
+    await fixture.revokeExecutionCredential(dispatchId);
 
     const restarted = open(() => assert.fail("Owner ruling over a dead session must not launch a provider."));
     await restarted.reconcile();

@@ -748,3 +748,256 @@ test("verifyFleetHuman propagates managed listener issuer into oidcPrincipal.pro
   assert.equal(await workerProvider.validateUserAccessToken(fleetJwt, "person_zeyu"), true);
   assert.equal(await workerProvider.validateUserAccessToken(forgedJwt, "person_zeyu"), false);
 });
+
+test("post-restart readExecutionPrincipal admits verified hostSettlement fallback while failing closed on revocations, inactive/transferred nodes, legacy disabled clients, and worker calls", async () => {
+  const now = Date.now();
+  const nodeId = "edge-restart-cap";
+  const personId = "person-restart-cap";
+  const dispatchId = "dispatch_restart_cap_1";
+  const fallbackPrincipal: RuntimeExecutionPrincipal = {
+    personId,
+    repoId: "repo-restart-cap",
+    runtimeSessionId: "runtime_restart_cap_1",
+    dispatchId,
+    taskId: "task_restart_cap_1",
+    executionId: "exe_restart_cap_1",
+    role: "implementation",
+    source: { kind: "node", nodeId },
+    expiresAt: new Date(now - 60_000).toISOString(),
+  };
+
+  let nodeRecord: {
+    readonly nodeId: string;
+    readonly personId: string;
+    readonly state: string;
+    readonly revocation: "complete" | "pending";
+  } | null = {
+    nodeId,
+    personId,
+    state: "active",
+    revocation: "complete",
+  };
+  let legacyClients: Record<string, unknown>[] = [];
+  let clientSeq = 0;
+
+  const fetchMock: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    if (url.pathname.endsWith("/admin/realms/harness/clients")) {
+      if (method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const cid = String(body.clientId ?? "");
+        if (legacyClients.some((entry) => entry.clientId === cid)) {
+          return Response.json({ errorMessage: `Client ${cid} already exists` }, { status: 409 });
+        }
+        const created = { id: `client-${++clientSeq}`, ...body };
+        legacyClients.push(created);
+        return new Response(null, { status: 201, headers: { location: `${url.origin}${url.pathname}/${created.id}` } });
+      }
+      const clientId = url.searchParams.get("clientId") ?? "";
+      const search = url.searchParams.get("search") === "true";
+      if (clientId.startsWith("harness-execution-")) {
+        const matched = legacyClients.filter((entry) =>
+          search ? String(entry.clientId ?? "").startsWith(clientId) : entry.clientId === clientId,
+        );
+        return Response.json(matched);
+      }
+      if (clientId === `harness-node-${nodeId}`) {
+        if (!nodeRecord) return Response.json([]);
+        return Response.json([
+          {
+            id: "node-client-1",
+            clientId,
+            enabled: nodeRecord.state === "active",
+            attributes: {
+              harness_person_id: nodeRecord.personId,
+              harness_device: JSON.stringify({
+                nodeId: nodeRecord.nodeId,
+                personId: nodeRecord.personId,
+                systemName: nodeRecord.nodeId,
+                displayName: nodeRecord.nodeId,
+                platform: "test",
+                registeredAt: "2026-10-10T00:00:00Z",
+                state: nodeRecord.state,
+                revision: 1,
+                revocation: nodeRecord.revocation,
+              }),
+            },
+          },
+        ]);
+      }
+    }
+    const clientMatch = /\/admin\/realms\/harness\/clients\/([^/]+)$/u.exec(url.pathname);
+    if (clientMatch) {
+      const targetId = decodeURIComponent(clientMatch[1]!);
+      const index = legacyClients.findIndex((entry) => entry.id === targetId);
+      if (method === "PUT" && index !== -1) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        legacyClients[index] = { ...legacyClients[index], ...body };
+        return new Response(null, { status: 204 });
+      }
+      if (method === "DELETE" && index !== -1) {
+        legacyClients.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url.toString()}`);
+  };
+
+  const makeRestartedAdapter = () => {
+    const runtime = new KeycloakAuthorityRuntime();
+    const adapter = new KeycloakPolicyAdapter(
+      { url: "https://idp.example", realm: "harness", resourceServerClientId: "harness-center" },
+      fetchMock,
+      undefined,
+      runtime,
+    );
+    return { runtime, adapter };
+  };
+
+  // 1. Direct ExecutionCapabilityAuthority.readPrincipal must reject revoked dispatch even on cache miss (!entry).
+  const { runtime: rtRevoked, adapter: adapterRevoked } = makeRestartedAdapter();
+  rtRevoked.executionCapabilities.revokeDispatch(dispatchId, now);
+  assert.throws(() => rtRevoked.executionCapabilities.readPrincipal(dispatchId, { hostSettlement: true, nowMs: now }), {
+    code: "execution_credential_rejected",
+  });
+
+  // 2. Worker-bearing read (hostSettlement: false / omitted) still rejects after center restart even if fallback is passed.
+  const { adapter: freshAdapter } = makeRestartedAdapter();
+  await assert.rejects(
+    freshAdapter.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: false,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+
+  // 3. hostSettlement: true WITHOUT an admitted fallback (unknown/unadmitted dispatchId) still fails closed.
+  await assert.rejects(
+    freshAdapter.readExecutionPrincipal("admin-token", dispatchId, { hostSettlement: true, nowMs: now }),
+    { code: "execution_credential_rejected" },
+  );
+
+  // 4. hostSettlement: true WITH valid admitted fallback and active owned node SUCCEEDS after restart.
+  const settled = await freshAdapter.readExecutionPrincipal("admin-token", dispatchId, {
+    hostSettlement: true,
+    hostSettlementFallback: fallbackPrincipal,
+    nowMs: now,
+  });
+  assert.deepEqual(settled, fallbackPrincipal);
+
+  // 5. Explicit dispatch revocation persists across an actual center restart (brand-new KeycloakAuthorityRuntime)
+  // and survives expired-client GC sweeps, while preserving role diagnostics.
+  const preRestartRevokedDispatchId = "dispatch_revoked_before_restart_1";
+  const preRestartRevokedFallback: RuntimeExecutionPrincipal = {
+    ...fallbackPrincipal,
+    dispatchId: preRestartRevokedDispatchId,
+    runtimeSessionId: "runtime_revoked_before_restart_1",
+    role: "reviewer",
+  };
+  const { adapter: preRestartAdapter } = makeRestartedAdapter();
+  await preRestartAdapter.issueExecutionCredential("admin-token", {
+    ...preRestartRevokedFallback,
+    expiresAt: new Date(now + 60_000).toISOString(),
+  });
+  await preRestartAdapter.revokeExecutionCredential("admin-token", preRestartRevokedDispatchId, { nowMs: now });
+  // Idempotent second revocation succeeds cleanly without duplicate client error.
+  await preRestartAdapter.revokeExecutionCredential("admin-token", preRestartRevokedDispatchId, { nowMs: now });
+  // Brand-new post-restart adapter with empty in-memory RevocationEpochTracker MUST reject hostSettlement.
+  const { adapter: postRestartAfterRevoke } = makeRestartedAdapter();
+  const gcReceipt = await postRestartAfterRevoke.pruneExpiredExecutionClients("admin-token", {
+    nowMs: now + 30 * 24 * 60 * 60_000,
+  });
+  assert.equal(gcReceipt.deleted, 0, "revocation tombstone must never be pruned by expired-client GC");
+  await assert.rejects(
+    postRestartAfterRevoke.readExecutionPrincipal("admin-token", preRestartRevokedDispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: preRestartRevokedFallback,
+      nowMs: now,
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal((err as { code?: unknown }).code, "execution_credential_rejected");
+      assert.equal((err as { executionRejectionReason?: unknown }).executionRejectionReason, "revoked");
+      assert.equal((err as { executionRejectionRole?: unknown }).executionRejectionRole, "reviewer");
+      return true;
+    },
+  );
+  // Same-runtime watermark revocation also fails closed on hostSettlement: true.
+  await assert.rejects(
+    adapterRevoked.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+
+  // 6. Revoked person watermark fails closed on hostSettlement: true.
+  const { runtime: rtPersonRevoked, adapter: adapterPersonRevoked } = makeRestartedAdapter();
+  rtPersonRevoked.revokePerson(personId, now);
+  await assert.rejects(
+    adapterPersonRevoked.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+
+  // 7. Revoked node watermark fails closed on hostSettlement: true.
+  const { runtime: rtNodeRevoked, adapter: adapterNodeRevoked } = makeRestartedAdapter();
+  rtNodeRevoked.revokeNode(nodeId, now);
+  await assert.rejects(
+    adapterNodeRevoked.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+
+  // 8. Disabled legacy Keycloak client (explicitly revoked) never falls back to hostSettlementFallback.
+  legacyClients = [{ id: "legacy-1", clientId: `harness-execution-${dispatchId}`, enabled: false }];
+  await assert.rejects(
+    freshAdapter.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+  legacyClients = [];
+
+  // 9. Transferred node ownership fails closed on hostSettlement: true.
+  nodeRecord = { nodeId, personId: "person-other", state: "active", revocation: "complete" };
+  await assert.rejects(
+    freshAdapter.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+
+  // 10. Inactive node or incomplete revocation fails closed on hostSettlement: true.
+  nodeRecord = { nodeId, personId, state: "disabled", revocation: "complete" };
+  await assert.rejects(
+    freshAdapter.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+  nodeRecord = { nodeId, personId, state: "active", revocation: "pending" };
+  await assert.rejects(
+    freshAdapter.readExecutionPrincipal("admin-token", dispatchId, {
+      hostSettlement: true,
+      hostSettlementFallback: fallbackPrincipal,
+      nowMs: now,
+    }),
+    { code: "execution_credential_rejected" },
+  );
+});

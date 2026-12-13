@@ -853,6 +853,10 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       dispatchId,
       options,
     ) => callHost({ operation: "read", dispatchId, options }) as Promise<RuntimeExecutionPrincipal>;
+    const revokeExecutionCredential: AuthorizationProvider["revokeExecutionCredential"] =
+      provider.revokeExecutionCredential
+        ? (_accessToken, dispatchId, options) => callHost({ operation: "revoke", dispatchId, options }) as Promise<void>
+        : undefined;
     const withFetchPort: AuthorizationProvider["withFetchPort"] = provider.withFetchPort
       ? (fetchPort) => wrapHostExecutionCredentialProvider(provider.withFetchPort!(fetchPort), callHost)
       : undefined;
@@ -861,6 +865,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         if (prop === "issueExecutionCredential") return issueExecutionCredential;
         if (prop === "authenticateExecutionCredential") return authenticateExecutionCredential;
         if (prop === "readExecutionPrincipal") return readExecutionPrincipal;
+        if (prop === "revokeExecutionCredential") return revokeExecutionCredential;
         if (prop === "withFetchPort") return withFetchPort;
         const value = Reflect.get(target, prop, target);
         return typeof value === "function" ? value.bind(target) : value;

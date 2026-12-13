@@ -24,6 +24,7 @@ import {
   issueRuntimeExecutionCredential,
   authenticateRuntimeExecutionCredential,
   readRuntimeExecutionPrincipal,
+  revokeRuntimeExecutionCredential,
   pruneExpiredExecutionClients,
 } from "./keycloak-execution-credential.ts";
 import { sessionLifetimeBounds, readSessionLifetime, writeSessionLifetime } from "./keycloak-session-lifetime.ts";
@@ -251,7 +252,11 @@ export class KeycloakPolicyAdapter
   readExecutionPrincipal(
     token: string,
     dispatchId: string,
-    options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+    options?: {
+      readonly hostSettlement?: boolean;
+      readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+      readonly nowMs?: number;
+    },
   ): Promise<RuntimeExecutionPrincipal> {
     return readRuntimeExecutionPrincipal(
       {
@@ -265,8 +270,18 @@ export class KeycloakPolicyAdapter
       options,
     );
   }
-  revokeExecutionCredential(dispatchId: string, nowMs = Date.now()): void {
-    this.#runtime.executionCapabilities.revokeDispatch(dispatchId, nowMs);
+  revokeExecutionCredential(token: string, dispatchId: string, options?: { readonly nowMs?: number }): Promise<void> {
+    return revokeRuntimeExecutionCredential(
+      {
+        ...this.#config,
+        accessToken: token,
+        provider: this,
+        runtime: this.#runtime,
+        request: (path, init, allowNotFound) => this.#request(token, path, init, allowNotFound),
+      },
+      dispatchId,
+      options,
+    );
   }
   policyEpoch(): number {
     return this.#runtime.revocations.currentPolicyEpoch();

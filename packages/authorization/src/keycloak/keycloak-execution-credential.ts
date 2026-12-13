@@ -1,4 +1,5 @@
 import { executionCredentialRejected } from "@harness-anything/kernel/internal/ports/runtime-execution-credential.ts";
+import { managedClientScopePolicy } from "@harness-anything/kernel/internal/domain/managed-identity-policy.ts";
 import type {
   AuthorizationProvider,
   PruneExpiredExecutionClientsOptions,
@@ -137,10 +138,61 @@ export async function authenticateRuntimeExecutionCredential(
   return principal;
 }
 
+async function enforceActiveNodeOwner(center: ExecutionCenter, principal: RuntimeExecutionPrincipal): Promise<void> {
+  if (typeof principal.source !== "object" || principal.source.kind !== "node") return;
+  const node = await center.provider.readNode(center.accessToken, principal.source.nodeId);
+  if (node?.personId !== principal.personId || node.state !== "active" || node.revocation !== "complete") {
+    throw executionCredentialRejected("scope", {
+      dispatchId: principal.dispatchId,
+      role: principal.role,
+      detail: `Node ${principal.source.nodeId} ownership moved away from ${principal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
+    });
+  }
+}
+
+async function verifyHostSettlementFallback(
+  center: ExecutionCenter,
+  dispatchId: string,
+  fallback: RuntimeExecutionPrincipal,
+  nowMs: number,
+): Promise<RuntimeExecutionPrincipal> {
+  if (fallback.dispatchId !== dispatchId || !isValidExecutionPrincipal(fallback, nowMs)) {
+    throw executionCredentialRejected("scope", {
+      dispatchId,
+      detail: `Host settlement fallback principal for dispatch ${dispatchId} is invalid or mismatched.`,
+    });
+  }
+  if (typeof fallback.source !== "object" || fallback.source.kind !== "node") {
+    throw executionCredentialRejected("scope", {
+      dispatchId: fallback.dispatchId,
+      role: fallback.role,
+      detail: `Host settlement fallback for dispatch ${fallback.dispatchId} requires a verified node source.`,
+    });
+  }
+  const revocations = center.runtime?.executionCapabilities.revocations ?? center.runtime?.revocations;
+  if (
+    revocations &&
+    (revocations.isDispatchRevoked(dispatchId, nowMs) ||
+      revocations.isPersonRevokedAt(fallback.personId, undefined, nowMs) ||
+      revocations.isNodeRevokedAt(fallback.source.nodeId, undefined, nowMs))
+  ) {
+    throw executionCredentialRejected("revoked", {
+      dispatchId: fallback.dispatchId,
+      role: fallback.role,
+    });
+  }
+  await enforceActiveNodeOwner(center, fallback);
+  return fallback;
+}
+
 export async function readRuntimeExecutionPrincipal(
   center: ExecutionCenter,
   dispatchId: string,
-  options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+  options?: {
+    readonly hostSettlement?: boolean;
+    readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+    readonly nowMs?: number;
+  },
 ): Promise<RuntimeExecutionPrincipal> {
   const nowMs = options?.nowMs ?? Date.now();
   const localPrincipal = center.runtime?.executionCapabilities.readPrincipal(dispatchId, {
@@ -148,16 +200,7 @@ export async function readRuntimeExecutionPrincipal(
     nowMs,
   });
   if (localPrincipal !== undefined) {
-    if (typeof localPrincipal.source === "object" && localPrincipal.source.kind === "node") {
-      const node = await center.provider.readNode(center.accessToken, localPrincipal.source.nodeId);
-      if (node?.personId !== localPrincipal.personId || node.state !== "active" || node.revocation !== "complete") {
-        throw executionCredentialRejected("scope", {
-          dispatchId: localPrincipal.dispatchId,
-          role: localPrincipal.role,
-          detail: `Node ${localPrincipal.source.nodeId} ownership moved away from ${localPrincipal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
-        });
-      }
-    }
+    await enforceActiveNodeOwner(center, localPrincipal);
     return localPrincipal;
   }
   return readLegacyExecutionPrincipal(center, dispatchId, options);
@@ -167,14 +210,24 @@ export async function readRuntimeExecutionPrincipal(
 async function readLegacyExecutionPrincipal(
   center: ExecutionCenter,
   dispatchId: string,
-  options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+  options?: {
+    readonly hostSettlement?: boolean;
+    readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+    readonly nowMs?: number;
+  },
 ): Promise<RuntimeExecutionPrincipal> {
   const nowMs = options?.nowMs ?? Date.now();
   const clientId = `${clientPrefix}${dispatchId}`;
   const clients: unknown = await (
     await center.request(`/clients?clientId=${encodeURIComponent(clientId)}&max=2`)
   ).json();
-  if (!Array.isArray(clients) || clients.length !== 1) throw executionCredentialRejected("revoked", { dispatchId });
+  if (!Array.isArray(clients) || clients.length > 1) throw executionCredentialRejected("revoked", { dispatchId });
+  if (clients.length === 0) {
+    if (options?.hostSettlement && options.hostSettlementFallback) {
+      return verifyHostSettlementFallback(center, dispatchId, options.hostSettlementFallback, nowMs);
+    }
+    throw executionCredentialRejected("revoked", { dispatchId });
+  }
   const client = clients[0];
   if (client.enabled !== true) {
     let disabledRole: RuntimeExecutionPrincipal["role"] | undefined;
@@ -182,6 +235,9 @@ async function readLegacyExecutionPrincipal(
       try {
         const parsed = JSON.parse(client.attributes.harness_execution) as unknown;
         if (isValidExecutionPrincipal(parsed, nowMs)) disabledRole = parsed.role;
+        else if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          disabledRole = readStoredExecutionRole(parsed as Record<string, unknown>);
+        }
       } catch (parseError) {
         throw executionCredentialRejected("revoked", {
           dispatchId,
@@ -224,6 +280,105 @@ async function readLegacyExecutionPrincipal(
   return principal;
 }
 
+function readStoredExecutionRole(
+  stored: Record<string, unknown> | null | typeof unreadableExecutionPrincipal,
+): RuntimeExecutionPrincipal["role"] | undefined {
+  if (stored === null || stored === unreadableExecutionPrincipal) return undefined;
+  const role = stored.role;
+  return role === "implementation" ||
+    role === "coordinator" ||
+    role === "reviewer" ||
+    role === "read-only" ||
+    role === "session"
+    ? role
+    : undefined;
+}
+
+function revocationTombstoneMetadata(
+  dispatchId: string,
+  nowMs: number,
+  role?: RuntimeExecutionPrincipal["role"],
+): Record<string, unknown> {
+  return {
+    dispatchId,
+    revoked: true,
+    revokedAt: new Date(nowMs).toISOString(),
+    ...(role ? { role } : {}),
+  };
+}
+
+/**
+ * Revokes a dispatch credential immediately in the local runtime and persists a disabled
+ * `harness-execution-<dispatchId>` tombstone client in Keycloak so explicit revocation survives
+ * center restarts and is enforced across replicas during `hostSettlement`.
+ */
+export async function revokeRuntimeExecutionCredential(
+  center: ExecutionCenter,
+  dispatchId: string,
+  options?: { readonly nowMs?: number },
+): Promise<void> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const localRole = center.runtime?.executionCapabilities.revokeDispatch(dispatchId, nowMs);
+  const clientId = `${clientPrefix}${dispatchId}`;
+  const readExisting = async (): Promise<ExistingExecutionClient | null> => {
+    const clients: unknown = await (
+      await center.request(`/clients?clientId=${encodeURIComponent(clientId)}&max=2`)
+    ).json();
+    if (!Array.isArray(clients) || clients.length > 1) {
+      throw new Error(`Keycloak Admin REST /clients returned an invalid lookup for ${clientId}.`);
+    }
+    return clients.length === 1 ? (clients[0] as ExistingExecutionClient) : null;
+  };
+  const writeDisabled = async (existing: ExistingExecutionClient): Promise<void> => {
+    const existingMeta = storedExecutionPrincipal(existing.attributes);
+    if (
+      existing.enabled === false &&
+      existingMeta !== null &&
+      existingMeta !== unreadableExecutionPrincipal &&
+      existingMeta.revoked === true
+    ) {
+      return;
+    }
+    if (typeof existing.id !== "string" || existing.id.length === 0) {
+      throw new Error(`Keycloak client ${clientId} is missing an id.`);
+    }
+    const existingAttributes =
+      typeof existing.attributes === "object" && existing.attributes !== null && !Array.isArray(existing.attributes)
+        ? (existing.attributes as Record<string, unknown>)
+        : {};
+    const role = localRole ?? readStoredExecutionRole(existingMeta);
+    await center.request(`/clients/${encodeURIComponent(existing.id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        ...existing,
+        enabled: false,
+        attributes: {
+          ...existingAttributes,
+          harness_execution: JSON.stringify(revocationTombstoneMetadata(dispatchId, nowMs, role)),
+        },
+      }),
+    });
+  };
+  const existing = await readExisting();
+  if (existing) {
+    await writeDisabled(existing);
+    return;
+  }
+  const body = JSON.stringify({
+    clientId,
+    enabled: false,
+    publicClient: false,
+    serviceAccountsEnabled: false,
+    ...managedClientScopePolicy.defaultValue,
+    standardFlowEnabled: false,
+    directAccessGrantsEnabled: false,
+    attributes: {
+      harness_execution: JSON.stringify(revocationTombstoneMetadata(dispatchId, nowMs, localRole)),
+    },
+  });
+  await center.request("/clients", { method: "POST", body });
+}
+
 function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number): string | null {
   if (
     typeof client.id !== "string" ||
@@ -233,7 +388,7 @@ function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number
   )
     return null;
   const stored = storedExecutionPrincipal(client.attributes);
-  if (stored === null || stored === unreadableExecutionPrincipal) return null;
+  if (stored === null || stored === unreadableExecutionPrincipal || stored.revoked === true) return null;
   const expiresMs = typeof stored.expiresAt === "string" ? Date.parse(stored.expiresAt) : Number.NaN;
   return Number.isFinite(expiresMs) && expiresMs <= nowMs ? client.id : null;
 }

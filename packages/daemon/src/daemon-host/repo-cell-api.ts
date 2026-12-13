@@ -1089,11 +1089,25 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         if (!centerAuthority)
           throw context.cellCodedError("execution_credential_rejected", "Execution authority is unavailable.");
         // Host/owner exit & archive settlement for an admitted dispatch must continue even after
-        // the 12h live-worker executionPrincipal TTL expires; worker-bearing calls still enforce expiry.
+        // the 12h live-worker executionPrincipal TTL expires or after a center restart clears the
+        // in-memory capability token store; worker-bearing calls still fail closed.
         const hostSettlement = !authorizedBinding.executionPrincipal;
+        const hostSettlementFallback =
+          hostSettlement &&
+          typeof dispatch.source === "object" &&
+          dispatch.source.kind === "node" &&
+          dispatch.source.nodeId === authorizedBinding.source.nodeId
+            ? executionPrincipalForDispatch({
+                dispatch,
+                repoId: context.input.repoId,
+                projection: context.projection,
+                expiresAt: dispatchSettlementExpiresAt(dispatch.occurredAt, context.now()),
+              })
+            : null;
         const center = await centerAuthority();
         const principal = await readRuntimeExecutionPrincipal(center, dispatch.payload.dispatchId, undefined, {
           hostSettlement,
+          ...(hostSettlementFallback ? { hostSettlementFallback } : {}),
         });
         if (principal.repoId !== context.input.repoId)
           throw context.cellCodedError("execution_credential_rejected", "Execution belongs to another repository.");
@@ -1119,21 +1133,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
             typeof action.payload.runtimeSessionId === "string"
               ? context.projection.readRuntimeDispatch(action.payload.runtimeSessionId)
               : null,
-          executionRole = !dispatch
-            ? null
-            : dispatch.payload.taskId
-              ? dispatch.payload.role === "reviewer"
-                ? ("reviewer" as const)
-                : dispatch.payload.role === "coordinator"
-                  ? ("coordinator" as const)
-                  : ("implementation" as const)
-              : dispatch.payload.reviewTarget?.kind === "decision" && dispatch.payload.role === "reviewer"
-                ? ("reviewer" as const)
-                : dispatch.payload.reviewTarget
-                  ? null
-                  : dispatch.payload.role === "read-only"
-                    ? "read-only"
-                    : "session";
+          executionRole = dispatch ? executionRoleForDispatch(dispatch) : null;
         const activeLeaseFence =
           dispatch?.payload.taskId && (executionRole === "implementation" || executionRole === "coordinator")
             ? activeTaskClaimFence(context.projection.currentLease(dispatch.payload.taskId))
@@ -1146,32 +1146,17 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         const execution: RuntimeExecutionPrincipal | null =
           receipt.outcome === "applied" &&
           dispatch &&
-          executionRole !== null &&
           typeof authorizedBinding.source === "object" &&
           authorizedBinding.source.kind === "node" &&
           authorizedBinding.identityAuthorization?.center
-            ? {
-                personId: dispatch.actor.principal.personId,
+            ? executionPrincipalForDispatch({
+                dispatch,
                 repoId: context.input.repoId,
-                runtimeSessionId: dispatch.payload.runtimeSessionId,
-                dispatchId: dispatch.payload.dispatchId,
-                taskId: dispatch.payload.taskId ?? null,
-                executionId: dispatch.payload.executionId ?? null,
-                role: executionRole,
-                surfaces: taskExecutionSurfaces(
-                  dispatch.payload.taskId ? context.projection.read(dispatch.payload.taskId).snapshot.task : null,
-                  executionRole,
-                ),
-                source: dispatch.source,
-                ...(activeLeaseFence !== null ? { claimFence: activeLeaseFence } : {}),
-                ...(activeWriterEpoch !== null ? { writerEpoch: activeWriterEpoch } : {}),
-                ...(dispatch.payload.reviewTarget?.kind === "decision"
-                  ? { reviewDecisionId: dispatch.payload.reviewTarget.decisionId }
-                  : dispatch.payload.reviewTarget?.kind === "task"
-                    ? { reviewTaskId: dispatch.payload.reviewTarget.taskId }
-                    : {}),
+                projection: context.projection,
                 expiresAt: new Date(Date.parse(context.now()) + runtimeExecutionLifetimeMs).toISOString(),
-              }
+                claimFence: activeLeaseFence,
+                writerEpoch: activeWriterEpoch,
+              })
             : null;
         if (execution)
           requireCurrentExecutionScope({
@@ -1482,5 +1467,64 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       await close();
       return true;
     },
+  };
+}
+
+type CanonicalRuntimeDispatch = NonNullable<ReturnType<RepoCellApiContext["projection"]["readRuntimeDispatch"]>>;
+
+function executionRoleForDispatch(dispatch: CanonicalRuntimeDispatch): RuntimeExecutionPrincipal["role"] | null {
+  if (dispatch.payload.taskId) {
+    return dispatch.payload.role === "reviewer"
+      ? "reviewer"
+      : dispatch.payload.role === "coordinator"
+        ? "coordinator"
+        : "implementation";
+  }
+  if (dispatch.payload.reviewTarget?.kind === "decision" && dispatch.payload.role === "reviewer") {
+    return "reviewer";
+  }
+  if (dispatch.payload.reviewTarget) return null;
+  return dispatch.payload.role === "read-only" ? "read-only" : "session";
+}
+
+function dispatchSettlementExpiresAt(occurredAt: string, nowIso: string): string {
+  const nowMs = Date.parse(nowIso);
+  const occurredMs = Date.parse(occurredAt);
+  const issuedAtMs = Number.isFinite(occurredMs) ? Math.min(occurredMs, nowMs) : nowMs;
+  return new Date(issuedAtMs + runtimeExecutionLifetimeMs).toISOString();
+}
+
+function executionPrincipalForDispatch(input: {
+  readonly dispatch: CanonicalRuntimeDispatch;
+  readonly repoId: string;
+  readonly projection: RepoCellApiContext["projection"];
+  readonly expiresAt: string;
+  readonly claimFence?: string | null;
+  readonly writerEpoch?: number | null;
+}): RuntimeExecutionPrincipal | null {
+  const { dispatch } = input;
+  const executionRole = executionRoleForDispatch(dispatch);
+  if (executionRole === null) return null;
+  return {
+    personId: dispatch.actor.principal.personId,
+    repoId: input.repoId,
+    runtimeSessionId: dispatch.payload.runtimeSessionId,
+    dispatchId: dispatch.payload.dispatchId,
+    taskId: dispatch.payload.taskId ?? null,
+    executionId: dispatch.payload.executionId ?? null,
+    role: executionRole,
+    surfaces: taskExecutionSurfaces(
+      dispatch.payload.taskId ? input.projection.read(dispatch.payload.taskId).snapshot.task : null,
+      executionRole,
+    ),
+    source: dispatch.source,
+    ...(input.claimFence !== undefined && input.claimFence !== null ? { claimFence: input.claimFence } : {}),
+    ...(input.writerEpoch !== undefined && input.writerEpoch !== null ? { writerEpoch: input.writerEpoch } : {}),
+    ...(dispatch.payload.reviewTarget?.kind === "decision"
+      ? { reviewDecisionId: dispatch.payload.reviewTarget.decisionId }
+      : dispatch.payload.reviewTarget?.kind === "task"
+        ? { reviewTaskId: dispatch.payload.reviewTarget.taskId }
+        : {}),
+    expiresAt: input.expiresAt,
   };
 }
