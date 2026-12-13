@@ -1,15 +1,18 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { localSettings, resolveHarnessLayout } from "@harness-anything/kernel";
 import { adoptRuntimes, type RuntimeRecoveryResult } from "../src/daemon-host/runtime-spawn-adoption.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import { emptyDispatchLifecycleRead } from "./dispatch-lifecycle-read.fixtures.ts";
 import { openNodeAutoDispatchLoop, type NodeAutoDispatchCandidate } from "../src/daemon-host/node-auto-dispatch.ts";
 import {
+  createReplicaConfirmRoundProgress,
   deterministicReplicaConfirmFailure,
+  isPermanentRuntimeRecoveryError,
   openRuntimeRecoveryWatch,
   renderReplicaConfirmFailure,
   renderStuckRuntimeRecoveries,
@@ -19,6 +22,7 @@ import {
 } from "../src/daemon-host/runtime-recovery-watch.ts";
 import { FleetEdgeGitPreflightError } from "../src/daemon-host/fleet-edge-git-preflight.ts";
 import {
+  createConfirmedMirrorCutCache,
   FleetMirrorError,
   mirrorPathsFingerprint,
   pullBlockedMirrorError,
@@ -248,4 +252,275 @@ test("mirrorPathsFingerprint reflects only edits on the tracked conflicting path
   assert.match(missing, /:missing$/u);
   const error = new FleetMirrorError("pull_blocked", "blocked", ["tasks/task_1/task_plan.md"]);
   assert.deepEqual(deterministicReplicaConfirmFailure(error)?.dirtyPaths, ["tasks/task_1/task_plan.md"]);
+});
+
+test("authentication_required and deterministic auth failures stop immediate confirm retries without being marked permanent adoption failures", () => {
+  for (const code of [
+    "authentication_required",
+    "authentication_failed",
+    "authorization_denied",
+    "human_confirmation_required",
+    "oidc_device_expired",
+    "oidc_session_unavailable",
+  ]) {
+    const error = Object.assign(new Error(`auth failure: ${code}`), { code });
+    const classified = deterministicReplicaConfirmFailure(error);
+    assert.ok(classified !== null, `${code} must be classified as a deterministic replica confirm failure`);
+    assert.equal(classified.code, code);
+    assert.equal(
+      isPermanentRuntimeRecoveryError(error),
+      false,
+      `${code} must remain recoverable after re-login instead of permanently settling adoption`,
+    );
+  }
+  const multiAuthRecovery = runtimeRecoveryError([
+    {
+      runtimeSessionId: "runtime_a",
+      dispatchId: "dispatch_a",
+      outcome: "failed",
+      error: Object.assign(new Error("Sign in"), { code: "authentication_required" }),
+    },
+    {
+      runtimeSessionId: "runtime_b",
+      dispatchId: "dispatch_b",
+      outcome: "failed",
+      error: Object.assign(new Error("Sign in"), { code: "authentication_required" }),
+    },
+  ]);
+  assert.equal(
+    deterministicReplicaConfirmFailure(multiAuthRecovery)?.code,
+    "replica_confirm_failed",
+    "multi-runtime deterministic auth recovery failure must still classify as deterministic",
+  );
+});
+
+test("staged runReplicaConfirmedRound skips already-succeeded materialize and triggers on transient retry and tags failure stage", async () => {
+  const watch = openRuntimeRecoveryWatch(),
+    progress = createReplicaConfirmRoundProgress();
+  let materializeCalls = 0,
+    reconcileCalls = 0,
+    triggerCalls = 0;
+
+  // Attempt 0: materialize + trigger succeed, reconcile fails transiently.
+  await assert.rejects(
+    runReplicaConfirmedRound({
+      progress,
+      materialize: async () => {
+        materializeCalls += 1;
+      },
+      observeConfirm: (failure) => watch.observeConfirm("repo-edge", failure, "2026-12-13T10:00:00.000Z"),
+      reconcile: async () => {
+        reconcileCalls += 1;
+        if (reconcileCalls === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+      },
+      observeRecovery: () => undefined,
+      triggers: [
+        async () => {
+          triggerCalls += 1;
+        },
+      ],
+    }),
+    (error: { code?: string }) => error.code === "ECONNRESET",
+  );
+  assert.equal(materializeCalls, 1);
+  assert.equal(reconcileCalls, 1);
+  assert.equal(triggerCalls, 1);
+
+  // Attempt 1 (retry in same round): skips materialize & trigger, only retries reconcile.
+  await runReplicaConfirmedRound({
+    progress,
+    materialize: async () => {
+      materializeCalls += 1;
+    },
+    observeConfirm: (failure) => watch.observeConfirm("repo-edge", failure, "2026-12-13T10:00:01.000Z"),
+    reconcile: async () => {
+      reconcileCalls += 1;
+    },
+    observeRecovery: () => undefined,
+    triggers: [
+      async () => {
+        triggerCalls += 1;
+      },
+    ],
+  });
+  assert.equal(materializeCalls, 1, "completed materialize must not replay on same-round retry");
+  assert.equal(reconcileCalls, 2, "only the unfinished reconcile stage retries");
+  assert.equal(triggerCalls, 1, "completed trigger must not replay on same-round retry");
+
+  // Stage tagging: reconcile authentication_required is tagged stage="reconcile" (not "materialize")
+  // so downstream auth failures never masquerade as latched mirror conflicts after re-login.
+  await assert.rejects(
+    runReplicaConfirmedRound({
+      materialize: async () => undefined,
+      observeConfirm: (failure) => watch.observeConfirm("repo-edge", failure, "2026-12-13T10:01:00.000Z"),
+      reconcile: async () => {
+        throw Object.assign(new Error("Sign in first."), { code: "authentication_required" });
+      },
+      observeRecovery: () => undefined,
+      triggers: [],
+    }),
+    (error: { code?: string }) => error.code === "authentication_required",
+  );
+  assert.equal(watch.confirmFailure("repo-edge")?.stage, "reconcile");
+  assert.equal(watch.confirmFailure("repo-edge")?.code, "authentication_required");
+
+  // Mixed deterministic materialize (pull_blocked) + transient reconcile (ECONNRESET): retry skips re-running pull_blocked materialize.
+  const mixedProgress = createReplicaConfirmRoundProgress();
+  let mixedMaterialize = 0,
+    mixedReconcile = 0;
+  await assert.rejects(
+    runReplicaConfirmedRound({
+      progress: mixedProgress,
+      materialize: async () => {
+        mixedMaterialize += 1;
+        throw pullBlockedMirrorError({ dirtyPaths: ["tasks/task_1/plan.md"], conflicts: [] });
+      },
+      reconcile: async () => {
+        mixedReconcile += 1;
+        if (mixedReconcile === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
+      },
+      observeRecovery: () => undefined,
+      triggers: [],
+    }),
+    (error: unknown) => error instanceof AggregateError,
+  );
+  await assert.rejects(
+    runReplicaConfirmedRound({
+      progress: mixedProgress,
+      materialize: async () => {
+        mixedMaterialize += 1;
+      },
+      observeConfirm: (failure) => watch.observeConfirm("repo-edge", failure, "2026-12-13T10:02:00.000Z"),
+      reconcile: async () => {
+        mixedReconcile += 1;
+      },
+      observeRecovery: () => undefined,
+      triggers: [],
+    }),
+    (error: { code?: string }) => error.code === "pull_blocked",
+  );
+  assert.equal(mixedMaterialize, 1, "deterministic materialize failure must not replay on transient reconcile retry");
+  assert.equal(mixedReconcile, 2);
+  assert.equal(watch.confirmFailure("repo-edge")?.stage, "materialize");
+});
+
+test("createConfirmedMirrorCutCache short-circuits unchanged confirmed cuts and invalidates on revision, generation, policy, conflict, marker, quarantine, or detach", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "confirmed-mirror-cut-")),
+    viewRoot = path.join(root, "views"),
+    workspaceRoot = path.join(root, "workspace"),
+    repoId = "repo-edge",
+    viewId = "node-1",
+    viewDir = path.join(viewRoot, "repos", repoId, "views", viewId),
+    layout = resolveHarnessLayout(workspaceRoot),
+    markerPath = path.join(layout.localRoot, "fleet-materialized.json"),
+    target = { repoId, viewRoot, workspaceRoot, viewId };
+  t.after(() => removeTempRepository(root));
+
+  mkdirSync(viewDir, { recursive: true });
+  mkdirSync(layout.localRoot, { recursive: true });
+  writeFileSync(
+    layout.settingsLocalPath,
+    JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "in_flight" })),
+  );
+  const writePointer = (opts: {
+    readonly id: string;
+    readonly ledgerGeneration: number;
+    readonly history: string;
+    readonly sequence: number;
+    readonly revision: number;
+  }) => {
+    writeFileSync(
+      path.join(viewDir, "current.json"),
+      JSON.stringify({
+        id: opts.id,
+        metadata: {
+          schema: "fleet-basebackup/v4",
+          repoId,
+          ledgerGeneration: opts.ledgerGeneration,
+          projectionSchema: 1,
+          position: { history: opts.history, sequence: opts.sequence, revision: opts.revision },
+        },
+      }),
+    );
+  };
+
+  writePointer({ id: "gen-1", ledgerGeneration: 1, history: "h1", sequence: 10, revision: 10 });
+  const cache = createConfirmedMirrorCutCache();
+
+  // Cold start: never skips.
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+
+  // Record clean materialization at gen-1 / rev 10.
+  const before = cache.snapshot(target);
+  writeFileSync(markerPath, JSON.stringify({ revision: 10, generation: 1, entries: {} }));
+  const after = cache.snapshot(target);
+  cache.recordApplied(repoId, before, after, { outcome: "applied", toRevision: 10, dirtyPaths: [] });
+
+  // Same cut + empty changedPaths (or samePosition heartbeat) -> short-circuit!
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), true);
+  assert.equal(cache.matchesCut({ ...target, changedPaths: undefined, samePosition: true }), true);
+  // Explicit changedPaths or non-samePosition full-cut -> never skip.
+  assert.equal(cache.matchesCut({ ...target, changedPaths: ["tasks/t1/plan.md"], samePosition: false }), false);
+  assert.equal(cache.matchesCut({ ...target, changedPaths: undefined, samePosition: false }), false);
+
+  // Revision advance -> miss.
+  writePointer({ id: "gen-1", ledgerGeneration: 1, history: "h1", sequence: 11, revision: 11 });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  // Revision rollback -> miss.
+  writePointer({ id: "gen-1", ledgerGeneration: 1, history: "h1", sequence: 9, revision: 9 });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  // Basebackup reinstall (new generation id at same revision) -> miss.
+  writePointer({ id: "gen-2", ledgerGeneration: 1, history: "h1", sequence: 10, revision: 10 });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  // Ledger generation change -> miss.
+  writePointer({ id: "gen-1", ledgerGeneration: 2, history: "h1", sequence: 10, revision: 10 });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  // History fork -> miss.
+  writePointer({ id: "gen-1", ledgerGeneration: 1, history: "h2", sequence: 10, revision: 10 });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+
+  // Restore exact gen-1 / rev 10 -> hits again.
+  writePointer({ id: "gen-1", ledgerGeneration: 1, history: "h1", sequence: 10, revision: 10 });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), true);
+
+  // Policy change -> miss.
+  writeFileSync(
+    layout.settingsLocalPath,
+    JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "include_done" })),
+  );
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  writeFileSync(
+    layout.settingsLocalPath,
+    JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "in_flight" })),
+  );
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), true);
+
+  // Quarantine marker -> miss.
+  const quarantinePath = path.join(viewDir, ".quarantine.json");
+  writeFileSync(quarantinePath, JSON.stringify({ schema: "fleet-replica-quarantine/v1" }));
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  unlinkSync(quarantinePath);
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), true);
+
+  // External marker removal (e.g. revokeFleetMirrorTree) -> miss.
+  unlinkSync(markerPath);
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+  writeFileSync(markerPath, JSON.stringify({ revision: 10, generation: 1, entries: {} }));
+
+  // Recording dirtyPaths or pull_blocked invalidates cache.
+  const snap = cache.snapshot(target);
+  cache.recordApplied(repoId, snap, snap, { outcome: "applied", toRevision: 10, dirtyPaths: [] });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), true);
+  cache.recordApplied(repoId, snap, snap, { outcome: "applied", toRevision: 10, dirtyPaths: ["tasks/t1/plan.md"] });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+
+  cache.recordApplied(repoId, snap, snap, { outcome: "applied", toRevision: 10, dirtyPaths: [] });
+  cache.recordApplied(repoId, snap, snap, { outcome: "pull_blocked", toRevision: 10, dirtyPaths: [] });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
+
+  // Detach / explicit invalidate -> miss.
+  cache.recordApplied(repoId, snap, snap, { outcome: "applied", toRevision: 10, dirtyPaths: [] });
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), true);
+  cache.invalidate(repoId);
+  assert.equal(cache.matchesCut({ ...target, changedPaths: [], samePosition: true }), false);
 });

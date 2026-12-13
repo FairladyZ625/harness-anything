@@ -135,6 +135,7 @@ import { requireAuthorizedFleetAction, requireAuthorizedHostAction } from "./hos
 import { openFleetEdgeRuntime, type FleetEdgeRuntimeRequest } from "./fleet-edge-runtime.ts";
 import {
   closeFleetMirrorCaches,
+  createConfirmedMirrorCutCache,
   FleetMirrorError,
   mirrorPathsFingerprint,
   pullBlockedMirrorError,
@@ -543,7 +544,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       },
     }) as Promise<JsonObject | null>;
   }
-  const repoMirrorMaterializations = new Map<string, Promise<void>>();
+  const repoMirrorMaterializations = new Map<string, Promise<void>>(),
+    confirmedMirrorCuts = createConfirmedMirrorCutCache();
   async function migrateEdgeWorkspace(repoId: string, oldRoot: string, newRoot: string): Promise<void> {
     const running = replicaSyncControllers.get(repoId);
     if (running) {
@@ -1470,6 +1472,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             await autoRepointCoordinator.close();
             await Promise.allSettled(tasks);
             await Promise.allSettled(repoMirrorMaterializations.values());
+            confirmedMirrorCuts.invalidate();
           },
         ],
         [
@@ -1667,6 +1670,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       running?.controller.abort();
       const controller = new AbortController(),
         replicaSync = { controller, config: connection, task: Promise.resolve() };
+      controller.signal.addEventListener("abort", () => confirmedMirrorCuts.invalidate(repo.repoId), { once: true });
       replicaSyncControllers.set(repo.repoId, replicaSync);
       standbyCandidateAnnouncer.announceIfReady(repo.repoId, rootDir);
       const viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(rootDir, config.viewRoot);
@@ -1707,6 +1711,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         onCenterBuildCommit: (commit) => edgeAutoUpgradeService.observeCenterBuild(repo.repoId, commit),
         onVersionWarning: (warning) => setFleetVersionWarning(repo.repoId, warning),
         onRevoked: () => {
+          confirmedMirrorCuts.invalidate(repo.repoId);
           revokeFleetMirrorTree(rootDir);
           refreshEdgeReplicaStatus();
         },
@@ -1716,32 +1721,50 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         onConfirmed: async (changedPaths, signal, meta) => {
           refreshEdgeReplicaStatus();
           await runReplicaConfirmedRound({
+            progress: meta?.progress,
             materialize: async () => {
-              const latched = runtimeRecoveryWatch.confirmFailure(config.repoId);
-              if (latched !== null && changedPaths !== undefined && changedPaths.length === 0) {
+              const latched = runtimeRecoveryWatch.confirmFailure(config.repoId),
+                latchedMirrorFailure =
+                  latched !== null && (latched.stage === undefined || latched.stage === "materialize") ? latched : null;
+              if (latchedMirrorFailure !== null && changedPaths !== undefined && changedPaths.length === 0) {
                 const previousFingerprint = runtimeRecoveryWatch.confirmDirtyFingerprint(config.repoId);
                 if (
-                  latched.dirtyPaths.length === 0 ||
-                  mirrorPathsFingerprint(rootDir, latched.dirtyPaths) === previousFingerprint
+                  latchedMirrorFailure.dirtyPaths.length === 0 ||
+                  mirrorPathsFingerprint(rootDir, latchedMirrorFailure.dirtyPaths) === previousFingerprint
                 )
-                  throw new FleetMirrorError(latched.code, latched.message, latched.dirtyPaths);
+                  throw new FleetMirrorError(
+                    latchedMirrorFailure.code,
+                    latchedMirrorFailure.message,
+                    latchedMirrorFailure.dirtyPaths,
+                  );
               }
-              const effectivePaths =
-                  latched !== null && changedPaths !== undefined && changedPaths.length === 0
-                    ? latched.dirtyPaths.length > 0
-                      ? latched.dirtyPaths
+              const cutTarget = { repoId: config.repoId, viewRoot, workspaceRoot: rootDir, viewId: config.nodeId };
+              if (
+                latchedMirrorFailure === null &&
+                confirmedMirrorCuts.matchesCut({ ...cutTarget, changedPaths, samePosition: meta?.samePosition })
+              )
+                return;
+              const beforeSnapshot = confirmedMirrorCuts.snapshot(cutTarget),
+                effectivePaths =
+                  latchedMirrorFailure !== null && changedPaths !== undefined && changedPaths.length === 0
+                    ? latchedMirrorFailure.dirtyPaths.length > 0
+                      ? latchedMirrorFailure.dirtyPaths
                       : undefined
                     : changedPaths,
                 materializing = applyFleetMirrorCutInWorker({
                   viewRoot,
                   repoId: config.repoId,
                   workspaceRoot: rootDir,
+                  viewId: config.nodeId,
                   changedPaths: effectivePaths,
                 }),
                 previousMaterialization = repoMirrorMaterializations.get(repo.repoId),
                 materializingDone = Promise.allSettled([previousMaterialization, materializing]).then(() => undefined);
               repoMirrorMaterializations.set(repo.repoId, materializingDone);
-              const materialized = await materializing;
+              const materialized = await materializing.catch((error) => {
+                confirmedMirrorCuts.invalidate(config.repoId);
+                throw error;
+              });
               if (materialized.degradedSymbolicLinks?.length)
                 input.recordLifecycle?.({
                   event: "diagnostics",
@@ -1749,7 +1772,16 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
                   code: "symlink_eperm_pointer_fallback",
                   reason: `Materialized ${materialized.degradedSymbolicLinks.length} canonical symbolic link(s) as regular pointer file(s) after Windows EPERM: ${materialized.degradedSymbolicLinks.map((entry) => entry.path).join(", ")}`,
                 });
-              if (materialized.outcome === "pull_blocked") throw pullBlockedMirrorError(materialized);
+              if (materialized.outcome === "pull_blocked") {
+                confirmedMirrorCuts.invalidate(config.repoId);
+                throw pullBlockedMirrorError(materialized);
+              }
+              confirmedMirrorCuts.recordApplied(
+                config.repoId,
+                beforeSnapshot,
+                confirmedMirrorCuts.snapshot(cutTarget),
+                materialized,
+              );
             },
             observeConfirm: (failure) =>
               runtimeRecoveryWatch.observeConfirm(
