@@ -91,7 +91,7 @@ function readDecisionCollection(
           ? "LEFT JOIN document_history ON document_history.path = 'decisions/decision-' || decision.decision_id || '/decision.md'"
           : ""),
     materializationSql = skipHydration
-      ? "'materialized'"
+      ? "NULL"
       : `CASE WHEN (decision.state IN ('rejected', 'superseded', 'outcome_retired')
         OR (decision.state = 'in_effect' AND decision.decision_class = 'ordinary'))
         AND document.path IS NULL
@@ -219,7 +219,7 @@ interface DecisionCollectionRecord extends ProjectionSqlRow {
   readonly workspace_revision: number;
   readonly body_document_json: string | null;
   readonly review_summary_json: string | null;
-  readonly materialization_state: NonNullable<DecisionProjectionRow["materializationState"]>;
+  readonly materialization_state: NonNullable<DecisionProjectionRow["materializationState"]> | null;
   readonly options_json: string;
   readonly claims_json: string;
   readonly consents_json: string;
@@ -332,7 +332,7 @@ function decisionCollectionRow(
             row.review_summary_json === null ? null : (JSON.parse(row.review_summary_json) as DecisionListReview),
         }
       : {}),
-    materializationState: row.materialization_state,
+    ...(row.materialization_state === null ? {} : { materializationState: row.materialization_state }),
     capabilities: decisionCapabilities(state),
     claimsOpen: decisionClaimsOpen(state),
   } as DecisionProjectionRow;

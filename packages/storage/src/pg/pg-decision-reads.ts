@@ -40,12 +40,7 @@ export async function readPgDecisionRows(
   if (rows.length === 0) return [];
   const withReview = rows[0]!.review_summary !== undefined;
   if (!withRelations && !withBody && !withReview) {
-    return rows.map(({ decision_id, value }) => ({
-      ...decisionProjectionRow(decision_id, value),
-      materializationState: "materialized",
-      body: null,
-      relations: [],
-    }));
+    return rows.map(({ decision_id, value }) => decisionProjectionRow(decision_id, value));
   }
   const ids = rows.map((row) => row.decision_id),
     readers = [...(scope.readers ?? [])],

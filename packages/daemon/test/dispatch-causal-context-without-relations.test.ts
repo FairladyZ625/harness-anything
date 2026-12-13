@@ -41,9 +41,11 @@ test("assembleTaskCausalContext passes withRelations: false on standing-policy a
       workspaceRevision: 1,
     },
     listReview: { digest: "sha256:deadbeef", readiness: null },
+    materializationState: "materialized" as const,
   };
+  const { materializationState: _materializationState, ...standingWithoutRelationsBase } = standingWithRelations;
   const standingWithoutRelations = {
-    ...standingWithRelations,
+    ...standingWithoutRelationsBase,
     relations: [],
     body: null,
     listReview: undefined,

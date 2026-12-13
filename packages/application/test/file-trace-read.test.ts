@@ -723,6 +723,7 @@ test("trace and review trace pass withRelations: false on every listDecisions ca
   const withRelationsRow = {
       ...decision("dec_MOD_REL", "in_effect", ["packages/daemon/src"], "Never bypass canonical writes."),
       decisionClass: "standing_policy" as const,
+      materializationState: "materialized" as const,
       relations: [
         {
           relation_id: "rel_1",
@@ -737,7 +738,8 @@ test("trace and review trace pass withRelations: false on every listDecisions ca
         },
       ],
     },
-    withoutRelationsRow = { ...withRelationsRow, relations: [] };
+    { materializationState: _materializationState, ...withoutRelationsBase } = withRelationsRow,
+    withoutRelationsRow = { ...withoutRelationsBase, relations: [] };
 
   const runWith = (respectFlag: boolean) => {
     const { projection, calls } = fixture();
