@@ -7,7 +7,7 @@
  * dec_BEFCF7D0484E901F187C2C8EC6 CH1/CH2 for the review reverify route and owner-verify boundary.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, hash as sha256 } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -15,7 +15,8 @@ import { loadOntologyClosureSnapshot } from "./gates/ontology-gate-lib.mjs";
 import { judgmentImportResolver } from "./domain-judgment-consumers.mjs";
 import { authoredReadinessFindings } from "./domain-judgment-authored-readiness.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
-import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
+import { activeSharedScanContext, parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
+import { readPerFileDiskCache, writePerFileDiskCache } from "./ontology/scan-cache.ts";
 
 const DISPATCH_OBSERVATION_BASELINE = "tools/gate-allowlists/dispatch-lifecycle-observation.json",
   OBSERVATION_BASELINE_SCHEMA = "harness-anything/gate-allowlist/v1";
@@ -85,7 +86,35 @@ export function checkDomainJudgmentSingleDefinition(
     );
   const importsJudgment = judgmentImportResolver(root, bodies);
   const definitions = new Map();
+  const judgmentChecks = [...judgments, ...registered].map((j) => {
+    const parts = j.symbol.split(".");
+    return { leaf: parts[parts.length - 1], parts };
+  });
+  const contractFiles = new Set(
+    kinds.flatMap((kind) => (kind.sourceContracts ?? []).map((c) => c.symbol.split("#")[0])),
+  );
+  const wantedKeys = new Set([
+    ...[...judgments, ...registered].map((j) => `${j.declaration === "const" ? "const" : "function"}:${j.symbol}`),
+    ...kinds.flatMap((kind) => (kind.sourceContracts ?? []).map((c) => `function:${c.symbol.split("#")[1]}`)),
+  ]);
+  const defsCache = activeSharedScanContext(root) ? readPerFileDiskCache(root, "ontology-jdefs-v2.json") : null;
+  let defsCacheDirty = false;
+  const addDef = (key, file) => {
+    if (!wantedKeys.has(key)) return;
+    const arr = definitions.get(key);
+    if (arr) arr.push(file);
+    else definitions.set(key, [file]);
+  };
   for (const [file, body] of bodies) {
+    if (!contractFiles.has(file) && !judgmentChecks.some(({ parts }) => parts.every((part) => body.includes(part)))) {
+      continue;
+    }
+    const digest = defsCache ? sha256("sha256", body) : null;
+    if (defsCache && digest && defsCache[file]?.digest === digest && Array.isArray(defsCache[file].keys)) {
+      for (const k of defsCache[file].keys) addDef(k, file);
+      continue;
+    }
+    const fileKeys = [];
     const source = parseSharedSourceFile(file, body);
     const visit = (node, parents = []) => {
       const name = node.name && ts.isIdentifier(node.name) ? node.name.text : "",
@@ -106,16 +135,27 @@ export function checkDomainJudgmentSingleDefinition(
             : null;
       if (declaration && node.name && ts.isIdentifier(node.name)) {
         const key = `${declaration}:${node.name.text}`;
-        definitions.set(key, [...(definitions.get(key) ?? []), file]);
+        if (wantedKeys.has(key)) {
+          addDef(key, file);
+          fileKeys.push(key);
+        }
         if (symbols.length > 1) {
           const qualified = `${declaration}:${symbols.join(".")}`;
-          definitions.set(qualified, [...(definitions.get(qualified) ?? []), file]);
+          if (wantedKeys.has(qualified)) {
+            addDef(qualified, file);
+            fileKeys.push(qualified);
+          }
         }
       }
       ts.forEachChild(node, (child) => visit(child, symbols));
     };
     visit(source);
+    if (defsCache && digest) {
+      defsCache[file] = { digest, keys: fileKeys };
+      defsCacheDirty = true;
+    }
   }
+  if (defsCache && defsCacheDirty) writePerFileDiskCache(root, "ontology-jdefs-v2.json", defsCache);
   for (const judgment of [...judgments, ...registered]) {
     const hits = definitions.get(`${judgment.declaration === "const" ? "const" : "function"}:${judgment.symbol}`) ?? [];
     if (hits.length !== 1 || hits[0] !== judgment.canonical)
@@ -220,9 +260,50 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
         !/(?:^|\/)(?:test|tests|fixtures)\//u.test(rel) &&
         !/\.(?:test|spec|vitest)\.[cm]?[jt]sx?$/u.test(rel),
     );
+  const obsCache = activeSharedScanContext(root) ? readPerFileDiskCache(root, "ontology-obs-v1.json") : null;
+  const parsedByRel = new Map();
+  const candidates = [];
+  const fileDigests = new Map();
+  let cacheDirty = false;
   for (const rel of files) {
-    const body = readTextCachedSync(path.join(root, rel)),
-      source = parseSharedSourceFile(rel, body, scriptKind(rel));
+    const body = readTextCachedSync(path.join(root, rel));
+    const needObs =
+      /runtimePidIsAlive|fallbackState|fallbackSchedule|fallback_state|\bliveness\b/u.test(body) ||
+      (/\bprocess\b/u.test(body) && /\bexited\b/u.test(body));
+    const needExtra =
+      body.includes("processes") || body.includes("awaiting_ruling") || /process[_-]lost|processLost/u.test(body);
+    if (!needObs && !needExtra) continue;
+    if (obsCache) {
+      const digest = sha256("sha256", body);
+      fileDigests.set(rel, digest);
+      const hit = obsCache[rel];
+      if (hit && hit.digest === digest && Array.isArray(hit.sites)) {
+        sites.push(...hit.sites);
+        continue;
+      }
+    }
+    const source = parseSharedSourceFile(rel, body, scriptKind(rel));
+    parsedByRel.set(rel, source);
+    if (needObs) {
+      candidates.push(source);
+    }
+  }
+  let sharedChecker = null;
+  if (candidates.length > 0) {
+    const options = { noLib: true, noResolve: true, allowJs: true, jsx: ts.JsxEmit.Preserve };
+    const host = ts.createCompilerHost(options);
+    const byName = new Map(candidates.map((sf) => [sf.fileName, sf]));
+    host.getSourceFile = (file) => byName.get(file);
+    sharedChecker = ts
+      .createProgram(
+        candidates.map((sf) => sf.fileName),
+        options,
+        host,
+      )
+      .getTypeChecker();
+  }
+  for (const [rel, source] of parsedByRel) {
+    const body = source.text;
     const pidProbes = new Set(["runtimePidIsAlive"]);
     for (const statement of source.statements) {
       const bindings = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined;
@@ -231,40 +312,55 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
           if ((binding.propertyName ?? binding.name).text === "runtimePidIsAlive") pidProbes.add(binding.name.text);
     }
     const reported = new Set();
+    const fileSites = [];
     const add = (node, symbol, kind) => {
       const fingerprint = createHash("sha256")
         .update(`${rel}\0${symbol}\0${kind}\0${node.getText(source).replace(/\s+/gu, " ").trim()}`)
         .digest("hex");
       if (reported.has(fingerprint)) return;
       reported.add(fingerprint);
-      sites.push({ path: rel, symbol, kind, fingerprint });
+      const site = { path: rel, symbol, kind, fingerprint };
+      fileSites.push(site);
+      sites.push(site);
     };
-    scanLocalObservationJudgments(source, pidProbes, add);
-    const visit = (node) => {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isPropertyAccessExpression(node.expression) &&
-        ["has", "get"].includes(node.expression.name.text) &&
-        trailingName(node.expression.expression) === "processes"
-      )
-        add(judgmentContextNode(node), enclosingSymbol(node), "process-table-probe");
-      if (ts.isBinaryExpression(node) && equalityOperators.has(node.operatorToken.kind)) {
-        const names = [trailingName(node.left), trailingName(node.right)];
+    scanLocalObservationJudgments(source, pidProbes, add, sharedChecker);
+    if (body.includes("processes") || body.includes("awaiting_ruling") || /process[_-]lost|processLost/u.test(body)) {
+      const visit = (node) => {
         if (
-          names.some((name) => name === "groupPhase" || name === "phase") &&
-          [node.left, node.right].some((value) => ts.isStringLiteralLike(value) && value.text === "awaiting_ruling")
+          ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          ["has", "get"].includes(node.expression.name.text) &&
+          trailingName(node.expression.expression) === "processes"
         )
-          add(judgmentContextNode(node), enclosingSymbol(node), "ruling-phase-branch");
-      }
-      if (ts.isReturnStatement(node) && node.expression) {
-        const text = node.expression.getText(source),
-          fnText = enclosingFunction(node)?.getText(source) ?? text;
-        if (/(?:process[_-]lost|processLost)/u.test(text) && /(?:terminal|outcome|closed)/iu.test(`${text} ${fnText}`))
-          add(node, enclosingSymbol(node), "process-lost-terminal-return");
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
+          add(judgmentContextNode(node), enclosingSymbol(node), "process-table-probe");
+        if (ts.isBinaryExpression(node) && equalityOperators.has(node.operatorToken.kind)) {
+          const names = [trailingName(node.left), trailingName(node.right)];
+          if (
+            names.some((name) => name === "groupPhase" || name === "phase") &&
+            [node.left, node.right].some((value) => ts.isStringLiteralLike(value) && value.text === "awaiting_ruling")
+          )
+            add(judgmentContextNode(node), enclosingSymbol(node), "ruling-phase-branch");
+        }
+        if (ts.isReturnStatement(node) && node.expression) {
+          const text = node.expression.getText(source),
+            fnText = enclosingFunction(node)?.getText(source) ?? text;
+          if (
+            /(?:process[_-]lost|processLost)/u.test(text) &&
+            /(?:terminal|outcome|closed)/iu.test(`${text} ${fnText}`)
+          )
+            add(node, enclosingSymbol(node), "process-lost-terminal-return");
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+    if (obsCache && fileDigests.has(rel)) {
+      obsCache[rel] = { digest: fileDigests.get(rel), sites: fileSites };
+      cacheDirty = true;
+    }
+  }
+  if (obsCache && cacheDirty) {
+    writePerFileDiskCache(root, "ontology-obs-v1.json", obsCache);
   }
   return sites.sort(compareObservationSite);
 }
@@ -273,16 +369,24 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
  * Only local boolean predicates and callback bodies are followed; imports and object producers are not.
  * Cycles (survivor resampling) terminate. This is a local dependency scan, not lifecycle logic.
  */
-function localObservationDependencies(source) {
-  const options = { noLib: true, noResolve: true },
-    host = ts.createCompilerHost(options);
-  host.getSourceFile = (file) => (file === source.fileName ? source : undefined);
-  const checker = ts.createProgram([source.fileName], options, host).getTypeChecker(),
-    assignments = new Map(),
-    symbolOf = (node) =>
-      ts.isShorthandPropertyAssignment(node.parent)
+function localObservationDependencies(source, sharedChecker = null) {
+  let checker = sharedChecker;
+  if (!checker) {
+    const options = { noLib: true, noResolve: true };
+    const host = ts.createCompilerHost(options);
+    host.getSourceFile = (file) => (file === source.fileName ? source : undefined);
+    checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
+  }
+  const assignments = new Map(),
+    symbolCache = new Map(),
+    symbolOf = (node) => {
+      if (symbolCache.has(node)) return symbolCache.get(node);
+      const sym = ts.isShorthandPropertyAssignment(node.parent)
         ? checker.getShorthandAssignmentValueSymbol(node.parent)
         : checker.getSymbolAtLocation(node);
+      symbolCache.set(node, sym);
+      return sym;
+    };
   const collect = (node) => {
     if (
       ts.isBinaryExpression(node) &&
@@ -295,7 +399,11 @@ function localObservationDependencies(source) {
     ts.forEachChild(node, collect);
   };
   collect(source);
+  const depsCache = new Map();
   const dependencies = (expression) => {
+    if (!expression) return [];
+    const cached = depsCache.get(expression);
+    if (cached) return cached;
     const nodes = new Set();
     const visit = (node) => {
       if (!node || nodes.has(node) || ts.isTypeNode(node) || ts.isFunctionLike(node)) return;
@@ -359,9 +467,11 @@ function localObservationDependencies(source) {
             returns(argument.body);
           }
         }
-        const resultType = checker.getTypeAtLocation(node),
-          returnsBoolean = (resultType.flags & ts.TypeFlags.BooleanLike) !== 0,
-          called = returnsBoolean ? symbolOf(unwrappedExpression(node.expression)) : undefined;
+        const calledCandidate = symbolOf(unwrappedExpression(node.expression));
+        const hasLocalDecl = calledCandidate?.declarations?.some((d) => d.getSourceFile() === source);
+        const resultType = hasLocalDecl ? checker.getTypeAtLocation(node) : null;
+        const returnsBoolean = resultType ? (resultType.flags & ts.TypeFlags.BooleanLike) !== 0 : false;
+        const called = returnsBoolean ? calledCandidate : undefined;
         for (const declaration of called?.declarations ?? []) {
           const fn = ts.isFunctionDeclaration(declaration)
             ? declaration
@@ -381,15 +491,20 @@ function localObservationDependencies(source) {
       } else ts.forEachChild(node, visit);
     };
     visit(expression);
-    return [...nodes];
+    const result = [...nodes];
+    depsCache.set(expression, result);
+    return result;
   };
   return { dependencies, symbolOf };
 }
 
-function scanLocalObservationJudgments(source, pidProbes, add) {
-  if (!/runtimePidIsAlive|fallbackState|fallbackSchedule|fallback_state|\bliveness\b|\bprocess\b/u.test(source.text))
+function scanLocalObservationJudgments(source, pidProbes, add, sharedChecker = null) {
+  if (
+    !/runtimePidIsAlive|fallbackState|fallbackSchedule|fallback_state|\bliveness\b/u.test(source.text) &&
+    !(/\bprocess\b/u.test(source.text) && /\bexited\b/u.test(source.text))
+  )
     return;
-  const { dependencies, symbolOf } = localObservationDependencies(source),
+  const { dependencies, symbolOf } = localObservationDependencies(source, sharedChecker),
     samplingConditions = new Set();
   const kindsOf = (expression) => {
     const kinds = new Set();

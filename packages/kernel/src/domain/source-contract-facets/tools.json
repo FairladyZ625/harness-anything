@@ -2,42 +2,6 @@
   "host": {
     "contracts": [
       {
-        "id": "tools/check-docs-release-map.mjs#validateLocalLinks",
-        "symbol": "tools/check-docs-release-map.mjs#validateLocalLinks",
-        "explain": "Resolves relative Markdown links and reports missing or escaping release-document targets.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-docs-release-map.mjs#validateLocalLinks:6206d1d73687f556337864e159580d58",
-            "route": "tools/check-docs-release-map.mjs#validateLocalLinks"
-          }
-        ],
-        "order": 111
-      },
-      {
-        "id": "tools/check-docs-release-map.mjs#validateReadmePrivateBoundary",
-        "symbol": "tools/check-docs-release-map.mjs#validateReadmePrivateBoundary",
-        "explain": "Rejects browsable private-harness paths and excess private-path mentions in the public README.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-docs-release-map.mjs#validateReadmePrivateBoundary:1c7ae1814fc13d78834f982209b854e0",
-            "route": "tools/check-docs-release-map.mjs#validateReadmePrivateBoundary"
-          }
-        ],
-        "order": 110
-      },
-      {
-        "id": "tools/check-fallback-boundaries.mjs#isFullHistoryCall",
-        "symbol": "tools/check-fallback-boundaries.mjs#isFullHistoryCall",
-        "explain": "Recognizes AST call forms that read an unbounded event history so fallback paths cannot silently expand to full-history scans.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-fallback-boundaries.mjs#isFullHistoryCall:fcc8e100fe88ccd37f2adbb6bcb9bebc",
-            "route": "tools/check-fallback-boundaries.mjs#isFullHistoryCall"
-          }
-        ],
-        "order": 112
-      },
-      {
         "id": "tools/check-gate-manifest-invariants.mjs#checkProtectedSurfaceCoverage",
         "symbol": "tools/check-gate-manifest-invariants.mjs#checkProtectedSurfaceCoverage",
         "explain": "Checks that every governance-protected surface declared by a gate is covered by the manifest inventory.",
@@ -48,18 +12,6 @@
           }
         ],
         "order": 113
-      },
-      {
-        "id": "tools/check-import-boundaries.mjs#checkOrphanPackageModules",
-        "symbol": "tools/check-import-boundaries.mjs#checkOrphanPackageModules",
-        "explain": "Finds production package modules re-exported by a barrel but otherwise orphaned from package imports.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-import-boundaries.mjs#checkOrphanPackageModules:55f5060778fd9cf995dd8d9284f067c0",
-            "route": "tools/check-import-boundaries.mjs#checkOrphanPackageModules"
-          }
-        ],
-        "order": 114
       },
       {
         "id": "tools/check-integration-test-shards.mjs#validateIntegrationShardRequiredContexts",
@@ -98,18 +50,6 @@
         "order": 117
       },
       {
-        "id": "tools/check-kernel-dead-exports.mjs#isKernelImport",
-        "symbol": "tools/check-kernel-dead-exports.mjs#isKernelImport",
-        "explain": "Resolves package, internal, and relative import specifiers to identify kernel imports for dead-export analysis.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-kernel-dead-exports.mjs#isKernelImport:b94e840ed5b4100e811ee260ac782546",
-            "route": "tools/check-kernel-dead-exports.mjs#isKernelImport"
-          }
-        ],
-        "order": 118
-      },
-      {
         "id": "tools/check-locale-content.mjs#hasFiles",
         "symbol": "tools/check-locale-content.mjs#hasFiles",
         "explain": "Recursively detects any remaining files under the retired localized-content directory.",
@@ -120,18 +60,6 @@
           }
         ],
         "order": 119
-      },
-      {
-        "id": "tools/check-schema-field-coverage.mjs#checkEntityFieldCoverage",
-        "symbol": "tools/check-schema-field-coverage.mjs#checkEntityFieldCoverage",
-        "explain": "Compares entity field declarations against the independent expected-field inventory and reports missing or extra fields.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-schema-field-coverage.mjs#checkEntityFieldCoverage:93a90c685758c20b158f7c24de400bbf",
-            "route": "tools/check-schema-field-coverage.mjs#checkEntityFieldCoverage"
-          }
-        ],
-        "order": 120
       },
       {
         "id": "tools/check-status-vocabulary.mjs#checkInlineFieldCoverage",
@@ -302,18 +230,6 @@
         "order": 134
       },
       {
-        "id": "tools/check-write-road-registry.mjs#hasWritableSqliteConstructionSite",
-        "symbol": "tools/check-write-road-registry.mjs#hasWritableSqliteConstructionSite",
-        "explain": "Finds SQLite constructor calls whose parsed arguments do not opt into read-only mode.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/check-write-road-registry.mjs#hasWritableSqliteConstructionSite:fa28757ec4468e080b39d6fd7f47b83b",
-            "route": "tools/check-write-road-registry.mjs#hasWritableSqliteConstructionSite"
-          }
-        ],
-        "order": 135
-      },
-      {
         "id": "tools/ci/electron-runtime.mjs#hasZipMagic",
         "symbol": "tools/ci/electron-runtime.mjs#hasZipMagic",
         "explain": "Checks the first four bytes for ZIP local-file or empty-archive signatures before treating an artifact as a ZIP.",
@@ -348,18 +264,6 @@
           }
         ],
         "order": 137
-      },
-      {
-        "id": "tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.derived",
-        "symbol": "tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.derived",
-        "explain": "Tracks whether an authorization-derived value flows through identifiers, property reads, conditionals, and expressions in the static AST trace.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.derived:82d6a563eb5977f127bfd66b3bfeee25",
-            "route": "tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.derived"
-          }
-        ],
-        "order": 139
       },
       {
         "id": "tools/gates/canonical-event-compat.mjs#validateCanonicalFixtureChanges",
@@ -494,30 +398,6 @@
         "order": 149
       },
       {
-        "id": "tools/gates/entity-id-links.mjs#hasActivatableAncestor",
-        "symbol": "tools/gates/entity-id-links.mjs#hasActivatableAncestor",
-        "explain": "Walks JSX ancestors to avoid flagging entity links nested inside an interactive element.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/entity-id-links.mjs#hasActivatableAncestor:c1b40639ff110c5a92c54b65a7d350c8",
-            "route": "tools/gates/entity-id-links.mjs#hasActivatableAncestor"
-          }
-        ],
-        "order": 152
-      },
-      {
-        "id": "tools/gates/entity-id-links.mjs#isActivatableElement",
-        "symbol": "tools/gates/entity-id-links.mjs#isActivatableElement",
-        "explain": "Recognizes JSX controls and sanctioned activatable components by tag and interactive props for the entity-link gate.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/entity-id-links.mjs#isActivatableElement:edd84a8d6d44b4c570f3258b1b2345a2",
-            "route": "tools/gates/entity-id-links.mjs#isActivatableElement"
-          }
-        ],
-        "order": 151
-      },
-      {
         "id": "tools/gates/evidence-contract.mjs#validateEvidenceBody",
         "symbol": "tools/gates/evidence-contract.mjs#validateEvidenceBody",
         "explain": "Parses PR evidence claims and checks their CI/performance fields and run-reference syntax.",
@@ -530,42 +410,6 @@
         "order": 153
       },
       {
-        "id": "tools/gates/import-cycle-graph.mjs#isMemberNamePosition",
-        "symbol": "tools/gates/import-cycle-graph.mjs#isMemberNamePosition",
-        "explain": "Excludes identifiers used as property, binding, import, or declaration names from value-reference graph edges.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/import-cycle-graph.mjs#isMemberNamePosition:395e5e049e45ae6fe41e534f7d0adc61",
-            "route": "tools/gates/import-cycle-graph.mjs#isMemberNamePosition"
-          }
-        ],
-        "order": 156
-      },
-      {
-        "id": "tools/gates/import-cycle-graph.mjs#isTypePosition",
-        "symbol": "tools/gates/import-cycle-graph.mjs#isTypePosition",
-        "explain": "Distinguishes type-only AST references from runtime references, including class extends expressions.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/import-cycle-graph.mjs#isTypePosition:f34229b2ef904a1253fb554a9ade0d45",
-            "route": "tools/gates/import-cycle-graph.mjs#isTypePosition"
-          }
-        ],
-        "order": 155
-      },
-      {
-        "id": "tools/gates/import-cycle-graph.mjs#isValueDeclaration",
-        "symbol": "tools/gates/import-cycle-graph.mjs#isValueDeclaration",
-        "explain": "Classifies TypeScript declarations that create runtime values for import-cycle graph edges.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/import-cycle-graph.mjs#isValueDeclaration:89969ee81be240bbd6cee0e592c55922",
-            "route": "tools/gates/import-cycle-graph.mjs#isValueDeclaration"
-          }
-        ],
-        "order": 154
-      },
-      {
         "id": "tools/gates/ontology-closure-audit.mjs#validateClosureBaseline",
         "symbol": "tools/gates/ontology-closure-audit.mjs#validateClosureBaseline",
         "explain": "Validates ontology candidate category, status, owner, unique identity, and status-specific migration fields.",
@@ -576,18 +420,6 @@
           }
         ],
         "order": 157
-      },
-      {
-        "id": "tools/gates/ontology-kind-authority.mjs#validateOperationalStore",
-        "symbol": "tools/gates/ontology-kind-authority.mjs#validateOperationalStore",
-        "explain": "Checks that operational-store declarations use the host owner and an allowed host purpose and shape.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/ontology-kind-authority.mjs#validateOperationalStore:2128d9ae91f4c52cf9e702c2d1df384d",
-            "route": "tools/gates/ontology-kind-authority.mjs#validateOperationalStore"
-          }
-        ],
-        "order": 158
       },
       {
         "id": "tools/gates/receipt-verify.mjs#validateReceiptSchema",
@@ -612,18 +444,6 @@
           }
         ],
         "order": 160
-      },
-      {
-        "id": "tools/gates/syntax-boundary-utils.mjs#isProductionSource",
-        "symbol": "tools/gates/syntax-boundary-utils.mjs#isProductionSource",
-        "explain": "Selects production source files in package source trees and non-test gate modules for static syntax scans.",
-        "sources": [
-          {
-            "candidateId": "judgment:tools:tools/gates/syntax-boundary-utils.mjs#isProductionSource:6e022cc1a822529bfb9e33b124433034",
-            "route": "tools/gates/syntax-boundary-utils.mjs#isProductionSource"
-          }
-        ],
-        "order": 161
       },
       {
         "id": "tools/integration-test-shards.mjs#validateIntegrationTestShards",
@@ -672,6 +492,126 @@
           }
         ],
         "order": 165
+      },
+      {
+        "id": "tools/ontology/checks-api-registry.ts#checkPrincipalBindings",
+        "symbol": "tools/ontology/checks-api-registry.ts#checkPrincipalBindings",
+        "explain": "Verifies daemon runtime authority graph principal binding invariants.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-api-registry.ts#checkPrincipalBindings:af92e76075c3e8f0d223ff7cf09d46b4",
+            "route": "tools/ontology/checks-api-registry.ts#checkPrincipalBindings"
+          }
+        ],
+        "order": 201
+      },
+      {
+        "id": "tools/ontology/checks-api-registry.ts#checkPrincipalBindings.requireSyntax",
+        "symbol": "tools/ontology/checks-api-registry.ts#checkPrincipalBindings.requireSyntax",
+        "explain": "Asserts required AST principal binding syntax in daemon runtime authority graph.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-api-registry.ts#checkPrincipalBindings.requireSyntax:9909fa5e741d24afb98e1966fa1e6c98",
+            "route": "tools/ontology/checks-api-registry.ts#checkPrincipalBindings.requireSyntax"
+          }
+        ],
+        "order": 202
+      },
+      {
+        "id": "tools/ontology/checks-contracts.ts#checkEntityFieldCoverage",
+        "symbol": "tools/ontology/checks-contracts.ts#checkEntityFieldCoverage",
+        "explain": "Compares entity field declarations against the independent expected-field inventory and reports missing or extra fields.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-contracts.ts#checkEntityFieldCoverage:4b16c5fa366f1812e523a26cefa725bd",
+            "route": "tools/ontology/checks-contracts.ts#checkEntityFieldCoverage"
+          }
+        ],
+        "order": 120
+      },
+      {
+        "id": "tools/ontology/checks-entity-id-links.ts#hasActivatableAncestor",
+        "symbol": "tools/ontology/checks-entity-id-links.ts#hasActivatableAncestor",
+        "explain": "Walks JSX ancestors to avoid flagging entity links nested inside an interactive element.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-entity-id-links.ts#hasActivatableAncestor:6d2a02ef7acd6c5ea102831a0fe9d967",
+            "route": "tools/ontology/checks-entity-id-links.ts#hasActivatableAncestor"
+          }
+        ],
+        "order": 152
+      },
+      {
+        "id": "tools/ontology/checks-entity-id-links.ts#isActivatableElement",
+        "symbol": "tools/ontology/checks-entity-id-links.ts#isActivatableElement",
+        "explain": "Recognizes JSX controls and sanctioned activatable components by tag and interactive props for the entity-link gate.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-entity-id-links.ts#isActivatableElement:8a46a2a5ae629ef723250801ae00689e",
+            "route": "tools/ontology/checks-entity-id-links.ts#isActivatableElement"
+          }
+        ],
+        "order": 151
+      },
+      {
+        "id": "tools/ontology/checks-fallback-boundaries.ts#isFullHistoryCall",
+        "symbol": "tools/ontology/checks-fallback-boundaries.ts#isFullHistoryCall",
+        "explain": "Recognizes AST call forms that read an unbounded event history so fallback paths cannot silently expand to full-history scans.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-fallback-boundaries.ts#isFullHistoryCall:9ce9eb417152a49f438922bcf250fa35",
+            "route": "tools/ontology/checks-fallback-boundaries.ts#isFullHistoryCall"
+          }
+        ],
+        "order": 112
+      },
+      {
+        "id": "tools/ontology/checks-hygiene.ts#validateLocalLinks",
+        "symbol": "tools/ontology/checks-hygiene.ts#validateLocalLinks",
+        "explain": "Resolves relative Markdown links and reports missing or escaping release-document targets.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-hygiene.ts#validateLocalLinks:7a9e1d7be6eefb08932d553b58c361f5",
+            "route": "tools/ontology/checks-hygiene.ts#validateLocalLinks"
+          }
+        ],
+        "order": 111
+      },
+      {
+        "id": "tools/ontology/checks-hygiene.ts#validateReadmePrivateBoundary",
+        "symbol": "tools/ontology/checks-hygiene.ts#validateReadmePrivateBoundary",
+        "explain": "Rejects browsable private-harness paths and excess private-path mentions in the public README.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-hygiene.ts#validateReadmePrivateBoundary:d9aaa8eddbb2359791ef735214e5e073",
+            "route": "tools/ontology/checks-hygiene.ts#validateReadmePrivateBoundary"
+          }
+        ],
+        "order": 110
+      },
+      {
+        "id": "tools/ontology/checks-kind-authority.ts#validateOperationalStore",
+        "symbol": "tools/ontology/checks-kind-authority.ts#validateOperationalStore",
+        "explain": "Checks that operational-store declarations use the host owner and an allowed host purpose and shape.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-kind-authority.ts#validateOperationalStore:396aa6e8be4626d2edd7a5c1b9a4a119",
+            "route": "tools/ontology/checks-kind-authority.ts#validateOperationalStore"
+          }
+        ],
+        "order": 158
+      },
+      {
+        "id": "tools/ontology/checks-write-coordinator.ts#hasWritableSqliteConstructionSite",
+        "symbol": "tools/ontology/checks-write-coordinator.ts#hasWritableSqliteConstructionSite",
+        "explain": "Finds SQLite constructor calls whose parsed arguments do not opt into read-only mode.",
+        "sources": [
+          {
+            "candidateId": "judgment:tools:tools/ontology/checks-write-coordinator.ts#hasWritableSqliteConstructionSite:fb1ee522faf0fb00fc635c64795bb376",
+            "route": "tools/ontology/checks-write-coordinator.ts#hasWritableSqliteConstructionSite"
+          }
+        ],
+        "order": 135
       },
       {
         "id": "tools/public-workspaces.mjs#assertPublicDependencyClosure",

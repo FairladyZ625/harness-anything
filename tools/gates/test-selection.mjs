@@ -41,8 +41,13 @@ const SHARED_INFRASTRUCTURE_EXACT_PATHS = new Set([
   "tools/run-gui-e2e-tests.mjs",
   "tools/gate-manifest.json",
   "tools/public-workspaces.mjs",
-  "tools/check-c4-architecture.mjs",
-  "tools/check-import-boundaries.mjs",
+  "tools/verify-ontology.ts",
+  "tools/gates/depcruise-check.mjs",
+  "tools/gates/knip-ratchet.mjs",
+  ".dependency-cruiser.cjs",
+  "knip.json",
+  ".oxlintrc.json",
+  ".oxfmtrc.json",
 ]);
 
 function parseJsonc(text) {

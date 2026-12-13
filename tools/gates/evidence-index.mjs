@@ -22,6 +22,7 @@ export const EVIDENCE_INDEX = Object.freeze({
   schema: "harness-anything/evidence-index/v1",
   syncedAt: "2026-10-24",
   tasks: Object.freeze([
+    "task_abaf1def109f11b93e153069cf",
     "task_01130d097481420c8d59e1fe08",
     "task_01KWGEEEFS13Z4HNVHZSYZ9Z3E",
     "task_01KWNFNGG9H41724SADGFSMEZ3",
@@ -78,6 +79,7 @@ export const EVIDENCE_INDEX = Object.freeze({
     "task_f9a37aaa70e746826eb3aa11f8",
   ]),
   decisions: Object.freeze([
+    "dec_3F31A2184E7777459444545963",
     // Verified in_effect at S0 dispatch, 2026-11-11.
     "dec_7E44897ECDCAEF2B92EC66A260",
     "dec_01KZVA9GQFJ0T6H05RHCSTV4CE",

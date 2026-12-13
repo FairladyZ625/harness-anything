@@ -29,10 +29,10 @@
  * into one: no test tiers, no integration, no Docker, no packaging.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { runCommand } from "./run-manifest-gates.mjs";
+import { runCommand, runManifestGatePlanParallel } from "./run-manifest-gates.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const manifestPath = path.join(repoRoot, "tools/gate-manifest.json");
@@ -213,21 +213,6 @@ function parseArgs(args) {
   return options;
 }
 
-async function loadSharedScanModules() {
-  const contextPath = path.join(import.meta.dirname, "gates/shared-scan-context.mjs");
-  const runnerPath = path.join(import.meta.dirname, "gates/shared-scan-runner.mjs");
-  if (!existsSync(contextPath) || !existsSync(runnerPath)) return null;
-  const [contextModule, runnerModule] = await Promise.all([
-    import(pathToFileURL(contextPath).href),
-    import(pathToFileURL(runnerPath).href),
-  ]);
-  return {
-    withSharedScanContext: contextModule.withSharedScanContext,
-    sharedScanCapable: runnerModule.sharedScanCapable,
-    evaluateSingleSharedScanGate: runnerModule.evaluateSingleSharedScanGate,
-  };
-}
-
 async function main(argv) {
   const options = parseArgs(argv);
   const manifest = readJson(manifestPath);
@@ -249,35 +234,28 @@ async function main(argv) {
   }
 
   const totalStart = Date.now();
-  const sharedScan = await loadSharedScanModules();
-  const sharedCount = sharedScan ? plan.filter((entry) => sharedScan.sharedScanCapable(entry)).length : 0;
-  let stoppedAt = null;
-  if (sharedScan && sharedCount > 1) {
-    const previousCwd = process.cwd();
-    if (repoRoot !== previousCwd) process.chdir(repoRoot);
-    try {
-      stoppedAt = await sharedScan.withSharedScanContext(repoRoot, async () => {
-        for (const entry of plan) {
-          const ok = sharedScan.sharedScanCapable(entry)
-            ? (await sharedScan.evaluateSingleSharedScanGate(entry)).ok
-            : runCommand(entry.id, entry.command, null, { input: entry.input }).ok;
-          if (!ok) return entry.id;
-        }
-        return null;
-      });
-    } finally {
-      if (process.cwd() !== previousCwd) process.chdir(previousCwd);
-    }
-  } else {
-    for (const entry of plan) {
-      if (!runCommand(entry.id, entry.command, null, { input: entry.input }).ok) {
-        stoppedAt = entry.id;
-        break;
-      }
+  const typecheckEntries = plan.filter((entry) => entry.id === "typecheck");
+  const parallelEntries = plan.filter((entry) => entry.id !== "typecheck");
+  const failed = [];
+  for (const entry of typecheckEntries) {
+    if (!runCommand(entry.id, entry.command, null, { input: entry.input }).ok) {
+      failed.push(entry.id);
+      break;
     }
   }
-  if (stoppedAt !== null) {
-    console.error(`\nLocal static gate check stopped at: ${stoppedAt}. Fix it, then re-run.`);
+  const hasLint = parallelEntries.some((entry) => entry.id === "lint");
+  const effectiveParallelEntries = parallelEntries.map((entry) =>
+    entry.id === "check-poll-spin-boundary" && hasLint
+      ? { ...entry, command: `${entry.command} -- --allowlist-only` }
+      : entry,
+  );
+  if (failed.length === 0 && effectiveParallelEntries.length > 0) {
+    const concurrency = Math.min(effectiveParallelEntries.length, 6);
+    const poolResult = await runManifestGatePlanParallel(effectiveParallelEntries, { concurrency });
+    failed.push(...poolResult.failedGateIds);
+  }
+  if (failed.length > 0) {
+    console.error(`\nLocal static gate check failed at: ${failed.join(", ")}. Fix and re-run.`);
     process.exitCode = 1;
     return;
   }

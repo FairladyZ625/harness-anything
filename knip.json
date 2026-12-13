@@ -1,0 +1,90 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": ["packages/*/test/**", "packages/*/dist/**"],
+  "ignoreDependencies": [
+    "oxlint",
+    "oxfmt",
+    "lint-staged",
+    "es-module-lexer",
+    "acorn",
+    "@typescript-eslint/parser",
+    "playwright-core",
+    "electron",
+    "dockview",
+    "word-extractor",
+    "better-sqlite3",
+    "@deepseek-ai/cordis",
+    "@deepseek-ai/dsh-client-ui-slots",
+    "@deepseek-ai/dsh-client-ui-sidebar",
+    "@larksuiteoapi/node-sdk"
+  ],
+  "ignoreBinaries": ["fsutil", "ha", "where.exe"],
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    "packages/kernel": {
+      "entry": ["src/domain/task-worktree.ts", "test/**/*.{ts,tsx,js,mjs}"],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/storage": {
+      "entry": [
+        "src/fleet-basebackup-worker.ts",
+        "src/fleet-content-claims-worker.ts",
+        "src/pg/pg-query-host-worker.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/application": {
+      "entry": ["test/**/*.{ts,tsx,js,mjs}"],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/authorization": {
+      "entry": ["test/**/*.{ts,tsx,js,mjs}"],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/preset": {
+      "entry": ["test/**/*.{ts,tsx,js,mjs}"],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/dsh-plugin": {
+      "entry": ["test/**/*.{ts,tsx,js,mjs}"],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/daemon": {
+      "entry": [
+        "src/daemon-host/daemon-diagnostics-worker.ts",
+        "src/daemon-host/daemon-stack-worker.ts",
+        "src/daemon-host/fleet/replication-reader-worker.ts",
+        "src/daemon-host/repo-orchestration-host.ts",
+        "src/daemon-host/repo-orchestration-worker.ts",
+        "src/fleet-sync/fleet/replica-install-worker.ts",
+        "src/fleet-sync/fleet/replica-object-gc-worker.ts",
+        "src/runtime-engine/runtime-workspace-monitor-worker.ts",
+        "src/writer-cell/repo-writer-worker-pg.ts",
+        "test/**/*.{ts,tsx,js,mjs}",
+        "scripts/*.{mjs,ts}"
+      ],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/cli": {
+      "entry": ["runtime/*.{mjs,mts}", "test/**/*.{ts,tsx,js,mjs}"],
+      "project": ["src/**/*.{ts,tsx,js,mjs}"]
+    },
+    "packages/gui": {
+      "entry": [
+        "src/main/*.ts",
+        "src/preload/*.ts",
+        "src/renderer/main.tsx",
+        "src/renderer/components/catalog/ComponentCatalog.tsx",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": ["src/**/*.{ts,tsx,js,mjs,css}"]
+    },
+    ".": {
+      "entry": ["tools/**/*.{mjs,ts}", "scripts/**/*.{mjs,ts}"],
+      "project": ["tools/**/*.{mjs,ts}", "scripts/**/*.{mjs,ts}"],
+      "ignore": ["tools/fixtures/**", "tools/gates/test/**", "tools/scale/**", "tools/perf/**", "tools/gui-e2e/**"],
+      "ignoreDependencies": ["yaml", "ajv", "node-pty", "pg"]
+    }
+  }
+}
