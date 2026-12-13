@@ -164,8 +164,8 @@ function previousIntegrationTestState(repoRoot, requestedRef) {
 function readGitSources(repoRoot, ref, files) {
   const sources = [];
   // The whole-repository frame stream can exceed the 16 MiB child buffer, so read bounded slices.
-  for (let offset = 0; offset < files.length; offset += 32) {
-    sources.push(...readGitSourceBatch(repoRoot, ref, files.slice(offset, offset + 32)));
+  for (let offset = 0; offset < files.length; offset += 512) {
+    sources.push(...readGitSourceBatch(repoRoot, ref, files.slice(offset, offset + 512)));
   }
   return sources;
 }
@@ -174,7 +174,7 @@ function readGitSourceBatch(repoRoot, ref, files) {
   const output = execFileSync("git", ["cat-file", "--batch"], {
     cwd: repoRoot,
     input: files.map((file) => `${ref}:${file}`).join("\n") + "\n",
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ["pipe", "pipe", "ignore"],
   });
   const sources = [];

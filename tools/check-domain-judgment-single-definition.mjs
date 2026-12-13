@@ -220,9 +220,36 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
         !/(?:^|\/)(?:test|tests|fixtures)\//u.test(rel) &&
         !/\.(?:test|spec|vitest)\.[cm]?[jt]sx?$/u.test(rel),
     );
+  const parsedByRel = new Map();
+  const candidates = [];
   for (const rel of files) {
-    const body = readTextCachedSync(path.join(root, rel)),
-      source = parseSharedSourceFile(rel, body, scriptKind(rel));
+    const body = readTextCachedSync(path.join(root, rel));
+    const source = parseSharedSourceFile(rel, body, scriptKind(rel));
+    parsedByRel.set(rel, source);
+    if (
+      /runtimePidIsAlive|fallbackState|fallbackSchedule|fallback_state|\bliveness\b/u.test(body) ||
+      (/\bprocess\b/u.test(body) && /\bexited\b/u.test(body))
+    ) {
+      candidates.push(source);
+    }
+  }
+  let sharedChecker = null;
+  if (candidates.length > 0) {
+    const options = { noLib: true, noResolve: true, allowJs: true, jsx: ts.JsxEmit.Preserve };
+    const host = ts.createCompilerHost(options);
+    const byName = new Map(candidates.map((sf) => [sf.fileName, sf]));
+    host.getSourceFile = (file) => byName.get(file);
+    sharedChecker = ts
+      .createProgram(
+        candidates.map((sf) => sf.fileName),
+        options,
+        host,
+      )
+      .getTypeChecker();
+  }
+  for (const rel of files) {
+    const source = parsedByRel.get(rel);
+    const body = source.text;
     const pidProbes = new Set(["runtimePidIsAlive"]);
     for (const statement of source.statements) {
       const bindings = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined;
@@ -239,7 +266,14 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
       reported.add(fingerprint);
       sites.push({ path: rel, symbol, kind, fingerprint });
     };
-    scanLocalObservationJudgments(source, pidProbes, add);
+    scanLocalObservationJudgments(source, pidProbes, add, sharedChecker);
+    if (
+      !body.includes("processes") &&
+      !body.includes("awaiting_ruling") &&
+      !/process[_-]lost|processLost/u.test(body)
+    ) {
+      continue;
+    }
     const visit = (node) => {
       if (
         ts.isCallExpression(node) &&
@@ -273,12 +307,15 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
  * Only local boolean predicates and callback bodies are followed; imports and object producers are not.
  * Cycles (survivor resampling) terminate. This is a local dependency scan, not lifecycle logic.
  */
-function localObservationDependencies(source) {
-  const options = { noLib: true, noResolve: true },
-    host = ts.createCompilerHost(options);
-  host.getSourceFile = (file) => (file === source.fileName ? source : undefined);
-  const checker = ts.createProgram([source.fileName], options, host).getTypeChecker(),
-    assignments = new Map(),
+function localObservationDependencies(source, sharedChecker = null) {
+  let checker = sharedChecker;
+  if (!checker) {
+    const options = { noLib: true, noResolve: true };
+    const host = ts.createCompilerHost(options);
+    host.getSourceFile = (file) => (file === source.fileName ? source : undefined);
+    checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
+  }
+  const assignments = new Map(),
     symbolOf = (node) =>
       ts.isShorthandPropertyAssignment(node.parent)
         ? checker.getShorthandAssignmentValueSymbol(node.parent)
@@ -386,10 +423,13 @@ function localObservationDependencies(source) {
   return { dependencies, symbolOf };
 }
 
-function scanLocalObservationJudgments(source, pidProbes, add) {
-  if (!/runtimePidIsAlive|fallbackState|fallbackSchedule|fallback_state|\bliveness\b|\bprocess\b/u.test(source.text))
+function scanLocalObservationJudgments(source, pidProbes, add, sharedChecker = null) {
+  if (
+    !/runtimePidIsAlive|fallbackState|fallbackSchedule|fallback_state|\bliveness\b/u.test(source.text) &&
+    !(/\bprocess\b/u.test(source.text) && /\bexited\b/u.test(source.text))
+  )
     return;
-  const { dependencies, symbolOf } = localObservationDependencies(source),
+  const { dependencies, symbolOf } = localObservationDependencies(source, sharedChecker),
     samplingConditions = new Set();
   const kindsOf = (expression) => {
     const kinds = new Set();

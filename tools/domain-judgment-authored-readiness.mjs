@@ -38,8 +38,11 @@ export function scanAuthoredReadinessSites(root = process.cwd()) {
       /\.(?:ts|tsx|mts|js|jsx|mjs)$/u.test(file) &&
       !/(?:^|\/)(?:test|tests|fixtures)\//u.test(file) &&
       !/\.(?:test|spec|vitest)\.[cm]?[jt]sx?$/u.test(file),
-  ))
-    sites.push(...scanFile(rel, readTextCachedSync(path.join(root, rel))));
+  )) {
+    const body = readTextCachedSync(path.join(root, rel));
+    if (!body.includes("readFile") && !body.includes("readWorkspaceText")) continue;
+    sites.push(...scanFile(rel, body));
+  }
   return sites.sort((left, right) => siteKey(left).localeCompare(siteKey(right)));
 }
 

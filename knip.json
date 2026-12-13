@@ -1,0 +1,205 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "tools/**/*.{mjs,ts}",
+    "scripts/**/*.{mjs,ts}"
+  ],
+  "project": [
+    "packages/*/src/**/*.{ts,tsx,js,mjs}"
+  ],
+  "ignore": [
+    "packages/**/dist/**",
+    "packages/**/dist-electron/**",
+    "packages/*/test/**",
+    "packages/*/test-support/**",
+    "packages/*/e2e/**",
+    "packages/*/scripts/**",
+    "packages/kernel/fixtures/**",
+    "packages/daemon/fixtures/**",
+    "tools/fixtures/**",
+    "tools/test-fixtures/**",
+    "tools/gates/test/**",
+    "tools/scale/**",
+    "tools/perf/**",
+    "tools/soak/**",
+    "tools/stress/**",
+    "tools/bench-1000x/**",
+    "tools/gui-e2e/**",
+    "tools/kb-adapters/**",
+    "tools/legacy-intake/**"
+  ],
+  "ignoreDependencies": [
+    "oxlint",
+    "oxfmt",
+    "knip",
+    "dependency-cruiser",
+    "fast-check",
+    "lint-staged",
+    "prettier",
+    "es-module-lexer",
+    "acorn",
+    "@typescript-eslint/parser",
+    "playwright-core",
+    "electron",
+    "vite",
+    "react-dom",
+    "xlsx",
+    "dockview",
+    "word-extractor",
+    "tar",
+    "better-sqlite3",
+    "tailwindcss",
+    "@fontsource-variable/geist",
+    "@fontsource-variable/geist-mono",
+    "@deepseek-ai/cordis",
+    "@deepseek-ai/dsh-client-ui-slots",
+    "@deepseek-ai/dsh-client-ui-sidebar",
+    "@larksuiteoapi/node-sdk",
+    "@harness-anything/storage",
+    "@harness-anything/application"
+  ],
+  "ignoreUnresolved": [
+    "pg-native"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "workspaces": {
+    "packages/kernel": {
+      "entry": [
+        "src/index.ts",
+        "src/browser.ts",
+        "src/schemas/index.ts",
+        "src/domain/task-worktree.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/storage": {
+      "entry": [
+        "src/index.ts",
+        "src/fleet-basebackup-worker.ts",
+        "src/fleet-content-claims-worker.ts",
+        "src/pg/pg-query-host-worker.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/application": {
+      "entry": [
+        "src/index.ts",
+        "src/commands/index.ts",
+        "src/queries/index.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/authorization": {
+      "entry": [
+        "src/builtin/index.ts",
+        "src/keycloak/index.ts",
+        "src/gui/index.ts",
+        "src/keycloak-gui/index.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/preset": {
+      "entry": [
+        "src/index.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/dsh-plugin": {
+      "entry": [
+        "src/index.ts",
+        "src/client.ts",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/daemon": {
+      "entry": [
+        "src/index.ts",
+        "src/daemon-host/daemon-diagnostics-worker.ts",
+        "src/daemon-host/daemon-stack-worker.ts",
+        "src/daemon-host/fleet/replication-reader-worker.ts",
+        "src/daemon-host/repo-orchestration-host.ts",
+        "src/daemon-host/repo-orchestration-worker.ts",
+        "src/fleet-sync/fleet/replica-install-worker.ts",
+        "src/fleet-sync/fleet/replica-object-gc-worker.ts",
+        "src/runtime-engine/runtime-workspace-monitor-worker.ts",
+        "src/writer-cell/repo-writer-worker-pg.ts",
+        "test/**/*.{ts,tsx,js,mjs}",
+        "scripts/*.{mjs,ts}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/cli": {
+      "entry": [
+        "src/index.ts",
+        "runtime/*.{mjs,mts}",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    "packages/gui": {
+      "entry": [
+        "src/main/*.ts",
+        "src/preload/*.ts",
+        "src/renderer/main.tsx",
+        "src/renderer/components/catalog/ComponentCatalog.tsx",
+        "test/**/*.{ts,tsx,js,mjs}"
+      ],
+      "project": [
+        "src/**/*.{ts,tsx,js,mjs}"
+      ]
+    },
+    ".": {
+      "entry": [
+        "tools/**/*.{mjs,ts}",
+        "scripts/**/*.{mjs,ts}"
+      ],
+      "project": [
+        "tools/**/*.{mjs,ts}",
+        "scripts/**/*.{mjs,ts}"
+      ],
+      "ignore": [
+        "packages/**/dist/**",
+        "packages/**/dist-electron/**",
+        "packages/*/test/**",
+        "packages/*/test-support/**",
+        "packages/*/e2e/**",
+        "packages/*/scripts/**",
+        "packages/kernel/fixtures/**",
+        "packages/daemon/fixtures/**",
+        "tools/fixtures/**",
+        "tools/test-fixtures/**",
+        "tools/gates/test/**",
+        "tools/scale/**",
+        "tools/perf/**",
+        "tools/soak/**",
+        "tools/stress/**",
+        "tools/bench-1000x/**",
+        "tools/gui-e2e/**",
+        "tools/kb-adapters/**",
+        "tools/legacy-intake/**"
+      ]
+    }
+  }
+}

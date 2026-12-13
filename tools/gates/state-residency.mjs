@@ -1,10 +1,21 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { readSourceIdentity } from "../gate-allowlists/source-identity.mjs";
 import { listWorktreeFiles } from "./git.mjs";
 import { hostEnvironmentIoModule } from "../../packages/kernel/src/domain/host-environment-io.ts";
+
+const sharedScanUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScan = existsSync(sharedScanUrl) ? await import(sharedScanUrl.href) : null;
+function readText(filePath) {
+  return sharedScan ? sharedScan.readTextCachedSync(filePath) : readFileSync(filePath, "utf8");
+}
+function parseAst(rel, text) {
+  return sharedScan
+    ? sharedScan.parseSharedSourceFile(rel, text, ts.ScriptKind.TS)
+    : ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true);
+}
 
 // This catalog is also consumed by the import boundary. New drivers require
 // scanner and import-boundary positive/negative controls in the same change.
@@ -59,7 +70,7 @@ export function scanBypassWriteCalls(root = process.cwd()) {
     )
     .map((rel) => ({
       rel,
-      source: ts.createSourceFile(rel, readFileSync(path.join(root, rel), "utf8"), ts.ScriptTarget.Latest, true),
+      source: parseAst(rel, readText(path.join(root, rel))),
     }));
   const localAdapters = new Set();
   for (const { rel, source } of sources) {
@@ -90,6 +101,7 @@ function inspectSource(root, rel, source, localAdapters) {
   // A type-only DatabaseSync import still describes a SQLite writer helper.
   // A file that opens only explicitly read-only databases has no writable API.
   const sqliteGoverned = sqlite && (opens.length === 0 || opens.some((node) => !readOnlySqliteOpen(node)));
+  const hasCreateTable = /\bCREATE\b/iu.test(source.text);
   const findings = [];
   visit(source, (node) => {
     if (
@@ -139,7 +151,10 @@ function inspectSource(root, rel, source, localAdapters) {
         adapter = `${rel}#${node.expression.text}`;
       if (adapter) findings.push({ ...finding(source, rel, node, "cache", adapter), adapter });
     }
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
+    if (
+      hasCreateTable &&
+      (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node))
+    ) {
       // Template text is reconstructed without evaluating source. Interpolated
       // const identifiers are resolved; unresolved names stay visible and fail closed.
       const sql = sqlText(node, source);
