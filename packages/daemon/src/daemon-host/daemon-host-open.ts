@@ -46,10 +46,11 @@ import {
 } from "@harness-anything/kernel";
 import type { CommandTopology } from "@harness-anything/preset/internal/preset-command-contract";
 import {
-  discoverRuntimeInstallations,
-  openRuntimeInstanceStore,
-  type RuntimeInstallationWitness,
-} from "./agent-runtime-instances.ts";
+  createRuntimeDiscoveryRefresher,
+  RUNTIME_DISCOVERY_BURST_CACHE_MS,
+  runtimeInstallationCandidateStamp,
+} from "./agent-runtime-installation-discovery.ts";
+import { discoverRuntimeInstallations, openRuntimeInstanceStore } from "./agent-runtime-instances.ts";
 import { observeDaemonBuild } from "./build-identity.ts";
 import {
   FleetEdgeConfigError,
@@ -227,27 +228,32 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     unavailableProbes = new Map<string, ReturnType<typeof makeRecoveryProbe>>(),
     controls = new Map<string, DaemonControlReceipt>(),
     runtimeDiscovery =
-      input.runtimeDiscover ?? (() => discoverRuntimeInstallations({ signal: closeController.signal }));
-  let discoveredInstallations: readonly RuntimeInstallationWitness[] = [],
-    discoveryInFlight: Promise<readonly RuntimeInstallationWitness[]> | null = null;
-  const refreshDiscovery = (): Promise<readonly RuntimeInstallationWitness[]> => {
-      if (discoveryInFlight) return discoveryInFlight;
-      const active = Promise.resolve(runtimeDiscovery()).then((witnessed) => {
-        discoveredInstallations = witnessed;
-        return witnessed;
-      });
-      discoveryInFlight = active;
-      void active.then(
-        () => {
-          if (discoveryInFlight === active) discoveryInFlight = null;
-        },
-        () => {
-          if (discoveryInFlight === active) discoveryInFlight = null;
-        },
-      );
-      return active;
-    },
-    discover = () => discoveredInstallations,
+      input.runtimeDiscover ??
+      (async () => {
+        let complete = false;
+        const witnessed = await discoverRuntimeInstallations({
+          signal: closeController.signal,
+          onOutcome: (outcome) => {
+            complete = outcome.complete;
+          },
+        });
+        return { witnessed, complete };
+      }),
+    discoveryRefresher = createRuntimeDiscoveryRefresher({
+      discover: runtimeDiscovery,
+      burstCacheMs: input.runtimeDiscover === undefined ? RUNTIME_DISCOVERY_BURST_CACHE_MS : 0,
+      ...(input.runtimeDiscover === undefined ? { candidateStamp: () => runtimeInstallationCandidateStamp() } : {}),
+      ...(input.now
+        ? {
+            nowMs: () => {
+              const parsed = Date.parse(input.now!());
+              return Number.isFinite(parsed) ? parsed : Date.now();
+            },
+          }
+        : {}),
+    }),
+    refreshDiscovery = discoveryRefresher.refresh,
+    discover = discoveryRefresher.current,
     vault = input.runtimeCredentialPort ?? credentialPort(),
     instanceStore = openRuntimeInstanceStore({
       cloudRuntimeTargets: input.cloudRuntime?.instanceTargets,
@@ -1454,7 +1460,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ["runtime-zombie-reaper.close", () => zombieReaper.close()],
         ["resident-ceo.close", () => closeResidentCeos()],
         ["runtime-auth-warmup.close", () => instanceStore.closeAuthWarmup()],
-        ["runtime-discovery.close", () => discoveryInFlight?.catch(consumeKnownError) ?? Promise.resolve()],
+        ["runtime-discovery.close", () => discoveryRefresher.inFlight()?.catch(consumeKnownError) ?? Promise.resolve()],
         [
           "replica-sync.close",
           async () => {

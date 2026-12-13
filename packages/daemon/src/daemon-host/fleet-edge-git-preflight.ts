@@ -1,4 +1,5 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { runProcessExitAsync } from "./process-port.ts";
@@ -392,4 +393,128 @@ export async function fleetEdgeRepositoryGitFailure(
 export async function assertFleetEdgeRepositoryGit(input: FleetEdgeGitPreflightInput): Promise<void> {
   const failure = await fleetEdgeRepositoryGitFailure(input);
   if (failure) throw failure;
+}
+
+const WORKSPACE_PREFLIGHT_CACHE_MS = 60_000;
+
+interface WorkspaceGitPreflightState {
+  readonly stamp: string;
+  readonly behindOrigin: boolean;
+}
+
+async function readWorkspaceGitPreflightState(workspaceRoot: string): Promise<WorkspaceGitPreflightState | null> {
+  if (!lstatSync(workspaceRoot, { throwIfNoEntry: false })?.isDirectory()) return null;
+  if (lstatSync(path.join(workspaceRoot, ".git"), { throwIfNoEntry: false }) === undefined)
+    return { stamp: "no-git", behindOrigin: false };
+  const [fetchUrls, pushUrls, remoteHeadRef, checkedOutRef, headCommit] = await Promise.all([
+    gitText(workspaceRoot, ["remote", "get-url", "--all", "origin"], true),
+    gitText(workspaceRoot, ["remote", "get-url", "--push", "--all", "origin"], true),
+    gitText(workspaceRoot, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], true),
+    gitText(workspaceRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], true),
+    gitText(workspaceRoot, ["rev-parse", "--verify", "HEAD^{commit}"], true),
+  ]);
+  if (fetchUrls === null || pushUrls === null) return null;
+  const defaultBranch = branchName(remoteHeadRef) ?? branchName(checkedOutRef);
+  if (!defaultBranch) return null;
+  const [localDefaultCommit, originDefaultCommit] = await Promise.all([
+    gitText(workspaceRoot, ["rev-parse", "--verify", `refs/heads/${defaultBranch}^{commit}`], true),
+    gitText(workspaceRoot, ["rev-parse", "--verify", `refs/remotes/origin/${defaultBranch}^{commit}`], true),
+  ]);
+  const effectiveLocalDefault = localDefaultCommit ?? originDefaultCommit;
+  if (!effectiveLocalDefault) return null;
+  const behindOrigin = originDefaultCommit === null || effectiveLocalDefault !== originDefaultCommit;
+  const stamp = [
+    fetchUrls,
+    pushUrls,
+    remoteHeadRef ?? "",
+    checkedOutRef ?? "",
+    headCommit ?? "",
+    defaultBranch,
+    localDefaultCommit ?? "",
+    originDefaultCommit ?? "",
+  ].join("\0");
+  return { stamp, behindOrigin };
+}
+
+/**
+ * Short-TTL single-flight cache for verified edge workspace git preflight checks.
+ * Keyed by `(repoId, workspaceRoot, endpoint)` plus Git's resolved effective fetch/push URLs
+ * and branch/HEAD commits so config includes, remote changes, or branch mutations invalidate
+ * immediately; behind root checkouts re-verify working-tree cleanliness before serving a hit,
+ * mid-flight state drift is never cached, and errors are never cached.
+ */
+export function createFleetWorkspacePreflightCache(
+  options: {
+    readonly ttlMs?: number;
+    readonly nowMs?: () => number;
+    readonly isClosed?: () => boolean;
+  } = {},
+): {
+  readonly check: (
+    target: { readonly repoId: string; readonly workspaceRoot: string; readonly endpoint: string },
+    verify: () => Promise<void>,
+  ) => Promise<void>;
+  readonly clear: () => void;
+} {
+  const ttlMs = options.ttlMs ?? WORKSPACE_PREFLIGHT_CACHE_MS,
+    nowMs = options.nowMs ?? Date.now,
+    isClosed = options.isClosed ?? (() => false);
+  let verified: { readonly key: string; readonly atMs: number; readonly checkDirtyOnHit: boolean } | null = null,
+    inFlight: readonly { readonly key: string; readonly pending: Promise<void> }[] = [];
+  const readCacheState = async (target: {
+    readonly repoId: string;
+    readonly workspaceRoot: string;
+    readonly endpoint: string;
+  }): Promise<{ readonly key: string; readonly behindOrigin: boolean } | null> => {
+    const state = await readWorkspaceGitPreflightState(target.workspaceRoot);
+    return state === null
+      ? null
+      : {
+          key: `${target.repoId}\0${target.workspaceRoot}\0${target.endpoint}\0${state.stamp}`,
+          behindOrigin: state.behindOrigin,
+        };
+  };
+  return {
+    check: async (target, verify) => {
+      const preState = await readCacheState(target),
+        preKey = preState?.key ?? null;
+      if (preKey !== null && verified?.key === preKey && nowMs() - verified.atMs < ttlMs) {
+        if (
+          !verified.checkDirtyOnHit ||
+          (await gitText(target.workspaceRoot, ["status", "--porcelain", "--untracked-files=normal"], true)) === ""
+        )
+          return;
+        verified = null;
+      }
+      if (preKey !== null) {
+        const existing = inFlight.find((entry) => entry.key === preKey);
+        if (existing) return existing.pending;
+      }
+      const pending = (async () => {
+        try {
+          await verify();
+          const postState = await readCacheState(target);
+          if (preKey !== null && postState !== null && postState.key === preKey && !isClosed())
+            verified = { key: postState.key, atMs: nowMs(), checkDirtyOnHit: postState.behindOrigin };
+          else if (verified?.key === preKey) verified = null;
+        } catch (error) {
+          verified = null;
+          throw error;
+        }
+      })();
+      if (preKey !== null) {
+        const entry = { key: preKey, pending };
+        inFlight = [...inFlight, entry];
+        const release = () => {
+          inFlight = inFlight.filter((item) => item !== entry);
+        };
+        void pending.then(release, release);
+      }
+      return pending;
+    },
+    clear: () => {
+      verified = null;
+      inFlight = [];
+    },
+  };
 }

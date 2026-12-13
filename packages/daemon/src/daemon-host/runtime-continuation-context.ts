@@ -58,10 +58,11 @@ export function latestRuntimeContinuationSeed(
   taskId: string,
   executionIds: readonly string[],
   excludeDispatchId: string | null = null,
+  knownPackagePath?: string | null,
 ): RuntimeContinuationSeed | null {
   // Raw read: the seed only needs the package path; it never consumes presentation status.
-  const read = projection.read(taskId, false, false),
-    packagePath = read.packagePath;
+  const packagePath =
+    knownPackagePath !== undefined ? knownPackagePath : projection.read(taskId, false, false).packagePath;
   if (packagePath === null) return null;
   const rows = [...new Set(executionIds)]
     .flatMap((executionId) => projection.readRuntimeDispatchesByTaskExecution(taskId, executionId))
