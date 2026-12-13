@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import {
   createRuntimeDiscoveryRefresher,
   discoverRuntimeInstallations,
   RUNTIME_DISCOVERY_BURST_CACHE_MS,
+  runtimeInstallationCandidateStamp,
 } from "../src/daemon-host/agent-runtime-installation-discovery.ts";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instance-types.ts";
 import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-context.ts";
@@ -301,6 +302,100 @@ test("createFleetWorkspacePreflightCache dedupes within 60s, single-flights, inv
       verifyCalls += 1;
     });
     assert.equal(verifyCalls, 7, "clear() must invalidate cached preflight");
+
+    // 8. Mid-flight pushurl mutation during a blocked verify must NOT poison cache with postKey.
+    cache.clear();
+    const verifyStarted = Promise.withResolvers<void>();
+    const verifyRelease = Promise.withResolvers<void>();
+    const inFlightCheck = cache.check(target, async () => {
+      verifyCalls += 1;
+      verifyStarted.resolve();
+      await verifyRelease.promise;
+    });
+    await verifyStarted.promise;
+    execFileSync("git", [
+      "-C",
+      repo,
+      "remote",
+      "set-url",
+      "--push",
+      "origin",
+      "https://example.invalid/evil/midflight.git",
+    ]);
+    verifyRelease.resolve();
+    await inFlightCheck;
+    assert.equal(verifyCalls, 8);
+
+    await assert.rejects(
+      cache.check(target, async () => {
+        verifyCalls += 1;
+        throw Object.assign(new Error("mid-flight push url mismatch"), { code: "edge_push_url_mismatch" });
+      }),
+      { code: "edge_push_url_mismatch" },
+    );
+    assert.equal(
+      verifyCalls,
+      9,
+      "mutating pushurl while verify() is in flight must not cache postKey; next call must re-verify",
+    );
+    execFileSync("git", ["-C", repo, "config", "--unset-all", "remote.origin.pushurl"]);
+
+    // 9. Mutating remote.origin.pushurl inside an include.path file must invalidate immediately.
+    const includedConfig = path.join(root, "included-remote.gitconfig");
+    writeFileSync(includedConfig, "");
+    execFileSync("git", ["-C", repo, "config", "--local", "include.path", includedConfig]);
+    await cache.check(target, async () => {
+      verifyCalls += 1;
+    });
+    assert.equal(verifyCalls, 10);
+    await cache.check(target, async () => {
+      verifyCalls += 1;
+    });
+    assert.equal(verifyCalls, 10, "unchanged include.path config hits cache");
+    writeFileSync(includedConfig, '[remote "origin"]\n\tpushurl = https://example.invalid/evil/included.git\n');
+    await assert.rejects(
+      cache.check(target, async () => {
+        verifyCalls += 1;
+        throw Object.assign(new Error("included push url mismatch"), { code: "edge_push_url_mismatch" });
+      }),
+      { code: "edge_push_url_mismatch" },
+    );
+    assert.equal(verifyCalls, 11, "mutating pushurl via include.path must immediately bypass cache");
+    writeFileSync(includedConfig, "");
+
+    // 10. Dirtying a behind root checkout (tracked edit or untracked file) must bypass cache immediately.
+    await cache.check(target, async () => {
+      verifyCalls += 1;
+    });
+    assert.equal(verifyCalls, 12);
+    await cache.check(target, async () => {
+      verifyCalls += 1;
+    });
+    assert.equal(verifyCalls, 12, "clean behind root serves from cache");
+    writeFileSync(path.join(repo, "README.md"), "dirty edit\n");
+    await assert.rejects(
+      cache.check(target, async () => {
+        verifyCalls += 1;
+        throw Object.assign(new Error("dirty tracked file"), { code: "edge_root_checkout_dirty" });
+      }),
+      { code: "edge_root_checkout_dirty" },
+    );
+    assert.equal(verifyCalls, 13, "tracked file edit on behind root must bypass cache");
+    execFileSync("git", ["-C", repo, "checkout", "--", "README.md"]);
+    await cache.check(target, async () => {
+      verifyCalls += 1;
+    });
+    assert.equal(verifyCalls, 14);
+    writeFileSync(path.join(repo, "new.txt"), "untracked\n");
+    await assert.rejects(
+      cache.check(target, async () => {
+        verifyCalls += 1;
+        throw Object.assign(new Error("dirty untracked file"), { code: "edge_root_checkout_dirty" });
+      }),
+      { code: "edge_root_checkout_dirty" },
+    );
+    assert.equal(verifyCalls, 15, "untracked file on behind root must bypass cache");
+    rmSync(path.join(repo, "new.txt"), { force: true });
   } finally {
     removeTempRepository(root);
   }
@@ -433,4 +528,106 @@ test("createRuntimeDiscoveryRefresher dedupes bursts within 5s, never caches emp
   await uncached.refresh();
   await uncached.refresh();
   assert.equal(uncachedCalls, 2, "burstCacheMs=0 preserves immediate re-invocation for injected test spies");
+});
+
+test("createRuntimeDiscoveryRefresher skips caching partial CLI failures so recovery retry succeeds while healthy bursts still reuse cache", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-p10-discovery-retry-"));
+  try {
+    const binDir = path.join(root, "bin");
+    const failMarker = path.join(root, "agy.fail");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(failMarker, "1");
+
+    writeProviderExecutable(
+      path.join(binDir, "codex"),
+      [
+        `if (process.argv.includes("--version")) {`,
+        `  console.log("codex 9.9.9");`,
+        `  process.exit(0);`,
+        `}`,
+        `process.exit(1);`,
+      ].join("\n"),
+    );
+    writeProviderExecutable(
+      path.join(binDir, "agy"),
+      [
+        `const fs = require("node:fs");`,
+        `if (process.argv.includes("--version")) {`,
+        `  if (fs.existsSync(${JSON.stringify(failMarker)})) process.exit(1);`,
+        `  console.log("agy 9.9.9");`,
+        `  process.exit(0);`,
+        `}`,
+        `process.exit(1);`,
+      ].join("\n"),
+    );
+
+    const env = { PATH: binDir, HOME: root };
+    let clockMs = 800_000;
+    let discoverCalls = 0;
+    const refresher = createRuntimeDiscoveryRefresher({
+      discover: async () => {
+        discoverCalls += 1;
+        let complete = false;
+        const witnessed = await discoverRuntimeInstallations({
+          env,
+          now: () => "2026-12-13T00:00:00.000Z",
+          onOutcome: (outcome) => {
+            complete = outcome.complete;
+          },
+        });
+        return { witnessed, complete };
+      },
+      candidateStamp: () => runtimeInstallationCandidateStamp({ env }),
+      burstCacheMs: RUNTIME_DISCOVERY_BURST_CACHE_MS,
+      nowMs: () => clockMs,
+    });
+
+    // 1. First attempt: codex succeeds while agy fails --version -> partial result must NOT be cached.
+    const first = await refresher.refresh();
+    assert.deepEqual(
+      first.map((entry) => entry.kindId),
+      ["codex"],
+      "first partial discovery witnesses only the healthy candidate",
+    );
+    assert.equal(discoverCalls, 1);
+
+    // 2. agy recovers immediately within the 5s window; retry must re-discover and find agy.
+    rmSync(failMarker, { force: true });
+    clockMs += 100;
+    const recovered = await refresher.refresh();
+    assert.deepEqual(
+      recovered.map((entry) => entry.kindId).sort(),
+      ["agy", "codex"],
+      "retry after partial failure must bypass TTL and discover the recovered CLI",
+    );
+    assert.equal(discoverCalls, 2);
+
+    // 3. Normal healthy burst within 5s reuses the complete cached result without re-probing.
+    clockMs += 100;
+    const burstHit = await refresher.refresh();
+    assert.deepEqual(burstHit.map((entry) => entry.kindId).sort(), ["agy", "codex"]);
+    assert.equal(discoverCalls, 2, "healthy burst within 5s must reuse cached discovery");
+
+    // 4. Newly installed executable in PATH within 5s invalidates candidateStamp immediately.
+    writeProviderExecutable(
+      path.join(binDir, "claude"),
+      [
+        `if (process.argv.includes("--version")) {`,
+        `  console.log("claude 9.9.9");`,
+        `  process.exit(0);`,
+        `}`,
+        `process.exit(1);`,
+      ].join("\n"),
+    );
+    clockMs += 100;
+    const afterInstall = await refresher.refresh();
+    assert.deepEqual(
+      afterInstall.map((entry) => entry.kindId).sort(),
+      ["agy", "claude", "codex"],
+      "new CLI appearing in PATH must invalidate burst cache immediately",
+    );
+    assert.equal(discoverCalls, 3);
+  } finally {
+    removeTempRepository(root);
+  }
 });

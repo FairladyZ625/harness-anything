@@ -1,5 +1,5 @@
 import { nonCryptoHex } from "@harness-anything/kernel/internal/integrity/non-crypto-fingerprint.ts";
-import { accessSync, constants, realpathSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel";
 import { cmdShellInvocation } from "@harness-anything/storage/cmd-command-line";
@@ -14,9 +14,18 @@ import { runtimeVersionGate } from "./runtime-version.ts";
 
 export const RUNTIME_DISCOVERY_BURST_CACHE_MS = 5_000;
 
+export interface RuntimeDiscoveryResult {
+  readonly witnessed: readonly RuntimeInstallationWitness[];
+  readonly complete: boolean;
+}
+
 export function createRuntimeDiscoveryRefresher(input: {
-  readonly discover: () => Promise<readonly RuntimeInstallationWitness[]> | readonly RuntimeInstallationWitness[];
+  readonly discover: () =>
+    | Promise<readonly RuntimeInstallationWitness[] | RuntimeDiscoveryResult>
+    | readonly RuntimeInstallationWitness[]
+    | RuntimeDiscoveryResult;
   readonly burstCacheMs: number;
+  readonly candidateStamp?: () => string;
   readonly nowMs?: () => number;
 }): {
   readonly current: () => readonly RuntimeInstallationWitness[];
@@ -26,27 +35,51 @@ export function createRuntimeDiscoveryRefresher(input: {
   const nowMs = input.nowMs ?? Date.now;
   let discoveredInstallations: readonly RuntimeInstallationWitness[] = [],
     discoveredAtMs: number | null = null,
-    discoveryInFlight: Promise<readonly RuntimeInstallationWitness[]> | null = null;
+    discoveredStamp: string | null = null,
+    discoveryInFlight: {
+      readonly stamp: string;
+      readonly pending: Promise<readonly RuntimeInstallationWitness[]>;
+    } | null = null;
   return {
     current: () => discoveredInstallations,
-    inFlight: () => discoveryInFlight,
+    inFlight: () => discoveryInFlight?.pending ?? null,
     refresh: (): Promise<readonly RuntimeInstallationWitness[]> => {
-      if (discoveryInFlight) return discoveryInFlight;
+      const preStamp = input.candidateStamp ? input.candidateStamp() : "";
+      if (discoveryInFlight && discoveryInFlight.stamp === preStamp) return discoveryInFlight.pending;
       if (
         input.burstCacheMs > 0 &&
         discoveredAtMs !== null &&
         discoveredInstallations.length > 0 &&
+        discoveredStamp === preStamp &&
         nowMs() - discoveredAtMs < input.burstCacheMs
       )
         return Promise.resolve(discoveredInstallations);
-      const active = Promise.resolve(input.discover()).then((witnessed) => {
-        discoveredInstallations = witnessed;
-        discoveredAtMs = witnessed.length > 0 ? nowMs() : null;
-        return witnessed;
-      });
-      discoveryInFlight = active;
+      const active = Promise.resolve(input.discover()).then(
+        (outcome) => {
+          const normalized: RuntimeDiscoveryResult = Array.isArray(outcome)
+            ? { witnessed: outcome, complete: outcome.length > 0 }
+            : (outcome as RuntimeDiscoveryResult);
+          discoveredInstallations = normalized.witnessed;
+          const postStamp = input.candidateStamp ? input.candidateStamp() : "";
+          if (normalized.complete && normalized.witnessed.length > 0 && postStamp === preStamp) {
+            discoveredAtMs = nowMs();
+            discoveredStamp = postStamp;
+          } else {
+            discoveredAtMs = null;
+            discoveredStamp = null;
+          }
+          return normalized.witnessed;
+        },
+        (error) => {
+          discoveredAtMs = null;
+          discoveredStamp = null;
+          throw error;
+        },
+      );
+      const entry = { stamp: preStamp, pending: active };
+      discoveryInFlight = entry;
       const clear = () => {
-        if (discoveryInFlight === active) discoveryInFlight = null;
+        if (discoveryInFlight === entry) discoveryInFlight = null;
       };
       void active.then(clear, clear);
       return active;
@@ -54,30 +87,20 @@ export function createRuntimeDiscoveryRefresher(input: {
   };
 }
 
-export async function discoverRuntimeInstallations(
-  input: {
-    readonly env?: NodeJS.ProcessEnv;
-    readonly now?: () => string;
-    readonly platform?: NodeJS.Platform;
-    readonly signal?: AbortSignal;
-  } = {},
-): Promise<readonly RuntimeInstallationWitness[]> {
-  if (input.signal?.aborted) return [];
-  const env = input.env ?? process.env,
-    platform = input.platform ?? process.platform,
-    observedAt = (input.now ?? (() => new Date().toISOString()))(),
-    seen = new Set<string>(),
-    candidates: {
-      readonly kindId: RuntimeInstanceKind;
-      readonly executableEntryPath: string;
-      readonly executablePath: string;
-      readonly key: string;
-    }[] = [],
-    // Windows resolves commands through PATHEXT. An extensionless file is not
-    // directly launchable by Node, so only inspect executable suffixes here;
-    // test and real installations expose the command through a .cmd/.exe entry.
-    suffixes = platform === "win32" ? [".cmd", ".exe"] : [""];
-  const directories = (lookupEnvValue(env, "PATH", platform) ?? "").split(path.delimiter).filter(Boolean);
+function runtimeCandidateEntryPaths(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): readonly {
+  readonly kindId: RuntimeInstanceKind;
+  readonly executableEntryPath: string;
+  readonly key: string;
+}[] {
+  // Windows resolves commands through PATHEXT. An extensionless file is not
+  // directly launchable by Node, so only inspect executable suffixes here;
+  // test and real installations expose the command through a .cmd/.exe entry.
+  const suffixes = platform === "win32" ? [".cmd", ".exe"] : [""],
+    directories = (lookupEnvValue(env, "PATH", platform) ?? "").split(path.delimiter).filter(Boolean),
+    result: { readonly kindId: RuntimeInstanceKind; readonly executableEntryPath: string; readonly key: string }[] = [];
   for (const { kindId, executable } of runtimeKinds) {
     const declaration: RuntimeProviderDeclaration["executable"] = executable,
       entries = [
@@ -90,20 +113,64 @@ export async function discoverRuntimeInstallations(
           return home ? [path.join(home, entry.slice(2))] : [];
         }),
       ];
-    for (const executableEntryPath of entries) {
-      const key = `${kindId}\0${executableEntryPath}`;
-      try {
-        accessSync(executableEntryPath, constants.X_OK);
-        const executablePath = realpathSync.native(executableEntryPath),
-          targetKey = `${kindId}\0${executablePath}`;
-        // PATH wins when a bundle and a command entry resolve to the same executable.
-        // Identity still uses the entry path so upgrades behind it keep the same ID.
-        if (seen.has(targetKey)) continue;
-        seen.add(targetKey);
-        candidates.push({ kindId, executableEntryPath, executablePath, key });
-      } catch (error) {
-        consumeKnownError(error);
-      }
+    for (const executableEntryPath of entries)
+      result.push({ kindId, executableEntryPath, key: `${kindId}\0${executableEntryPath}` });
+  }
+  return result;
+}
+
+export function runtimeInstallationCandidateStamp(
+  input: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+): string {
+  const env = input.env ?? process.env,
+    platform = input.platform ?? process.platform,
+    rows: string[] = [];
+  for (const { executableEntryPath, key } of runtimeCandidateEntryPaths(env, platform)) {
+    const info = statSync(executableEntryPath, { throwIfNoEntry: false });
+    if (!info?.isFile() || (platform !== "win32" && (info.mode & 0o111) === 0)) continue;
+    rows.push(`${key}\0${info.dev}\0${info.ino}\0${info.size}\0${info.mtimeMs}`);
+  }
+  return rows.sort((left, right) => left.localeCompare(right)).join("\n");
+}
+
+export async function discoverRuntimeInstallations(
+  input: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly now?: () => string;
+    readonly platform?: NodeJS.Platform;
+    readonly signal?: AbortSignal;
+    readonly onOutcome?: (outcome: { readonly complete: boolean }) => void;
+  } = {},
+): Promise<readonly RuntimeInstallationWitness[]> {
+  if (input.signal?.aborted) {
+    input.onOutcome?.({ complete: false });
+    return [];
+  }
+  const env = input.env ?? process.env,
+    platform = input.platform ?? process.platform,
+    observedAt = (input.now ?? (() => new Date().toISOString()))(),
+    seen = new Set<string>(),
+    candidates: {
+      readonly kindId: RuntimeInstanceKind;
+      readonly executableEntryPath: string;
+      readonly executablePath: string;
+      readonly key: string;
+    }[] = [];
+  for (const { kindId, executableEntryPath, key } of runtimeCandidateEntryPaths(env, platform)) {
+    try {
+      accessSync(executableEntryPath, constants.X_OK);
+      const executablePath = realpathSync.native(executableEntryPath),
+        targetKey = `${kindId}\0${executablePath}`;
+      // PATH wins when a bundle and a command entry resolve to the same executable.
+      // Identity still uses the entry path so upgrades behind it keep the same ID.
+      if (seen.has(targetKey)) continue;
+      seen.add(targetKey);
+      candidates.push({ kindId, executableEntryPath, executablePath, key });
+    } catch (error) {
+      consumeKnownError(error);
     }
   }
   const discovered = await mapConcurrent(
@@ -144,8 +211,13 @@ export async function discoverRuntimeInstallations(
         }
       },
     ),
-    result = discovered.filter((entry): entry is Exclude<(typeof discovered)[number], null> => entry !== null);
-  return result.sort((a, b) => a.installationId.localeCompare(b.installationId));
+    result = discovered
+      .filter((entry): entry is Exclude<(typeof discovered)[number], null> => entry !== null)
+      .sort((a, b) => a.installationId.localeCompare(b.installationId));
+  input.onOutcome?.({
+    complete: !input.signal?.aborted && result.length > 0 && result.length === candidates.length,
+  });
+  return result;
 }
 
 export function discoverRuntimeModelCatalog(input: {

@@ -562,7 +562,7 @@ export function openFleetEdgeRuntime(input: {
       taskContext: async (taskId, missionName, review, onClaimed, purpose, arrangementId) => {
         const { request, centerWriteWaitMs, writePeer } = context();
 
-        await pullRuntimeReplica();
+        let pulled = await pullRuntimeReplica();
         let runtimeContext = await timeDispatchStage("task_context_read", () => readTaskContext(taskId, purpose));
         let current = runtimeContext.snapshot;
         if (!current.task) throw edgeRuntimeError("task_read_failed", "Task context is unavailable.");
@@ -649,7 +649,7 @@ export function openFleetEdgeRuntime(input: {
                   `Center rejected failed-spawn lease release: ${String(released.code ?? released.outcome)}.`,
                 );
             });
-          await pullRuntimeReplica();
+          pulled = await pullRuntimeReplica();
           const startedRev =
               [started.revision, started.receipt?.revision].find((v): v is number => typeof v === "number") ?? null,
             refreshed = await readRuntimeProjection(request, (p) => p.read(taskId, false, false).snapshot);
@@ -668,6 +668,10 @@ export function openFleetEdgeRuntime(input: {
           executionId = current.lease?.phase === "held" ? current.lease.executionId : undefined;
         }
         if (!executionId) throw edgeRuntimeError("execution_missing", "The task has no current execution.");
+        if (current.revision > pulled.replica.knownHead.revision) {
+          await waitForFleetReplicaRevision(request, current.revision, AbortSignal.timeout(centerWriteWaitMs));
+          await materializeRuntimeMirror(await pullRuntimeReplica(), taskId);
+        }
         const view = locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId, {
           entriesPrefix: `tasks/${taskId}`,
         });
@@ -1821,11 +1825,11 @@ export function openFleetEdgeRuntime(input: {
     return pulled;
   }
 
-  async function prepareRuntimeWorkspace(taskId?: string): Promise<void> {
+  async function materializeRuntimeMirror(
+    pulled: Awaited<ReturnType<typeof pullRuntimeReplica>>,
+    taskId?: string,
+  ): Promise<void> {
     const { request } = context();
-
-    await timeDispatchStage("workspace_preflight", preflightRuntimeWorkspace);
-    const pulled = await pullRuntimeReplica();
     let requestedPaths: readonly string[] | undefined;
     if (taskId !== undefined) {
       const view = locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId, {
@@ -1844,6 +1848,11 @@ export function openFleetEdgeRuntime(input: {
         "pull_blocked",
         "The runtime workspace cannot materialize the canonical cut because local changes conflict.",
       );
+  }
+
+  async function prepareRuntimeWorkspace(taskId?: string): Promise<void> {
+    await timeDispatchStage("workspace_preflight", preflightRuntimeWorkspace);
+    await materializeRuntimeMirror(await pullRuntimeReplica(), taskId);
   }
 
   async function preflightRuntimeWorkspace(): Promise<void> {

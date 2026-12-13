@@ -48,6 +48,7 @@ import type { CommandTopology } from "@harness-anything/preset/internal/preset-c
 import {
   createRuntimeDiscoveryRefresher,
   RUNTIME_DISCOVERY_BURST_CACHE_MS,
+  runtimeInstallationCandidateStamp,
 } from "./agent-runtime-installation-discovery.ts";
 import { discoverRuntimeInstallations, openRuntimeInstanceStore } from "./agent-runtime-instances.ts";
 import { observeDaemonBuild } from "./build-identity.ts";
@@ -227,10 +228,21 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     unavailableProbes = new Map<string, ReturnType<typeof makeRecoveryProbe>>(),
     controls = new Map<string, DaemonControlReceipt>(),
     runtimeDiscovery =
-      input.runtimeDiscover ?? (() => discoverRuntimeInstallations({ signal: closeController.signal })),
+      input.runtimeDiscover ??
+      (async () => {
+        let complete = false;
+        const witnessed = await discoverRuntimeInstallations({
+          signal: closeController.signal,
+          onOutcome: (outcome) => {
+            complete = outcome.complete;
+          },
+        });
+        return { witnessed, complete };
+      }),
     discoveryRefresher = createRuntimeDiscoveryRefresher({
       discover: runtimeDiscovery,
       burstCacheMs: input.runtimeDiscover === undefined ? RUNTIME_DISCOVERY_BURST_CACHE_MS : 0,
+      ...(input.runtimeDiscover === undefined ? { candidateStamp: () => runtimeInstallationCandidateStamp() } : {}),
       ...(input.now
         ? {
             nowMs: () => {
