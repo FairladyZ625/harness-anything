@@ -651,9 +651,13 @@ async function restoreRuntime(
     context.processes.delete(active.runtimeSessionId);
     active.process.release?.();
     active.releaseAuthorization?.();
+    const rulingHint =
+      stop === "unknown_unreachable"
+        ? ` If no provider process is running, abandon explicitly with: ha runtime cancel ${active.runtimeSessionId} --ruling "<reason>".`
+        : "";
     throw context.runtimeSpawnError(
       "runtime_recovery_pending",
-      `Runtime ${active.runtimeSessionId} process group is ${stop}; its reservation remains held.`,
+      `Runtime ${active.runtimeSessionId} process group is ${stop}; its reservation remains held.${rulingHint}`,
     );
   }
   await context.publishExit(active, active.lossExitCode);

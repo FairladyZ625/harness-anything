@@ -11,11 +11,13 @@ import type { AgentRuntimeEventV1 } from "@harness-anything/kernel";
 import {
   appendRuntimeWorkerRecord,
   archiveDispatchStream,
+  findLiveDispatchStreamPath,
   openDispatchStream,
   readDispatchStreamHeaders,
 } from "../src/daemon-host/dispatch-stream.ts";
 import { cancelRuntime } from "../src/daemon-host/runtime-spawn-control.ts";
 import { publishExit } from "../src/daemon-host/runtime-spawn-settlement.ts";
+import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import { runtimeSpawnError } from "../src/runtime-engine/runtime-spawn-errors.ts";
 import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
@@ -762,4 +764,323 @@ test("center owner ruling accepts forwarded same-node owner while keeping foreig
     ["runtime_session_outcome_observed"],
   );
   assert.equal(f.published[0]!.payload.reasonCode, "ruling_resolved");
+});
+
+/** Unrecoverable pre-PID dispatch stream: live header + process_lost (and evidenceTrackingVersion: 1 like production). */
+function processLostLiveStreamFixture(
+  t: test.TestContext,
+  options?: {
+    readonly appendProcessLost?: boolean;
+    readonly stopProven?: boolean;
+    readonly recordedGroupPid?: number | null;
+    readonly streamProcessPid?: number | null;
+  },
+) {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-cancel-process-lost-"));
+  t.after(() => removeTempRepository(rootDir));
+  const dispatchId = "dispatch_979797979797979797979797",
+    runtimeSessionId = "runtime_979797979797979797979797",
+    ids = { dispatchId, instanceId: "instance-1", source: "local" as const },
+    events: AgentRuntimeEventV1[] = [
+      lifecycleEvent("R", runtimeSessionId, ids),
+      lifecycleEvent("S", runtimeSessionId, ids),
+      ...(options?.stopProven ? [lifecycleEvent("X", runtimeSessionId, ids)] : []),
+    ],
+    published: Array<{
+      type: string;
+      payload: Record<string, unknown>;
+      opId: string;
+      actor: unknown;
+      source: unknown;
+      body?: string;
+    }> = [],
+    deactivated: string[] = [];
+  openDispatchStream(rootDir, {
+    dispatchId,
+    taskId: null,
+    executionId: null,
+    runtimeSessionId,
+    instanceId: "instance-1",
+    startedAt: "2026-12-13T00:00:00.000Z",
+    dispatchOpId: "cancel-process-lost-live",
+    kindId: "codex",
+    permissionMode: null,
+    binding,
+    cwd: rootDir,
+    prompt: "unrecoverable pre-pid crash",
+    model: "gpt-6.2-sol",
+    reasoningEffort: null,
+    fast: false,
+    evidenceTrackingVersion: 1,
+  });
+  if (options?.streamProcessPid !== undefined && options.streamProcessPid !== null) {
+    appendRuntimeWorkerRecord(rootDir, dispatchId, { kind: "process_started", pid: options.streamProcessPid });
+  }
+  if (options?.appendProcessLost !== false) {
+    appendRuntimeWorkerRecord(rootDir, dispatchId, {
+      kind: "process_lost",
+      occurredAt: "2026-12-13T00:01:00.000Z",
+      reason: "runtime process was never recorded before daemon restart",
+      exitCode: null,
+      signal: null,
+    });
+  }
+  const readDispatchLifecycle = dispatchLifecycleReadOf(() => events);
+  let outcome: string | null = null;
+  const context = {
+    input: {
+      rootDir,
+      repoId: "cancel-process-lost-live",
+      now: () => "2026-12-13T00:05:00.000Z",
+      reclaimRuntimeTempDirectory: () => assert.fail("ruling must not reclaim temp dir without stop proof"),
+      onAttemptTerminal: async () => assert.fail("ruling must not release task lease without stop proof"),
+    },
+    requiredRuntimeProjection: () => ({
+      readRuntimeSession: () => ({ ...liveSession(runtimeSessionId), outcome }),
+      readDispatchLifecycle,
+      readRuntimeSessions: () => [liveSession(runtimeSessionId)],
+      readRuntimeDispatch: () => ({
+        actor: binding.actor,
+        source: "local" as const,
+        payload: { dispatchId, instanceId: "instance-1" },
+      }),
+      readRuntimeSessionEvents: () => [],
+      readRuntimeSessionEventsByType: () =>
+        options?.recordedGroupPid != null
+          ? [
+              {
+                type: "runtime_session_liveness_changed",
+                source: "local",
+                payload: { processGroupPid: options.recordedGroupPid },
+              },
+            ]
+          : [],
+    }),
+    processes: new Map(),
+    exiting: new Set<string>(),
+    ownsModelSlot: () => false,
+    dispatchState: {
+      activate: () => undefined,
+      deactivate: (sessionId: string) => deactivated.push(sessionId),
+    },
+    restoreDurableOutputRecords: async () => undefined,
+    reconcileFallback: () => undefined,
+    publishExit: async () => assert.fail("ruling on unrecoverable process_lost stream must not run publishExit"),
+    publishRuntimeEvent: async (
+      type: string,
+      payload: Record<string, unknown>,
+      opId: string,
+      eventBinding: { actor: unknown; source: unknown },
+      body?: string,
+    ) => {
+      published.push({ type, payload, opId, actor: eventBinding.actor, source: eventBinding.source, body });
+      if (type === "runtime_session_outcome_observed") {
+        outcome = String(payload.outcome);
+        events.push({ ...lifecycleEvent("O", runtimeSessionId, ids), payload } as unknown as AgentRuntimeEventV1);
+      }
+      if (type === "runtime_session_liveness_changed") {
+        events.push({
+          ...lifecycleEvent("L", runtimeSessionId, { ...ids, liveness: "unknown" }),
+          payload,
+        } as unknown as AgentRuntimeEventV1);
+      }
+      return {};
+    },
+    controlReceipt: (_opId: string, _runtimeSessionId: string, detail: string) => ({ detail }),
+    runtimeSpawnError,
+  };
+  return { rootDir, dispatchId, runtimeSessionId, context, published, deactivated };
+}
+
+test("owner --ruling resolves and archives an unrecoverable process_lost live dispatch stream with no recorded PID while plain cancel fails closed", async (t) => {
+  const f = processLostLiveStreamFixture(t);
+  assert.notEqual(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null);
+
+  // Plain cancel without --ruling must still fail closed with runtime_recovery_pending and an actionable --ruling hint.
+  await assert.rejects(
+    cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId }, binding),
+    (err: unknown) => {
+      const error = err as { code?: string; message?: string };
+      assert.equal(error.code, "runtime_recovery_pending");
+      assert.match(error.message ?? "", /--ruling/u);
+      return true;
+    },
+  );
+  assert.equal(
+    f.published.filter((event) => event.type === "runtime_session_outcome_observed").length,
+    0,
+    "plain cancel must not publish an outcome",
+  );
+  assert.notEqual(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null, "plain cancel must leave the stream live");
+
+  // Explicit owner --ruling settles as ruling_resolved, archives the evidenceTrackingVersion:1 live stream, and deactivates dispatchState.
+  const reason = "Owner abandons unrecoverable pre-PID dispatch";
+  const receipt = await cancelRuntime(
+    f.context as never,
+    { runtimeSessionId: f.runtimeSessionId, ruling: reason },
+    binding,
+  );
+  assert.equal(receipt.detail, "ruling_resolved");
+  const outcomes = f.published.filter((event) => event.type === "runtime_session_outcome_observed");
+  assert.equal(outcomes.length, 1);
+  assert.equal(outcomes[0]!.payload.reasonCode, "ruling_resolved");
+  assert.equal(outcomes[0]!.payload.outcome, "unknown");
+  assert.equal(outcomes[0]!.payload.exitCode, null);
+  assert.equal(outcomes[0]!.payload.dispatchId, f.dispatchId);
+  const body = JSON.parse(outcomes[0]!.body!);
+  assert.equal(body.disposition, "abandoned_unproven");
+  assert.equal(body.processStop, "unproven");
+  assert.equal(body.reason, reason);
+  assert.equal(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null, "live stream must be archived");
+  assert.equal(readDispatchStreamHeaders(f.rootDir).length, 0, "no live dispatch stream headers remain");
+  assert.equal(readDispatchStreamHeaders(f.rootDir, true).length, 1, "archived dispatch stream is preserved");
+  assert.ok(f.deactivated.includes(f.runtimeSessionId), "dispatchState must be deactivated");
+
+  // Re-running --ruling is idempotent and appends no duplicate event.
+  const repeated = await cancelRuntime(
+    f.context as never,
+    { runtimeSessionId: f.runtimeSessionId, ruling: reason },
+    binding,
+  );
+  assert.equal(repeated.detail, "already-exited");
+  assert.equal(
+    f.published.filter((event) => event.type === "runtime_session_outcome_observed").length,
+    1,
+    "repeated ruling must not emit a second outcome",
+  );
+});
+
+test("negative controls on live dispatch streams remain enforced for --ruling", async (t) => {
+  // 1. Fresh live dispatch stream with NO process_lost record -> runtime_ruling_not_allowed.
+  {
+    const f = processLostLiveStreamFixture(t, { appendProcessLost: false });
+    await assert.rejects(
+      cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId, ruling: "Premature ruling" }, binding),
+      { code: "runtime_ruling_not_allowed" },
+    );
+    assert.deepEqual(f.published, []);
+    assert.notEqual(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null);
+  }
+
+  // 2. Live dispatch stream with process_lost AND stopProof === "proven_stopped" -> runtime_ruling_not_allowed.
+  {
+    const f = processLostLiveStreamFixture(t, { stopProven: true });
+    await assert.rejects(
+      cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId, ruling: "Already stopped" }, binding),
+      { code: "runtime_ruling_not_allowed" },
+    );
+    assert.deepEqual(f.published, []);
+    assert.notEqual(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null);
+  }
+
+  // 3. Live dispatch stream with process_lost AND observably live recorded process group (canonical event PID) -> runtime_ruling_not_allowed.
+  {
+    const f = processLostLiveStreamFixture(t, { recordedGroupPid: process.pid });
+    await assert.rejects(
+      cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId, ruling: "Group still alive" }, binding),
+      { code: "runtime_ruling_not_allowed" },
+    );
+    assert.deepEqual(f.published, []);
+    assert.notEqual(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null);
+  }
+
+  // 4. Live dispatch stream with process_lost AND observably live stream process_started PID -> runtime_ruling_not_allowed.
+  {
+    const f = processLostLiveStreamFixture(t, { streamProcessPid: process.pid });
+    await assert.rejects(
+      cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId, ruling: "Stream PID alive" }, binding),
+      { code: "runtime_ruling_not_allowed" },
+    );
+    assert.deepEqual(f.published, []);
+    assert.notEqual(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null);
+  }
+
+  // 5. Non-owner / foreign node / blank ruling guards stay intact.
+  {
+    const f = processLostLiveStreamFixture(t);
+    await assert.rejects(
+      cancelRuntime(
+        f.context as never,
+        { runtimeSessionId: f.runtimeSessionId, ruling: "Other person cannot rule" },
+        { actor: { principal: { personId: "other-person" }, executor: null }, source: "local" },
+      ),
+      { code: "execution_scope_mismatch" },
+    );
+    await assert.rejects(
+      cancelRuntime(
+        { ...f.context, input: { ...f.context.input, runtimeNode: { nodeId: "foreign-node" } } } as never,
+        { runtimeSessionId: f.runtimeSessionId, ruling: "Foreign node cannot rule" },
+        { actor: binding.actor, source: { kind: "node", nodeId: "foreign-node" } },
+      ),
+      { code: "execution_scope_mismatch" },
+    );
+    await assert.rejects(
+      cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId, ruling: "   " }, binding),
+      { code: "invalid_runtime_ruling" },
+    );
+    assert.deepEqual(f.published, []);
+  }
+});
+
+test("orphan admin recovery settles and archives an unrecoverable process_lost live dispatch stream with --reason and --ruling", async (t) => {
+  const adminActor = { principal: { personId: "admin" }, executor: null },
+    adminReason = "Original operator left the directory.",
+    ruling = "Admin abandons unrecoverable pre-PID process_lost dispatch.";
+  const makeAdminBinding = (repoId: string): RepoCellBinding =>
+    ({
+      actor: adminActor,
+      source: "local",
+      authorizationDecision: { outcome: "allowed" },
+      identityAuthorization: {
+        session: { personId: adminActor.principal.personId },
+        center: async () => ({
+          accessToken: "fixture",
+          provider: {
+            readPeople: async () => [{ userId: "admin-user", personId: "admin", username: "admin" }],
+            readGrants: async () => [{ groupId: "admin", resource: repoId, userIds: ["admin-user"] }],
+          },
+        }),
+      },
+    }) as unknown as RepoCellBinding;
+
+  // Negative control: fresh live stream without process_lost still rejects orphan admin ruling.
+  {
+    const fresh = processLostLiveStreamFixture(t, { appendProcessLost: false });
+    await assert.rejects(
+      cancelRuntime(
+        fresh.context as never,
+        { runtimeSessionId: fresh.runtimeSessionId, reason: adminReason, ruling },
+        makeAdminBinding(fresh.context.input.repoId),
+      ),
+      { code: "runtime_ruling_not_allowed" },
+    );
+    assert.deepEqual(fresh.published, []);
+    assert.notEqual(findLiveDispatchStreamPath(fresh.rootDir, fresh.dispatchId), null);
+  }
+
+  // Unrecoverable process_lost live stream settles cleanly via orphan admin --reason + --ruling and archives the stream.
+  const f = processLostLiveStreamFixture(t);
+  const admin = makeAdminBinding(f.context.input.repoId);
+  await assert.rejects(cancelRuntime(f.context as never, { runtimeSessionId: f.runtimeSessionId, ruling }, admin), {
+    code: "execution_scope_mismatch",
+  });
+  const receipt = await cancelRuntime(
+    f.context as never,
+    { runtimeSessionId: f.runtimeSessionId, reason: adminReason, ruling },
+    admin,
+  );
+  assert.equal(receipt.detail, "ruling_resolved");
+  const outcomes = f.published.filter((event) => event.type === "runtime_session_outcome_observed");
+  assert.equal(outcomes.length, 1);
+  assert.equal(outcomes[0]!.payload.reasonCode, "ruling_resolved");
+  assert.deepEqual(outcomes[0]!.actor, adminActor);
+  const body = JSON.parse(outcomes[0]!.body!);
+  assert.equal(body.disposition, "abandoned_unproven");
+  assert.equal(body.reason, ruling);
+  assert.deepEqual(body.orphanRecovery, {
+    originalPersonId: "operator",
+    adminPersonId: "admin",
+    reason: adminReason,
+  });
+  assert.equal(findLiveDispatchStreamPath(f.rootDir, f.dispatchId), null, "orphan ruling must archive the live stream");
 });

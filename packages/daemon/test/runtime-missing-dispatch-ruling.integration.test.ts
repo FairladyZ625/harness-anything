@@ -7,7 +7,11 @@ import test from "node:test";
 import type { DispatchLifecycleQuery, DispatchLifecycleRead } from "@harness-anything/kernel";
 import { makeRuntimeSpawner } from "../src/daemon-host/runtime-spawn.ts";
 import { cancelRuntime } from "../src/daemon-host/runtime-spawn-control.ts";
-import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
+import {
+  findLiveDispatchStreamPath,
+  openDispatchStream,
+  readDispatchStreamSummary,
+} from "../src/daemon-host/dispatch-stream.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import type { RuntimeBinding } from "../src/daemon-host/runtime-spawn-types.ts";
@@ -426,4 +430,140 @@ test("a center admin can settle an unreachable edge orphan with a separate audit
   assert.equal(body.reason, ruling);
   assert.equal(body.processStop, "unproven");
   assert.deepEqual(body.orphanRecovery, { originalPersonId: "owner", adminPersonId: "admin", reason });
+});
+
+test("owner --ruling breaks recovery deadlock on an unrecoverable process_lost live stream, archives it, and releases instance capacity", async (t) => {
+  const f = fixture(t),
+    ports = scheduleRuntimePorts();
+  openDispatchStream(f.rootDir, {
+    dispatchId,
+    runtimeSessionId,
+    taskId: null,
+    executionId: null,
+    instanceId: definition.instanceId,
+    startedAt: now,
+    dispatchOpId: "pre-pid-crash-deadlock",
+    kindId: "codex",
+    permissionMode: null,
+    cwd: f.rootDir,
+    prompt: "Pre-PID crash test",
+    model: definition.model,
+    reasoningEffort: null,
+    fast: false,
+    binding,
+    evidenceTrackingVersion: 1,
+  });
+  const admitted = Object.assign(new Error("instance reached launch preparation after ruling"), {
+    code: "fixture_admitted",
+  });
+  const preparedInstances: string[] = [];
+  const spawner = makeRuntimeSpawner({
+    rootDir: f.rootDir,
+    repoId: "missing-dispatch-ruling",
+    daemonGeneration: 1,
+    runtimeNode: { nodeId: "node-a" },
+    runtimeDaemonRoute: {
+      userRoot: path.join(f.rootDir, ".user"),
+      daemonId: "test",
+      endpoint: path.join(f.rootDir, "runtime-process-lost-ruling.sock"),
+    },
+    now: () => now,
+    stream: { publish: () => ({}) as never },
+    runtimeInstances: () => ports.runtimeInstances(),
+    readSettings: () => ({ runtime: { allowedInstances: [definition.instanceId] } }) as never,
+    prepareLaunch: async (instanceId) => {
+      preparedInstances.push(instanceId);
+      throw admitted;
+    },
+    schedule: () => undefined,
+    remote: {
+      ...f.context.input.remote!,
+      readDispatchLifecycle: async (query: DispatchLifecycleQuery) => {
+        const mapped =
+          query.by === "dispatch" && query.dispatchIds.includes(dispatchId)
+            ? ({ by: "session", runtimeSessionId } as const)
+            : query;
+        const read = await f.context.input.remote!.readDispatchLifecycle(mapped);
+        if (read.status !== "ready") return read;
+        return {
+          ...read,
+          rows: read.rows.map((row) => ({
+            ...row,
+            policy: { ...row.policy, canAdoptProcess: true },
+          })),
+        };
+      },
+      existing: async () => null,
+      taskContext: async () => assert.fail("non-task dispatch does not read task context"),
+      publish: async (event: {
+        readonly type: string;
+        readonly payload: Record<string, unknown>;
+        readonly opId: string;
+        readonly resultBody?: string;
+      }) => {
+        await f.context.publishRuntimeEvent(
+          event.type as never,
+          event.payload as never,
+          event.opId,
+          binding,
+          event.resultBody,
+        );
+        return {
+          event: { type: event.type, payload: event.payload },
+          receipt: { outcome: "applied" },
+        };
+      },
+      archive: async () => ({ outcome: "applied" }),
+    },
+  });
+  t.after(() => spawner.close());
+
+  // 1. Daemon restart adoption observes no recorded PID, appends process_lost, and fails closed with runtime_recovery_pending.
+  const firstAdopt = await spawner.adopt();
+  assert.equal(firstAdopt[0]?.outcome, "failed");
+  assert.equal((firstAdopt[0]?.error as { code?: string })?.code, "runtime_recovery_pending");
+  assert.match((firstAdopt[0]?.error as { message?: string })?.message ?? "", /--ruling/u);
+  const processLostAfterAdopt =
+    readDispatchStreamSummary(f.rootDir, dispatchId)?.records.filter((record) => record.kind === "process_lost")
+      .length ?? 0;
+  assert.equal(processLostAfterAdopt, 1, "adoption must record process_lost");
+
+  // 2. Instance capacity is blocked while the unrecoverable attempt remains open.
+  const spawnAction = {
+    prompt: "admit after deadlock",
+    cwd: { scope: "repo-root" },
+    dispatchKey: "deadlock-probe",
+    runtimeInstanceId: definition.instanceId,
+  };
+  await assert.rejects(spawner.spawn(spawnAction, binding), { code: "runtime_recovery_pending" });
+
+  // 3. Plain cancel without --ruling stays fail-closed.
+  await assert.rejects(spawner.cancel({ runtimeSessionId }, binding), { code: "runtime_recovery_pending" });
+  assert.notEqual(findLiveDispatchStreamPath(f.rootDir, dispatchId), null);
+
+  // 4. Explicit owner --ruling settles as ruling_resolved, archives the live stream, and immediately unblocks instance capacity.
+  const receipt = await spawner.cancel(
+    { runtimeSessionId, ruling: "Owner abandons unrecoverable pre-PID dispatch" },
+    binding,
+  );
+  assert.equal(receipt.detail, "ruling_resolved");
+  assert.equal(f.session.outcome, "unknown");
+  assert.equal(findLiveDispatchStreamPath(f.rootDir, dispatchId), null, "dead live stream must be archived");
+
+  // 5. Repeated --ruling is idempotent.
+  const repeated = await spawner.cancel(
+    { runtimeSessionId, ruling: "Owner abandons unrecoverable pre-PID dispatch" },
+    binding,
+  );
+  assert.equal(repeated.detail, "already-exited");
+  assert.equal(f.published.filter((event) => event.type === "runtime_session_outcome_observed").length, 1);
+
+  // 6. Subsequent spawn on the SAME instance succeeds (reaches launch preparation) and re-adopt appends no new process_lost.
+  await assert.rejects(
+    spawner.spawn({ ...spawnAction, dispatchKey: "deadlock-probe-after-ruling" }, binding),
+    admitted,
+  );
+  assert.deepEqual(preparedInstances, [definition.instanceId]);
+  await spawner.adopt();
+  assert.equal(findLiveDispatchStreamPath(f.rootDir, dispatchId), null);
 });
