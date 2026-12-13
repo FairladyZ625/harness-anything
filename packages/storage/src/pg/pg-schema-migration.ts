@@ -347,6 +347,19 @@ export async function inspectPostgresSchema(
   });
 }
 
+/**
+ * Additive ledger tables whose runtime callers degrade gracefully (`42P01` / missing table grant)
+ * during an online expand window before `ha migrate pg` runs (dec_659E15CF).
+ * Note: `inspectPostgresSchema` / `ha migrate pg --check` still reports them as required, and once
+ * the table exists in the DB, missing columns or missing RLS/scope policies still fail closed.
+ */
+const RUNTIME_EXPAND_OPTIONAL_TABLES = new Set<string>(["ha_attach_migration_watermarks"]);
+
+function isRuntimeExpandOptionalPrivilege(entry: string): boolean {
+  const parts = entry.split(":");
+  return parts.length === 3 && RUNTIME_EXPAND_OPTIONAL_TABLES.has(parts[1]!);
+}
+
 /** Startup guard for `ha_runtime` connections: fails fast with an actionable migration message before queries run. */
 export async function verifyPostgresRuntimeSchema(
   client: PoolClient,
@@ -354,8 +367,26 @@ export async function verifyPostgresRuntimeSchema(
 ): Promise<void> {
   const detected = capabilities ?? (await detectPgDialectCapabilities(client)),
     currentUser = (await client.query<{ readonly current_user: string }>("SELECT current_user")).rows[0]!.current_user,
-    inspection = await inspectPostgresSchema(client, { capabilities: detected, runtimeRole: currentUser });
-  if (!inspection.migrationRequired) return;
+    rawInspection = await inspectPostgresSchema(client, { capabilities: detected, runtimeRole: currentUser }),
+    missingTables = rawInspection.missingTables.filter((table) => !RUNTIME_EXPAND_OPTIONAL_TABLES.has(table)),
+    missingRuntimePrivileges = rawInspection.missingRuntimePrivileges.filter(
+      (entry) => !isRuntimeExpandOptionalPrivilege(entry),
+    ),
+    blockingMigrationRequired =
+      missingTables.length > 0 ||
+      rawInspection.missingColumns.length > 0 ||
+      rawInspection.legacyNotNullColumns.length > 0 ||
+      rawInspection.missingConstraints.length > 0 ||
+      rawInspection.unvalidatedConstraints.length > 0 ||
+      rawInspection.missingRlsTables.length > 0 ||
+      missingRuntimePrivileges.length > 0;
+  if (!blockingMigrationRequired) return;
+  const inspection: PostgresSchemaInspection = {
+    ...rawInspection,
+    migrationRequired: blockingMigrationRequired,
+    missingTables,
+    missingRuntimePrivileges,
+  };
   const detail = summarizeSchemaGaps(inspection);
   throw new PostgresSchemaMigrationError(
     "pg_schema_migration_required",

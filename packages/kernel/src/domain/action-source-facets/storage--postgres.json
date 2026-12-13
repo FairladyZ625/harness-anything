@@ -75,6 +75,12 @@
         "order": 65
       },
       {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readAttachMigrationScanWatermarks:fdbf38477ecb2db17c61c406ddcf77f3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical"
+      },
+      {
         "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readBatch:df1c98573f6dee8b94d628365cadd2c2",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -150,6 +156,12 @@
         "role": "technical-port",
         "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
         "order": 71
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.recordAttachMigrationScanWatermarks.record:5149689f1a2f692daedab6a628712140",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical"
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-event-store.ts#executePostgresAppend:d46dfe562b7c2878cfb10f47ef8d82e8",

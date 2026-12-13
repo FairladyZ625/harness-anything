@@ -15,6 +15,12 @@ import {
   STANDARD_POSTGRES_DIALECT_CAPABILITIES,
   type PgDialectCapabilities,
 } from "../../src/postgres/index.ts";
+import {
+  executePostgresReadAttachMigrationWatermarks,
+  executePostgresRecordAttachMigrationWatermarks,
+} from "../../src/postgres/pg-attach-migration-watermarks.ts";
+import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
+import type { Pool } from "pg";
 
 test("expectedPostgresSchemaShape derives tables, nullable columns, and validated constraints from SSoT DDL", () => {
   const shape = expectedPostgresSchemaShape(STANDARD_POSTGRES_DIALECT_CAPABILITIES);
@@ -26,6 +32,18 @@ test("expectedPostgresSchemaShape derives tables, nullable columns, and validate
   assert.ok(shape.columnsByTable.ha_content_blobs?.includes("body"));
   assert.ok(shape.columnsByTable.ha_events?.includes("list_row"));
   assert.ok(shape.columnsByTable.ha_events?.includes("read_index_version"));
+  assert.deepEqual(shape.columnsByTable.ha_attach_migration_watermarks, [
+    "migration_name",
+    "policy_epoch",
+    "project_id",
+    "readers",
+    "repo_id",
+    "scanned_revision",
+    "tenant_id",
+    "updated_at",
+  ]);
+  assert.ok(shape.rlsTables.includes("ha_attach_migration_watermarks"));
+  assert.ok(shape.runtimeTables.includes("ha_attach_migration_watermarks"));
   assert.deepEqual(shape.nullableColumns, [{ table: "ha_content_blobs", column: "body" }]);
   assert.deepEqual(shape.validatedConstraints, [
     { table: "ha_content_blobs", constraint: "ha_content_blobs_storage_backend_check" },
@@ -88,4 +106,86 @@ test("redactPostgresUrl scrubs credentials and masks unparseable connection stri
     "postgres://postgres@127.0.0.1:5432/postgres",
   );
   assert.equal(redactPostgresUrl("host=127.0.0.1 user=ha_runtime password=topsecret"), "<postgres-connection>");
+});
+
+test("attach-migration watermark PG helpers skip cleanly during expand window and propagate RLS or DB errors", async () => {
+  const scope = { tenantId: "t1", projectId: "p1", policyEpoch: 1, readers: ["r1"] };
+  const makeMockPool = (onQuery: (sql: string) => unknown): Pool =>
+    ({
+      connect: async () => ({
+        on: () => undefined,
+        off: () => undefined,
+        removeListener: () => undefined,
+        query: async (sql: string) => {
+          const text = String(sql).trim();
+          if (text === "BEGIN" || text.startsWith("BEGIN ") || text === "COMMIT" || text === "ROLLBACK")
+            return { rows: [] };
+          if (text.includes("set_config")) return { rows: [] };
+          return onQuery(text);
+        },
+        release: () => undefined,
+      }),
+    }) as unknown as Pool;
+
+  // 1. Expand window (missing table or missing table privilege -> to_regclass/has_table_privilege returns false):
+  //    returns [] / no-op without querying the absent table.
+  let tableQueriesDuringExpand = 0;
+  const expandPool = makeMockPool((sql) => {
+    if (sql.includes("to_regclass")) return { rows: [{ allowed: false }] };
+    if (sql.includes("ha_attach_migration_watermarks")) tableQueriesDuringExpand += 1;
+    return { rows: [] };
+  });
+  assert.deepEqual(await executePostgresReadAttachMigrationWatermarks(expandPool, scope, "repo-1"), []);
+  await executePostgresRecordAttachMigrationWatermarks(expandPool, scope, "repo-1", [
+    { migration: "settings.ci", revision: 10 },
+  ]);
+  assert.equal(tableQueriesDuringExpand, 0);
+
+  // 2. Negative control: write 42501 WITH table privileges (active RLS policy violation) MUST propagate!
+  const rlsViolationPool = makeMockPool((sql) => {
+    if (sql.includes("to_regclass")) return { rows: [{ allowed: true }] };
+    if (sql.includes("ha_attach_migration_watermarks"))
+      throw Object.assign(
+        new Error('new row violates row-level security policy for table "ha_attach_migration_watermarks"'),
+        {
+          code: "42501",
+        },
+      );
+    return { rows: [] };
+  });
+  await assert.rejects(
+    () =>
+      executePostgresRecordAttachMigrationWatermarks(rlsViolationPool, scope, "repo-1", [
+        { migration: "settings.ci", revision: 10 },
+      ]),
+    (error: unknown) => error instanceof Error && (error as { code?: string }).code === "42501",
+  );
+
+  // 3. Negative control: real DB/network failures (e.g. 57P01 admin shutdown) MUST propagate on both read & write.
+  const dbDownPool = makeMockPool((sql) => {
+    if (sql.includes("to_regclass")) return { rows: [{ allowed: true }] };
+    if (sql.includes("ha_attach_migration_watermarks"))
+      throw Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" });
+    return { rows: [] };
+  });
+  await assert.rejects(
+    () => executePostgresReadAttachMigrationWatermarks(dbDownPool, scope, "repo-1"),
+    (error: unknown) => error instanceof Error && (error as { code?: string }).code === "57P01",
+  );
+  await assert.rejects(
+    () =>
+      executePostgresRecordAttachMigrationWatermarks(dbDownPool, scope, "repo-1", [
+        { migration: "settings.ci", revision: 10 },
+      ]),
+    (error: unknown) => error instanceof Error && (error as { code?: string }).code === "57P01",
+  );
+
+  // 4. Invalid watermark payload rejected before touching DB.
+  await assert.rejects(
+    () =>
+      executePostgresRecordAttachMigrationWatermarks(dbDownPool, scope, "repo-1", [
+        { migration: "settings.ci", revision: -1 },
+      ]),
+    (error: unknown) => error instanceof TaskEventStoreError && error.code === "invalid_write_plan",
+  );
 });

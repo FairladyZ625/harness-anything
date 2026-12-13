@@ -153,6 +153,16 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
     readContentBlob,
     readContentBlobRange,
     readContentBlobSize,
+    readAttachMigrationScanWatermarks: () =>
+      new Map(execute({ operation: "attach-migration-watermarks" }) as readonly (readonly [string, number])[]),
+    recordAttachMigrationScanWatermarks: (watermarks) => {
+      writable();
+      const record = () => {
+        execute({ operation: "record-attach-migration-watermarks", watermarks });
+      };
+      if (options.withAppendFence) options.withAppendFence(record);
+      else record();
+    },
     layout: () => "sharded-sha256-2/v1",
     append: (bundle) => {
       writable();

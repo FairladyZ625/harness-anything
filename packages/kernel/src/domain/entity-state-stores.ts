@@ -683,6 +683,7 @@ const physicalSourceStoreRows = Object.freeze([
       "ha_replication_positions",
       "ha_replication_slots",
       "ha_repo_sync_watermarks",
+      "ha_attach_migration_watermarks",
     ],
   },
   {

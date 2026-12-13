@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
+import { dualSyncFixture } from "./fleet-dual-sync.fixture.ts";
 import { runtimeProcessFixture } from "./fixtures/runtime-process.ts";
 import { fleetFixture, git, initRepo } from "./fleet-runtime-recovery.fixtures.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
@@ -219,6 +220,138 @@ test(
         dispatchKey: "p10-edge-mismatch",
       }),
       { code: "edge_push_url_mismatch" },
+    );
+  },
+);
+
+test(
+  "edge review dispatch issues 1 WAN runtimeContext.read per spawn and reads fresh context on subsequent dispatches",
+  { timeout: 120_000 },
+  async (t) => {
+    const fixture = await dualSyncFixture(scheduleRuntimePorts().runtimeInstances());
+    t.after(() => fixture.close());
+
+    let runtimeContextReadCalls = 0;
+    const originalRead = fixture.host.read;
+    Object.defineProperty(fixture.host, "read", {
+      configurable: true,
+      value: async (...args: Parameters<typeof originalRead>) => {
+        if (args[1] === "repo.tasks.runtimeContext.read") runtimeContextReadCalls += 1;
+        return originalRead(...args);
+      },
+    });
+
+    const created = await fixture.createTask(
+        "node-one",
+        "task-p12-review-read",
+        "P12 review read ratchet",
+        "docs-task",
+      ),
+      executionId = "execution-p12-review-read";
+    assert.equal(
+      (await fixture.edgeTask("node-one", { kind: "task-start", taskId: created.taskId, executionId })).ok,
+      true,
+    );
+    writeFileSync(path.join(fixture.repo, "p12-review-evidence.md"), "Verified cut.\n");
+    const artifact = await fixture.centerRun({
+      kind: "task-artifact-add",
+      taskId: created.taskId,
+      source: "p12-review-evidence.md",
+      destination: "p12-review-evidence.md",
+    });
+    assert.equal(artifact.outcome, "applied", JSON.stringify(artifact));
+    await fixture.waitPublished(String(artifact.opId));
+    assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+    fixture.writeWorktree(
+      "node-one",
+      `${created.packagePath}/closeout.md`,
+      "# Closeout\n\n## Summary\n\nP12 review dispatch read ratchet.\n\n" +
+        "## Verification\n\nChecked artifact.\n\n## Residual Risk\n\nNone.\n\n" +
+        "## Same Mechanism Elsewhere\n\nNone.\n",
+    );
+    assert.equal(
+      (await fixture.edgeTask("node-one", { kind: "task-submit", taskId: created.taskId, executionId })).ok,
+      true,
+    );
+    assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+
+    const config = fixture.channel("node-one");
+    const runtime = openFleetEdgeRuntime({
+      readBinding: () => fixture.owners.binding("node-one"),
+      readAccessToken: fixture.owners.readAccessToken("node-one"),
+      controlBinding: () => fixture.owners.binding("node-one"),
+      resolveLocation: () => ({ ...config, method: "repo.agentRuntime.spawn", action: {} }),
+      daemonGeneration: 1,
+      daemonRoute: {
+        userRoot: path.join(fixture.root, "p12-review-user"),
+        daemonId: "p12-review-daemon",
+        endpoint: path.join(fixture.root, "p12-review.sock"),
+      },
+      ports: scheduleRuntimePorts(),
+      launch: (_prepared, persistence) => {
+        const proc = runtimeProcessFixture(t, persistence);
+        let output: ((chunk: string) => void) | null = null;
+        return {
+          ...proc,
+          onOutput: (listener) => {
+            output = listener;
+          },
+          onErrorOutput: () => undefined,
+          onExit: (listener) => {
+            proc.onExit(listener);
+            queueMicrotask(() => {
+              output?.(
+                `${JSON.stringify({ type: "thread.started", thread_id: "p12-review-thread" })}\n${JSON.stringify({ type: "item.completed", item: { id: "message", type: "agent_message", text: "reviewed" } })}\n${JSON.stringify({ type: "turn.completed" })}\n`,
+              );
+              proc.exit(0);
+            });
+          },
+        };
+      },
+    });
+    fixture.track(() => runtime.close());
+
+    runtimeContextReadCalls = 0;
+    const firstReview = await runtime.run("repo.agentRuntime.spawn", {
+      taskId: created.taskId,
+      executionId,
+      role: "reviewer",
+      runtimeInstanceId: definition.instanceId,
+      cwd: { scope: "repo-root" },
+      prompt: "Review the submitted cut.",
+      dispatchKey: "p12-review-read-1",
+    });
+    assert.equal(firstReview.outcome, "applied", JSON.stringify(firstReview));
+    assert.equal(
+      runtimeContextReadCalls,
+      1,
+      "single edge review dispatch must issue strictly 1 WAN repo.tasks.runtimeContext.read, not 2",
+    );
+
+    // Negative control: a second distinct review dispatch must perform a fresh read (no stale cross-dispatch cache)
+    // and reject a mismatched reviewTarget digest with review_cut_superseded.
+    await assert.rejects(
+      runtime.run("repo.agentRuntime.spawn", {
+        taskId: created.taskId,
+        executionId,
+        role: "reviewer",
+        reviewTarget: {
+          kind: "task",
+          taskId: created.taskId,
+          executionId,
+          digest: `sha256:${"0".repeat(64)}`,
+        },
+        runtimeInstanceId: definition.instanceId,
+        cwd: { scope: "repo-root" },
+        prompt: "Review stale cut digest.",
+        dispatchKey: "p12-review-read-stale-digest",
+      }),
+      { code: "review_cut_superseded" },
+    );
+    assert.equal(
+      runtimeContextReadCalls,
+      2,
+      "each distinct review dispatch must read fresh runtimeContext from center without cross-dispatch stale caching",
     );
   },
 );
