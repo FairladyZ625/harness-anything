@@ -102,15 +102,27 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
     };
   Atomics.store(heartbeat, 0, nowMs());
   histogram.enable();
+  let previousCpu = process.cpuUsage(),
+    previousSampleNs = process.hrtime.bigint();
   const sampleMetrics = (): void => {
     memoryLedger.sample();
-    const memory = process.memoryUsage();
+    const memory = process.memoryUsage(),
+      currentCpu = process.cpuUsage(),
+      currentNs = process.hrtime.bigint(),
+      userUs = Math.max(0, currentCpu.user - previousCpu.user),
+      systemUs = Math.max(0, currentCpu.system - previousCpu.system),
+      wallUs = Math.max(0, Number((currentNs - previousSampleNs) / 1_000n)),
+      cpuPct = wallUs > 0 ? (100 * (userUs + systemUs)) / wallUs : 0;
+    previousCpu = currentCpu;
+    previousSampleNs = currentNs;
     send({
       type: "metrics",
       metrics: {
         sampledAt: new Date().toISOString(),
         ...memory,
         memory: memoryLedger.snapshot(memory),
+        cpuUsage: { userUs, systemUs, wallUs, cpuPct },
+        workerChurn: memoryLedger.churnSnapshot(),
         activeHandles: (process as NodeJS.Process & { _getActiveHandles(): readonly unknown[] })._getActiveHandles()
           .length,
         activeResources: process.getActiveResourcesInfo().length,

@@ -52,3 +52,68 @@ test("an unresponsive isolate is counted without fabricating a zero heap sample"
     ledger.close();
   }
 });
+
+function fakeWorker(threadId: number, threadName = "WorkerThread") {
+  const child = new EventEmitter() as EventEmitter & {
+    threadId: number;
+    threadName: string;
+    getHeapStatistics: () => Promise<unknown>;
+  };
+  Object.assign(child, {
+    threadId,
+    threadName,
+    getHeapStatistics: async () => ({ total_heap_size: 10, used_heap_size: 5, external_memory: 1 }),
+  });
+  return child;
+}
+
+test("workerChurn tracks per-role spawn, exit and active counts with bounded role buckets", () => {
+  const ledger = openDaemonMemoryLedger();
+  try {
+    const w1 = fakeWorker(101, "repo-writer");
+    const w2 = fakeWorker(102, "WorkerThread");
+    const w3 = fakeWorker(103, "replica-obj-gc");
+    const w4 = fakeWorker(104, "repo-orchestration-2");
+    process.emit("worker", w1 as unknown as Worker);
+    process.emit("worker", w2 as unknown as Worker);
+    // Late synchronous labelWorkerMemory call after `new Worker(...)` must reattribute from unknown.
+    labelWorkerMemory(w2 as unknown as Worker, "fleet-mirror-mat");
+    process.emit("worker", w3 as unknown as Worker);
+    process.emit("worker", w4 as unknown as Worker);
+
+    const mid = ledger.churnSnapshot();
+    assert.deepEqual(mid.byRole["repo-writer"], { spawnCount: 1, exitCount: 0, activeCount: 1 });
+    assert.deepEqual(mid.byRole["fleet-mirror-mat"], { spawnCount: 1, exitCount: 0, activeCount: 1 });
+    assert.deepEqual(mid.byRole["replica-obj-gc"], { spawnCount: 1, exitCount: 0, activeCount: 1 });
+    assert.deepEqual(mid.byRole["repo-orchestration"], { spawnCount: 1, exitCount: 0, activeCount: 1 });
+    assert.equal(mid.byRole.unknown, undefined);
+
+    w1.emit("exit", 0);
+    w2.emit("exit", 0);
+    const w1Again = fakeWorker(105, "repo-writer");
+    process.emit("worker", w1Again as unknown as Worker);
+    w1Again.emit("exit", 0);
+    w3.emit("exit", 0);
+    w4.emit("exit", 0);
+
+    // Flood with 80 distinct threadIds and dynamic role names; buckets must stay bounded and never grow by threadId.
+    for (let index = 0; index < 80; index += 1) {
+      const transient = fakeWorker(1_000 + index, `dynamic-role-${index}`);
+      process.emit("worker", transient as unknown as Worker);
+      transient.emit("exit", 0);
+    }
+
+    const final = ledger.churnSnapshot();
+    assert.deepEqual(final.byRole["repo-writer"], { spawnCount: 2, exitCount: 2, activeCount: 0 });
+    assert.deepEqual(final.byRole["fleet-mirror-mat"], { spawnCount: 1, exitCount: 1, activeCount: 0 });
+    assert.deepEqual(final.byRole["replica-obj-gc"], { spawnCount: 1, exitCount: 1, activeCount: 0 });
+    assert.deepEqual(final.byRole["repo-orchestration"], { spawnCount: 1, exitCount: 1, activeCount: 0 });
+    assert.equal(final.activeCount, 0);
+    assert.equal(final.spawnCount, 85);
+    assert.equal(final.exitCount, 85);
+    assert.ok(Object.keys(final.byRole).length <= 48, `unbounded role map: ${Object.keys(final.byRole).length}`);
+    assert.ok((final.byRole.other?.spawnCount ?? 0) > 0, "overflow dynamic roles must fold into 'other'");
+  } finally {
+    ledger.close();
+  }
+});

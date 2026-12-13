@@ -1,9 +1,10 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { Worker } from "node:worker_threads";
 import { openDaemonDiagnostics } from "../src/daemon-host/daemon-diagnostics.ts";
 import { withDaemonObservation } from "../src/daemon-host/daemon-operation.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
@@ -101,6 +102,146 @@ test(
         assert.ok(stall >= 20, `measured stall ${stall}ms`);
       } finally {
         await transport.stop();
+        await diagnostics.close();
+      }
+    } finally {
+      removeTempRepository(root);
+    }
+  },
+);
+
+async function spawnAndWaitExit(name: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const worker = new Worker("setImmediate(() => {});", { eval: true, name });
+    worker.once("error", reject);
+    worker.once("exit", (code) =>
+      code === 0 ? resolve() : reject(new Error(`ephemeral worker ${name} exited ${code}`)),
+    );
+  });
+}
+
+test(
+  "diagnostics metrics carry windowed cpuUsage, bounded workerChurn and prune detached writeQueues",
+  { timeout: 30_000 },
+  async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-diag-cpu-churn-")),
+      endpoint = localUserDaemonEndpoint(root, "diagnostics-cpu-churn");
+    let attachedRepos = ["repo-a", "repo-b"];
+    try {
+      // Burn a measured CPU burst BEFORE openDaemonDiagnostics so we verify the first sample
+      // does not attribute prior process CPU time into the initial diagnostics window.
+      const preBurn = process.cpuUsage();
+      const preStart = process.hrtime.bigint();
+      while (process.hrtime.bigint() - preStart < 300_000_000n) {
+        Math.sqrt(12345.6789);
+      }
+      const burnedBeforeOpen = process.cpuUsage(preBurn);
+
+      const diagnostics = await openDaemonDiagnostics({
+        userRoot: root,
+        daemonId: "diagnostics-cpu-churn",
+        endpoint,
+        heartbeatMs: 20,
+        metricsIntervalMs: 80,
+        writeQueues: () => attachedRepos.map((repoId) => ({ repoId, queueDepth: 1 })),
+      });
+      try {
+        type CpuUsageMetric = { userUs: number; systemUs: number; wallUs: number; cpuPct: number };
+        type RoleChurn = { spawnCount: number; exitCount: number; activeCount: number };
+        type WorkerChurnMetric = {
+          spawnCount: number;
+          exitCount: number;
+          activeCount: number;
+          byRole: Record<string, RoleChurn>;
+        };
+        type MetricsPayload = {
+          sampledAt: string;
+          cpuUsage?: CpuUsageMetric;
+          workerChurn?: WorkerChurnMetric;
+        };
+
+        const firstSnapshot = await until(async () => {
+          const value = await requestDaemonJsonRpcAt(
+            daemonDiagnosticsEndpoint(endpoint),
+            "daemon.status",
+            {},
+            500,
+            2_000,
+          );
+          return value.metrics !== null && value.metrics !== undefined ? value : null;
+        });
+        const firstMetrics = firstSnapshot.metrics as MetricsPayload;
+        assert.ok(firstMetrics.cpuUsage, "metrics.cpuUsage must be present");
+        assert.ok(firstMetrics.workerChurn, "metrics.workerChurn must be present");
+        const firstCpu = firstMetrics.cpuUsage;
+        assert.ok(Number.isFinite(firstCpu.userUs) && firstCpu.userUs >= 0);
+        assert.ok(Number.isFinite(firstCpu.systemUs) && firstCpu.systemUs >= 0);
+        assert.ok(Number.isFinite(firstCpu.wallUs) && firstCpu.wallUs >= 0);
+        assert.ok(Number.isFinite(firstCpu.cpuPct) && firstCpu.cpuPct >= 0);
+        assert.equal(
+          firstCpu.cpuPct,
+          firstCpu.wallUs > 0 ? (100 * (firstCpu.userUs + firstCpu.systemUs)) / firstCpu.wallUs : 0,
+        );
+        // The pre-openDaemonDiagnostics CPU burst must not appear in the first window.
+        assert.ok(
+          firstCpu.userUs < burnedBeforeOpen.user,
+          `prior CPU (${burnedBeforeOpen.user}us) leaked into initial window: ${JSON.stringify(firstCpu)}`,
+        );
+
+        await spawnAndWaitExit("fleet-mirror-mat");
+        await spawnAndWaitExit("fleet-mirror-mat");
+        await spawnAndWaitExit("replica-obj-gc");
+        // Detach repo-b so the next metrics snapshot drops it from trace.writeQueues.
+        attachedRepos = ["repo-a"];
+
+        const secondSnapshot = await until(async () => {
+          const value = await requestDaemonJsonRpcAt(
+            daemonDiagnosticsEndpoint(endpoint),
+            "daemon.status",
+            {},
+            500,
+            2_000,
+          );
+          const m = value.metrics as MetricsPayload | null;
+          const queues = (value.trace as Record<string, unknown> | undefined)?.writeQueues as
+            | { repoId: string }[]
+            | undefined;
+          if (
+            !m ||
+            m.sampledAt === firstMetrics.sampledAt ||
+            !m.cpuUsage ||
+            (m.workerChurn?.byRole?.["fleet-mirror-mat"]?.exitCount ?? 0) < 2 ||
+            (m.workerChurn?.byRole?.["replica-obj-gc"]?.exitCount ?? 0) < 1 ||
+            queues?.some((row) => row.repoId === "repo-b")
+          ) {
+            return null;
+          }
+          return value;
+        });
+
+        const secondMetrics = secondSnapshot.metrics as MetricsPayload;
+        const secondCpu = secondMetrics.cpuUsage!;
+        assert.ok(secondCpu.wallUs > 0);
+        assert.ok(secondCpu.userUs >= 0 && secondCpu.systemUs >= 0);
+        assert.equal(secondCpu.cpuPct, (100 * (secondCpu.userUs + secondCpu.systemUs)) / secondCpu.wallUs);
+        const churn = secondMetrics.workerChurn!;
+        assert.deepEqual(churn.byRole["fleet-mirror-mat"], { spawnCount: 2, exitCount: 2, activeCount: 0 });
+        assert.deepEqual(churn.byRole["replica-obj-gc"], { spawnCount: 1, exitCount: 1, activeCount: 0 });
+        assert.equal(churn.byRole.diagnostics?.activeCount, 1);
+
+        const logRecords = readdirSync(path.join(root, "logs"))
+          .filter((name) => name.includes("diagnostics"))
+          .flatMap((name) =>
+            readFileSync(path.join(root, "logs", name), "utf8")
+              .split("\n")
+              .filter((line) => line.startsWith("{"))
+              .map((line) => JSON.parse(line) as { reason?: string; metrics?: MetricsPayload }),
+          );
+        const persisted = logRecords.filter(
+          (row) => row.reason === "metrics" && row.metrics?.cpuUsage && row.metrics?.workerChurn,
+        );
+        assert.ok(persisted.length >= 2, "diagnostics worker must persist cpuUsage and workerChurn to JSONL");
+      } finally {
         await diagnostics.close();
       }
     } finally {
