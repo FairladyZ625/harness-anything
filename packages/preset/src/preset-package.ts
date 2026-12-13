@@ -8,6 +8,7 @@ import type { PresetDocumentV1 } from "./preset.contract.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { parseDocument as parseYamlDocument } from "yaml";
 
 export function decodePresetPackageV3(root: string): DecodedPresetPackageV3 {
   return decodePackage(path.resolve(root), true);
@@ -119,13 +120,12 @@ export function isPresetDocumentV1(value: unknown): value is PresetDocumentV1 {
 export function presetDocumentValue(body: string): Record<string, unknown> | null {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/u.exec(body);
   if (!match) return null;
+  const document = parseYamlDocument(match[1]!, { uniqueKeys: true });
+  if (document.errors.length > 0) return null;
+  const frontmatter = document.toJS({ maxAliasCount: 0 });
+  if (!isPresetResolutionRecord(frontmatter)) return null;
   return {
-    ...Object.fromEntries(
-      match[1]!.split(/\r?\n/u).flatMap((line) => {
-        const field = /^([A-Za-z][A-Za-z0-9]*):\s*(.*)$/u.exec(line);
-        return field ? [[field[1]!, field[2]!]] : [];
-      }),
-    ),
+    ...frontmatter,
     body: match[2]!,
   };
 }

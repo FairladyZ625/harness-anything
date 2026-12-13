@@ -6,7 +6,7 @@ import {
   type ObserveTailResult,
 } from "@harness-anything/daemon/internal/protocol/daemon-protocol-results";
 import type { JsonObject } from "@harness-anything/daemon/internal/protocol/json-rpc-types";
-import { requestWindowMetrics } from "./metrics-summary.ts";
+import { createRequestWindowMetricsAccumulator } from "./metrics-summary.ts";
 import { daemonOption } from "./control-support.ts";
 import { firstCliCommandIndex } from "../cli/thin-command-help.ts";
 
@@ -50,22 +50,27 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
   });
   const client = await openDaemonJsonRpcClientAt(target.socketPath);
   try {
-    const untilMs = Date.now();
-    const retained = await readMetricsHistory(async (cursor) => {
-      const result = await client.request("observe.tail", {
-        repo: { repoId: target.repoId },
-        payload: {
-          kind: "repo-log",
-          direction: "history",
-          ...(cursor ? { cursor: cursor as unknown as JsonObject } : {}),
-        },
-      });
-      if (result.ok === false && typeof result.code === "string" && typeof result.rejectionExplanation === "string")
-        throw Object.assign(new Error(result.rejectionExplanation), { code: result.code });
-      const errors = validateObserveTailResult(result);
-      if (errors.length) throw new Error(`Invalid observe.tail result: ${errors.join("; ")}`);
-      return result as unknown as ObserveTailResult;
-    });
+    const untilMs = Date.now(),
+      sinceMs = untilMs - windows[window as keyof typeof windows];
+    const streamed = await streamMetricsHistory(
+      async (cursor) => {
+        const result = await client.request("observe.tail", {
+          repo: { repoId: target.repoId },
+          payload: {
+            kind: "repo-log",
+            direction: "history",
+            ...(cursor ? { cursor: cursor as unknown as JsonObject } : {}),
+          },
+        });
+        if (result.ok === false && typeof result.code === "string" && typeof result.rejectionExplanation === "string")
+          throw codedMetricsError(result.rejectionExplanation, result.code);
+        const errors = validateObserveTailResult(result);
+        if (errors.length) throw new Error(`Invalid observe.tail result: ${errors.join("; ")}`);
+        return result as unknown as ObserveTailResult;
+      },
+      sinceMs,
+      untilMs,
+    );
     return {
       schema: "daemon-request-metrics/v1",
       ok: true,
@@ -73,16 +78,70 @@ export async function runDaemonMetrics(argv: readonly string[], userRoot: string
       repoId: target.repoId,
       window,
       source: "repo-log",
-      history: retained.history,
-      ...requestWindowMetrics(retained.records, untilMs - windows[window as keyof typeof windows], untilMs),
+      history: streamed.history,
+      ...streamed.metrics,
     };
   } finally {
     client.close();
   }
 }
 
+function codedMetricsError(message: string, code: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
+
+/** Stream history pages directly into bounded-memory metrics without retaining raw records. */
+export async function streamMetricsHistory(
+  read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>,
+  sinceMs = Number.NEGATIVE_INFINITY,
+  untilMs = Number.POSITIVE_INFINITY,
+) {
+  const accumulator = createRequestWindowMetricsAccumulator(sinceMs, untilMs);
+  let cursor: ObserveTailCursor | undefined,
+    pages = 0;
+  while (true) {
+    const page = await read(cursor);
+    pages += 1;
+    if (page.status !== "ready")
+      throw codedMetricsError(
+        `Metrics history ${page.status}: ${JSON.stringify(page.status === "gap" ? page.gap : page.status === "unavailable" ? page.unavailable : {})}`,
+        "service_rejected",
+      );
+    let reachedWindowCutoff = false;
+    for (const item of page.items) {
+      const at = "at" in item ? item.at : undefined;
+      const atMs = typeof at === "string" ? Date.parse(at) : Number.NaN;
+      if (!Number.isFinite(atMs) || atMs > untilMs) continue;
+      if (atMs < sinceMs) {
+        reachedWindowCutoff = true;
+        continue;
+      }
+      accumulator.add(item as Readonly<Record<string, unknown>>);
+    }
+    if (reachedWindowCutoff)
+      return {
+        metrics: accumulator.finish(),
+        history: { pages, retainedHistoryExhausted: false, windowCutoffReached: true, sourceCursor: page.sourceCursor },
+      };
+    if (page.done)
+      return {
+        metrics: accumulator.finish(),
+        history: { pages, retainedHistoryExhausted: true, sourceCursor: page.sourceCursor },
+      };
+    if (page.historyCursor === null || JSON.stringify(page.historyCursor) === JSON.stringify(cursor))
+      throw codedMetricsError("Metrics history cursor did not advance.", "service_rejected");
+    cursor = page.historyCursor;
+  }
+}
+
 /** History cursor moves backward; only the reader's done signal proves retained history exhausted. */
-export async function readMetricsHistory(read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>) {
+export async function readMetricsHistory(
+  read: (cursor?: ObserveTailCursor) => Promise<ObserveTailResult>,
+  sinceMs = Number.NEGATIVE_INFINITY,
+  untilMs = Number.POSITIVE_INFINITY,
+) {
   const records: Readonly<Record<string, unknown>>[] = [];
   let cursor: ObserveTailCursor | undefined,
     pages = 0;
@@ -96,7 +155,17 @@ export async function readMetricsHistory(read: (cursor?: ObserveTailCursor) => P
         ),
         { code: "service_rejected" },
       );
-    records.push(...page.items.map((item) => ({ ...item })));
+    const datedItems = page.items.flatMap((item) => {
+      const at = "at" in item ? item.at : undefined;
+      const atMs = typeof at === "string" ? Date.parse(at) : Number.NaN;
+      return Number.isFinite(atMs) && atMs <= untilMs ? [{ item, atMs }] : [];
+    });
+    records.push(...datedItems.filter(({ atMs }) => atMs >= sinceMs).map(({ item }) => ({ ...item })));
+    if (datedItems.some(({ atMs }) => atMs < sinceMs))
+      return {
+        records,
+        history: { pages, retainedHistoryExhausted: false, windowCutoffReached: true, sourceCursor: page.sourceCursor },
+      };
     if (page.done)
       return { records, history: { pages, retainedHistoryExhausted: true, sourceCursor: page.sourceCursor } };
     if (page.historyCursor === null || JSON.stringify(page.historyCursor) === JSON.stringify(cursor))

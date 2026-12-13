@@ -1,21 +1,13 @@
 import * as Schema from "effect/Schema";
-import Ajv from "ajv";
 import { gateAppliesTo } from "../domain/completion-source.ts";
 import type { VerticalCompletionDeclaration } from "../domain/completion-source.ts";
+import { completionResultSchemaError } from "./completion-json-schema.ts";
 
 const Text = Schema.String.pipe(Schema.minLength(1));
-const schemaAdmission = new Ajv({ allErrors: true, strictKeywords: true, jsonPointers: true });
 const predicate = {
   predicateType: Text,
   resultSchema: Schema.Record({ key: Schema.String, value: Schema.Unknown }).pipe(
-    Schema.filter((value) => {
-      try {
-        const compiled = schemaAdmission.compile(value);
-        return compiled.$async !== true || "Completion predicate schemas must be synchronous draft-07 schemas";
-      } catch (error) {
-        return error instanceof Error ? error.message : String(error);
-      }
-    }),
+    Schema.filter((value) => completionResultSchemaError(value) ?? true),
   ),
 };
 export const WitnessSourceSchema = Schema.Union(

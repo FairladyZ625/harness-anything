@@ -34,25 +34,23 @@ export function parseTaskList(
   return { ok: true, command: { ...parsed.command, tasksOnly: true, action } };
 }
 
-export async function presentTaskList(
-  receipt: Record<string, unknown>,
-  command: ThinCommand,
-  request: (command: ThinCommand) => Promise<JsonObject>,
-): Promise<Record<string, unknown>> {
+export function presentTaskList(receipt: Record<string, unknown>, command: ThinCommand): Record<string, unknown> {
   if (receipt.ok !== true || !Array.isArray(receipt.rows) || (command.json && !command.tasksOnly)) return receipt;
   const rows = receipt.rows as readonly JsonObject[];
-  const workIds = new Set<string>();
-  if (rows.length > 0) {
-    const index = await request({
-      ...command,
-      id: undefined,
-      method: "repo.works.index",
-      action: { kind: "work-index" },
-    });
-    if (index.ok !== true) return index;
-    for (const work of index.works as readonly JsonObject[]) workIds.add(String(work.taskId));
+  let workIds: Set<string> | null = null;
+  if (Array.isArray(receipt.workTaskIds)) {
+    workIds = new Set<string>();
+    for (const id of receipt.workTaskIds) if (typeof id === "string") workIds.add(id);
   }
-  const isWork = (row: JsonObject) => row.taskClass === "work" || workIds.has(String(row.taskId));
+  const isWork = (row: JsonObject) =>
+    workIds !== null
+      ? workIds.has(String(row.taskId))
+      : row.taskClass === "work" ||
+        (receipt.mode !== "tree" &&
+          isRecord(row.rootAssessment) &&
+          typeof row.rootAssessment.directChildCount === "number" &&
+          row.rootAssessment.directChildCount > 0 &&
+          (row.parentTaskId === undefined || row.parentTaskId === null));
   const visible = command.tasksOnly ? executableRows(rows, isWork) : { rows, count: Number(receipt.count) };
   const cut = { ...receipt, ...(command.tasksOnly ? visible : {}) };
   const summary = renderTaskList(cut, visible.rows, isWork, command.tasksOnly === true);

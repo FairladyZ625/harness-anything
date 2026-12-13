@@ -800,8 +800,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       shown.openTasks.map(({ taskId }) => taskId),
       ["task-child"],
     );
-    // The human list carries the title beside the id, and the create help offers the same rows as
-    // --work candidates, so a create can be filed from what ha work list already reports.
+    // Help is a local static contract and must not issue live work-list requests.
     const listText = runText(fixture.alpha, fixture.userRoot, ["work", "list"]);
     assert.match(listText, new RegExp(`^works:\\n${workId}\\tParent\\t`, "u"));
     const help = runText(fixture.alpha, fixture.userRoot, ["task", "create", "--help"]);
@@ -809,16 +808,10 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       help,
       /如果这个 task 落实一项方向性裁决（改方案、定预算、定模型、定入口），先立 decision 再关联；评审意见拆出的后续任务可以不关联。/u,
     );
-    assert.match(
-      help,
-      new RegExp(`Active works \\(1 shown, newest activity first[^)]*\\):\\n  ${workId} — Parent`, "u"),
-    );
-    assert.match(help, /File this task with --work <id>, chosen by the work's goal/u);
-    assert.match(help, /not under whichever line is currently busy/u);
-    assert.match(
-      help,
-      /No fitting\nwork\? ha work create --title <name> --decision <id> starts one, or file under a general work/u,
-    );
+    assert.doesNotMatch(help, /Active works \(/u);
+    assert.match(help, /\[--work <work>\]/u);
+    assert.match(help, /--work <id> files it under that work/u);
+    assert.match(help, /ha work create --title <name> --decision <id>/u);
   } finally {
     resident.release(fixture.root);
     await ledgerReaders.drain();

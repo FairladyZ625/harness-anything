@@ -250,41 +250,37 @@ export interface RegisteredRepo {
   readonly rootDir: string;
 }
 
-function registeredRepos(text: string): readonly RegisteredRepo[] {
-  const record = jsonLines(text).find((value) => Array.isArray(value.repos));
-  if (record === undefined) return [];
-  const rows = (record.repos as readonly unknown[]).filter(
-    (row): row is { rootDir: string; state?: unknown; materialization?: { lastCheckpointAt?: unknown } } =>
-      !!row && typeof row === "object" && typeof (row as { rootDir?: unknown }).rootDir === "string",
-  );
-  const checkpoint = (row: (typeof rows)[number]): string =>
-    typeof row.materialization?.lastCheckpointAt === "string" ? row.materialization.lastCheckpointAt : "";
-  // Attached repositories first, then the most recently written ledger.
-  return rows
-    .sort(
-      (left, right) =>
-        Number(right.state === "attached") - Number(left.state === "attached") ||
-        checkpoint(right).localeCompare(checkpoint(left)),
-    )
-    .map((row) => ({ rootDir: row.rootDir }));
-}
-
 /** Repositories the local daemon serves, ordered by recency; none when the daemon cannot answer. */
 export function readRegisteredRepos(
-  subprocess: BrokerSubprocessRuntime,
-  executable: string,
-  cwd: string,
+  readStatus: () => Promise<Readonly<Record<string, unknown>>>,
 ): Promise<readonly RegisteredRepo[]> {
-  const handle = spawnCli(subprocess, [executable, "daemon", "status", "--json"], cwd);
-  let stdout = "";
-  handle.stdout?.on("data", (value: unknown) => {
-    stdout = `${stdout}${textChunk(value)}`.slice(-OUTPUT_LIMIT_BYTES);
-  });
-  // An unreachable daemon serves no repository; the board then shows `ha gui`'s own guidance.
-  return handle.done.then(
-    () => registeredRepos(stdout),
-    () => [],
-  );
+  return readStatus()
+    .then((status) => {
+      const repos = Array.isArray(status.repos) ? status.repos : [];
+      const rows = repos.filter(
+        (
+          row,
+        ): row is {
+          rootDir?: string;
+          canonicalRoot?: string;
+          state?: unknown;
+          materialization?: { lastCheckpointAt?: unknown };
+        } => !!row && typeof row === "object",
+      );
+      const checkpoint = (row: (typeof rows)[number]): string =>
+        typeof row.materialization?.lastCheckpointAt === "string" ? row.materialization.lastCheckpointAt : "";
+      return rows
+        .sort(
+          (left, right) =>
+            Number(right.state === "attached") - Number(left.state === "attached") ||
+            checkpoint(right).localeCompare(checkpoint(left)),
+        )
+        .flatMap((row) => {
+          const rootDir = row.rootDir ?? row.canonicalRoot;
+          return typeof rootDir === "string" ? [{ rootDir }] : [];
+        });
+    })
+    .catch(() => []);
 }
 
 /**

@@ -463,51 +463,24 @@ test("board follows the selected Workspace, then any served Workspace, then the 
   assert.equal(choose("/repository", ["/repository"]), "/latest", "a sibling path prefix is not inside a repository");
 });
 
-test("registered repositories come from ha daemon status, attached and most recent first", async () => {
-  const current = child();
-  const argv: string[][] = [];
-  const pending = readRegisteredRepos(
-    {
-      spawn(spec) {
-        argv.push([...spec.argv]);
-        return current.handle;
-      },
-    },
-    "ha",
-    "/home",
-  );
-  current.stdout.emit(
-    `${JSON.stringify({
-      ok: true,
-      repos: [
-        { rootDir: "/closed-new", state: "closed", materialization: { lastCheckpointAt: "2026-11-01T10:00:00Z" } },
-        { rootDir: "/attached-old", state: "attached", materialization: { lastCheckpointAt: "2026-10-01T00:00:00Z" } },
-        { rootDir: "/attached-new", state: "attached", materialization: { lastCheckpointAt: "2026-11-01T09:00:00Z" } },
-        { state: "attached" },
-      ],
-    })}\n`,
-  );
-  current.resolve({ exitCode: 0, signal: null });
+test("registered repositories come from the local daemon client, attached and most recent first", async () => {
+  const pending = readRegisteredRepos(async () => ({
+    repos: [
+      { rootDir: "/closed-new", state: "closed", materialization: { lastCheckpointAt: "2026-11-01T10:00:00Z" } },
+      { rootDir: "/attached-old", state: "attached", materialization: { lastCheckpointAt: "2026-10-01T00:00:00Z" } },
+      { rootDir: "/attached-new", state: "attached", materialization: { lastCheckpointAt: "2026-11-01T09:00:00Z" } },
+      { state: "attached" },
+    ],
+  }));
   assert.deepEqual(await pending, [
     { rootDir: "/attached-new" },
     { rootDir: "/attached-old" },
     { rootDir: "/closed-new" },
   ]);
-  assert.deepEqual(argv, [["ha", "daemon", "status", "--json"]]);
-  const silent = child();
-  const none = readRegisteredRepos({ spawn: () => silent.handle }, "ha", "/home");
-  silent.resolve({ exitCode: 1, signal: null });
-  assert.deepEqual(await none, [], "an unreachable daemon serves nothing");
   assert.deepEqual(
-    await readRegisteredRepos(
-      {
-        spawn() {
-          throw new Error("spawn ha ENOENT");
-        },
-      },
-      "ha",
-      "/home",
-    ),
+    await readRegisteredRepos(async () => {
+      throw new Error("daemon unavailable");
+    }),
     [],
   );
 });
@@ -555,7 +528,7 @@ test("Host obtains embedding origin from its profile and webServer, never reques
         },
         logger: { info() {} },
       } as never,
-      {},
+      { cwd: "/repo" },
       "darwin",
     );
     assert.equal(originReads, 0, "origin is read only after the Host listener is ready");
@@ -567,16 +540,17 @@ test("Host obtains embedding origin from its profile and webServer, never reques
       } as never,
       { setHeader() {}, end() {} } as never,
     );
-    assert.deepEqual(argv[0], ["ha", "daemon", "status", "--json"]);
-    assert.deepEqual(argv[1], [
-      "ha",
-      "gui",
-      "--browser",
-      "--parent-origin",
-      profile === "desktop" ? "dsh-app://app" : "http://127.0.0.1:4000",
-      "--root",
-      "/repo",
-      "--json",
+    assert.deepEqual(argv, [
+      [
+        "ha",
+        "gui",
+        "--browser",
+        "--parent-origin",
+        profile === "desktop" ? "dsh-app://app" : "http://127.0.0.1:4000",
+        "--root",
+        "/repo",
+        "--json",
+      ],
     ]);
     assert.equal(originReads, profile === "desktop" ? 0 : 1);
     await dispose();

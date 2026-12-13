@@ -66,6 +66,8 @@ test("source admission rejects invalid schemas, external references, and asynchr
     { type: "unknown" },
     { $ref: "https://example.invalid/schema" },
     { $async: true, type: "object" },
+    { type: "number", multipleOf: 0 },
+    { type: "number", multipleOf: -2 },
   ])
     assert.throws(() =>
       Schema.decodeUnknownSync(VerticalCompletionDeclarationSchema)({

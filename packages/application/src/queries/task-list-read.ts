@@ -1,6 +1,7 @@
 import {
   deriveTaskRoot,
   documentWorkspacePath,
+  isWorkRoot,
   resolveHarnessLayout,
   type TaskProjection,
   type TaskProjectionListQuery,
@@ -84,22 +85,20 @@ export function taskListPayload(
         : // The tree only ever contains the parent's subtree; reading it keeps the whole ledger out.
           { activePackagesOnly: true, subtreeRootTaskIds: [action.parentTaskId as string] },
     );
+  const activeRows = read.rows.filter((row) => row.packageDisposition === "active");
   let selected: ReturnType<typeof selectTaskIndex>;
   try {
-    selected = selectTaskIndex(
-      read.rows.filter((row) => row.packageDisposition === "active"),
-      {
-        ...(typeof action.parentTaskId === "string" ? { parentTaskId: action.parentTaskId } : {}),
-        ...(depth === undefined ? {} : { depth }),
-        ...(flat
-          ? {}
-          : {
-              filters,
-              ...(query.limit === undefined ? {} : { limit: query.limit }),
-              ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
-            }),
-      },
-    );
+    selected = selectTaskIndex(activeRows, {
+      ...(typeof action.parentTaskId === "string" ? { parentTaskId: action.parentTaskId } : {}),
+      ...(depth === undefined ? {} : { depth }),
+      ...(flat
+        ? {}
+        : {
+            filters,
+            ...(query.limit === undefined ? {} : { limit: query.limit }),
+            ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+          }),
+    });
   } catch (error) {
     if (error instanceof Error && error.message === "task list cursor is invalid")
       throw codedError("invalid_command", "Task list cursor is invalid; restart the filtered query.");
@@ -107,6 +106,13 @@ export function taskListPayload(
   }
   // Filters and pages narrow the rows; a row's children are still counted across the whole ledger.
   const childCounts = selected.mode === "flat" ? reads.readTaskChildCounts(selected.rows.map((row) => row.taskId)) : {},
+    activeById = selected.mode === "tree" ? new Map(activeRows.map((row) => [row.taskId, row])) : null,
+    workTaskIds =
+      selected.mode === "tree"
+        ? collectTreeWorkTaskIds(selected.rows, activeById!)
+        : selected.rows
+            .filter((row) => isWorkRoot(row.taskClass, row.parentTaskId, childCounts[row.taskId] ?? 0))
+            .map((row) => row.taskId),
     value =
       selected.mode === "tree"
         ? {
@@ -115,6 +121,7 @@ export function taskListPayload(
             parentTaskId: action.parentTaskId,
             depth,
             rows: selected.rows,
+            workTaskIds,
             count: selected.count,
             warnings: read.warnings,
             ...(selected.page ? { page: selected.page } : {}),
@@ -148,6 +155,7 @@ export function taskListPayload(
                 ),
               };
             }),
+            workTaskIds,
             count: selected.rows.length,
             warnings: read.warnings,
             ...(read.page ? { page: read.page } : {}),
@@ -161,6 +169,29 @@ export function taskListPayload(
       sourceRevision: read.sourceRevision,
     },
   };
+}
+
+function collectTreeWorkTaskIds(
+  nodes: readonly {
+    readonly taskId: string;
+    readonly children: readonly { readonly taskId: string; readonly children: readonly unknown[] }[];
+  }[],
+  activeById: ReadonlyMap<
+    string,
+    { readonly taskClass: "standard" | "work" | "long_running"; readonly parentTaskId: string | null }
+  >,
+): readonly string[] {
+  const workIds: string[] = [];
+  const stack: { readonly taskId: string; readonly children: readonly unknown[] }[] = [...nodes];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const row = activeById.get(node.taskId);
+    if (row && isWorkRoot(row.taskClass, row.parentTaskId, node.children.length)) workIds.push(node.taskId);
+    for (const child of node.children) {
+      stack.push(child as { readonly taskId: string; readonly children: readonly unknown[] });
+    }
+  }
+  return workIds;
 }
 
 function taskListDepth(value: unknown): number | "all" | undefined | null {

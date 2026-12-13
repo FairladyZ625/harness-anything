@@ -1,10 +1,9 @@
-import Ajv from "ajv";
 import type { ArtifactDelivery } from "../domain/execution.ts";
 import type { FrozenGateRequirement } from "../domain/completion-contract.ts";
 import type { CompletionWitnessResult } from "../domain/gate-run.ts";
 import { stableStringify } from "../integrity/stable-hash.ts";
+import { validateCompletionPredicateValue } from "./completion-json-schema.ts";
 
-const predicates = new Ajv({ allErrors: true, strictKeywords: true, jsonPointers: true });
 /** Judge new runner output against the accepted source and input cut, not the current workspace. */
 export function completionPredicateIssues(
   requirement: FrozenGateRequirement,
@@ -18,21 +17,11 @@ export function completionPredicateIssues(
     return ["This requirement does not admit a source result."];
   if (result.predicateType !== source.predicateType)
     return [`gates.${requirement.gateId}.predicateType does not match the frozen source`];
-  const ordered = (values: readonly ArtifactDelivery[]) => [...values].sort((a, b) => a.path.localeCompare(b.path));
+  const ordered = (values: readonly ArtifactDelivery[]) =>
+    [...values].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   if (stableStringify(ordered(result.subjects)) !== stableStringify(ordered(subjects)))
     return [`gates.${requirement.gateId}.subjects must cover exactly the frozen subject identities`];
-  const validate = predicates.compile(source.resultSchema),
-    issues: string[] = [];
-  if (!validate(result.predicate))
-    for (const error of validate.errors ?? []) {
-      const field =
-          error.keyword === "required" ? String((error.params as { missingProperty: string }).missingProperty) : "",
-        pointer = error.dataPath
-          .split("/")
-          .filter(Boolean)
-          .map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"));
-      issues.push(`${[prefix, ...pointer, ...(field ? [field] : [])].join(".")}: ${error.message}`);
-    }
+  const issues = [...validateCompletionPredicateValue(source.resultSchema, result.predicate, prefix)];
   for (const [field, binding] of Object.entries(requirement.bindings ?? {})) {
     let expected: unknown = readArtifact(binding.artifact);
     for (const token of binding.pointer === "" ? [] : binding.pointer.slice(1).split("/")) {

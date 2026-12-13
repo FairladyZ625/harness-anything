@@ -50,7 +50,8 @@
   "dependencies": {
     "@harness-anything/daemon": "0.1.0",
     "@harness-anything/kernel": "0.1.0",
-    "@harness-anything/preset": "0.1.0"
+    "@harness-anything/preset": "0.1.0",
+    "citty": "0.2.2"
   },
   "optionalDependencies": {
     "@larksuiteoapi/node-sdk": "^1.77.0"

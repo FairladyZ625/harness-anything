@@ -277,10 +277,14 @@ async function readConnRequests(
   return aggregate;
 }
 
-function insertSlow(target: Record<string, unknown>[], sample: Record<string, unknown>, limit: number): void {
+function insertSlow(target: Record<string, unknown>[], sample: Record<string, unknown>, cap: number): void {
+  if (!(cap > 0)) return;
+  const durationMs = number(sample.durationMs);
+  const tail = target.at(-1);
+  if (target.length >= cap && tail !== undefined && durationMs <= number(tail.durationMs)) return;
   target.push(sample);
   target.sort((left, right) => number(right.durationMs) - number(left.durationMs));
-  if (target.length > limit) target.length = limit;
+  if (target.length > cap) target.length = cap;
 }
 
 interface Availability {

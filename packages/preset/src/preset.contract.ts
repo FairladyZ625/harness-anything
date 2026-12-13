@@ -214,9 +214,17 @@ export interface CanonicalPresetResolver {
   readonly list: (input: { readonly verticalId: string }) => Promise<readonly PresetCatalogEntryV1[]>;
   readonly resolve: (input: ResolvePresetRequestV1) => Promise<PresetResolveResultV1>;
 }
+const presetDocumentFields = {
+  schema: Schema.Literal("preset-document/v1"),
+  description: Schema.String.pipe(Schema.filter((value) => value.trim().length > 0)),
+  whenToUse: Schema.String.pipe(Schema.filter((value) => value.trim().length > 0)),
+  body: Schema.String,
+};
+const PresetDocumentSchema = Schema.Struct(presetDocumentFields);
 export const PRESET_DOCUMENT_V1_SCHEMA = Object.freeze({
     id: "preset-document/v1",
-    required: Object.freeze(["schema", "description", "whenToUse", "body"]),
+    required: Object.freeze(Object.keys(presetDocumentFields)),
+    decode: PresetDocumentSchema,
   }),
   PRESET_SNAPSHOT_V1_SCHEMA = Object.freeze({
     id: "preset-snapshot/v1",
@@ -357,6 +365,8 @@ export function validatePresetDocumentV1(value: unknown): readonly string[] {
     errors.push('PRESET.md field "whenToUse" must be a non-empty string.');
   if (Object.hasOwn(value, "body") && typeof value.body !== "string")
     errors.push("PRESET.md body must be markdown text.");
+  if (!Schema.is(PresetDocumentSchema, { onExcessProperty: "error" })(value) && errors.length === 0)
+    errors.push("PRESET.md does not match the preset-document/v1 schema.");
   return errors;
 }
 export function validatePresetSnapshotV1(value: unknown): readonly string[] {

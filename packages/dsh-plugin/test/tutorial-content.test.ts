@@ -47,8 +47,8 @@ test("tutorial tabs place every section exactly once", () => {
 });
 
 test("every skill the tutorial links to exists in the repository skills folder", () => {
-  const source = readFileSync(new URL("../src/tutorial-content.ts", import.meta.url), "utf8");
-  const linked = new Set([...source.matchAll(/skillUrl\("([^"]+)"\)/gu)].map((match) => match[1]!));
+  const source = JSON.stringify(tutorialCopy);
+  const linked = new Set([...source.matchAll(/\/skills\/([^/]+)\/SKILL\.md/gu)].map((match) => match[1]!));
   assert.ok(linked.size > 0);
   for (const skill of linked) {
     assert.ok(

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { requestWindowMetrics } from "../src/daemon/metrics-summary.ts";
-import { readMetricsHistory, renderDaemonMetrics } from "../src/daemon/metrics.ts";
+import { readMetricsHistory, renderDaemonMetrics, streamMetricsHistory } from "../src/daemon/metrics.ts";
 import { runDaemonControl } from "../src/daemon/control.ts";
 import type { ObserveTailResult } from "@harness-anything/daemon/internal/protocol/daemon-protocol-results";
 
@@ -146,6 +146,64 @@ test("history terminates on done even with a cursor; each retained page counts o
   assert.equal(calls, 2);
   assert.equal(result.records.length, 2);
   assert.equal(result.history.retainedHistoryExhausted, true);
+});
+
+test("metrics history stops after the first page containing records older than the window", async () => {
+  let calls = 0;
+  const sinceMs = Date.parse("2026-10-03T11:00:00Z");
+  const result = await readMetricsHistory(
+    async () => {
+      calls += 1;
+      return page({
+        items: [row(1, { at: "2026-10-03T10:59:59Z" }), row(2, { at: "2026-10-03T11:59:00Z" })],
+        done: false,
+        historyCursor: { kind: "repo-log", fileId: "retained", offset: 64 },
+      });
+    },
+    sinceMs,
+    until,
+  );
+  assert.equal(calls, 1);
+  assert.deepEqual(
+    result.records.map((record) => record.durationMs),
+    [2],
+  );
+  assert.equal(result.history.retainedHistoryExhausted, false);
+  assert.equal(result.history.windowCutoffReached, true);
+});
+
+test("streamMetricsHistory aggregates >4096 rows in bounded histograms without retaining records", async () => {
+  const sinceMs = until - 7_200_000;
+  let pageNo = 0;
+  const result = await streamMetricsHistory(
+    async () => {
+      pageNo += 1;
+      const items =
+        pageNo === 1
+          ? Array.from({ length: 3_000 }, (_, i) => row((i % 100) + 1, { at: "2026-10-03T11:55:00Z" }))
+          : [
+              ...Array.from({ length: 2_500 }, (_, i) => row((i % 100) + 1, { at: "2026-10-03T10:15:00Z" })),
+              row(999, { at: "2026-10-03T09:59:59Z" }),
+            ];
+      return page({
+        items,
+        done: pageNo >= 2,
+        historyCursor: { kind: "repo-log", fileId: "retained", offset: 100 - pageNo },
+      });
+    },
+    sinceMs,
+    until,
+  );
+  assert.equal(result.history.pages, 2);
+  assert.equal(result.history.windowCutoffReached, true);
+  assert.equal(result.metrics.requestCount, 5_500);
+  const entry = list(result.metrics);
+  assert.equal(entry.durationMs.sampleCount, 5_500);
+  assert.equal(entry.durationMs.maxMs, 100);
+  assert.ok(entry.durationMs.p50Ms !== null && Math.abs(entry.durationMs.p50Ms - 50) <= 1);
+  assert.ok(entry.durationMs.p95Ms !== null && Math.abs(entry.durationMs.p95Ms - 95) <= 1);
+  assert.equal(result.metrics.coverage.silentIntervals.length, 1);
+  assert.equal(result.metrics.coverage.silentIntervals[0]!.durationMs, 6_000_000);
 });
 
 test("history gap, unavailable source and stalled cursor do not produce successful metrics", async () => {
