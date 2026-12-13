@@ -43,6 +43,7 @@ function attach({ config, session }: Open) {
     const count = new Int32Array(new SharedArrayBuffer(4));
     count[0] = 1;
     const worker = new Worker(new URL(`./pg-query-host-worker${extname(import.meta.filename)}`, import.meta.url), {
+      name: "pg-query-host",
       workerData: { ...config, count } satisfies PgHostData,
       execArgv: process.execArgv.filter(
         (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",

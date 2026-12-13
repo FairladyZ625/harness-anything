@@ -28,6 +28,7 @@ export function createReplicationReader() {
   function start() {
     const current = new Worker(
       new URL(`./replication-reader-worker${path.extname(import.meta.filename)}`, import.meta.url),
+      { name: "replica-reader" },
     );
     const fail = (error: Error) => {
       if (worker !== current) return;

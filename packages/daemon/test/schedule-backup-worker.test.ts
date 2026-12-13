@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import type { Worker } from "node:worker_threads";
+import type { Worker, WorkerOptions } from "node:worker_threads";
 import { DEFAULT_BACKUP_EXECUTION_LIMIT_MS } from "@harness-anything/kernel";
 import { finishLedgerBackup } from "../src/daemon-host/schedule-backup-worker.ts";
 
@@ -21,8 +21,10 @@ for (const phase of ["prepare", "capture", "verification"] as const) {
     class FrozenWorker extends EventEmitter {
       static instances: FrozenWorker[] = [];
       terminates = 0;
-      constructor() {
+      readonly options: WorkerOptions;
+      constructor(_url: string | URL, options: WorkerOptions) {
         super();
+        this.options = options;
         FrozenWorker.instances.push(this);
       }
       postMessage() {}
@@ -44,6 +46,7 @@ for (const phase of ["prepare", "capture", "verification"] as const) {
       FrozenWorker as unknown as typeof Worker,
     );
     const worker = FrozenWorker.instances[0]!;
+    assert.equal(worker.options.name, "schedule-backup");
     const result = pending.then(
       () => null,
       (error) => error as Error,

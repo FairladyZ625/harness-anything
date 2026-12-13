@@ -45,6 +45,7 @@ export function finishLedgerBackup(
     worker = new spawnWorker(
       new URL(`./schedule-builtin-executor${path.extname(import.meta.filename)}`, import.meta.url),
       {
+        name: "schedule-backup",
         workerData: { kind: "ledger-backup-verification" },
         execArgv: process.execArgv.filter(
           (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",

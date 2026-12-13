@@ -84,7 +84,7 @@ export function startBaseBackup(
     signal?.throwIfAborted();
     const worker = new Worker(
       new URL(`./fleet-basebackup-worker${path.extname(import.meta.filename)}`, import.meta.url),
-      { workerData: input },
+      { name: "fleet-basebackup", workerData: input },
     );
     fleetBaseBackupTrace.start.publish(trace);
     const abort = () => {

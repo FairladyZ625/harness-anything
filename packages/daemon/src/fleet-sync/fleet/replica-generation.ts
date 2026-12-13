@@ -221,7 +221,7 @@ export async function installReplicaGeneration(
   return new Promise<ReplicaGeneration>((resolve, reject) => {
     const worker = new Worker(
       new URL(`./replica-install-worker${path.extname(import.meta.filename)}`, import.meta.url),
-      { workerData: workerInput },
+      { name: "replica-install", workerData: workerInput },
     );
     let settled = false;
     const abort = () => {
@@ -505,6 +505,7 @@ export function collectReplicaContentObjects(
     const worker = new Worker(
       new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url),
       {
+        name: "replica-obj-gc",
         workerData: { root, options },
       },
     );
@@ -516,9 +517,84 @@ export function collectReplicaContentObjects(
   });
 }
 
+interface QuarantinedObjectCandidate {
+  readonly sha256: string;
+  readonly quarantined: string;
+  readonly live: string;
+  readonly epochPath: string;
+  readonly expired: boolean;
+}
+
+interface LiveObjectCandidate {
+  readonly sha256: string;
+  readonly target: string;
+  readonly prefixPath: string;
+  readonly prefixName: string;
+  readonly entryName: string;
+}
+
+function collectQuarantinedObjectCandidates(
+  quarantineRoot: string,
+  objectRoot: string,
+  graceMs: number,
+  nowMs: number,
+): QuarantinedObjectCandidate[] {
+  if (!existsSync(quarantineRoot)) return [];
+  const candidates: QuarantinedObjectCandidate[] = [];
+  for (const epoch of readdirSync(quarantineRoot, { withFileTypes: true })) {
+    if (!epoch.isDirectory()) continue;
+    const quarantinedAt = QUARANTINE_EPOCH_RE.exec(epoch.name)?.groups?.quarantinedAt;
+    if (quarantinedAt === undefined) continue;
+    const expired = nowMs - Number(quarantinedAt) >= graceMs;
+    const epochPath = path.join(quarantineRoot, epoch.name);
+    for (const prefix of readdirSync(epochPath, { withFileTypes: true })) {
+      if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefix.name)) continue;
+      for (const entry of readdirSync(path.join(epochPath, prefix.name), { withFileTypes: true })) {
+        if (!entry.isFile() || !/^[0-9a-f]{62}$/u.test(entry.name)) continue;
+        candidates.push({
+          sha256: `${prefix.name}${entry.name}`,
+          quarantined: path.join(epochPath, prefix.name, entry.name),
+          live: path.join(objectRoot, prefix.name, entry.name),
+          epochPath,
+          expired,
+        });
+      }
+    }
+  }
+  return candidates;
+}
+
+function collectGraceExpiredLiveObjects(objectRoot: string, graceMs: number, nowMs: number): LiveObjectCandidate[] {
+  if (!existsSync(objectRoot)) return [];
+  const candidates: LiveObjectCandidate[] = [];
+  for (const prefix of readdirSync(objectRoot, { withFileTypes: true })) {
+    if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefix.name)) continue;
+    const prefixPath = path.join(objectRoot, prefix.name);
+    for (const entry of readdirSync(prefixPath, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^[0-9a-f]{62}$/u.test(entry.name)) continue;
+      const target = path.join(prefixPath, entry.name);
+      const stats = statSync(target, { throwIfNoEntry: false });
+      // Rename and hard-link reuse may preserve mtime when publishing a new live object.
+      if (!stats || nowMs - Math.max(stats.mtimeMs, stats.ctimeMs) < graceMs) continue;
+      candidates.push({
+        sha256: `${prefix.name}${entry.name}`,
+        target,
+        prefixPath,
+        prefixName: prefix.name,
+        entryName: entry.name,
+      });
+    }
+  }
+  return candidates;
+}
+
 export async function collectReplicaContentObjectsInProcess(
   root: string,
-  options?: { readonly graceMs?: number; readonly nowMs?: number },
+  options?: {
+    readonly graceMs?: number;
+    readonly nowMs?: number;
+    readonly listClaimedContentObjects?: (ledgerPath: string) => Promise<readonly string[]>;
+  },
 ): Promise<number> {
   const current = readRetainedGeneration(root);
   if (current === null) return 0;
@@ -541,15 +617,22 @@ export async function collectReplicaContentObjectsInProcess(
       !stagingPresent()
     );
   };
-  const objectRoot = replicaSharedObjectRoot(root);
-  const referenced = new Set<string>();
-  const ledgerPaths = new Set([current.ledgerPath, ...replicaLedgerPaths(root)]);
-  for (const ledgerPath of ledgerPaths)
-    for (const sha256 of await listLedgerClaimedContentObjects(ledgerPath)) referenced.add(sha256);
-  if (!cutStillCurrent()) return 0;
   const graceMs = options?.graceMs ?? DEFAULT_OBJECT_GRACE_MS;
   const nowMs = options?.nowMs ?? Date.now();
+  const objectRoot = replicaSharedObjectRoot(root);
   const quarantineRoot = path.join(root, ".quarantine");
+  // Enumerate local quarantine and grace-expired live candidates before scanning retained SQLite
+  // ledgers so steady-state sweeps with no candidates do zero `LIKE '%sha256%'` preads.
+  const quarantinedObjects = collectQuarantinedObjectCandidates(quarantineRoot, objectRoot, graceMs, nowMs);
+  const liveCandidates = collectGraceExpiredLiveObjects(objectRoot, graceMs, nowMs);
+  if (quarantinedObjects.length === 0 && liveCandidates.length === 0) return 0;
+
+  const referenced = new Set<string>();
+  const ledgerPaths = new Set([current.ledgerPath, ...replicaLedgerPaths(root)]);
+  const listClaims = options?.listClaimedContentObjects ?? listLedgerClaimedContentObjects;
+  for (const ledgerPath of ledgerPaths) for (const sha256 of await listClaims(ledgerPath)) referenced.add(sha256);
+  if (!cutStillCurrent()) return 0;
+
   let mutations = 0,
     removed = 0;
   const changedDirectories = new Set<string>();
@@ -567,70 +650,47 @@ export async function collectReplicaContentObjectsInProcess(
 
   // A quarantine epoch records the observed ledger generation and time. Restore newly claimed
   // objects as soon as the next sweep observes them. Release requires the full quarantine period.
-  if (existsSync(quarantineRoot)) {
-    for (const epoch of readdirSync(quarantineRoot, { withFileTypes: true })) {
-      if (!epoch.isDirectory()) continue;
-      const quarantinedAt = QUARANTINE_EPOCH_RE.exec(epoch.name)?.groups?.quarantinedAt;
-      if (quarantinedAt === undefined) continue;
-      const expired = nowMs - Number(quarantinedAt) >= graceMs;
-      const epochPath = path.join(quarantineRoot, epoch.name);
-      for (const prefix of readdirSync(epochPath, { withFileTypes: true })) {
-        if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefix.name)) continue;
-        for (const entry of readdirSync(path.join(epochPath, prefix.name), { withFileTypes: true })) {
-          if (!entry.isFile() || !/^[0-9a-f]{62}$/u.test(entry.name)) continue;
-          const sha256 = `${prefix.name}${entry.name}`;
-          const quarantined = path.join(epochPath, prefix.name, entry.name);
-          const live = path.join(objectRoot, prefix.name, entry.name);
-          const restore = referenced.has(sha256);
-          if (restore ? existsSync(live) : !expired) continue;
-          if (!canMutate()) {
-            syncObjectDirectories();
-            return removed;
-          }
-          if (restore) {
-            /* @gate-identity state-store/task.replica-generation */
-            mkdirSync(path.dirname(live), { recursive: true });
-            /* @gate-identity state-store/task.replica-generation */
-            renameSync(quarantined, live);
-            changedDirectories.add(path.dirname(live));
-          } else {
-            removeFileDurably(quarantined, undefined, false);
-            removed += 1;
-          }
-          mutations += 1;
-          changedDirectories.add(path.dirname(quarantined));
-          changedDirectories.add(epochPath);
-        }
-      }
+  for (const item of quarantinedObjects) {
+    const restore = referenced.has(item.sha256);
+    if (restore ? existsSync(item.live) : !item.expired) continue;
+    if (!canMutate()) {
+      syncObjectDirectories();
+      return removed;
     }
+    if (restore) {
+      /* @gate-identity state-store/task.replica-generation */
+      mkdirSync(path.dirname(item.live), { recursive: true });
+      /* @gate-identity state-store/task.replica-generation */
+      renameSync(item.quarantined, item.live);
+      changedDirectories.add(path.dirname(item.live));
+    } else {
+      removeFileDurably(item.quarantined, undefined, false);
+      removed += 1;
+    }
+    mutations += 1;
+    changedDirectories.add(path.dirname(item.quarantined));
+    changedDirectories.add(item.epochPath);
   }
 
   const epochPath = path.join(quarantineRoot, `epoch-${nowMs}-${current.metadata.ledgerGeneration}-${randomUUID()}`);
-  for (const prefix of existsSync(objectRoot) ? readdirSync(objectRoot, { withFileTypes: true }) : []) {
-    if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefix.name)) continue;
-    const prefixPath = path.join(objectRoot, prefix.name);
-    for (const entry of readdirSync(prefixPath, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^[0-9a-f]{62}$/u.test(entry.name)) continue;
-      const sha256 = `${prefix.name}${entry.name}`;
-      const target = path.join(prefixPath, entry.name);
-      if (referenced.has(sha256)) continue;
-      if (!canMutate()) {
-        syncObjectDirectories();
-        return removed;
-      }
-      const stats = statSync(target, { throwIfNoEntry: false });
-      // Rename and hard-link reuse may preserve mtime when publishing a new live object.
-      if (!stats || nowMs - Math.max(stats.mtimeMs, stats.ctimeMs) < graceMs) continue;
-      const destination = path.join(epochPath, prefix.name, entry.name);
-      /* @gate-identity state-store/task.replica-generation */
-      mkdirSync(path.dirname(destination), { recursive: true });
-      /* @gate-identity state-store/task.replica-generation */
-      renameSync(target, destination);
-      changedDirectories.add(prefixPath);
-      changedDirectories.add(path.dirname(destination));
-      changedDirectories.add(epochPath);
-      mutations += 1;
+  for (const candidate of liveCandidates) {
+    if (referenced.has(candidate.sha256)) continue;
+    if (!canMutate()) {
+      syncObjectDirectories();
+      return removed;
     }
+    const stats = statSync(candidate.target, { throwIfNoEntry: false });
+    // Re-check stat after the async ledger scan in case a concurrent publish replaced or removed the file.
+    if (!stats || nowMs - Math.max(stats.mtimeMs, stats.ctimeMs) < graceMs) continue;
+    const destination = path.join(epochPath, candidate.prefixName, candidate.entryName);
+    /* @gate-identity state-store/task.replica-generation */
+    mkdirSync(path.dirname(destination), { recursive: true });
+    /* @gate-identity state-store/task.replica-generation */
+    renameSync(candidate.target, destination);
+    changedDirectories.add(candidate.prefixPath);
+    changedDirectories.add(path.dirname(destination));
+    changedDirectories.add(epochPath);
+    mutations += 1;
   }
   syncObjectDirectories();
   return removed;
