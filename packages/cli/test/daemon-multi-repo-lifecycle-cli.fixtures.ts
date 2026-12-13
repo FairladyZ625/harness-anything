@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFi
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { requestLocalDaemonJsonRpc } from "@harness-anything/daemon/internal/client/local-json-rpc-client";
-import { openPersistentWriterEpoch } from "@harness-anything/storage";
+import { makeTaskEventReader, openPersistentWriterEpoch } from "@harness-anything/storage";
 import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -307,6 +307,20 @@ export function runNoop(root: string, userRoot: string, entry: string): { status
   });
   return { status: result.status };
 }
+export function trackLedgerReaders() {
+  const readers: Array<ReturnType<typeof makeTaskEventReader>> = [];
+  return {
+    open: (rootDir: string, repoId: string) => {
+      const reader = makeTaskEventReader({ rootDir, repoId });
+      readers.push(reader);
+      return reader;
+    },
+    drain: async () => {
+      await Promise.all(readers.map((reader) => reader.drain()));
+    },
+  };
+}
+
 export function stop(root: string, userRoot: string, entry = cli): void {
   const pid = readDaemonPid(userRoot, "default");
   if (pid === null) return;
