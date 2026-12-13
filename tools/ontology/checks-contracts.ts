@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import * as Schema from "effect/Schema";
 import { archivedSubmissionArtifactReadViolations } from "../archived-submission-artifact-read-contract.mjs";
-import { evaluateApiContractRegistry } from "../check-api-contract-registry.mjs";
+import { evaluateApiContractRegistryWithContext } from "./checks-api-registry.ts";
 import { checkCatalogSchema } from "../check-catalog-schema.mjs";
 import { findCliErrorCodeViolations } from "../check-cli-error-codes.mjs";
 import { findCliHelpContractViolations } from "../check-cli-help-contract.mjs";
@@ -10,20 +10,19 @@ import { checkCliPathContract } from "../check-cli-path-contract.mjs";
 import { checkCliStructure } from "../check-cli-structure.mjs";
 import { findErrorClassificationViolations } from "../check-error-classification.mjs";
 import { checkLocaleContent } from "../check-locale-content.mjs";
-import { checkEntityFieldCoverage } from "../check-schema-field-coverage.mjs";
 import { checkTemplateCommandSurface } from "../check-template-command-surface.mjs";
 import { entryPairs, entryValues, loadGateAllowlist } from "../gate-allowlists/load-gate-allowlist.mjs";
 import { validateLockfile } from "../gates/dependency-policy.mjs";
 import { checkDerivedContracts, discoverContractFiles, loadContracts } from "../gates/derived-contracts.mjs";
-import { scanRendererTree } from "../gates/entity-id-links.mjs";
 import { validateSchemaClosure } from "../gates/schema-closure.mjs";
 import { checkEntityDocContract } from "../generate-entity-doc-contract.mjs";
 import { hasContractEvidence, missingEventStoreEvidence } from "../implementation-contract-evidence.mjs";
+import { checkEntityIdLinksWithContext } from "./checks-entity-id-links.ts";
 import type { CheckResult } from "./checks-ontology.ts";
 import { TEST_OR_FIXTURE_RE, type OntologyVerifyContext } from "./context.ts";
 
 export async function runApiContractRegistryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const violations = evaluateApiContractRegistry(ctx.rootDir);
+  const violations = await evaluateApiContractRegistryWithContext(ctx);
   return {
     id: "check-api-contract-registry",
     ok: violations.length === 0,
@@ -133,6 +132,81 @@ export async function runSchemaContractsCheck(ctx: OntologyVerifyContext): Promi
   };
 }
 
+export function checkEntityFieldCoverage(
+  contracts: Record<string, any>,
+  expectedFields: Record<string, string[]>,
+  decisionAmendableFields: readonly string[],
+): string[] {
+  const violations: string[] = [];
+  for (const entityKind of Object.keys(contracts)) {
+    if (!Object.hasOwn(expectedFields, entityKind)) {
+      violations.push(`${entityKind}: field contracts exist without an external expected field list`);
+    }
+  }
+  for (const [entityKind, expected] of Object.entries(expectedFields)) {
+    const fields = contracts[entityKind];
+    if (!fields || typeof fields !== "object" || Object.keys(fields).length === 0) {
+      violations.push(`${entityKind}: field contract table must not be empty`);
+      continue;
+    }
+    const actual = Object.keys(fields).sort();
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      const missing = expected.filter((f) => !actual.includes(f));
+      const extra = actual.filter((f) => !expected.includes(f));
+      if (missing.length > 0) violations.push(`${entityKind}: missing field contracts: ${missing.join(", ")}`);
+      if (extra.length > 0) violations.push(`${entityKind}: unknown field contracts: ${extra.join(", ")}`);
+    }
+    for (const [fieldName, contract] of Object.entries<any>(fields)) {
+      const prefix = `${entityKind}.${fieldName}`;
+      if (!contract || typeof contract !== "object") {
+        violations.push(`${prefix}: missing field contract`);
+        continue;
+      }
+      if (!["immutable", "lifecycle", "amendable", "derived"].includes(contract.mutability)) {
+        violations.push(`${prefix}: unsupported mutability ${String(contract.mutability)}`);
+      }
+      const read = Array.isArray(contract.read) ? contract.read : [];
+      if (!read.some((s: any) => s?.kind === "projection" || s?.kind === "show")) {
+        violations.push(`${prefix}: field must be readable through projection or show output`);
+      }
+      for (const surface of read) {
+        if (!surface?.path || typeof surface.path !== "string")
+          violations.push(`${prefix}: read surface must name a path`);
+        if (surface?.kind === "projection" && typeof surface.queryable !== "boolean") {
+          violations.push(`${prefix}: projection read surface must declare queryable boolean`);
+        }
+      }
+      const write = Array.isArray(contract.write) ? contract.write : [];
+      if (contract.mutability === "amendable" && !write.some((s: any) => s?.kind === "amend")) {
+        violations.push(`${prefix}: amendable field must declare an amend write surface`);
+      }
+      if (contract.mutability === "lifecycle" && !write.some((s: any) => s?.kind === "lifecycle")) {
+        violations.push(`${prefix}: lifecycle field must declare a lifecycle write surface`);
+      }
+      if (
+        (contract.mutability === "immutable" || contract.mutability === "derived") &&
+        (!contract.reason || typeof contract.reason !== "string")
+      ) {
+        violations.push(`${prefix}: ${contract.mutability} field must declare a reason`);
+      }
+      if ((contract.mutability === "immutable" || contract.mutability === "derived") && write.length > 0) {
+        violations.push(`${prefix}: ${contract.mutability} field must not declare write surfaces`);
+      }
+    }
+  }
+  const declaredDecisionAmendable = Object.entries(contracts.decision ?? {})
+    .filter(([, c]: [string, any]) => c?.mutability === "amendable")
+    .map(([field]) => field)
+    .sort();
+  const routedDecisionAmendable = [...decisionAmendableFields].sort();
+  if (JSON.stringify(declaredDecisionAmendable) !== JSON.stringify(routedDecisionAmendable)) {
+    violations.push(
+      `decision: amendable fields must match amend routing: declared=${declaredDecisionAmendable.join(", ")} routed=${routedDecisionAmendable.join(", ")}`,
+    );
+  }
+  return violations;
+}
+
 export async function runSchemaFieldCoverageCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
   const mod = await ctx.importRepoModule("packages/kernel/src/domain/entity-field-contracts.ts");
   const allowlist = loadGateAllowlist("check-schema-field-coverage", {
@@ -142,9 +216,17 @@ export async function runSchemaFieldCoverageCheck(ctx: OntologyVerifyContext): P
   });
   const expectedFields: Record<string, string[]> = {};
   for (const entry of allowlist.expectedFields) {
+    if (!entry || typeof entry.entityKind !== "string" || entry.entityKind.trim() === "") {
+      return {
+        id: "check-schema-field-coverage",
+        ok: false,
+        violations: ["expectedFields entries must name a non-empty entityKind"],
+        summary: "invalid allowlist",
+      };
+    }
     expectedFields[entry.entityKind] = [...entry.fields].sort();
   }
-  const violations = checkEntityFieldCoverage(mod.entityFieldContracts, expectedFields);
+  const violations = checkEntityFieldCoverage(mod.entityFieldContracts, expectedFields, mod.decisionAmendableFields);
   return {
     id: "check-schema-field-coverage",
     ok: violations.length === 0,
@@ -402,11 +484,7 @@ export async function runCliContractsCheck(ctx: OntologyVerifyContext): Promise<
 }
 
 export async function runEntityIdLinksCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = scanRendererTree(ctx.rootDir);
-  const violations = [
-    ...result.violations.map((v: any) => `${v.file}:${v.line}: static unlinked entity ref ${v.rendered}`),
-    ...result.problems,
-  ];
+  const violations = checkEntityIdLinksWithContext(ctx);
   return {
     id: "entity-id-links",
     ok: violations.length === 0,

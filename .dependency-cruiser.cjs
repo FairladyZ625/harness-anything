@@ -46,7 +46,8 @@ module.exports = {
     {
       name: "c4-storage-inward-only",
       severity: "error",
-      comment: "packages/storage must depend inward on kernel only, not delivery/application/authorization/preset packages.",
+      comment:
+        "packages/storage must depend inward on kernel only, not delivery/application/authorization/preset packages.",
       from: {
         path: "^packages/storage/src/",
       },
@@ -72,12 +73,24 @@ module.exports = {
     {
       name: "c4-application-pure-core-only",
       severity: "error",
-      comment: "packages/application/src must not import daemon, storage, authorization, preset, dsh-plugin, cli, or gui.",
+      comment:
+        "packages/application/src must not import daemon, storage, authorization, preset, dsh-plugin, cli, or gui.",
       from: {
         path: "^packages/application/src/",
       },
       to: {
         path: "^packages/(?!kernel/|application/)[^/]+/",
+      },
+    },
+    {
+      name: "application-no-host-runtime-deps",
+      severity: "error",
+      comment: "packages/application/src must not import host/process/network/thread/pty runtime dependencies.",
+      from: {
+        path: "^packages/application/src/",
+      },
+      to: {
+        path: "^(?:node:)?(?:child_process|http|http2|https|net|tls|worker_threads)(?:$|/)|^(?:ws|undici|node-pty)(?:$|/)",
       },
     },
 
@@ -207,7 +220,8 @@ module.exports = {
     {
       name: "gui-renderer-bridge-only",
       severity: "error",
-      comment: "GUI renderer must consume window.harness bridge only (no electron, application, kernel, main, preload, builtin/keycloak auth).",
+      comment:
+        "GUI renderer must consume window.harness bridge only (no electron, application, kernel, main, preload, builtin/keycloak auth).",
       from: {
         path: "^packages/gui/src/renderer/",
       },
@@ -257,13 +271,23 @@ module.exports = {
       from: { path: "^packages/daemon/src/writer-cell/repo-writer-worker\\.ts$" },
       to: { path: "^packages/storage/src/(?:pg|postgres)/" },
     },
+
+    // 16. Kernel ports must not depend on upper kernel layers (application/store) or controllers
+    {
+      name: "kernel-ports-no-upper-layers",
+      severity: "error",
+      from: { path: "^packages/kernel/src/ports/" },
+      to: {
+        path: "^(?:packages/kernel/src/(?:application|store)/|packages/(?:cli|gui|adapters)/)",
+      },
+    },
   ],
   options: {
     doNotFollow: {
       path: "node_modules",
     },
     exclude: {
-      path: "(?:^|/)(?:dist|dist-electron|app-node_modules|coverage|build|\\.b5-baseline)/",
+      path: "(?:^|/)(?:dist|dist-electron|app-node_modules|coverage|build|\\.b5-baseline|__fixtures__|fixtures|test|tests|test-support|e2e)/|\\.(?:test|spec|vitest)\\.",
     },
     tsPreCompilationDeps: false,
     tsConfig: {

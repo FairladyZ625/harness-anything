@@ -109,6 +109,10 @@ export const allowlistJsonPolicies = Object.freeze({
     pathSections: {},
     nonPathSections: ["forbiddenSymbols"],
   },
+  "knip-ratchet.json": {
+    pathSections: {},
+    nonPathSections: ["exports", "types", "duplicates"],
+  },
 });
 
 const explicitExclusions = Object.freeze([

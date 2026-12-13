@@ -7,6 +7,13 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
         "order": 1020
+      },
+      {
+        "candidateId": "action:tools:tools/ontology/scan-cache.ts#writePerFileDiskCache:cf795c00c52849ec9edc6241d8660733",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1021
       }
     ]
   }

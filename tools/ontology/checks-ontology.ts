@@ -6,6 +6,7 @@ import { git, pathExistsAt, pullRequestBase } from "../gates/git.mjs";
 import { auditOntologyClosure } from "../gates/ontology-closure-audit.mjs";
 import { lineNumber } from "../gates/ontology-gate-lib.mjs";
 import { checkOntologyFacetShards } from "../refresh-ontology-facets.mjs";
+import { auditKindAuthorityWithContext } from "./checks-kind-authority.ts";
 import type { OntologyVerifyContext } from "./context.ts";
 
 export interface CheckResult {
@@ -52,13 +53,11 @@ export async function runOntologyClosureCheck(ctx: OntologyVerifyContext): Promi
 }
 
 export async function runOntologyKindAuthorityCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const { auditKindAuthority } = await import("../gates/ontology-kind-authority.mjs");
-  const result = auditKindAuthority(ctx.rootDir);
-  const violations = result.findings.map((finding: any) => `${finding.code}: ${finding.detail}`);
+  const result = auditKindAuthorityWithContext(ctx);
   return {
     id: "ontology-kind-authority",
-    ok: violations.length === 0,
-    violations,
+    ok: result.findings.length === 0,
+    violations: result.findings,
     summary: `${result.canonicalKinds.length} canonical kinds`,
   };
 }
@@ -209,7 +208,8 @@ export async function runOntologyActionConcurrencyCheck(ctx: OntologyVerifyConte
 
 export async function runOntologyFacetsCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
   const domain = path.join(ctx.rootDir, "packages/kernel/src/domain");
-  const result = await checkOntologyFacetShards(domain, ctx.rootDir);
+  const scan = await ctx.getOntologyScan();
+  const result = await checkOntologyFacetShards(domain, ctx.rootDir, scan);
   const violations = [...result.drifted.map((d) => `drifted: ${d}`), ...result.diagnostic];
   return {
     id: "check-ontology-facets",

@@ -1510,6 +1510,36 @@
         "taskId": "task_18f7ee700014db132d99a4bd91",
         "decisionId": "dec_D4E17008698EDF708A9FB1CFF7",
         "reason": "Consolidated into packages/daemon/test/fleet-repository-sync.integration.test.ts under dec_D4E17008698EDF708A9FB1CFF7/CH1 with all original cases and assertions."
+      },
+      {
+        "value": "tools/check-c4-architecture.test.mjs",
+        "ref": "task_abaf1def109f11b93e153069cf",
+        "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
+      },
+      {
+        "value": "tools/check-docs-release-map.test.mjs",
+        "ref": "task_abaf1def109f11b93e153069cf",
+        "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
+      },
+      {
+        "value": "tools/check-import-boundaries.test.mjs",
+        "ref": "task_abaf1def109f11b93e153069cf",
+        "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
+      },
+      {
+        "value": "tools/check-kernel-dead-exports.test.mjs",
+        "ref": "task_abaf1def109f11b93e153069cf",
+        "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
+      },
+      {
+        "value": "tools/check-relation-canonical-direction.test.mjs",
+        "ref": "task_abaf1def109f11b93e153069cf",
+        "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
+      },
+      {
+        "value": "tools/check-task-event-aggregate-entry.test.mjs",
+        "ref": "task_abaf1def109f11b93e153069cf",
+        "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
       }
     ],
     "overBudgetFiles": []

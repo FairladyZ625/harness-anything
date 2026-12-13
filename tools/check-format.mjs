@@ -7,8 +7,9 @@
  * giving 80x+ speedup with 100% Prettier layout parity and CRLF checkout compatibility.
  */
 import { spawnSync } from "node:child_process";
+import { hash as sha256 } from "node:crypto";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -151,6 +152,21 @@ function runOxfmtFastPass(rootDir, oxfmtBin, targets) {
 async function checkFilesWithPrettierInProcess(rootDir, prettierBin, files) {
   const prettierMod = await import(pathToFileURL(path.resolve(path.dirname(prettierBin), "../index.mjs")).href);
   const prettier = prettierMod.default ?? prettierMod;
+  const cacheFile = path.join(rootDir, "node_modules/.cache/prettier-check-v1.json");
+  const useDiskCache = existsSync(path.join(rootDir, "node_modules"));
+  const cfgPath = path.join(rootDir, "prettier.config.mjs");
+  const cfgDigest = existsSync(cfgPath) ? sha256("sha256", readFileSync(cfgPath, "utf8")) : "default";
+  let cache = {};
+  if (useDiskCache && existsSync(cacheFile)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cacheFile, "utf8"));
+      if (parsed && parsed.__cfg === cfgDigest) cache = parsed;
+    } catch {
+      cache = {};
+    }
+  }
+  cache.__cfg = cfgDigest;
+  let cacheDirty = false;
   const dirty = [];
   const errors = [];
   for (const rel of files) {
@@ -158,11 +174,25 @@ async function checkFilesWithPrettierInProcess(rootDir, prettierBin, files) {
     if (!existsSync(abs)) continue;
     try {
       const source = readFileSync(abs, "utf8");
+      const digest = useDiskCache ? sha256("sha256", source) : null;
+      if (useDiskCache && digest && cache[rel] === digest) continue;
       const options = await prettier.resolveConfig(abs);
       const ok = await prettier.check(source, { ...options, endOfLine: "auto", filepath: abs });
       if (!ok) dirty.push(`[warn] ${rel}`);
+      else if (useDiskCache && digest) {
+        cache[rel] = digest;
+        cacheDirty = true;
+      }
     } catch (error) {
       errors.push(`[error] ${rel}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (useDiskCache && cacheDirty) {
+    try {
+      mkdirSync(path.dirname(cacheFile), { recursive: true });
+      writeFileSync(cacheFile, JSON.stringify(cache), "utf8");
+    } catch {
+      // Non-fatal cache write error
     }
   }
   if (dirty.length > 0 || errors.length > 0) {

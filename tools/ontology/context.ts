@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { scanOntologySourcesFast } from "./scan-cache.ts";
 import { activeSharedScanContext } from "../gates/shared-scan-context.mjs";
+import { listWorktreeFiles } from "../gates/git.mjs";
 import {
+  hydrateActionDeclarations,
   loadCatalogSnapshot,
   loadOntologyClosureSnapshot,
   loadStateAuthoritySnapshot,
@@ -26,31 +27,116 @@ export function inferredScriptKind(filePath: string): ts.ScriptKind {
   return ts.ScriptKind.TS;
 }
 
-function collectWorktreeFiles(rootDir: string): string[] {
-  const tracked = spawnSync("git", ["ls-files", "-z"], {
-    cwd: rootDir,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  if (tracked.status !== 0) {
-    throw new Error(`git ls-files failed in ${rootDir}: ${(tracked.stderr || tracked.stdout).trim()}`);
+export async function prewarmOntologySnapshots(rootDir: string): Promise<void> {
+  const shared = activeSharedScanContext(rootDir);
+  if (!shared) return;
+  const domainDir = path.join(rootDir, "packages/kernel/src/domain");
+  const protocolDir = path.join(rootDir, "packages/daemon/src/daemon-host/protocol");
+  const required = [
+    path.join(domainDir, "entity-kind-registry.ts"),
+    path.join(domainDir, "action-declaration.ts"),
+    path.join(protocolDir, "daemon-protocol-commands.ts"),
+    path.join(protocolDir, "daemon-protocol-action-routes.ts"),
+    path.join(domainDir, "doc-sync-canonical-events.ts"),
+  ];
+  if (required.some((p) => !existsSync(p))) return;
+  const [registry, actions, commands, gui, events] = await Promise.all([
+    import(pathToFileURL(path.join(domainDir, "entity-kind-registry.ts")).href),
+    import(pathToFileURL(path.join(domainDir, "action-declaration.ts")).href),
+    import(pathToFileURL(path.join(protocolDir, "daemon-protocol-commands.ts")).href),
+    import(pathToFileURL(path.join(protocolDir, "daemon-protocol-action-routes.ts")).href),
+    import(pathToFileURL(path.join(domainDir, "doc-sync-canonical-events.ts")).href),
+  ]);
+
+  const rawActions = actions.actionDeclarations;
+  const artifactIngressKinds = [...(actions.artifactActionIngressKinds ?? [])];
+  const closureSnapshot = {
+    actions: hydrateActionDeclarations(rootDir, rawActions, artifactIngressKinds),
+    kinds: registry.entityKindContracts.map(
+      ({ kind, judgments, sourceContracts, policies, ontologyExemptions }: any) => ({
+        kind,
+        judgments,
+        sourceContracts,
+        policies,
+        ontologyExemptions,
+      }),
+    ),
+  };
+  shared.cachedSnapshot("ontology-closure", () => closureSnapshot);
+
+  const catalogResult = registry.entityKindContracts.map((contract: any) => ({
+    kind: contract.kind,
+    available: registry.explainEntityKind(contract.kind).transitions.available,
+    actions: (contract.actionCatalog?.actions ?? []).map((action: any) => ({
+      id: action.id,
+      execution: action.execution === null ? null : { ingress: action.execution.ingress, read: action.execution.read },
+      ...(Object.hasOwn(action, "concurrency") ? { concurrency: action.concurrency } : {}),
+    })),
+  }));
+  const contractMap = new Map<string, any>(
+    catalogResult.flatMap((row: any) => row.actions.map((action: any) => [`${row.kind}/${action.id}`, action])),
+  );
+  const hydratedCatalog = hydrateActionDeclarations(rootDir, rawActions);
+  for (const declaration of hydratedCatalog.filter((row: any) =>
+    row.ontology?.sources.some((source: any) => source.role !== "support"),
+  )) {
+    const contract = contractMap.get(declaration.catalogId);
+    catalogResult.push({
+      kind: declaration.kind,
+      source: "ontology",
+      available: [declaration.kind],
+      actions: [
+        {
+          id: declaration.kind,
+          execution: contract ? contract.execution : (declaration.ontology.execution ?? null),
+          concurrency: contract ? contract.concurrency : declaration.ontology.concurrency,
+        },
+      ],
+    });
   }
-  const untracked = spawnSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
-    cwd: rootDir,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  const merged = new Set<string>();
-  for (const chunk of [tracked.stdout, untracked.status === 0 ? untracked.stdout : ""]) {
-    for (const rel of chunk.split("\0")) {
-      if (!rel) continue;
-      const normalized = rel.replaceAll("\\", "/");
-      if (existsSync(path.join(rootDir, normalized))) merged.add(normalized);
-    }
-  }
-  return [...merged].sort();
+  shared.cachedSnapshot("catalog", () => catalogResult);
+
+  const protocolIngress = [...commands.daemonProtocolCommands, ...gui.daemonActionRoutes];
+  const ingress = [
+    ...protocolIngress,
+    ...hydratedCatalog.flatMap((row: any) =>
+      (row.ontology?.sources ?? [])
+        .filter((source: any) => source.role !== "support")
+        .map((source: any) => ({ actionKind: row.kind, method: source.route, commandClass: row.executionClass })),
+    ),
+  ]
+    .filter((entry: any) => entry.commandClass !== "repo-read")
+    .map((entry: any) => ({ kind: entry.actionKind ?? entry.id, method: entry.method }));
+  const actionCoverageSnapshot = {
+    kinds: registry.entityKindContracts.map((contract: any) => contract.kind),
+    stateStores: registry.entityKindContracts.map((contract: any) => ({
+      kind: contract.kind,
+      stateStores: contract.stateStores ?? null,
+    })),
+    effects: registry.entityKindContracts.flatMap((contract: any) =>
+      (contract.actionCatalog?.actions ?? [])
+        .filter((action: any) => action.execution && !action.execution.read)
+        .map((action: any) => ({
+          kind: contract.kind,
+          action: action.id,
+          ingress: action.execution.ingress,
+          implementation: action.execution.implementation,
+          policyAction: action.policy?.action ?? null,
+        })),
+    ),
+    declarations: rawActions.map((entry: any) => ({
+      kind: entry.kind,
+      executionClass: entry.executionClass,
+      residency: entry.residency.scope,
+    })),
+    artifactIngress: artifactIngressKinds,
+    ingress,
+  };
+  shared.cachedSnapshot("action-coverage", () => actionCoverageSnapshot);
+  shared.cachedSnapshot("state-authority", () => ({
+    ...actionCoverageSnapshot,
+    canonicalEvents: events.canonicalEventSchemas.map(({ schema, owner }: any) => ({ schema, owner })),
+  }));
 }
 
 export interface OntologyVerifyContext {
@@ -75,7 +161,8 @@ export function openOntologyVerifyContext(
 ): OntologyVerifyContext {
   const resolvedRoot = path.resolve(rootDir);
   const baseRef = options.baseRef ?? "origin/main";
-  const allFiles = collectWorktreeFiles(resolvedRoot);
+  const shared = activeSharedScanContext(resolvedRoot);
+  const allFiles = listWorktreeFiles(resolvedRoot);
   const allFileSet = new Set(allFiles);
   const textCache = new Map<string, string>();
   const standaloneAstCache = new Map<string, ts.SourceFile>();
@@ -93,6 +180,7 @@ export function openOntologyVerifyContext(
 
   function readText(relOrAbs: string): string {
     const abs = path.isAbsolute(relOrAbs) ? path.resolve(relOrAbs) : path.resolve(resolvedRoot, relOrAbs);
+    if (shared) return shared.readTextSync(abs);
     const cached = textCache.get(abs);
     if (cached !== undefined) return cached;
     const content = readFileSync(abs, "utf8");
@@ -196,6 +284,7 @@ export function openOntologyVerifyContext(
       const fromProgram = cachedProgram.program.getSourceFile(path.resolve(resolvedRoot, normalized));
       if (fromProgram) return fromProgram;
     }
+    if (shared) return shared.sourceFile(normalized, readText(normalized), inferredScriptKind(normalized));
     const cached = standaloneAstCache.get(normalized);
     if (cached) return cached;
     const text = readText(normalized);

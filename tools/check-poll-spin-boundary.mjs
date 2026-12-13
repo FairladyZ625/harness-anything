@@ -37,11 +37,10 @@
  * node:test timeout, fail-only watchdogs pass). An explicit fixture root also accepts legacy,
  * unmarked integration fixture names.
  */
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { ESLint } from "eslint";
-import tsParser from "@typescript-eslint/parser";
 import noPollSpin from "./gates/eslint-rules/no-poll-spin.js";
 
 const gateId = "check-poll-spin-boundary";
@@ -49,9 +48,14 @@ const allowlistPath = `tools/gate-allowlists/${gateId}.json`;
 const args = process.argv.slice(2);
 const update = args.includes("--update");
 const changed = args.includes("--changed");
-const rootArg = args.find((argument) => argument !== "--update" && argument !== "--changed");
-if (changed && (update || rootArg !== undefined))
-  throw new Error("--changed cannot be combined with --update or a fixture root");
+const allowlistOnly = args.includes("--allowlist-only");
+const rootArg = args.find(
+  (argument) => argument !== "--update" && argument !== "--changed" && argument !== "--allowlist-only",
+);
+if (changed && (update || allowlistOnly || rootArg !== undefined))
+  throw new Error("--changed cannot be combined with --update, --allowlist-only, or a fixture root");
+if (allowlistOnly && (update || rootArg !== undefined))
+  throw new Error("--allowlist-only cannot be combined with --update or a fixture root");
 const root = path.resolve(rootArg ?? process.cwd());
 // Shrink-only ratchet. Keep this equal to the current exception count: a batch that converts waits
 // and deletes entries lowers it in the same commit, so "the exemptions stopped shrinking" is visible
@@ -86,38 +90,78 @@ const sharedInputs = [
 const changedPaths = changed ? readFileSync(0, "utf8").split("\0").filter(Boolean) : [];
 const scoped = changed && allowlistCeiling === 0 && !changedPaths.some((file) => sharedInputs.includes(file));
 const keys = new Set();
-for (const lane of lanes) {
-  const files = scoped
-    ? changedPaths.filter(
-        (file) => matchesLane(file, lane.tests) && statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile(),
-      )
-    : lane.patterns;
-  if (files.length === 0) continue;
-  const eslint = new ESLint({
-    cwd: root,
-    globInputPaths: !scoped,
-    overrideConfigFile: true,
-    errorOnUnmatchedPattern: false,
-    overrideConfig: [
-      ...(!lane.tests ? [{ ignores: testPatterns }] : []),
-      {
-        files: ["**/*.{js,mjs,ts,tsx}"],
-        languageOptions: { parser: tsParser, parserOptions: { ecmaVersion: 2024, sourceType: "module" } },
-        plugins: { ha: { rules: { "no-poll-spin": noPollSpin } } },
-        rules: {
-          "ha/no-poll-spin": [
-            "error",
-            { baseline: [], root, tests: lane.tests, legacyFixtureNames: rootArg !== undefined },
-          ],
+const oxlintBin = path.join(root, "node_modules/oxlint/bin/oxlint");
+const oxlintConfig = path.join(root, ".oxlintrc.json");
+let usedOxlintFastPass = false;
+if (allowlistOnly && allowlistCeiling === 0) {
+  usedOxlintFastPass = true;
+} else if (
+  !update &&
+  !scoped &&
+  rootArg === undefined &&
+  allowlistCeiling === 0 &&
+  existsSync(oxlintBin) &&
+  existsSync(oxlintConfig)
+) {
+  const oxRes = spawnSync(
+    process.execPath,
+    [oxlintBin, "--quiet", "--threads", "4", "--format", "json", "--config", oxlintConfig, "packages", "tools"],
+    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+  );
+  if (!oxRes.error && oxRes.stdout) {
+    try {
+      const parsed = JSON.parse(oxRes.stdout);
+      for (const diag of parsed.diagnostics ?? []) {
+        if (diag.code === "ha(no-poll-spin)") {
+          const key = /Baseline key: (.+)$/su.exec(diag.message ?? "")?.[1];
+          if (key) keys.add(key);
+        }
+      }
+      usedOxlintFastPass = true;
+    } catch {
+      // fall back to ESLint
+    }
+  }
+}
+if (!usedOxlintFastPass) {
+  const [{ ESLint }, { default: tsParser }] = await Promise.all([
+    import("eslint"),
+    import("@typescript-eslint/parser"),
+  ]);
+  for (const lane of lanes) {
+    const files = scoped
+      ? changedPaths.filter(
+          (file) =>
+            matchesLane(file, lane.tests) && statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile(),
+        )
+      : lane.patterns;
+    if (files.length === 0) continue;
+    const eslint = new ESLint({
+      cwd: root,
+      globInputPaths: !scoped,
+      overrideConfigFile: true,
+      errorOnUnmatchedPattern: false,
+      overrideConfig: [
+        ...(!lane.tests ? [{ ignores: testPatterns }] : []),
+        {
+          files: ["**/*.{js,mjs,ts,tsx}"],
+          languageOptions: { parser: tsParser, parserOptions: { ecmaVersion: 2024, sourceType: "module" } },
+          plugins: { ha: { rules: { "no-poll-spin": noPollSpin } } },
+          rules: {
+            "ha/no-poll-spin": [
+              "error",
+              { baseline: [], root, tests: lane.tests, legacyFixtureNames: rootArg !== undefined },
+            ],
+          },
         },
-      },
-    ],
-  });
-  for (const result of await eslint.lintFiles(files)) {
-    if (result.filePath.endsWith("no-poll-spin.js")) continue;
-    for (const message of result.messages) {
-      const key = /Baseline key: (.+)$/su.exec(message.message)?.[1];
-      if (key) keys.add(key);
+      ],
+    });
+    for (const result of await eslint.lintFiles(files)) {
+      if (result.filePath.endsWith("no-poll-spin.js")) continue;
+      for (const message of result.messages) {
+        const key = /Baseline key: (.+)$/su.exec(message.message)?.[1];
+        if (key) keys.add(key);
+      }
     }
   }
 }

@@ -1,6 +1,14 @@
 import path from "node:path";
 import ts from "typescript";
+import { analyzeModuleClosure } from "../analyze-module-closure.mjs";
 import { checkDomainJudgmentSingleDefinition } from "../check-domain-judgment-single-definition.mjs";
+import { checkAggregateEventSitesWithContext } from "./checks-aggregate-entry.ts";
+import { checkFleetTransferBoundaryWithContext } from "./checks-fleet-transfer.ts";
+import { checkBypassWriteBoundaryWithContext } from "./checks-write-boundary.ts";
+import {
+  findW3WriteAuthorityViolationsWithContext,
+  findWriteRoadRegistryViolationsWithContext,
+} from "./checks-write-coordinator.ts";
 import { runHaImportRulesFast } from "./import-rules-fast.ts";
 import { checkRelationCanonicalDirection } from "./relation-canonical-helper.ts";
 import {
@@ -8,19 +16,8 @@ import {
   collectStatusDeclarationSites,
   collectStatusVocabularyFindings,
 } from "../check-status-vocabulary.mjs";
-import {
-  aggregateEventFamiliesFromSnapshot,
-  checkAggregateEventConstructionSites,
-  scanAggregateEventConstructionSites,
-} from "../check-task-event-aggregate-entry.mjs";
-import { findW3WriteAuthorityViolations } from "../check-write-coordinator-boundary.mjs";
-import { findWriteRoadRegistryViolations } from "../check-write-road-registry.mjs";
-import { checkWriterIsolate } from "../check-writer-isolate.mjs";
 import { entryValues, loadGateAllowlist } from "../gate-allowlists/load-gate-allowlist.mjs";
-import { checkBypassWriteBoundary } from "../check-bypass-write-boundary.mjs";
-import { checkMigrationBoundary, formatMigrationBoundaryErrors } from "../gates/migration-boundary.mjs";
-import { checkFleetTransferBoundary } from "../gates/fleet-transfer-boundary.mjs";
-import { checkArchitecture } from "../check-c4-architecture.mjs";
+import { checkC4ArchitectureWithContext } from "./checks-c4.ts";
 import type { CheckResult } from "./checks-ontology.ts";
 import { TEST_OR_FIXTURE_RE, type OntologyVerifyContext } from "./context.ts";
 
@@ -36,19 +33,17 @@ export async function runDomainJudgmentSingleDefinitionCheck(ctx: OntologyVerify
 }
 
 export async function runTaskEventAggregateEntryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const families = aggregateEventFamiliesFromSnapshot(ctx.getStateAuthoritySnapshot());
-  const sites = scanAggregateEventConstructionSites(ctx.rootDir, families);
-  const violations = checkAggregateEventConstructionSites(sites, { families });
+  const result = checkAggregateEventSitesWithContext(ctx);
   return {
     id: "check-task-event-aggregate-entry",
-    ok: violations.length === 0,
-    violations,
-    summary: `${sites.length} aggregate event construction sites`,
+    ok: result.violations.length === 0,
+    violations: result.violations,
+    summary: `${result.siteCount} aggregate event construction sites`,
   };
 }
 
 export async function runWriteCoordinatorBoundaryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const violations = findW3WriteAuthorityViolations(ctx.rootDir);
+  const violations = findW3WriteAuthorityViolationsWithContext(ctx);
   return {
     id: "check-write-coordinator-boundary",
     ok: violations.length === 0,
@@ -58,23 +53,19 @@ export async function runWriteCoordinatorBoundaryCheck(ctx: OntologyVerifyContex
 }
 
 export async function runBypassWriteBoundaryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = checkBypassWriteBoundary(ctx.rootDir, {
-    contracts: ctx.getStateAuthoritySnapshot().stateStores,
-  });
-  const violations = result.violations.map(
-    (finding: any) =>
-      `${finding.path ? `${finding.path}:${finding.line}:${finding.column}` : finding.key} [${finding.key}]: ${finding.message}`,
-  );
+  const result = checkBypassWriteBoundaryWithContext(ctx);
   return {
     id: "check-bypass-write-boundary",
-    ok: violations.length === 0,
-    violations,
-    summary: `${result.findings.length} persistent write/table/cache signals`,
+    ok: result.violations.length === 0,
+    violations: result.violations,
+    summary: `${result.signalCount} persistent write/table/cache signals`,
   };
 }
 
 export async function runWriteRoadRegistryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const violations = findWriteRoadRegistryViolations(ctx.rootDir);
+  const violations = findWriteRoadRegistryViolationsWithContext(ctx, "tools/write-road-registry.json", {
+    skipW3WriteAuthority: true,
+  });
   return {
     id: "check-write-road-registry",
     ok: violations.length === 0,
@@ -83,13 +74,104 @@ export async function runWriteRoadRegistryCheck(ctx: OntologyVerifyContext): Pro
   };
 }
 
+const WRITER_ENTRIES = [
+  { mode: "sqlite", entry: "packages/daemon/src/writer-cell/repo-writer-worker.ts" },
+  { mode: "pg", entry: "packages/daemon/src/writer-cell/repo-writer-worker-pg.ts" },
+  { mode: "cloud", entry: "packages/daemon/src/writer-cell/cloud-writer-shard.ts" },
+  { mode: "pg", entry: "packages/daemon/src/writer-cell/cloud-writer-pg-repository.ts" },
+] as const;
+const WRITER_FORBIDDEN_PACKAGES = /(?:^|\/)node_modules\/(?:node-pty|ws|undici|fast-check|pure-rand)(?:\/|$)/u;
+const WRITER_FORBIDDEN_WORKSPACE =
+  /(?:^|\/)packages\/(?:cli|gui|authorization\/src\/keycloak)\/|packages\/application\/src\/queries\/|local-version-control-system|packages\/daemon\/src\/(?:runtime-engine|fleet-sync|daemon-host)\//u;
+const WRITER_FORBIDDEN_BUILTIN = new Set([
+  "node:child_process",
+  "node:http",
+  "node:https",
+  "node:http2",
+  "node:net",
+  "node:tls",
+  "node:dgram",
+  "node:dns",
+]);
+const WRITER_PG_TRANSPORT_BUILTIN = new Set(["node:net", "node:tls", "node:dns"]);
+
+function withoutPgTransport(analysis: any): Set<string> {
+  const edges = new Map<string, string[]>();
+  for (const edge of analysis.edges) {
+    if (edge.from === "packages/storage/src/postgres/transaction.ts" && edge.specifier === "pg") continue;
+    const next = edges.get(edge.from) ?? [];
+    next.push(edge.to);
+    edges.set(edge.from, next);
+  }
+  const reachable = new Set<string>([analysis.entry]);
+  const queue = [analysis.entry];
+  for (let i = 0; i < queue.length; i++) {
+    for (const next of edges.get(queue[i]) ?? []) {
+      if (!reachable.has(next)) {
+        reachable.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return reachable;
+}
+
 export async function runWriterIsolateCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = checkWriterIsolate(ctx.rootDir);
+  const violations: string[] = [];
+  for (const { mode, entry } of WRITER_ENTRIES) {
+    const analysis = analyzeModuleClosure({ root: ctx.rootDir, entry });
+    const usesPgAdapter = mode === "pg";
+    const unprivileged = usesPgAdapter ? withoutPgTransport(analysis) : null;
+    const daemonModules = analysis.modules.filter((m: any) => m.path.startsWith("packages/daemon/")).length;
+    if (daemonModules > 60) violations.push(`${entry}: daemon closure ${daemonModules} exceeds 60`);
+    for (const mod of analysis.modules) {
+      const target = mod.path;
+      if (WRITER_FORBIDDEN_PACKAGES.test(target) || WRITER_FORBIDDEN_WORKSPACE.test(target)) {
+        violations.push(`${entry}: forbidden module ${target}`);
+      }
+      if (
+        mode === "sqlite" &&
+        /(?:node_modules\/(?:pg(?:-[^/]+)?|@electric-sql\/pglite)\/|packages\/storage\/src\/(?:pg|postgres)\/)/u.test(
+          target,
+        )
+      ) {
+        violations.push(`${entry}: SQLite writer loads an external database driver: ${target}`);
+      }
+      if (
+        target.startsWith("packages/daemon/") &&
+        /\b(?:syncCapability|asyncCapability)\s*\(|harness-repo-writer-capability-call/u.test(ctx.readText(target))
+      ) {
+        violations.push(`${entry}: forbidden host capability bridge in ${target}`);
+      }
+    }
+    for (const { to, from, specifier } of analysis.edges) {
+      if (specifier === "effect" || specifier === "@harness-anything/kernel") {
+        violations.push(`${entry}: runtime root barrel ${specifier} in ${from}`);
+      }
+      if (
+        WRITER_FORBIDDEN_BUILTIN.has(to) &&
+        (!usesPgAdapter || !WRITER_PG_TRANSPORT_BUILTIN.has(to) || unprivileged!.has(to))
+      ) {
+        violations.push(`${entry}: forbidden process/network capability ${to}`);
+      }
+    }
+    for (const item of analysis.unresolvedImports) {
+      if (
+        usesPgAdapter &&
+        item.specifier === "pg-native" &&
+        item.path.endsWith("node_modules/pg/lib/native/client.js")
+      ) {
+        continue;
+      }
+      violations.push(`${entry}: unresolved import ${item.specifier} in ${item.path}`);
+    }
+  }
+  const deduped = [...new Set(violations)];
   return {
     id: "check-writer-isolate",
-    ok: result.ok,
-    violations: result.violations,
-    summary: `${result.samples.length} writer entry closures verified`,
+    ok: deduped.length === 0,
+    violations: deduped,
+    summary: `${WRITER_ENTRIES.length} writer entry closures verified`,
   };
 }
 
@@ -112,6 +194,7 @@ export async function runIntegritySingleSourceCheck(ctx: OntologyVerifyContext):
   const claims = new Map<string, Set<string>>();
   for (const rel of scannedFiles) {
     const text = ctx.readText(rel);
+    if (!text.includes(markerTag)) continue;
     for (const match of text.matchAll(markerLinePattern)) {
       const symbols: string[] = [];
       for (const token of match[1].split(/\s+/u)) {
@@ -182,15 +265,22 @@ export async function runIntegritySingleSourceCheck(ctx: OntologyVerifyContext):
     }
   }
   const allSymbols = new Set(claims.keys());
+  const alt = [...allSymbols].join("|");
+  const declRe = new RegExp(
+    `(?:\\bfunction\\s*\\*?\\s*|\\b(?:const|let|var|class)\\s+)(?:${alt})\\b|^\\s*(?:async\\s+|static\\s+|private\\s+|public\\s+|protected\\s+|get\\s+|set\\s+)*(?:${alt})\\s*\\(|\\b(?:${alt})\\s*:`,
+    "mu",
+  );
   for (const rel of scannedFiles) {
     const text = ctx.readText(rel);
-    const candidates = new Set([...allSymbols].filter((s) => text.includes(s)));
-    if (candidates.size > 0) {
-      for (const symbol of findDefinedSymbols(rel, candidates)) {
-        if (claims.get(symbol)?.has(rel)) continue;
-        violations.push(
-          `${rel}: duplicate ${symbol} implementation; import from ${[...(claims.get(symbol) ?? [])].sort()[0]}`,
-        );
+    if (declRe.test(text)) {
+      const candidates = new Set([...allSymbols].filter((s) => text.includes(s)));
+      if (candidates.size > 0) {
+        for (const symbol of findDefinedSymbols(rel, candidates)) {
+          if (claims.get(symbol)?.has(rel)) continue;
+          violations.push(
+            `${rel}: duplicate ${symbol} implementation; import from ${[...(claims.get(symbol) ?? [])].sort()[0]}`,
+          );
+        }
       }
     }
     const hashAuthority = claims.get("stableStringify");
@@ -300,9 +390,121 @@ export async function runRelationCycleSubstrateCheck(ctx: OntologyVerifyContext)
   };
 }
 
+const MIGRATION_SOURCE_PREFIXES = ["packages/storage/src/", "packages/kernel/src/", "packages/application/src/"];
+const MIGRATION_ROOT_PREFIX = "packages/storage/src/migration/";
+const MIGRATION_COMPATIBILITY_SYMBOLS = new Set([
+  "decodeLegacyEventBytes",
+  "readLegacyMigrationSource",
+  "readStoppedLegacyGeneration",
+  "normalizeLegacyRelationMigrationEvent",
+  "normalizeLegacyRelationRecord",
+  "legacyRelationManualReason",
+  "legacyGenerationSnapshotPath",
+  "createImmutableLegacyGenerationSnapshot",
+  "createImmutableLegacyGenerationSnapshotFromStoppedRepository",
+  "planLegacyGenerationSnapshotConversion",
+  "planLegacyGenerationConversion",
+  "convertLegacyGeneration",
+  "migrateLegacyWriterEpochDatabase",
+  "assertLegacyWriterEpochRepoMigrated",
+]);
+const MIGRATION_IMPORT_ALLOWLIST = new Map<string, Set<string>>([
+  [
+    "packages/storage/src/index.ts",
+    new Set([
+      "readLegacyMigrationSource",
+      "legacyRelationManualReason",
+      "normalizeLegacyRelationMigrationEvent",
+      "migrateLegacyWriterEpochDatabase",
+    ]),
+  ],
+  [
+    "packages/storage/src/projection/index.ts",
+    new Set(["readLegacyMigrationSource", "legacyRelationManualReason", "normalizeLegacyRelationMigrationEvent"]),
+  ],
+  [
+    "packages/storage/src/projection/cold-rebuild-source.ts",
+    new Set(["legacyRelationManualReason", "normalizeLegacyRelationMigrationEvent", "normalizeLegacyRelationRecord"]),
+  ],
+]);
+const MIGRATION_IMPLEMENTATION_ALLOWLIST = new Map<string, Set<string>>([
+  ["packages/storage/src/projection/cold-rebuild-source.ts", new Set(["readLegacyMigrationSource"])],
+  [
+    "packages/storage/src/writer-epoch.ts",
+    new Set(["migrateLegacyWriterEpochDatabase", "assertLegacyWriterEpochRepoMigrated"]),
+  ],
+]);
+const MIGRATION_RETIRED_IMPORTS = new Set([
+  "./legacy-generation-conversion.ts",
+  "./legacy-generation-source.ts",
+  "./event-shape-migration.ts",
+  "./cold-rebuild-source.ts",
+  "./relation-migration-normalization.ts",
+  "./relation-migration-edges.ts",
+]);
+
 export async function runMigrationBoundaryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const errors = checkMigrationBoundary(ctx.rootDir);
-  const violations = formatMigrationBoundaryErrors(errors);
+  const violations: string[] = [];
+  const files = ctx
+    .listFiles(["packages/storage/src", "packages/kernel/src", "packages/application/src"])
+    .filter(
+      (f) =>
+        /\.tsx?$/u.test(f) &&
+        MIGRATION_SOURCE_PREFIXES.some((p) => f.startsWith(p)) &&
+        !f.startsWith(MIGRATION_ROOT_PREFIX),
+    );
+  for (const file of files) {
+    const source = ctx.readText(file);
+    if (!/Legacy|legacy|migration/u.test(source)) continue;
+    const allowedBindings = MIGRATION_IMPORT_ALLOWLIST.get(file) ?? new Set<string>();
+    const allowedImplementations = MIGRATION_IMPLEMENTATION_ALLOWLIST.get(file) ?? new Set<string>();
+    const lineAt = (index: number) => source.slice(0, index).split("\n").length;
+    for (const match of source.matchAll(/\b(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/gu)) {
+      const name = match[1];
+      if (MIGRATION_COMPATIBILITY_SYMBOLS.has(name) && !allowedImplementations.has(name)) {
+        violations.push(
+          `${file}:${lineAt(match.index)}: compatibility implementation ${name} belongs in the migration boundary`,
+        );
+      }
+    }
+    for (const match of source.matchAll(/\b(?:export\s+)?(?:const|let)\s+([A-Za-z_$][\w$]*)\b/gu)) {
+      const name = match[1];
+      if (MIGRATION_COMPATIBILITY_SYMBOLS.has(name) && !allowedImplementations.has(name)) {
+        violations.push(
+          `${file}:${lineAt(match.index)}: compatibility implementation ${name} belongs in the migration boundary`,
+        );
+      }
+    }
+    for (const match of source.matchAll(/\b(?:import|export)\s+([^;]*?)\s+from\s+["']([^"']+)["']/gu)) {
+      const [, bindingText, modulePath] = match;
+      const named = /\{([^}]*)\}/u.exec(bindingText)?.[1];
+      const names = new Set(
+        (named ? named.split(",") : [])
+          .map(
+            (n) =>
+              n
+                .trim()
+                .replace(/^type\s+/u, "")
+                .split(/\s+as\s+/u)[0],
+          )
+          .filter((n) => MIGRATION_COMPATIBILITY_SYMBOLS.has(n)),
+      );
+      const isRetired = MIGRATION_RETIRED_IMPORTS.has(modulePath);
+      const migrationImport = modulePath.includes("/migration/") || modulePath.startsWith("./migration/");
+      if ((isRetired || migrationImport) && !bindingText.includes("{")) {
+        violations.push(
+          `${file}:${lineAt(match.index)}: implementation import ${modulePath} bypasses the migration boundary`,
+        );
+      }
+      for (const name of names) {
+        if (!allowedBindings.has(name)) {
+          violations.push(
+            `${file}:${lineAt(match.index)}: compatibility import ${name} is not registered for this boundary entrypoint`,
+          );
+        }
+      }
+    }
+  }
   return {
     id: "migration-boundary",
     ok: violations.length === 0,
@@ -312,7 +514,7 @@ export async function runMigrationBoundaryCheck(ctx: OntologyVerifyContext): Pro
 }
 
 export async function runFleetTransferBoundaryCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const violations = checkFleetTransferBoundary(ctx.rootDir);
+  const violations = checkFleetTransferBoundaryWithContext(ctx);
   return {
     id: "fleet-transfer-boundary",
     ok: violations.length === 0,
@@ -322,13 +524,7 @@ export async function runFleetTransferBoundaryCheck(ctx: OntologyVerifyContext):
 }
 
 export async function runC4ArchitectureCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = await checkArchitecture(ctx.rootDir);
-  // Note: Inside a linked worktree, `../../harness/context/architecture/model/model.c4` belongs
-  // to the canonical private ledger outside this repository; filter external canonical-ledger
-  // model drift while enforcing all code C4 boundaries & in-repo model checks.
-  const violations = result.violations.filter(
-    (v: string) => !v.startsWith("../../harness/context/architecture/model/model.c4:"),
-  );
+  const violations = checkC4ArchitectureWithContext(ctx);
   return {
     id: "check-c4-architecture",
     ok: violations.length === 0,
@@ -398,15 +594,17 @@ export async function runKernelDeadExportsCheck(ctx: OntologyVerifyContext): Pro
     );
 
   const consumedNames = new Set<string>();
-  const matchesKernelImport = (rel: string, specifier: string): boolean => {
-    if (specifier === "@harness-anything/kernel" || specifier.startsWith("@harness-anything/kernel/")) return true;
-    if (specifier.includes("kernel/src/")) return true;
-    if (!specifier.startsWith(".")) return false;
-    const resolved = path
-      .relative(ctx.rootDir, path.normalize(path.join(ctx.rootDir, path.dirname(rel), specifier)))
-      .split(path.sep)
-      .join("/");
+  const isKernelImport = (rel: string, specifier: string): boolean => {
+    const resolved = specifier.startsWith(".")
+      ? path
+          .relative(ctx.rootDir, path.normalize(path.join(ctx.rootDir, path.dirname(rel), specifier)))
+          .split(path.sep)
+          .join("/")
+      : "";
     return (
+      specifier === "@harness-anything/kernel" ||
+      specifier.startsWith("@harness-anything/kernel/") ||
+      specifier.includes("kernel/src/") ||
       resolved === "packages/kernel/src/index.ts" ||
       resolved.startsWith("packages/kernel/src/") ||
       resolved === "packages/kernel/src/index" ||
@@ -418,7 +616,7 @@ export async function runKernelDeadExportsCheck(ctx: OntologyVerifyContext): Pro
     const text = ctx.readText(rel);
     for (const match of text.matchAll(importPattern)) {
       const specifier = match[1] ?? match[2] ?? match[3];
-      if (!specifier || !matchesKernelImport(rel, specifier)) continue;
+      if (!specifier || !isKernelImport(rel, specifier)) continue;
       const stmt = match[0];
       const named = /\{([\s\S]*?)\}/u.exec(stmt);
       if (named) {

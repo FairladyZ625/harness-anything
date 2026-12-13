@@ -21,26 +21,20 @@ afterEach(() => {
 const originalConsoleError = console.error;
 const originalConsoleLog = console.log;
 
-it("keeps all five required gates in the quick check plan", () => {
+it("keeps all four required gates in the quick check plan", () => {
   assert.deepEqual(
     quickStaticGates.map(({ name }) => name),
-    [
-      "check-ontology-facets",
-      "ontology-closure",
-      "check-import-boundaries",
-      "check-fallback-boundaries",
-      "check-poll-spin-boundary",
-    ],
+    ["verify-ontology", "check-architecture-deps", "check-dead-exports", "check-poll-spin-boundary"],
   );
 });
 
-it("resolves each required gate from the manifest and pins ontology closure to the base", () => {
+it("resolves each required gate from the manifest and pins verify-ontology to the base", () => {
   const plan = buildQuickStaticGatePlan("abc123", ["tools/with spaces.test.mjs", "removed.ts"]);
   assert.deepEqual(
     plan.map(({ id }) => id),
     quickStaticGates.map(({ name }) => name),
   );
-  assert.match(plan.find(({ id }) => id === "ontology-closure").command, /--base abc123/u);
+  assert.match(plan.find(({ id }) => id === "verify-ontology").command, /-- --base abc123/u);
   const pollSpin = plan.find(({ id }) => id === "check-poll-spin-boundary");
   assert.match(pollSpin.command, / -- --changed$/u);
   assert.equal(pollSpin.input, "tools/with spaces.test.mjs\0removed.ts\0");
@@ -70,15 +64,15 @@ it("reports every failed check and returns non-zero", async () => {
     runGates: async (plan) => {
       invoked.push(...plan.map(({ id }) => id));
       return {
-        results: [{ id: "check-import-boundaries", ok: false, detail: "exit 2" }],
-        failedGateIds: ["check-import-boundaries"],
+        results: [{ id: "check-architecture-deps", ok: false, detail: "exit 2" }],
+        failedGateIds: ["check-architecture-deps"],
       };
     },
   });
 
   assert.equal(exitCode, 1);
-  assert.equal(invoked.length, 5);
-  assert.ok(errors.some((message) => message.includes("FAILED check-import-boundaries (exit 2)")));
+  assert.equal(invoked.length, 4);
+  assert.ok(errors.some((message) => message.includes("FAILED check-architecture-deps (exit 2)")));
 });
 
 it("applies poll-spin to each changed lane and rescans when its shared inputs change", (context) => {

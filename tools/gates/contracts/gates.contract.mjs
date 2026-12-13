@@ -137,7 +137,7 @@ export default Object.freeze({
       job: "quick-gates",
       command: "npm run harness:check-canonical-event-compat",
     },
-    { id: "G37", phase: "P4", job: "quick-gates", command: "node tools/gates/entity-id-links.mjs" },
+    { id: "G37", phase: "P4", job: "quick-gates", command: "npm run harness:verify-ontology" },
     { id: "G38", phase: "P2", job: "quick-gates", command: "node tools/gates/cost-budget.mjs" },
     {
       id: "G41",

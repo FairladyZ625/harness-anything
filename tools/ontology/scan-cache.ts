@@ -9,6 +9,29 @@ import { scanOntologyText } from "../gates/ontology-closure-scan.mjs";
 
 const CACHE_REL_PATH = "node_modules/.cache/ontology-scan-v1.json";
 
+export function readPerFileDiskCache(rootDir: string, cacheName: string): Record<string, any> | null {
+  if (!existsSync(path.join(rootDir, "node_modules"))) return null;
+  const cacheFile = path.join(rootDir, "node_modules/.cache", cacheName);
+  if (!existsSync(cacheFile)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(cacheFile, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writePerFileDiskCache(rootDir: string, cacheName: string, data: Record<string, any>): void {
+  if (!existsSync(path.join(rootDir, "node_modules"))) return;
+  const cacheFile = path.join(rootDir, "node_modules/.cache", cacheName);
+  try {
+    mkdirSync(path.dirname(cacheFile), { recursive: true });
+    writeFileSync(cacheFile, JSON.stringify(data), "utf8");
+  } catch {
+    // Non-fatal cache write error
+  }
+}
+
 function ontologyScanTargets(rootDir: string): string[] {
   return listWorktreeFiles(rootDir, ["packages", "tools"]).filter(
     (file) =>

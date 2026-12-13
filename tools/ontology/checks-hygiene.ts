@@ -5,15 +5,13 @@ import ts from "typescript";
 import { checkGateManifestInvariants } from "../check-gate-manifest-invariants.mjs";
 import { checkGateSurface } from "../check-gate-surface.mjs";
 import { checkIntegrationTestShards } from "../check-integration-test-shards.mjs";
-import { scanSelfRepoPathLiterals } from "../check-self-repo-path-literals.mjs";
 import { checkSyncSubprocess } from "../check-sync-subprocess-lib.ts";
-import { checkTestTempCleanup } from "../check-test-temp-cleanup.mjs";
-import { scanWindowsPortability } from "../check-windows-portability.mjs";
 import { loadGateAllowlist, patternEntries, entryJoinedValues } from "../gate-allowlists/load-gate-allowlist.mjs";
 import { lineNumber } from "../gates/ontology-gate-lib.mjs";
-import { discoverTestFiles, discoverTestTierManifest } from "../test-tier-manifest.mjs";
+import { deriveTestTierManifest, isGuiVitestFile } from "../test-tier-manifest.mjs";
 import { validateManifest } from "../node-test-runner-lib.mjs";
-import { main as checkFallbackMain } from "../check-fallback-boundaries.mjs";
+import { evaluateFallbackBoundaries } from "./checks-fallback-boundaries.ts";
+import { scanWindowsPortabilityWithContext } from "./checks-windows-portability.ts";
 import type { CheckResult } from "./checks-ontology.ts";
 import { CODE_FILE_RE, type OntologyVerifyContext } from "./context.ts";
 
@@ -53,7 +51,7 @@ export async function runSyncSubprocessCheck(ctx: OntologyVerifyContext): Promis
 }
 
 export async function runWindowsPortabilityCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = await scanWindowsPortability(ctx.rootDir);
+  const result = scanWindowsPortabilityWithContext(ctx);
   return {
     id: "check-windows-portability",
     ok: result.violations.length === 0,
@@ -63,45 +61,139 @@ export async function runWindowsPortabilityCheck(ctx: OntologyVerifyContext): Pr
 }
 
 export async function runFallbackBoundariesCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const prevExit = process.exitCode;
-  process.exitCode = 0;
-  const violations: string[] = [];
-  const origErr = console.error;
-  console.error = (...args: any[]) => violations.push(args.map(String).join(" "));
-  try {
-    const code = await checkFallbackMain([ctx.rootDir]);
-    if (code !== 0 && violations.length === 0) violations.push("check-fallback-boundaries failed");
-  } catch (error: any) {
-    violations.push(error?.message ?? String(error));
-  } finally {
-    console.error = origErr;
-    process.exitCode = prevExit;
-  }
+  const result = await evaluateFallbackBoundaries(ctx);
   return {
     id: "check-fallback-boundaries",
-    ok: violations.length === 0,
-    violations,
-    summary: "fallback boundaries verified",
+    ok: result.violations.length === 0,
+    violations: result.violations,
+    summary: result.summary,
   };
 }
 
+const PRODUCT_SOURCE_RE = /^packages\/(?:[^/]+\/src|[^/]+\/[^/]+\/src)\/.*\.(?:ts|tsx|mts|cts|js|jsx|mjs)$/u;
+
+function literalPartsOf(node: ts.Node, source: ts.SourceFile): Array<{ text: string; start: number }> {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return [{ text: node.text, start: node.getStart(source) }];
+  }
+  if (ts.isTemplateExpression(node)) {
+    return [
+      { text: node.head.text, start: node.head.getStart(source) },
+      ...node.templateSpans.map((span) => ({ text: span.literal.text, start: span.literal.getStart(source) })),
+    ];
+  }
+  return [];
+}
+
+function literalNamesDirectory(literal: string): boolean {
+  const pathText = literal.split("#")[0];
+  if (pathText.endsWith("/")) return true;
+  const lastSegment = pathText.slice(pathText.lastIndexOf("/") + 1);
+  return !/\.[A-Za-z0-9]+$/u.test(lastSegment);
+}
+
 export async function runSelfRepoPathLiteralsCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = await scanSelfRepoPathLiterals(ctx.rootDir);
+  const allowlist = loadGateAllowlist("check-self-repo-path-literals", {
+    allowlistRoot: path.join(ctx.rootDir, "tools/gate-allowlists"),
+    requiredSections: ["forbiddenDirectories", "allowlistedUsages"],
+    report: false,
+  });
+  const forbidden = allowlist.forbiddenDirectories.map((e: any) => e.value as string);
+  const allowlisted = new Map<string, { path: string; prefix: string }>();
+  for (const entry of allowlist.allowlistedUsages) {
+    for (const prefix of entry.prefixes ?? []) {
+      allowlisted.set(`${entry.path}\u0000${prefix}`, { path: entry.path, prefix });
+    }
+  }
+  const files = ctx.listFiles(["packages"]).filter((f) => PRODUCT_SOURCE_RE.test(f));
+  const violations: string[] = [];
+  const usedKeys = new Set<string>();
+  for (const rel of files) {
+    const text = ctx.readText(rel);
+    if (!forbidden.some((prefix: string) => text.includes(prefix))) continue;
+    const sf = ctx.getSourceFile(rel);
+    const visit = (node: ts.Node): void => {
+      for (const part of literalPartsOf(node, sf)) {
+        if (!literalNamesDirectory(part.text)) continue;
+        for (const prefix of forbidden) {
+          if (!part.text.startsWith(prefix)) continue;
+          const key = `${rel}\u0000${prefix}`;
+          if (allowlisted.has(key)) {
+            usedKeys.add(key);
+            continue;
+          }
+          const { line, character } = sf.getLineAndCharacterOfPosition(part.start);
+          violations.push(
+            `${rel}:${line + 1}:${character + 1}: repo-root directory literal ${JSON.stringify(part.text)} matches ${JSON.stringify(prefix)}`,
+          );
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  for (const [key, entry] of allowlisted) {
+    if (!usedKeys.has(key)) {
+      violations.push(
+        `stale allowlist entry: ${entry.path} no longer contains a directory literal matching ${JSON.stringify(entry.prefix)}`,
+      );
+    }
+  }
   return {
     id: "check-self-repo-path-literals",
-    ok: result.violations.length === 0,
-    violations: result.violations,
-    summary: `${result.scannedFiles} product source files checked`,
+    ok: violations.length === 0,
+    violations,
+    summary: `${files.length} product source files checked`,
   };
 }
 
 export async function runTestTempCleanupCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
-  const result = checkTestTempCleanup(ctx.rootDir);
+  const testFiles = ctx
+    .listFiles(["packages"])
+    .filter((f) => /^packages\/[^/]+\/test\/.*\.(?:ts|tsx|js|mjs)$/u.test(f));
+  const violations: string[] = [];
+  for (const rel of testFiles) {
+    const text = ctx.readText(rel);
+    if (!text.includes("rmSync")) continue;
+    const sf = ctx.getSourceFile(rel);
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && node.arguments.length >= 2) {
+        const expr = node.expression;
+        const callee = ts.isIdentifier(expr)
+          ? expr.text
+          : ts.isPropertyAccessExpression(expr)
+            ? expr.name.text
+            : ts.isElementAccessExpression(expr) && ts.isStringLiteralLike(expr.argumentExpression)
+              ? expr.argumentExpression.text
+              : null;
+        const opts = node.arguments[1];
+        if (callee === "rmSync" && opts && ts.isObjectLiteralExpression(opts)) {
+          const hasRecursive = opts.properties.some((prop) => {
+            if (!ts.isPropertyAssignment(prop)) return false;
+            const name = ts.isIdentifier(prop.name)
+              ? prop.name.text
+              : ts.isStringLiteralLike(prop.name)
+                ? prop.name.text
+                : null;
+            return name === "recursive" && prop.initializer.kind === ts.SyntaxKind.TrueKeyword;
+          });
+          if (hasRecursive) {
+            const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            violations.push(
+              `${rel}:${line + 1}:${character + 1}: bare recursive rmSync(...) is forbidden in tests; use removeTempRepository(...) from tools/fixtures/remove-temp-repository.ts`,
+            );
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
   return {
     id: "check-test-temp-cleanup",
-    ok: result.ok,
-    violations: result.findings,
-    summary: `${result.counts.filesScanned} test files checked`,
+    ok: violations.length === 0,
+    violations,
+    summary: `${testFiles.length} test files checked`,
   };
 }
 
@@ -189,6 +281,36 @@ export async function runPrivateBoundaryCheck(ctx: OntologyVerifyContext): Promi
   };
 }
 
+export function validateLocalLinks(root: string, docPath: string, content: string, violations: string[]): void {
+  for (const match of content.matchAll(/(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^)]*["'])?\)/gu)) {
+    const rawTarget = match[1].replace(/^<|>$/gu, "");
+    if (!rawTarget || rawTarget.startsWith("#") || /^[a-z][a-z\d+.-]*:/iu.test(rawTarget)) continue;
+    let targetPath: string;
+    try {
+      targetPath = decodeURIComponent(rawTarget.split(/[?#]/u, 1)[0]);
+    } catch {
+      violations.push(`${docPath} has an invalid local link: ${rawTarget}`);
+      continue;
+    }
+    if (!targetPath) continue;
+    const resolvedTarget = path.resolve(
+      root,
+      path.dirname(docPath),
+      targetPath.startsWith("/") ? `.${targetPath}` : targetPath,
+    );
+    if (!existsSync(resolvedTarget)) violations.push(`${docPath} links to missing path: ${rawTarget}`);
+  }
+}
+
+export function validateReadmePrivateBoundary(readme: string, violations: string[]): void {
+  if ((readme.match(/\.harness-private\//g) ?? []).length > 2) {
+    violations.push("README.md has more private harness path mentions than the boundary warning permits");
+  }
+  if (/\.harness-private\/[\w.-]+/.test(readme)) {
+    violations.push("README.md exposes a browsable private harness subpath");
+  }
+}
+
 export async function runDocsReleaseMapCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
   const root = ctx.rootDir;
   const expectedDocs = ["docs-release/release-posture.md"];
@@ -243,24 +365,7 @@ export async function runDocsReleaseMapCheck(ctx: OntologyVerifyContext): Promis
         if (claim.subject.test(sentence)) violations.push(`${docPath} may overclaim ${claim.name}: ${sentence.trim()}`);
       }
     }
-    for (const match of content.matchAll(/(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^)]*["'])?\)/gu)) {
-      const rawTarget = match[1].replace(/^<|>$/gu, "");
-      if (!rawTarget || rawTarget.startsWith("#") || /^[a-z][a-z\d+.-]*:/iu.test(rawTarget)) continue;
-      let targetPath: string;
-      try {
-        targetPath = decodeURIComponent(rawTarget.split(/[?#]/u, 1)[0]);
-      } catch {
-        violations.push(`${docPath} has an invalid local link: ${rawTarget}`);
-        continue;
-      }
-      if (!targetPath) continue;
-      const resolvedTarget = path.resolve(
-        root,
-        path.dirname(docPath),
-        targetPath.startsWith("/") ? `.${targetPath}` : targetPath,
-      );
-      if (!existsSync(resolvedTarget)) violations.push(`${docPath} links to missing path: ${rawTarget}`);
-    }
+    validateLocalLinks(root, docPath, content, violations);
   }
   for (const docPath of releaseDocs) {
     if (ctx.readText(docPath).includes(".harness-private/")) {
@@ -268,13 +373,7 @@ export async function runDocsReleaseMapCheck(ctx: OntologyVerifyContext): Promis
     }
   }
   if (existsSync(path.join(root, "README.md"))) {
-    const readme = ctx.readText("README.md");
-    if ((readme.match(/\.harness-private\//g) ?? []).length > 2) {
-      violations.push("README.md has more private harness path mentions than the boundary warning permits");
-    }
-    if (/\.harness-private\/[\w.-]+/.test(readme)) {
-      violations.push("README.md exposes a browsable private harness subpath");
-    }
+    validateReadmePrivateBoundary(ctx.readText("README.md"), violations);
   }
   return {
     id: "check-docs-release-map",
@@ -286,12 +385,38 @@ export async function runDocsReleaseMapCheck(ctx: OntologyVerifyContext): Promis
 
 export async function runTestAndGateMetaCheck(ctx: OntologyVerifyContext): Promise<CheckResult> {
   const violations: string[] = [];
-  const testFiles = discoverTestFiles(ctx.rootDir);
-  const manifest = discoverTestTierManifest(ctx.rootDir);
+  const testFileRe = /\.(test|spec)\.(?:mjs|js|ts)$/u;
+  const scannableRe = /\.(?:cjs|cts|js|jsx|mjs|mts|ts|tsx)$/u;
+  const regRe = /^\s*(?:test|describe|it)(?:\.\w+)*\s*\(/mu;
+  const testFiles: string[] = [];
+  const misnamed: string[] = [];
+  for (const rel of ctx.listFiles(["packages", "tools"])) {
+    if (!scannableRe.test(rel)) continue;
+    if (testFileRe.test(path.posix.basename(rel))) {
+      testFiles.push(rel);
+    } else if (
+      !isGuiVitestFile(rel) &&
+      !(path.posix.dirname(rel) === "packages/gui/e2e" && rel.endsWith(".e2e.mjs")) &&
+      regRe.test(ctx.readText(rel))
+    ) {
+      misnamed.push(rel);
+    }
+  }
+  if (misnamed.length > 0) {
+    violations.push(
+      `test file name does not match the .test/.spec pattern (file registers tests but is never discovered): ${misnamed.sort().join(", ")}`,
+    );
+  }
+  testFiles.sort();
+  const manifest = deriveTestTierManifest(testFiles, (f: string) => ctx.readText(f));
   const tierVal = validateManifest(testFiles, manifest);
   violations.push(...tierVal.errors);
 
-  const shards = checkIntegrationTestShards({ repoRoot: ctx.rootDir });
+  const shards = checkIntegrationTestShards({
+    repoRoot: ctx.rootDir,
+    testFiles,
+    testTierManifest: manifest,
+  });
   violations.push(...shards.errors);
 
   const surface = checkGateSurface(ctx.rootDir);
@@ -320,8 +445,12 @@ export async function runEslintSyntaxParityCheck(ctx: OntologyVerifyContext): Pr
     .filter((f) => /^packages\/[^/]+\/src\//u.test(f) && CODE_FILE_RE.test(f) && !f.endsWith(".d.ts"));
   for (const rel of srcFiles) {
     const text = ctx.readText(rel);
-    const needFinally = text.includes("finally");
-    const needGui = rel.startsWith("packages/gui/src/");
+    const needFinally = text.includes(".finally");
+    const needGui =
+      rel.startsWith("packages/gui/src/") &&
+      /(?:ipcMain|ipcRenderer|toLocale|DateTimeFormat|get(?:UTC)?(?:FullYear|Month|Date|Day|Hours|Minutes|Seconds|Milliseconds))/u.test(
+        text,
+      );
     const needAuthMath = rel.startsWith("packages/authorization/src/") && text.includes("random");
     if (!needFinally && !needGui && !needAuthMath) continue;
     const sf = ctx.getSourceFile(rel);

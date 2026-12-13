@@ -13,11 +13,12 @@
  * text adapter. `projection.readDocument(...)` is the canonical port and is
  * not a filesystem call, so projection consumers are the negative control.
  */
-import { createHash } from "node:crypto";
+import { createHash, hash as sha256 } from "node:crypto";
 import path from "node:path";
 import ts from "typescript";
 import { listWorktreeFiles } from "./gates/git.mjs";
-import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
+import { activeSharedScanContext, parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
+import { readPerFileDiskCache, writePerFileDiskCache } from "./ontology/scan-cache.ts";
 
 export const SCOPES = Object.freeze(["packages/daemon/src", "packages/application/src", "packages/cli/src"]);
 export const AUTHORED_READ_KIND = "direct-authored-document-read";
@@ -33,6 +34,8 @@ const TASK_SEGMENT =
 
 export function scanAuthoredReadinessSites(root = process.cwd()) {
   const sites = [];
+  const diskCache = activeSharedScanContext(root) ? readPerFileDiskCache(root, "ontology-authored-v1.json") : null;
+  let cacheDirty = false;
   for (const rel of listWorktreeFiles(root, SCOPES).filter(
     (file) =>
       /\.(?:ts|tsx|mts|js|jsx|mjs)$/u.test(file) &&
@@ -41,8 +44,19 @@ export function scanAuthoredReadinessSites(root = process.cwd()) {
   )) {
     const body = readTextCachedSync(path.join(root, rel));
     if (!body.includes("readFile") && !body.includes("readWorkspaceText")) continue;
-    sites.push(...scanFile(rel, body));
+    const digest = diskCache ? sha256("sha256", body) : null;
+    if (diskCache && digest && diskCache[rel]?.digest === digest && Array.isArray(diskCache[rel].sites)) {
+      sites.push(...diskCache[rel].sites);
+      continue;
+    }
+    const fileSites = scanFile(rel, body);
+    sites.push(...fileSites);
+    if (diskCache && digest) {
+      diskCache[rel] = { digest, sites: fileSites };
+      cacheDirty = true;
+    }
   }
+  if (diskCache && cacheDirty) writePerFileDiskCache(root, "ontology-authored-v1.json", diskCache);
   return sites.sort((left, right) => siteKey(left).localeCompare(siteKey(right)));
 }
 
