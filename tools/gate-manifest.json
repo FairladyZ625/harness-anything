@@ -747,6 +747,7 @@
       "deterministic": true,
       "failureHint": "Run `npm run harness:verify-ontology` and fix the reported domain/ontology/boundary/hygiene violation.",
       "authoritySource": [
+        "decision/dec_3F31A2184E7777459444545963/CH5",
         "tools/verify-ontology.ts",
         "tools/ontology/",
         "packages/kernel/src/domain/",
