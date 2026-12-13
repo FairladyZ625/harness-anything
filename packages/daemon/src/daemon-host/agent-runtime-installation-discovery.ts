@@ -12,6 +12,48 @@ import {
 } from "../runtime-engine/runtime-inventory.ts";
 import { runtimeVersionGate } from "./runtime-version.ts";
 
+export const RUNTIME_DISCOVERY_BURST_CACHE_MS = 5_000;
+
+export function createRuntimeDiscoveryRefresher(input: {
+  readonly discover: () => Promise<readonly RuntimeInstallationWitness[]> | readonly RuntimeInstallationWitness[];
+  readonly burstCacheMs: number;
+  readonly nowMs?: () => number;
+}): {
+  readonly current: () => readonly RuntimeInstallationWitness[];
+  readonly inFlight: () => Promise<readonly RuntimeInstallationWitness[]> | null;
+  readonly refresh: () => Promise<readonly RuntimeInstallationWitness[]>;
+} {
+  const nowMs = input.nowMs ?? Date.now;
+  let discoveredInstallations: readonly RuntimeInstallationWitness[] = [],
+    discoveredAtMs: number | null = null,
+    discoveryInFlight: Promise<readonly RuntimeInstallationWitness[]> | null = null;
+  return {
+    current: () => discoveredInstallations,
+    inFlight: () => discoveryInFlight,
+    refresh: (): Promise<readonly RuntimeInstallationWitness[]> => {
+      if (discoveryInFlight) return discoveryInFlight;
+      if (
+        input.burstCacheMs > 0 &&
+        discoveredAtMs !== null &&
+        discoveredInstallations.length > 0 &&
+        nowMs() - discoveredAtMs < input.burstCacheMs
+      )
+        return Promise.resolve(discoveredInstallations);
+      const active = Promise.resolve(input.discover()).then((witnessed) => {
+        discoveredInstallations = witnessed;
+        discoveredAtMs = witnessed.length > 0 ? nowMs() : null;
+        return witnessed;
+      });
+      discoveryInFlight = active;
+      const clear = () => {
+        if (discoveryInFlight === active) discoveryInFlight = null;
+      };
+      void active.then(clear, clear);
+      return active;
+    },
+  };
+}
+
 export async function discoverRuntimeInstallations(
   input: {
     readonly env?: NodeJS.ProcessEnv;
@@ -66,7 +108,7 @@ export async function discoverRuntimeInstallations(
   }
   const discovered = await mapConcurrent(
       candidates,
-      2,
+      6,
       async ({ kindId, executableEntryPath, executablePath, key }) => {
         if (input.signal?.aborted) return null;
         try {

@@ -1,4 +1,5 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { runProcessExitAsync } from "./process-port.ts";
@@ -392,4 +393,94 @@ export async function fleetEdgeRepositoryGitFailure(
 export async function assertFleetEdgeRepositoryGit(input: FleetEdgeGitPreflightInput): Promise<void> {
   const failure = await fleetEdgeRepositoryGitFailure(input);
   if (failure) throw failure;
+}
+
+const WORKSPACE_PREFLIGHT_CACHE_MS = 60_000;
+
+function workspaceGitPreflightStamp(workspaceRoot: string): string | null {
+  const dotGit = path.join(workspaceRoot, ".git"),
+    dotStat = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (dotStat === undefined) return "no-git";
+  const dir = dotStat.isDirectory()
+    ? dotGit
+    : dotStat.isFile()
+      ? /^gitdir:\s*(.+)$/mu.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim()
+      : undefined;
+  if (!dir) return null;
+  const gitDir = path.resolve(workspaceRoot, dir),
+    commonFile = path.join(gitDir, "commondir"),
+    commonDir = lstatSync(commonFile, { throwIfNoEntry: false })?.isFile()
+      ? path.resolve(gitDir, readFileSync(commonFile, "utf8").trim())
+      : gitDir,
+    configPath = path.join(commonDir, "config"),
+    headPath = path.join(gitDir, "HEAD");
+  if (
+    !lstatSync(configPath, { throwIfNoEntry: false })?.isFile() ||
+    !lstatSync(headPath, { throwIfNoEntry: false })?.isFile()
+  )
+    return null;
+  const head = readFileSync(headPath, "utf8").trim(),
+    refPath = head.startsWith("ref:") ? path.join(commonDir, ...head.slice(4).trim().split("/")) : null,
+    tip =
+      refPath && lstatSync(refPath, { throwIfNoEntry: false })?.isFile() ? readFileSync(refPath, "utf8").trim() : "";
+  return `${readFileSync(configPath, "utf8")}\0${head}\0${tip}`;
+}
+
+/**
+ * Short-TTL single-flight cache for verified edge workspace git preflight checks.
+ * Keyed by `(repoId, workspaceRoot, endpoint)` plus a fast local `.git` config/HEAD/tip stamp
+ * so any local remote or branch mutation invalidates immediately; errors are never cached.
+ */
+export function createFleetWorkspacePreflightCache(
+  options: {
+    readonly ttlMs?: number;
+    readonly nowMs?: () => number;
+    readonly isClosed?: () => boolean;
+  } = {},
+): {
+  readonly check: (
+    target: { readonly repoId: string; readonly workspaceRoot: string; readonly endpoint: string },
+    verify: () => Promise<void>,
+  ) => Promise<void>;
+  readonly clear: () => void;
+} {
+  const ttlMs = options.ttlMs ?? WORKSPACE_PREFLIGHT_CACHE_MS,
+    nowMs = options.nowMs ?? Date.now,
+    isClosed = options.isClosed ?? (() => false);
+  let verified: { readonly key: string; readonly atMs: number } | null = null,
+    inFlight: { readonly key: string; readonly pending: Promise<void> } | null = null;
+  const cacheKey = (target: { readonly repoId: string; readonly workspaceRoot: string; readonly endpoint: string }) => {
+    const stamp = workspaceGitPreflightStamp(target.workspaceRoot);
+    return stamp === null ? null : `${target.repoId}\0${target.workspaceRoot}\0${target.endpoint}\0${stamp}`;
+  };
+  return {
+    check: async (target, verify) => {
+      const key = cacheKey(target);
+      if (key !== null && verified?.key === key && nowMs() - verified.atMs < ttlMs) return;
+      if (key !== null && inFlight?.key === key) return inFlight.pending;
+      const pending = (async () => {
+        try {
+          await verify();
+          const postKey = cacheKey(target);
+          if (postKey !== null && !isClosed()) verified = { key: postKey, atMs: nowMs() };
+        } catch (error) {
+          verified = null;
+          throw error;
+        }
+      })();
+      if (key !== null) {
+        const entry = { key, pending };
+        inFlight = entry;
+        const clear = () => {
+          if (inFlight === entry) inFlight = null;
+        };
+        void pending.then(clear, clear);
+      }
+      return pending;
+    },
+    clear: () => {
+      verified = null;
+      inFlight = null;
+    },
+  };
 }

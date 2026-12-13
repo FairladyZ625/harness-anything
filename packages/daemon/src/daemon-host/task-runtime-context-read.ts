@@ -36,13 +36,20 @@ export function readTaskRuntimeContext(
     causalContext: assembleTaskCausalContext({
       projection,
       taskId,
+      taskRead: read,
       gitHistory: makeWorkspaceGitHistoryPort(rootDir, true),
     }),
     riskTier: task?.metadata?.riskTier ?? null,
     riskTierFlowVersion: task?.metadata?.riskTierFlowVersion ?? null,
     profileId: task?.metadata?.profileId ?? null,
     worktree: openTaskWorktreeBinding(task, presetSnapshotReader(projection)),
-    continuationContext: latestRuntimeContinuationSeed(projection, taskId, executionIds, excludeDispatchId),
+    continuationContext: latestRuntimeContinuationSeed(
+      projection,
+      taskId,
+      executionIds,
+      excludeDispatchId,
+      read.packagePath,
+    ),
     // The same note every local worker mission carries, served to an edge that has no settings projection.
     reviewerNote: taskReviewerNote(projection, snapshot),
     escalationContext: renderTaskEscalations(readTaskEscalations(projection, taskId)),

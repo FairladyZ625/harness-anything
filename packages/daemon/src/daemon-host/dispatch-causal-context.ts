@@ -2,7 +2,7 @@ import { readTaskAncestry } from "@harness-anything/application/internal/task-an
 import { readTaskReadSet } from "@harness-anything/application/internal/task-read-set-service.ts";
 import { planGoalSummary } from "@harness-anything/application/internal/queries/work-read.ts";
 export { planGoalSummary };
-import type { DecisionProjectionRow, TaskProjectionQueries } from "@harness-anything/kernel";
+import type { DecisionProjectionRow, TaskProjectionQueries, TaskProjectionRead } from "@harness-anything/kernel";
 import {
   requireSameProjectionCut,
   type ProjectionCut,
@@ -84,6 +84,8 @@ interface DetailLine {
 export function assembleTaskCausalContext(input: {
   readonly projection: TaskProjectionQueries;
   readonly taskId: string;
+  /** Caller-supplied raw task read on the same projection cut to avoid redundant `projection.read` hops. */
+  readonly taskRead?: TaskProjectionRead;
   /**
    * Host read and local dispatch entries pass their Git port (or null without a source worktree) to
    * add the passive reverse trace of the task plan's code paths; the handoff store passes nothing
@@ -95,7 +97,11 @@ export function assembleTaskCausalContext(input: {
     ancestry = readTaskAncestry(projection, taskId),
     readSet = readTaskReadSet(projection, taskId, ancestry),
     ancestors = ancestry.rows,
-    reads: ProjectionCut[] = [projection.readCut(), ...ancestry.reads];
+    reads: ProjectionCut[] = [
+      projection.readCut(),
+      ...ancestry.reads,
+      ...(input.taskRead === undefined ? [] : [input.taskRead]),
+    ];
   if (readSet.blocked) {
     throw Object.assign(new Error(readSet.blockedReasons.map((reason) => reason.detail).join(" ")), {
       code: "content_not_ready",
@@ -168,7 +174,7 @@ export function assembleTaskCausalContext(input: {
     workGoal = workPlan === undefined ? null : planGoalSummary(workPlan.body),
     effectiveStandingPolicies = listEffectiveStandingPolicies(projection, reads);
   let cachedPlanBody: string | null | undefined,
-    cachedSelfPackagePath: string | null | undefined = ancestry.packagePath;
+    cachedSelfPackagePath: string | null | undefined = ancestry.packagePath ?? input.taskRead?.packagePath ?? null;
   const readSelfPlanBody = (): string | null => {
     if (cachedPlanBody !== undefined) return cachedPlanBody;
     if (cachedSelfPackagePath === null) {
@@ -195,6 +201,7 @@ export function assembleTaskCausalContext(input: {
           readSelfPlanBody(),
           [...(decisionRead?.decisions ?? [])],
           reads,
+          input.taskRead,
         );
   const passive =
     input.gitHistory === undefined
@@ -466,6 +473,7 @@ function collectTaskScope(
   planBody: string | null,
   derivingDecisions: readonly DecisionProjectionRow[],
   reads: ProjectionCut[],
+  providedTaskRead?: TaskProjectionRead,
 ): {
   readonly paths: readonly string[];
   readonly declaredDirs: readonly string[];
@@ -488,9 +496,10 @@ function collectTaskScope(
     for (const entry of extractReferencedCodePaths(allowedMarkdown, 20)) addPath(entry, false);
     for (const token of extractNonForbiddenModuleTokens(allowedMarkdown)) addPath(token, true);
   }
-  if (typeof projection.read === "function") {
-    const taskRead = projection.read(taskId, false, false);
-    reads.push(taskRead);
+  const taskRead =
+    providedTaskRead ?? (typeof projection.read === "function" ? projection.read(taskId, false, false) : null);
+  if (taskRead !== null) {
+    if (providedTaskRead === undefined) reads.push(taskRead);
     const meta = taskRead.snapshot.task?.metadata;
     if (meta) {
       for (const surface of meta.surfaces ?? []) addPath(surface, false);
@@ -635,8 +644,9 @@ function selectStandingPolicies(
   planBody: string | null,
   derivingDecisions: readonly DecisionProjectionRow[],
   reads: ProjectionCut[],
+  providedTaskRead?: TaskProjectionRead,
 ): { readonly kept: DetailLine[]; readonly keptRefs: string[]; readonly omitted: string[] } {
-  const scope = collectTaskScope(projection, taskId, planBody, derivingDecisions, reads),
+  const scope = collectTaskScope(projection, taskId, planBody, derivingDecisions, reads, providedTaskRead),
     matched: MatchedStandingPolicy[] = [];
   for (const row of candidates) {
     if (row.state !== "in_effect" || row.decisionClass !== "standing_policy") continue;

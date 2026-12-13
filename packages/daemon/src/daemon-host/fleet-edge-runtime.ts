@@ -17,6 +17,7 @@ import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
   consumeKnownError,
   isNativeExecution,
+  leaseIsEffective,
   repositorySettings,
   type RepositorySettingsV1,
   type TaskProjection,
@@ -119,7 +120,7 @@ import { currentForwardedRuntimeAuth, runtimeForwardingContext } from "./fleet/f
 import { requireExecutionActionScope } from "./runtime-execution-scope.ts";
 import type { RepoTaskAction } from "./repo-cell-types.ts";
 import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
-import { assertFleetEdgeRepositoryGit } from "./fleet-edge-git-preflight.ts";
+import { assertFleetEdgeRepositoryGit, createFleetWorkspacePreflightCache } from "./fleet-edge-git-preflight.ts";
 import { publishSubmittedCut } from "./submitted-cut-publication.ts";
 import { taskPrBodyRenderer } from "./task-pr-body-render.ts";
 
@@ -216,7 +217,11 @@ export function openFleetEdgeRuntime(input: {
     for (const [runtimeSessionId, execution] of executionCredentials)
       if (Date.parse(execution.expiresAt) <= nowMs) executionCredentials.delete(runtimeSessionId);
   };
-  const trustedScheduleAgents = new Map<string, RuntimeAgent>();
+  const trustedScheduleAgents = new Map<string, RuntimeAgent>(),
+    workspacePreflightCache = createFleetWorkspacePreflightCache({
+      nowMs: () => (Number.isFinite(Date.parse(now())) ? Date.parse(now()) : Date.now()),
+      isClosed: () => closed,
+    });
   const workQueue = createFleetEdgeRuntimeWorkQueue(
     (error, report) => {
       if (report) console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
@@ -645,8 +650,21 @@ export function openFleetEdgeRuntime(input: {
                 );
             });
           await pullRuntimeReplica();
-          runtimeContext = await timeDispatchStage("task_context_read", () => readTaskContext(taskId, purpose));
-          current = runtimeContext.snapshot;
+          const startedRev =
+              [started.revision, started.receipt?.revision].find((v): v is number => typeof v === "number") ?? null,
+            refreshed = await readRuntimeProjection(request, (p) => p.read(taskId, false, false).snapshot);
+          if (
+            refreshed.task !== null &&
+            leaseIsEffective(refreshed.lease) &&
+            (startedRev !== null
+              ? refreshed.revision >= startedRev
+              : executionId === undefined || refreshed.revision > current.revision)
+          ) {
+            current = { ...refreshed, workspace: current.workspace };
+          } else {
+            runtimeContext = await timeDispatchStage("task_context_read", () => readTaskContext(taskId, purpose));
+            current = runtimeContext.snapshot;
+          }
           executionId = current.lease?.phase === "held" ? current.lease.executionId : undefined;
         }
         if (!executionId) throw edgeRuntimeError("execution_missing", "The task has no current execution.");
@@ -1594,6 +1612,7 @@ export function openFleetEdgeRuntime(input: {
     },
     close: async () => {
       closed = true;
+      workspacePreflightCache.clear();
       receiptPump.close();
       workQueue.close();
       await spawner.close();
@@ -1690,12 +1709,7 @@ export function openFleetEdgeRuntime(input: {
     const actionKind = requiredScheduleText(action.kind, "kind"),
       assigned = await readFleetRepositoryMetadataClient(writePeer),
       scheduleId = typeof action.scheduleId === "string" ? action.scheduleId : request.repoId;
-    if (actionKind === "schedule-run-now")
-      await assertFleetEdgeRepositoryGit({
-        rootDir: request.workspaceRoot,
-        center: await readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true }),
-        operation: "runtime dispatch",
-      });
+    if (actionKind === "schedule-run-now") await preflightRuntimeWorkspace();
     const operationKey =
         typeof action.idempotencyKey === "string" && action.idempotencyKey ? action.idempotencyKey : randomUUID(),
       command = await runScheduleCommand({
@@ -1833,14 +1847,19 @@ export function openFleetEdgeRuntime(input: {
   }
 
   async function preflightRuntimeWorkspace(): Promise<void> {
-    const { writePeer, request } = context();
-
-    const centerGit = await readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true });
-    await assertFleetEdgeRepositoryGit({
-      rootDir: request.workspaceRoot,
-      center: centerGit,
-      operation: "runtime dispatch",
-    });
+    const { writePeer, request } = context(),
+      endpoint = `${writePeer.hostname}:${writePeer.port}`;
+    return workspacePreflightCache.check(
+      { repoId: request.repoId, workspaceRoot: request.workspaceRoot, endpoint },
+      async () => {
+        const centerGit = await readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true });
+        await assertFleetEdgeRepositoryGit({
+          rootDir: request.workspaceRoot,
+          center: centerGit,
+          operation: "runtime dispatch",
+        });
+      },
+    );
   }
 }
 
