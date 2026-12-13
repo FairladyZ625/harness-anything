@@ -1,0 +1,116 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "jsPlugins": ["./tools/gates/eslint-rules/ha-plugin.mjs"],
+  "env": {
+    "node": true,
+    "es2024": true
+  },
+  "ignorePatterns": [
+    ".b5-baseline/**",
+    "packages/gui/build-resources/**",
+    "packages/**/dist-electron/**",
+    "packages/**/dist/**",
+    "node_modules/**",
+    "harness/**",
+    ".harness/**"
+  ],
+  "rules": {
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
+    "@typescript-eslint/no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_"
+      }
+    ],
+    "no-control-regex": "off",
+    "no-regex-spaces": "off",
+    "no-undef": "off",
+    "no-unsafe-optional-chaining": "off",
+    "no-dupe-keys": "off",
+    "no-unreachable": "off",
+    "constructor-super": "off",
+    "@typescript-eslint/no-explicit-any": "off",
+    "no-debugger": "error",
+    "no-duplicate-case": "error",
+    "no-empty-pattern": "error",
+    "no-func-assign": "error",
+    "no-import-assign": "error",
+    "no-loss-of-precision": "error",
+    "no-obj-calls": "error",
+    "no-setter-return": "error",
+    "no-unsafe-negation": "error",
+    "use-isnan": "error",
+    "valid-typeof": "error",
+    "for-direction": "error",
+    "getter-return": "error",
+    "no-async-promise-executor": "error",
+    "no-class-assign": "error",
+    "no-compare-neg-zero": "error",
+    "no-cond-assign": "error",
+    "no-const-assign": "error",
+    "no-constant-condition": "error",
+    "no-dupe-class-members": "error",
+    "no-dupe-else-if": "error",
+    "no-empty": ["error", { "allowEmptyCatch": true }],
+    "no-ex-assign": "error",
+    "no-extra-boolean-cast": "error",
+    "no-fallthrough": "error",
+    "no-global-assign": "error",
+    "no-invalid-regexp": "error",
+    "no-irregular-whitespace": "error",
+    "no-self-assign": "error",
+    "no-sparse-arrays": "error",
+    "no-this-before-super": "error",
+    "no-unexpected-multiline": "error",
+    "no-useless-catch": "error",
+    "no-useless-escape": "error",
+    "no-with": "error",
+    "require-yield": "error",
+    "@typescript-eslint/no-duplicate-enum-values": "error",
+    "@typescript-eslint/no-extra-non-null-assertion": "error",
+    "@typescript-eslint/no-misused-new": "error",
+    "@typescript-eslint/no-namespace": "error",
+    "@typescript-eslint/no-non-null-asserted-optional-chain": "error",
+    "@typescript-eslint/no-this-alias": "error",
+    "@typescript-eslint/no-unsafe-declaration-merging": "error",
+    "@typescript-eslint/prefer-as-const": "error",
+    "@typescript-eslint/triple-slash-reference": "error"
+  },
+  "overrides": [
+    {
+      "files": ["packages/*/src/**/*.{ts,tsx,js,mjs}", "tools/gates/**/*.{js,mjs}"],
+      "rules": {
+        "ha/no-manual-contract-projection": "error",
+        "ha/no-writer-bypass": "error",
+        "ha/no-authorized-capability-cast": "error",
+        "ha/no-swallowed-failure": "error",
+        "ha/process-port-only": "error",
+        "ha/no-poll-spin": "error"
+      }
+    },
+    {
+      "files": ["packages/**/*.{test,spec}.{ts,tsx,mjs,js}", "tools/**/*.{test,spec}.{ts,mjs,js}"],
+      "rules": {
+        "ha/no-poll-spin": ["error", { "tests": true }]
+      }
+    },
+    {
+      "files": ["packages/gui/**/*.{ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "warn"
+      }
+    }
+  ]
+}

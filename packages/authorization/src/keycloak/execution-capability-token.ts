@@ -494,7 +494,12 @@ export class ExecutionCapabilityAuthority {
   ): RuntimeExecutionPrincipal | undefined {
     const nowMs = options?.nowMs ?? Date.now();
     const entry = this.#dispatches.get(dispatchId, nowMs);
-    if (!entry) return undefined;
+    if (!entry) {
+      if (this.revocations.isDispatchRevoked(dispatchId, nowMs)) {
+        throw executionCredentialRejected("revoked", { dispatchId });
+      }
+      return undefined;
+    }
     if (
       entry.revoked ||
       this.revocations.isDispatchRevoked(dispatchId, nowMs) ||
@@ -527,10 +532,11 @@ export class ExecutionCapabilityAuthority {
     return entry.principal;
   }
 
-  revokeDispatch(dispatchId: string, nowMs = Date.now()): void {
+  revokeDispatch(dispatchId: string, nowMs = Date.now()): RuntimeExecutionPrincipal["role"] | undefined {
     const entry = this.#dispatches.get(dispatchId, nowMs);
     if (entry) entry.revoked = true;
     this.revocations.revokeDispatch(dispatchId, nowMs);
+    return entry?.principal.role;
   }
 
   clear(): void {

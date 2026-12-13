@@ -824,7 +824,15 @@ export async function openWriterSupervisor(
                 | {
                     readonly operation: "read";
                     readonly dispatchId: string;
-                    readonly options?: { readonly hostSettlement?: boolean };
+                    readonly options?: {
+                      readonly hostSettlement?: boolean;
+                      readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+                    };
+                  }
+                | {
+                    readonly operation: "revoke";
+                    readonly dispatchId: string;
+                    readonly options?: { readonly nowMs?: number };
                   })
             : null;
         const { provider: _provider, ...credential } = await input.authorizationCenter!(
@@ -849,6 +857,10 @@ export async function openWriterSupervisor(
           return provider.authenticateExecutionCredential(credential.accessToken, op.credential);
         if (op.operation === "read")
           return provider.readExecutionPrincipal(credential.accessToken, op.dispatchId, op.options);
+        if (op.operation === "revoke") {
+          if (!provider.revokeExecutionCredential) throw new Error("Unsupported execution credential operation.");
+          return provider.revokeExecutionCredential(credential.accessToken, op.dispatchId, op.options);
+        }
         throw new Error("Unsupported execution credential operation.");
       }
       case "cloudRuntimeRequest": {

@@ -197,6 +197,27 @@ test("supply-chain check rejects CI drift", async () => {
   });
 });
 
+test("supply-chain check accepts CycloneDX SBOM output larger than 1 MiB", async () => {
+  await withFixtureRepo((root) => {
+    writeValidSupplyChainFixture(root, {
+      sbomMutator: (sbom) => {
+        for (let index = 0; index < 8_000; index += 1) {
+          sbom.components.push({
+            name: `large-sbom-pkg-${index}`,
+            purl: `pkg:npm/large-sbom-pkg-${index}@1.0.0`,
+            hashes: [{ alg: "SHA-512", content: "a".repeat(64) }],
+            licenses: [{ license: { id: "MIT" } }],
+          });
+        }
+      },
+    });
+
+    const result = runCheck(root);
+
+    assert.equal(result.status, 0, result.stderr);
+  });
+});
+
 test("supply-chain check rejects missing AGPL checklist items", async () => {
   await withFixtureRepo((root) => {
     writeValidSupplyChainFixture(root, {

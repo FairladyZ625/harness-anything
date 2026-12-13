@@ -63,7 +63,7 @@ test("keeps stdout JSON and exit status while appending four guidance lines to s
   const telemetryPath = path.join(rootDir, "telemetry.jsonl");
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const moduleUrl = pathToFileURL(path.resolve("tools/gates/failure-guidance.mjs")).href;
-  const script = `import { runGateWithGuidance } from ${JSON.stringify(moduleUrl)}; process.exitCode = await runGateWithGuidance('ontology-closure', () => { console.log('{"machine":"stdout"}'); console.error('original gate failure'); return 17; });`;
+  const script = `import { runGateWithGuidance } from ${JSON.stringify(moduleUrl)}; process.exitCode = await runGateWithGuidance('verify-ontology', () => { console.log('{"machine":"stdout"}'); console.error('original gate failure'); return 17; });`;
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
     cwd: process.cwd(),
     encoding: "utf8",
@@ -73,13 +73,13 @@ test("keeps stdout JSON and exit status while appending four guidance lines to s
   assert.equal(child.status, 17);
   assert.equal(child.stdout, '{"machine":"stdout"}\n');
   assert.match(child.stderr, /original gate failure/u);
-  assert.match(child.stderr, /\[门禁 ontology-closure\] 违反：original gate failure/u);
-  assert.match(child.stderr, /依据：dec_7E44897ECDCAEF2B92EC66A260\/CH1/u);
+  assert.match(child.stderr, /\[门禁 verify-ontology\] 违反：original gate failure/u);
+  assert.match(child.stderr, /依据：dec_3F31A2184E7777459444545963\/CH5/u);
   assert.match(child.stderr, /规范：docs-release\/learn\/zh\/01-three-primitive-kernel\.md#三个原语/u);
-  assert.match(child.stderr, /修复：node tools\/gates\/ontology-closure\.mjs --mode ratchet/u);
+  assert.match(child.stderr, /修复：npm run harness:verify-ontology/u);
   assert.equal(readTelemetry(telemetryPath).length, 1);
 
-  const jsonScript = `import { runGateWithGuidance } from ${JSON.stringify(moduleUrl)}; process.exitCode = await runGateWithGuidance('ontology-closure', () => { console.log(JSON.stringify({ findings: [{ reason: 'forbidden ontology edge' }] })); return 19; });`;
+  const jsonScript = `import { runGateWithGuidance } from ${JSON.stringify(moduleUrl)}; process.exitCode = await runGateWithGuidance('verify-ontology', () => { console.log(JSON.stringify({ findings: [{ reason: 'forbidden ontology edge' }] })); return 19; });`;
   const jsonChild = spawnSync(process.execPath, ["--input-type=module", "-e", jsonScript], {
     cwd: process.cwd(),
     encoding: "utf8",
@@ -89,7 +89,7 @@ test("keeps stdout JSON and exit status while appending four guidance lines to s
   assert.equal(jsonChild.stdout, '{"findings":[{"reason":"forbidden ontology edge"}]}\n');
   assert.match(
     jsonChild.stderr,
-    /\[门禁 ontology-closure\] 违反：\{"findings":\[\{"reason":"forbidden ontology edge"\}\]\}/u,
+    /\[门禁 verify-ontology\] 违反：\{"findings":\[\{"reason":"forbidden ontology edge"\}\]\}/u,
   );
 });
 

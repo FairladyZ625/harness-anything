@@ -93,12 +93,14 @@ export function formatOntologyFacetShard(file, content) {
   );
 }
 
-async function ontologyFacetPlan(domain, rootDir) {
-  const { scanOntologySources } = await import("./gates/ontology-closure-scan.mjs");
+async function ontologyFacetPlan(domain, rootDir, precomputedScan = null) {
+  let scanResult = precomputedScan;
+  if (!scanResult) {
+    const { scanOntologySources } = await import("./gates/ontology-closure-scan.mjs");
+    scanResult = scanOntologySources(rootDir);
+  }
   const witnessed = new Map(
-    scanOntologySources(rootDir)
-      .candidates.filter(({ category }) => category === "action")
-      .map(({ id, file }) => [id, file]),
+    scanResult.candidates.filter(({ category }) => category === "action").map(({ id, file }) => [id, file]),
   );
   const existing = new Map(
     ontologyFacetShardFiles(domain).map((file) => [file, readFileSync(path.join(domain, file), "utf8")]),
@@ -152,8 +154,12 @@ async function ontologyFacetPlan(domain, rootDir) {
   return { existing, next, diagnostic, stale };
 }
 
-export async function checkOntologyFacetShards(domain = DEFAULT_DOMAIN, rootDir = DEFAULT_ROOT) {
-  const { existing, next, diagnostic } = await ontologyFacetPlan(domain, rootDir);
+export async function checkOntologyFacetShards(
+  domain = DEFAULT_DOMAIN,
+  rootDir = DEFAULT_ROOT,
+  precomputedScan = null,
+) {
+  const { existing, next, diagnostic } = await ontologyFacetPlan(domain, rootDir, precomputedScan);
   const drifted = [...new Set([...existing.keys(), ...next.keys()])]
     .filter((file) => existing.get(file)?.replaceAll("\r\n", "\n") !== next.get(file))
     .sort();

@@ -22,10 +22,9 @@ const prettierExtensions = new Set([
 ]);
 
 export const quickStaticGates = [
-  { name: "check-ontology-facets" },
-  { name: "ontology-closure" },
-  { name: "check-import-boundaries" },
-  { name: "check-fallback-boundaries" },
+  { name: "verify-ontology" },
+  { name: "check-architecture-deps" },
+  { name: "check-dead-exports" },
   { name: "check-poll-spin-boundary" },
 ];
 
@@ -62,7 +61,7 @@ export function buildQuickStaticGatePlan(base, changedPaths) {
   return quickStaticGates.map(({ name }) => {
     const entry = gatesById.get(name);
     if (!entry) throw new Error(`Required quick-static gate ${name} is missing from tools/gate-manifest.json`);
-    if (name === "ontology-closure") return { ...entry, command: `${entry.command} --base ${base}` };
+    if (name === "verify-ontology") return { ...entry, command: `${entry.command} -- --base ${base}` };
     if (name === "check-poll-spin-boundary") {
       return { ...entry, command: `${entry.command} -- --changed`, input: `${changedPaths.join("\0")}\0` };
     }

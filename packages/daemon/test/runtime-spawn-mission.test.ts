@@ -16,20 +16,95 @@ import {
   assembleUnboundPrompt,
   dispatchMissionForPermission,
   explicitPromptMission,
+  historicalTaskBudgetSecondsForClass,
   livingDeliverableProtocol,
   renderWorkerRootPaths,
   resolveRuntimeMission,
   selfIterationCloseoutSection,
+  taskMissionSections,
   taskPlanSection,
   taskPrPublicationNote,
   taskQueryGuidance,
   workerRootPathToken,
 } from "../src/daemon-host/runtime-spawn-mission.ts";
+import { CAUSAL_CONTEXT_MAX_BYTES } from "../src/daemon-host/dispatch-causal-context.ts";
 import { reviewDispatchPrompt } from "../src/daemon-host/review-packet-prompt.ts";
 import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-context.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const daemonRoute = { userRoot: "/tmp/ha/user", daemonId: "default", endpoint: "/tmp/ha/user/daemon.sock" };
+
+test("first dispatch samples completed tasks once per task across pages and excludes other classes", () => {
+  const row = (taskId: string, taskClass: string, seconds: number[]) => ({
+    taskId,
+    snapshot: {
+      task: { taskClass },
+      executions: seconds.map((value) => ({
+        claimedAt: new Date(0).toISOString(),
+        closedAt: new Date(value * 1000).toISOString(),
+      })),
+    },
+  });
+  const rows = [
+    row("current", "standard", [500]),
+    row("other", "work", [500]),
+    row("retry", "standard", [1, 1, 1, 1, 1]),
+  ];
+  const projection = {
+    list: ({ status, cursor }: { status: string; cursor?: string }) => {
+      assert.equal(status, "done");
+      return cursor ? { rows: rows.slice(3) } : { rows: rows.slice(0, 3), page: { nextCursor: "next" } };
+    },
+  };
+  const budget = () => historicalTaskBudgetSecondsForClass(projection as never, "current", "standard");
+  assert.equal(budget(), null);
+  rows.push(...[1, 2, 3, 4].map((value) => row(String(value), "standard", [value])));
+  assert.equal(budget(), 6);
+});
+
+test("worker time sections and near-full causal XML share 8192 UTF-8 bytes", () => {
+  const context = `<task-context>\n<fact ref="fact/F-1">${"时".repeat(2680)}</fact>\n<refs>fact/F-1</refs>\n</task-context>\n\nprotected`;
+  const sections = taskMissionSections("current", context, null, "standard", null, false, null, null, null, null, 600);
+  const timeSections = sections.filter((section) => /^(# 时间|# 参考)/u.test(section));
+  const reservedBytes = timeSections.reduce((total, section) => total + Buffer.byteLength(section, "utf8") + 2, 0);
+  const boundedContext = sections.find((section) => section.startsWith("<task-context"));
+  assert.ok(Buffer.byteLength(context) < CAUSAL_CONTEXT_MAX_BYTES);
+  assert.ok(Buffer.byteLength(context) + reservedBytes > CAUSAL_CONTEXT_MAX_BYTES);
+  const combined = [...timeSections, boundedContext].join("\n\n");
+  assert.match(combined, /600 秒/u);
+  assert.match(combined, /truncated="yes"[\s\S]*<refs>fact\/F-1<\/refs>[\s\S]*<\/task-context>\n\nprotected$/u);
+  assert.ok(Buffer.byteLength(combined) <= CAUSAL_CONTEXT_MAX_BYTES);
+});
+
+test("worker task missions carry a compact time contract while reviewer missions do not", () => {
+  const worker = taskMissionSections("task_x", null, null, "standard", null, false).join("\n"),
+    reviewer = taskMissionSections("task_x", null, null, "standard", null, true).join("\n");
+  assert.match(worker, /# 时间与节奏契约/u);
+  assert.match(worker, /时间是一等约束/u);
+  const contractStart = worker.indexOf("# 时间与节奏契约"),
+    contractEnd = worker.indexOf("\n# ", contractStart);
+  assert.ok(Buffer.byteLength(worker.slice(contractStart, contractEnd), "utf8") < 500);
+  assert.doesNotMatch(reviewer, /# 时间与节奏契约/u);
+});
+
+test("cold dispatch omits the optional time estimate", () => {
+  const cold = taskMissionSections("task_x", null, null, "standard", null, false).join("\n");
+  const informed = taskMissionSections(
+    "task_x",
+    null,
+    null,
+    "standard",
+    null,
+    false,
+    undefined,
+    undefined,
+    null,
+    undefined,
+    6,
+  ).join("\n");
+  assert.doesNotMatch(cold, /P75/u);
+  assert.match(informed, /P75 × 1\.5：约 6 秒/u);
+});
 
 test("task-bound checkout paths render against the resolved dispatch cwd", () => {
   const cwd = path.join(process.cwd(), ".worktrees", ".review", "task_x", "a".repeat(40)),
@@ -340,6 +415,7 @@ for (const outputShape of ["task-package-artifact", "repository-diff"] as const)
           planBody: null,
           ownerReturnBody: null,
           reviewerNote: "Use the configured reviewer.",
+          referenceBudgetSeconds: 123,
           worktree: null,
         } as never,
         taskSnapshot: {
@@ -354,6 +430,7 @@ for (const outputShape of ["task-package-artifact", "repository-diff"] as const)
     const prompt = assembleUnboundPrompt(resolved.mission, "worker", null, resolved.outputShape);
 
     assert.equal(resolved.outputShape, outputShape);
+    assert.match(resolved.mission, /约 123 秒/u);
     if (outputShape === "task-package-artifact") assert.doesNotMatch(prompt, /ha task push|git archive|rebase/u);
     else {
       assert.match(prompt, /ha task push/u);
@@ -809,6 +886,15 @@ test("worker and reviewer receive the identical standing-policy slice at the sam
     },
     projection = {
       readCut: () => cut,
+      list: () => ({
+        rows: Array.from({ length: 5 }, (_, index) => ({
+          taskId: `prior_${index}`,
+          snapshot: {
+            task: { taskClass: "standard" },
+            executions: [{ claimedAt: new Date(0).toISOString(), closedAt: new Date(60000).toISOString() }],
+          },
+        })),
+      }),
       getEntity: () => null,
       readEventWitness: () => null,
       readTaskIndex: () => ({
@@ -910,6 +996,8 @@ test("worker and reviewer receive the identical standing-policy slice at the sam
   assert.deepEqual(extractStandingLines(reviewerResolved.mission), extractStandingLines(workerResolved.mission));
   assert.equal(extractStandingLines(workerResolved.mission).length, 1);
   assert.match(workerResolved.mission, /dec_CONNECTOR_POLICY/u);
+  assert.match(workerResolved.mission, /约 90 秒/u);
+  assert.doesNotMatch(reviewerResolved.mission, /参考时间预算/u);
   assert.doesNotMatch(workerResolved.mission, /dec_GUI_ONLY/u);
   assert.doesNotMatch(reviewerResolved.mission, /dec_GUI_ONLY/u);
   assert.doesNotMatch(workerResolved.mission, /dec_SUPERSEDED_POLICY/u);

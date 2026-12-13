@@ -1,8 +1,6 @@
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 // Phase-resolved timing for one CLI invocation, rebuilt from zero after the reset removed the
-// previous HA_TIMING surface. Off unless HA_CLI_TIMING=1: the disabled state is null, so an
-// ordinary invocation allocates no phase object, request array, record, sink line, or daemon
-// transport wrapper and performs no timing clock read or write.
+// previous HA_TIMING surface. Off unless HA_CLI_TIMING=1.
 //
 // Every boundary is anchored on an action the measured process itself takes -- entry into main,
 // return from the parser, return from the transport, return from the renderer. Nothing here
@@ -26,15 +24,20 @@ const enabled = process.env.HA_CLI_TIMING === "1",
   sha = enabled ? (process.env.HA_CLI_TIMING_SHA ?? null) : null,
   phases = enabled ? { spawn: 0, parse: 0, dispatch: 0, daemonRoundTrip: 0, render: 0 } : null,
   roundTrips: CliDaemonRoundTrip[] | null = enabled ? [] : null;
-let startedAtEpochMs = 0;
+let startedAtEpochMs = 0,
+  taskStartedAtEpochMs = 0;
 
 // performance.now() is measured from process start, so the value read on entry to main IS the
 // spawn phase: interpreter boot plus the thin entry's static module graph. It is read, not
 // scheduled.
 export function beginCliTiming(): void {
+  if (!enabled && process.env.HARNESS_TASK_BOUND !== "1") return;
+  startedAtEpochMs = Date.now();
+  const inheritedTaskStart = Number(process.env.HA_TASK_STARTED_AT_EPOCH_MS);
+  taskStartedAtEpochMs =
+    Number.isFinite(inheritedTaskStart) && inheritedTaskStart > 0 ? inheritedTaskStart : startedAtEpochMs;
   if (phases === null) return;
   phases.spawn = performance.now();
-  startedAtEpochMs = Date.now();
 }
 
 export function cliPhaseStart(): number {
@@ -92,14 +95,38 @@ export function cliCommandLabel(argv: readonly string[]): string {
 // itself the finding when a production trace and a microbenchmark disagree by an order of
 // magnitude.
 export function finishCliTiming(argv: readonly string[], exitCode: number): void {
-  if (phases === null || roundTrips === null) return;
+  if (!enabled && process.env.HARNESS_TASK_BOUND !== "1") return;
   const totalMs = performance.now(),
-    dispatchMs = Math.max(0, phases.dispatch - phases.daemonRoundTrip),
+    stepSeconds = Math.floor(totalMs / 1_000),
+    wallClock = {
+      stepSeconds,
+      taskElapsedSeconds: Math.max(stepSeconds, Math.floor((Date.now() - taskStartedAtEpochMs) / 1_000)),
+    };
+  const line =
+    phases === null || roundTrips === null
+      ? argv.includes("--json")
+        ? `${JSON.stringify({ schema: "ha-cli-wall-clock/v1", wallClock })}\n`
+        : `[wall_clock: step=${wallClock.stepSeconds}s | task_elapsed=${wallClock.taskElapsedSeconds}s]\n`
+      : diagnosticLine(argv, exitCode, totalMs, wallClock, phases, roundTrips);
+  process.stderr.write(line);
+}
+
+type PhaseTimings = NonNullable<typeof phases>;
+function diagnosticLine(
+  argv: readonly string[],
+  exitCode: number,
+  totalMs: number,
+  wallClock: { stepSeconds: number; taskElapsedSeconds: number },
+  phases: PhaseTimings,
+  roundTrips: CliDaemonRoundTrip[],
+): string {
+  const dispatchMs = Math.max(0, phases.dispatch - phases.daemonRoundTrip),
     attributed = phases.spawn + phases.parse + dispatchMs + phases.daemonRoundTrip + phases.render,
     record = {
       schema: "ha-cli-timing/v2",
       command: cliCommandLabel(argv),
       totalMs: round(totalMs),
+      wallClock,
       phases: {
         spawn: round(phases.spawn),
         parse: round(phases.parse),
@@ -121,9 +148,8 @@ export function finishCliTiming(argv: readonly string[], exitCode: number): void
       node: process.version,
       startedAtEpochMs,
       endedAtEpochMs: Date.now(),
-    },
-    line = `${JSON.stringify(record)}\n`;
-  process.stderr.write(line);
+    };
+  return `${JSON.stringify(record)}\n`;
 }
 
 function round(value: number): number {

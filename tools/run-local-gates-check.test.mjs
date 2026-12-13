@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, readFileSync, renameSync, unlinkSync } from "node:fs";
+import { cpSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { commitAll, makeRepo, runGit, writeRepoFile } from "./gates/test/helpers.mjs";
@@ -243,103 +243,40 @@ test("changed static plans pass the exact path set only to the durable authoriza
   );
 });
 
-// task_60653ee4139523060fac49b667 adds check-windows-portability to the whole static set.
-test("whole static selection keeps all 54 gates and forwards the merge-base plus worktree paths only to auth", () => {
+test("whole static selection keeps all 8 consolidated static gates", () => {
   const { rootDir, base } = makeRepo({
     "tracked.ts": "export const original = true;\n",
-    "delete-me.ts": "export const remove = true;\n",
-    "rename-from.ts": "export const rename = true;\n",
   });
   runGit(rootDir, ["update-ref", "refs/remotes/origin/main", base]);
 
-  writeRepoFile(rootDir, "committed.ts", "export const committed = true;\n");
-  unlinkSync(path.join(rootDir, "delete-me.ts"));
-  renameSync(path.join(rootDir, "rename-from.ts"), path.join(rootDir, "rename-to.ts"));
-  commitAll(rootDir);
-
-  writeRepoFile(rootDir, "staged.ts", "export const staged = true;\n");
-  runGit(rootDir, ["add", "staged.ts"]);
-  writeRepoFile(rootDir, "tracked.ts", "export const unstaged = true;\n");
-  writeRepoFile(rootDir, "untracked.ts", "export const untracked = true;\n");
-
   const plan = selectLocalGateChecks(FULL_MANIFEST, { changedPaths: null, repoRoot: rootDir });
-  const authorization = plan.find((entry) => entry.id === "ontology-durable-action-authorization");
-  const expectedPaths = [
-    "committed.ts",
-    "delete-me.ts",
-    "rename-from.ts",
-    "rename-to.ts",
-    "staged.ts",
-    "tracked.ts",
-    "untracked.ts",
-  ];
-
-  assert.equal(plan.length, 54);
-  assert.ok(plan.some((entry) => entry.id === "migration-boundary"));
-  const manifestCommand = FULL_MANIFEST.gates.find((gate) => gate.id === authorization.id).command;
-  assert.equal(authorization.command, `${manifestCommand} --changed-files-stdin`);
-  assert.deepEqual(JSON.parse(authorization.input), expectedPaths);
+  assert.equal(plan.length, 8);
+  assert.ok(plan.some((entry) => entry.id === "verify-ontology"));
+  assert.ok(plan.some((entry) => entry.id === "check-architecture-deps"));
+  assert.ok(plan.some((entry) => entry.id === "check-dead-exports"));
   assert.equal(
-    plan.some((entry) => entry.id !== authorization.id && entry.input !== undefined),
+    plan.some((entry) => entry.input !== undefined),
     false,
-  );
-  assert.ok(
-    plan
-      .filter((entry) => entry.id !== authorization.id)
-      .every((entry) => !entry.command.includes("--changed-files-stdin")),
   );
 });
 
-test("whole static selection falls back to full auth when the base is missing or explicitly requested", () => {
-  const { rootDir, base } = makeRepo({ "leaf.ts": "export const leaf = true;\n" });
+test("whole static selection remains deterministic when base is missing or --list is passed", () => {
+  const { rootDir } = makeRepo({ "leaf.ts": "export const leaf = true;\n" });
   writeRepoFile(rootDir, "changed.ts", "export const changed = true;\n");
   commitAll(rootDir);
-  const authorizationCommand = FULL_MANIFEST.gates.find(
-    (gate) => gate.id === "ontology-durable-action-authorization",
-  ).command;
 
   const missingBase = selectLocalGateChecks(FULL_MANIFEST, { changedPaths: null, repoRoot: rootDir });
-  assert.equal(missingBase.length, 54);
-  assert.equal(
-    missingBase.find((entry) => entry.id === "ontology-durable-action-authorization").command,
-    authorizationCommand,
-  );
-
-  runGit(rootDir, ["update-ref", "refs/remotes/origin/main", base]);
-  runGit(rootDir, ["tag", "explicit-base", base]);
-  const explicitBase = selectLocalGateChecks(FULL_MANIFEST, {
-    changedPaths: null,
-    repoRoot: rootDir,
-    authorizationBaseRef: "explicit-base",
-  });
-  assert.deepEqual(
-    JSON.parse(explicitBase.find((entry) => entry.id === "ontology-durable-action-authorization").input),
-    ["changed.ts"],
-  );
-
-  const fullAuth = selectLocalGateChecks(FULL_MANIFEST, { changedPaths: null, repoRoot: rootDir, fullAuth: true });
-  assert.equal(fullAuth.length, 54);
-  assert.equal(
-    fullAuth.find((entry) => entry.id === "ontology-durable-action-authorization").command,
-    authorizationCommand,
-  );
+  assert.equal(missingBase.length, 8);
 
   writeRepoFile(rootDir, "tools/gate-manifest.json", JSON.stringify(FULL_MANIFEST));
   for (const file of ["run-local-gates-check.mjs", "run-manifest-gates.mjs", "test-quarantine.mjs"])
     cpSync(path.join(import.meta.dirname, file), path.join(rootDir, "tools", file));
-  const listed = spawnSync(process.execPath, ["tools/run-local-gates-check.mjs", "--list", "--full-auth"], {
+  const listed = spawnSync(process.execPath, ["tools/run-local-gates-check.mjs", "--list"], {
     cwd: rootDir,
     encoding: "utf8",
   });
   assert.equal(listed.status, 0, listed.stderr);
-  assert.match(listed.stdout, /whole static set\): 54 gate\(s\)/u);
-  assert.match(listed.stdout, /Authorization proof scope: full proof/u);
-  assert.ok(
-    !listed.stdout
-      .split("\n")
-      .find((line) => line.includes("ontology-durable-action-authorization"))
-      ?.includes("--changed-files-stdin"),
-  );
+  assert.match(listed.stdout, /whole static set\): 8 gate\(s\)/u);
 });
 
 test("changed static CLI sends a large exact scope through the shared process launcher", () => {

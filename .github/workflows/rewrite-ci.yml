@@ -55,11 +55,7 @@ jobs:
       packagePolicy: ${{ steps.policy.outputs.packagePolicy }}
       costBudgetReads: ${{ steps.policy.outputs.costBudgetReads }}
       linuxArm64Smoke: ${{ steps.linux-arm64-smoke.outputs.linuxArm64Smoke }}
-      authorizationDate: ${{ steps.authorization-date.outputs.date }}
-      authorizationGateMeta: ${{ steps.gate-meta.outputs.authorizationGateMeta }}
     steps:
-      - id: authorization-date
-        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -122,22 +118,6 @@ jobs:
               - 'package*.json'
               - 'packages/**/package.json'
               - 'tsconfig*.json'
-      - uses: dorny/paths-filter@v4
-        id: gate-meta
-        with:
-          token: ""
-          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
-          filters: |
-            authorizationGateMeta:
-              - 'tools/gates/authorization-*'
-              - 'tools/gates/ontology-*'
-              - 'tools/gates/test/authorization-*'
-              - 'tools/gates/test/ontology-durable-action-authorization*'
-              - 'tools/gate-manifest.json'
-              - 'tools/run-manifest-gates.mjs'
-              - 'tools/run-node-tests.mjs'
-              - 'tools/node-test-runner-lib.mjs'
-              - '.github/workflows/rewrite-ci.yml'
       - uses: dorny/paths-filter@v4
         id: linux-arm64-smoke
         with:
@@ -223,7 +203,7 @@ jobs:
   # every gate command and verdict is unchanged. The documentation-only narrowing still applies to
   # the merged selection because the runner derives it from the same manifest localPathGlobs.
   quick-gates:
-    name: quick-gate-checks
+    name: quick-gates
     needs: install
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     permissions:
@@ -250,16 +230,10 @@ jobs:
         run: git fetch --no-tags origin main
       - name: Build the CLI used by platform smoke gates
         run: npm run build -w @harness-anything/cli
-      # dec_127E3F9C47D2842DA7AB86E0F4/CH2 + task_1520e155e64d4d5261d87ab16b: the quick+boundary
-      # set is 60 gates and one serial job took 7.3-10.6 minutes across the eleven successful PR
-      # runs after #4481/#4483. The merged job does not reuse the retired boundaries job's
-      # docs-only `--changed` narrowing: its diff-based gates resolve their base from the fetched
-      # origin/main (workflow-base-sha contract), and a PR-base narrowing here would judge a
-      # different revision.
-      #
-      # typecheck writes packages/*/dist and tsbuildinfo, so it runs alone before the pool; the
-      # other gates only read the tree or write mkdtemp roots. authorization-summary preserves the
-      # required context and requires this pool and the complete authorization proof.
+      # dec_127E3F9C47D2842DA7AB86E0F4/CH2 + dec_3F31A2184E7777459444545963/CH5:
+      # typecheck writes packages/*/dist and tsbuildinfo, so it runs alone before the pool;
+      # the remaining static gates (oxlint, check-format, depcruise, knip-ratchet, single-pass
+      # verify-ontology, and platform/policy gates) run concurrently in the 4-worker pool.
       - name: Typecheck before the parallel gate pool
         run: npm run typecheck
       - name: Run quick and boundary PR gates
@@ -268,87 +242,6 @@ jobs:
           G38_PHASE: legacy
           NODE_OPTIONS: --max-old-space-size=4096
         run: node tools/run-manifest-gates.mjs --workflow-job quick-gates --github-groups --parallel 4 --exclude typecheck
-  # dec_88CAA23DE4907261D7ECB107ED/CH1: disjoint proof shards share one checkout, comparison
-  # base and UTC date. Client proofs are decided only after joining all planned server routes.
-  authorization-shard:
-    name: authorization-shard (${{ matrix.shard }})
-    needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - name: Fail fast when the shared install did not succeed
-        if: needs.install.result != 'success'
-        run: echo "::error::Upstream install job ended with result=${{ needs.install.result }}; skipping artifact download" && exit 1
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@v4
-        if: needs.install.result == 'success'
-        with:
-          name: node-modules-${{ hashFiles('package-lock.json') }}
-          path: ${{ runner.temp }}
-      - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
-        if: needs.install.result == 'success'
-      - name: Trace assigned durable authorization routes and sources
-        shell: bash
-        env:
-          AUTHORIZATION_CI_MODE: shard
-          AUTHORIZATION_CI_SHARD: ${{ matrix.shard }}
-          AUTHORIZATION_CI_DIR: ${{ runner.temp }}
-          AUTHORIZATION_CI_DATE: ${{ needs.install.outputs.authorizationDate }}
-          AUTHORIZATION_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'origin/main' }}
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: node tools/run-manifest-gates.mjs --workflow-job authorization-shard --changed-base "$AUTHORIZATION_BASE" --github-groups | awk -v proof="$AUTHORIZATION_CI_DIR/authorization-shard-$AUTHORIZATION_CI_SHARD.json" '/^AUTH_SHARD_PROOF / { if (++count > 1) exit 1; sub(/^AUTH_SHARD_PROOF /, ""); print > proof; next } { print } END { if (count != 1) exit 1 }'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: authorization-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/authorization-shard-${{ matrix.shard }}.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 1
-  authorization-summary:
-    name: quick-gates
-    needs: [install, quick-gates, authorization-shard]
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Fail fast when the shared install did not succeed
-        if: needs.install.result != 'success'
-        run: echo "::error::Upstream install job ended with result=${{ needs.install.result }}; skipping artifact download" && exit 1
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@v4
-        if: needs.install.result == 'success'
-        with:
-          name: node-modules-${{ hashFiles('package-lock.json') }}
-          path: ${{ runner.temp }}
-      - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
-        if: needs.install.result == 'success'
-      - uses: actions/download-artifact@v4
-        if: needs.install.result == 'success'
-        with:
-          pattern: authorization-shard-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/authorization
-      - name: Require the quick gate pool and the complete durable authorization verdict
-        env:
-          AUTHORIZATION_CI_MODE: ${{ needs.install.result == 'success' && needs.quick-gates.result == 'success' && needs.authorization-shard.result == 'success' && 'collect' || 'blocked' }}
-          AUTHORIZATION_CI_DIR: ${{ runner.temp }}/authorization
-          AUTHORIZATION_CI_DATE: ${{ needs.install.outputs.authorizationDate }}
-          AUTHORIZATION_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || 'origin/main' }}
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: node tools/run-manifest-gates.mjs --workflow-job authorization-summary --changed-base "$AUTHORIZATION_BASE" --github-groups
   fast-contract:
     name: fast-contract (${{ matrix.partition }})
     needs: install
@@ -361,8 +254,6 @@ jobs:
     env:
       HARNESS_TEST_PARTITION: ${{ matrix.partition }}/8
       HARNESS_TEST_PARTITION_STRATEGY: measured
-      HARNESS_TEST_PARTITION_SHARED_FILES: ${{ needs.install.outputs.authorizationGateMeta == 'true' && 'tools/gates/test/ontology-durable-action-authorization.test.mjs' || '' }}
-      HARNESS_TEST_EXCLUDED_FILES: ${{ needs.install.outputs.authorizationGateMeta != 'true' && 'tools/gates/test/ontology-durable-action-authorization.test.mjs' || '' }}
       HARNESS_TEST_CONCURRENCY: 4
     steps:
       - name: Fail fast when the shared install did not succeed
@@ -413,7 +304,6 @@ jobs:
     env:
       # Preserve the full CRLF checkout and dedicated boundary gate on all four test partitions.
       HARNESS_TEST_PARTITION: ${{ matrix.partition }}/${{ strategy.job-total }}
-      HARNESS_TEST_PARTITION_SHARED_FILES: tools/gates/test/ontology-durable-action-authorization.test.mjs
     steps:
       - name: Fail fast when the shared install did not succeed
         if: needs.install.result != 'success'

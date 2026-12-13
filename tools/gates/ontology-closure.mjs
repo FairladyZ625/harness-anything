@@ -63,4 +63,4 @@ export function main(argv = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
-  process.exitCode = await runGateWithGuidance("ontology-closure", main);
+  process.exitCode = await runGateWithGuidance("verify-ontology", main);

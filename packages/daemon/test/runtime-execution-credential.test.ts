@@ -200,7 +200,19 @@ test("a read-only ceiling narrows only a taskless session execution role", () =>
 
 test("signed execution capability token authenticates locally without Keycloak HTTP calls and rejects tampering, expiry, and revocation", async () => {
   let httpCalls = 0;
-  const countingFetch: typeof fetch = async () => {
+  let allowRevocationPersistence = false;
+  const persistedClients: Record<string, unknown>[] = [];
+  const countingFetch: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    if (allowRevocationPersistence && url.pathname.endsWith("/admin/realms/harness/clients")) {
+      if (method === "GET") return Response.json(persistedClients);
+      if (method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        persistedClients.push({ id: "revoked-1", ...body });
+        return new Response(null, { status: 201 });
+      }
+    }
     httpCalls += 1;
     throw new Error("Local signed capability token verification must not call Keycloak");
   };
@@ -236,8 +248,12 @@ test("signed execution capability token authenticates locally without Keycloak H
     code: "execution_credential_rejected",
     message: /Execution credential for implementation dispatch dispatch-expired-cap expired at .*20\d\d-/u,
   });
-  // Explicit revocation rejects the unexpired capability token immediately.
-  provider.revokeExecutionCredential(p.dispatchId);
+  // Explicit revocation persists a disabled tombstone and rejects the unexpired capability token locally.
+  allowRevocationPersistence = true;
+  await provider.revokeExecutionCredential("center-token", p.dispatchId);
+  allowRevocationPersistence = false;
+  assert.equal(persistedClients.length, 1);
+  assert.equal(persistedClients[0]?.enabled, false);
   await assert.rejects(verifyRuntimeExecutionPrincipal(localCenter, p, countingFetch), {
     code: "execution_credential_rejected",
     message: /Execution credential is revoked\..*submitted.*CEO.*sync.*return/u,

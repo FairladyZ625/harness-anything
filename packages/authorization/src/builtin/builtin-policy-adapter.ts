@@ -109,6 +109,12 @@ export class BuiltinPolicyAdapter
     this.#assertCenterInState(state, token);
     return this.#resolveExecutionPrincipal(state, dispatchId, options);
   }
+  async revokeExecutionCredential(token: string, dispatchId: string): Promise<void> {
+    await this.#write(token, (state) => ({
+      ...state,
+      sessions: state.sessions.filter((session) => session.executionPrincipal?.dispatchId !== dispatchId),
+    }));
+  }
   #resolveExecutionPrincipal(
     state: BuiltinState,
     dispatchId: string,
