@@ -322,6 +322,7 @@ const handleMessage = (message: DiagnosticsWorkerMessage): void => {
     if (message.metrics === undefined) return;
     metrics = message.metrics;
     if (Array.isArray(metrics.writeQueues)) {
+      writeQueues.clear();
       for (const queue of metrics.writeQueues) {
         if (typeof queue?.repoId !== "string") continue;
         writeQueues.set(queue.repoId, {
