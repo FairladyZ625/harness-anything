@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter, once } from "node:events";
-import { MessageChannel } from "node:worker_threads";
+import { MessageChannel, type Worker } from "node:worker_threads";
 import type { Pool } from "pg";
+import { openPgQueryEndpoint } from "../../src/pg/pg-query-host.ts";
 import { startPgQuerySession } from "../../src/pg/pg-task-query-worker.ts";
 
 test(
@@ -239,4 +240,40 @@ test("PG startup shares concurrent checks and retries a failed role upgrade", as
   for (let i = 0; i < 2; i++) await assert.rejects(startup.verify(true, false), { code: "pg_runtime_role_unsafe" });
   assert.equal(roles, 2);
   await startup.close();
+});
+
+test("pg query host names its background worker", { timeout: 5_000 }, async (t) => {
+  const spawned: Worker[] = [];
+  const workerCreated = new Promise<Worker>((resolve) => {
+    const onWorker = (worker: Worker) => {
+      spawned.push(worker);
+      if (worker.threadName === "pg-query-host") {
+        process.off("worker", onWorker);
+        resolve(worker);
+      }
+    };
+    process.on("worker", onWorker);
+    t.after(() => process.off("worker", onWorker));
+  });
+  t.after(async () => {
+    await Promise.all(spawned.map((worker) => worker.terminate()));
+  });
+  const requestChannel = new MessageChannel();
+  const responseChannel = new MessageChannel();
+  const endpoint = openPgQueryEndpoint(
+    {
+      connectionString: "postgres://127.0.0.1:1/nonexistent",
+      statementTimeoutMs: 100,
+    },
+    "test",
+    new Int32Array(new SharedArrayBuffer(12)),
+    new Int32Array(new SharedArrayBuffer(12)),
+    requestChannel.port2,
+    responseChannel.port2,
+  );
+  const worker = await workerCreated;
+  endpoint.terminate();
+  requestChannel.port1.close();
+  responseChannel.port1.close();
+  assert.equal(worker.threadName, "pg-query-host");
 });

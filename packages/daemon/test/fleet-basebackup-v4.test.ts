@@ -52,6 +52,7 @@ import {
 import { runWalReceiver, type ReplicationTarget } from "../src/daemon-host/fleet/walreceiver.ts";
 import { runWalSender, type ReplicationSource } from "../src/daemon-host/fleet/walsender.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center-listener.ts";
+import { createReplicationReader } from "../src/daemon-host/fleet/replication-reader.ts";
 import { openReplicaProjection } from "@harness-anything/storage";
 import {
   BlobDigestMismatchError,
@@ -1163,3 +1164,110 @@ test(
     );
   },
 );
+
+test("replica object GC skips ledger LIKE sha256 scan when quarantine is empty and all live objects are within grace period, and names all replication workers", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-gc-fastpath-"));
+  const spawnedWorkerNames: string[] = [];
+  const onWorker = (worker: { readonly threadName?: string }) => {
+    if (typeof worker.threadName === "string") spawnedWorkerNames.push(worker.threadName);
+  };
+  process.on("worker", onWorker);
+  t.after(() => {
+    process.off("worker", onWorker);
+    removeTempRepository(root);
+  });
+
+  const seeded = await seedRepoWithHotAndColdBlobs(root, "repo-gc-fastpath");
+  const built = await (
+    await startBaseBackup({
+      ledgerPath: seeded.ledgerPath,
+      projectionPath: seeded.projectionPath,
+      directory: path.join(root, "backup"),
+      mode: "split",
+      format: "v4",
+    })
+  ).complete;
+  const viewDir = path.join(root, "edge-view");
+  const installed = await installReplicaGeneration({
+    root: viewDir,
+    archive: built.file,
+    metadata: built.metadata,
+    size: built.size,
+    sha256: built.sha256,
+    quotaBytes: 64 * 1024 * 1024,
+  });
+
+  const reader = createReplicationReader();
+  try {
+    await reader.read({ kind: "documents", generation: installed });
+  } finally {
+    await reader.close();
+  }
+
+  const sharedObjects = replicaSharedObjectRoot(viewDir);
+  const liveSha = sha256(Buffer.from("fresh-object-within-grace"));
+  const liveObjectPath = path.join(sharedObjects, liveSha.slice(0, 2), liveSha.slice(2));
+  mkdirSync(path.dirname(liveObjectPath), { recursive: true });
+  writeFileSync(liveObjectPath, "fresh-object-within-grace");
+  // Empty leftover quarantine epoch dir (no object files) must also take the fast path.
+  mkdirSync(path.join(viewDir, ".quarantine", `epoch-1-${installed.metadata.ledgerGeneration}-deadbeef`, "aa"), {
+    recursive: true,
+  });
+
+  let claimsScanCalls = 0;
+  const listClaimedContentObjects = async (_ledgerPath: string) => {
+    claimsScanCalls += 1;
+    return [seeded.hotSha];
+  };
+  const nowMs = Date.now();
+  assert.equal(await collectReplicaContentObjectsInProcess(viewDir, { nowMs, listClaimedContentObjects }), 0);
+  assert.equal(claimsScanCalls, 0, "empty quarantine and no grace-expired live objects must skip ledger claims scan");
+
+  // Worker path must also return 0 without opening ledger.sqlite when no candidates exist.
+  rmSync(installed.ledgerPath);
+  assert.equal(await collectReplicaContentObjects(viewDir, { nowMs }), 0);
+
+  // Non-empty quarantine must still scan claims so re-claimed objects can be restored.
+  const reclaimedSha = seeded.hotSha;
+  const quarantinedPath = path.join(
+    viewDir,
+    ".quarantine",
+    `epoch-${nowMs}-${installed.metadata.ledgerGeneration}-abcdef`,
+    reclaimedSha.slice(0, 2),
+    reclaimedSha.slice(2),
+  );
+  mkdirSync(path.dirname(quarantinedPath), { recursive: true });
+  writeFileSync(quarantinedPath, seeded.hotBody);
+  assert.equal(await collectReplicaContentObjectsInProcess(viewDir, { nowMs, listClaimedContentObjects }), 0);
+  assert.equal(claimsScanCalls, 1, "non-empty quarantine must run ledger claims scan to support restore");
+  assert.equal(
+    existsSync(path.join(sharedObjects, reclaimedSha.slice(0, 2), reclaimedSha.slice(2))),
+    true,
+    "re-claimed quarantined object is restored when claims scan runs",
+  );
+
+  // Grace-expired unreferenced live object must run claims scan and quarantine the orphan, keeping live claims.
+  const orphanSha = sha256(Buffer.from("expired-orphan"));
+  const orphanPath = path.join(sharedObjects, orphanSha.slice(0, 2), orphanSha.slice(2));
+  mkdirSync(path.dirname(orphanPath), { recursive: true });
+  writeFileSync(orphanPath, "expired-orphan");
+  utimesSync(orphanPath, 1_500_000_000, 1_500_000_000);
+  const graceMs = 14 * 24 * 60 * 60 * 1000;
+  const orphanGcNow = Math.ceil(Date.now() + graceMs + 1_000);
+  assert.equal(
+    await collectReplicaContentObjectsInProcess(viewDir, { nowMs: orphanGcNow, listClaimedContentObjects }),
+    0,
+  );
+  assert.equal(claimsScanCalls, 2, "grace-expired live candidate must trigger claims scan");
+  assert.equal(existsSync(orphanPath), false, "expired orphan object is moved to quarantine");
+  assert.equal(
+    existsSync(path.join(sharedObjects, reclaimedSha.slice(0, 2), reclaimedSha.slice(2))),
+    true,
+    "active claimed object survives GC",
+  );
+
+  assert.equal(spawnedWorkerNames.includes("fleet-basebackup"), true);
+  assert.equal(spawnedWorkerNames.includes("replica-install"), true);
+  assert.equal(spawnedWorkerNames.includes("replica-reader"), true);
+  assert.equal(spawnedWorkerNames.includes("replica-obj-gc"), true);
+});

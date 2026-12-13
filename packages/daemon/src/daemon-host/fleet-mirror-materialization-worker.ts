@@ -60,6 +60,7 @@ function runFleetMirrorMaterializationWorker(
   const worker = new spawnWorker(
     new URL(`./fleet-mirror-materialization-worker${path.extname(import.meta.filename)}`, import.meta.url),
     {
+      name: "fleet-mirror-mat",
       workerData: { kind: "fleet-mirror-materialization" },
       execArgv: process.execArgv.filter(
         (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",

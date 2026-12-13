@@ -380,6 +380,7 @@ export function listLedgerClaimedContentObjects(ledgerPath: string): Promise<rea
     const worker = new Worker(
       new URL(`./fleet-content-claims-worker${path.extname(import.meta.filename)}`, import.meta.url),
       {
+        name: "fleet-claims",
         workerData: ledgerPath,
       },
     );

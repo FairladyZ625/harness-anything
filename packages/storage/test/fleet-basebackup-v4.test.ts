@@ -81,10 +81,17 @@ test("ledger claim scan skips 340k liveness events and retains opaque blob claim
     yielded = true;
   });
   delay.enable();
+  const workerNames: string[] = [];
+  const onWorker = (worker: { readonly threadName?: string }) => {
+    if (typeof worker.threadName === "string") workerNames.push(worker.threadName);
+  };
+  process.on("worker", onWorker);
   try {
     assert.deepEqual(await listLedgerClaimedContentObjects(ledgerPath), [claimSha]);
     assert.ok(yielded, "claim scan must let the main event loop run before resolving");
+    assert.equal(workerNames.includes("fleet-claims"), true);
   } finally {
+    process.off("worker", onWorker);
     clearImmediate(turn);
     delay.disable();
     t.diagnostic(`claim scan event-loop delay=${delay.max / 1e6}ms limit=50ms enforced=${enforce}`);
