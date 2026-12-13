@@ -135,18 +135,59 @@ if [ -n "$expected_ref" ]; then
   fi
 fi
 
+rm -rf "$install_root"/.harness-npm-staging-* "$install_root"/.harness-node_modules-old-* "$install_root"/node_modules.old.*
+
 deps_stamp=node_modules/.harness-install-deps.sha256
 dependency_digest() {
   node scripts/install-source-dependency-digest.mjs "$install_root"
 }
 
+staging_dir=
+old_backup=
+cleanup_staging() {
+  if [ -n "${old_backup:-}" ] && [ -e "$old_backup" ] && [ ! -e "$install_root/node_modules" ] && [ ! -L "$install_root/node_modules" ]; then
+    mv "$old_backup" "$install_root/node_modules" 2>/dev/null || true
+  fi
+  if [ -n "${staging_dir:-}" ] && [ -d "$staging_dir" ]; then
+    rm -rf "$staging_dir"
+  fi
+}
+
 deps_digest=$(dependency_digest)
 if [ "$force_deps" != 1 ] && [ -f node_modules/.package-lock.json ] && [ -f node_modules/typescript/bin/tsc ] && [ -f node_modules/electron/install.js ] && [ -f "$deps_stamp" ] && [ "$(cat "$deps_stamp")" = "$deps_digest" ]; then
   printf 'Dependencies unchanged (%s); skipping npm ci.\n' "${deps_digest:0:12}"
-else
-  printf '%s\n' 'Installing dependencies. The Electron runtime downloads separately and a first run can take several minutes; later runs reuse the caches.'
-  ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci
+elif [ "$force_deps" != 1 ] && node scripts/install-source-dependency-digest.mjs --verify-installed "$install_root" >/dev/null 2>&1; then
   printf '%s\n' "$deps_digest" > "$deps_stamp"
+  printf 'Dependencies unchanged (%s); skipping npm ci.\n' "${deps_digest:0:12}"
+else
+  printf '%s\n' 'Installing dependencies in an isolated staging directory. The Electron runtime downloads separately and a first run can take several minutes; later runs reuse the caches.'
+  staging_dir=$(mktemp -d "$install_root/.harness-npm-staging-XXXXXX")
+  trap cleanup_staging EXIT
+  trap 'cleanup_staging; exit 130' INT
+  trap 'cleanup_staging; exit 143' TERM
+
+  node "$install_root/scripts/install-source-dependency-digest.mjs" --prepare-staging "$install_root" "$staging_dir"
+
+  (cd "$staging_dir" && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci)
+  node "$install_root/scripts/install-source-dependency-digest.mjs" --verify-installed "$staging_dir"
+  printf '%s\n' "$deps_digest" > "$staging_dir/node_modules/.harness-install-deps.sha256"
+
+  old_backup="$staging_dir/node_modules.old"
+  if [ -e "$install_root/node_modules" ] || [ -L "$install_root/node_modules" ]; then
+    mv "$install_root/node_modules" "$old_backup"
+  fi
+  if ! mv "$staging_dir/node_modules" "$install_root/node_modules"; then
+    if [ -e "$old_backup" ] && [ ! -e "$install_root/node_modules" ] && [ ! -L "$install_root/node_modules" ]; then
+      mv "$old_backup" "$install_root/node_modules" || true
+    fi
+    printf '%s\n' 'Failed to swap staged node_modules into place; restored previous node_modules.' >&2
+    exit 1
+  fi
+  old_backup=
+  node "$install_root/scripts/install-source-dependency-digest.mjs" --repair-workspace-links "$install_root"
+  rm -rf "$staging_dir"
+  staging_dir=
+  trap - EXIT INT TERM
 fi
 if ! retry_download 'Electron download' electron_download; then
   if [ -n "${ELECTRON_MIRROR:-}${NPM_CONFIG_ELECTRON_MIRROR:-}${npm_config_electron_mirror:-}${npm_package_config_electron_mirror:-}" ]; then

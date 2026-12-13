@@ -73,10 +73,15 @@ test("source installers share a platform-aware dependency cache with a force-rei
     assert.match(body, /typescript[\\/]bin[\\/]tsc/u, `${name} must verify a required dependency exists`);
     assert.match(body, /electron[\\/]install\.js/u, `${name} must verify Electron is installed`);
     assert.match(body, /harness-install-deps\.sha256/u, `${name} must check the successful-install stamp`);
+    assert.match(body, /\.harness-npm-staging-/u, `${name} must run npm ci in an isolated staging directory`);
+    assert.match(body, /--verify-installed/u, `${name} must verify installed dependencies before skipping or swapping`);
+    assert.match(body, /--repair-workspace-links/u, `${name} must verify and repair workspace links after swapping`);
   }
   assert.match(digest, /process\.versions\.node\.split/u);
   assert.match(digest, /process\.platform/u);
   assert.match(digest, /process\.arch/u);
+  assert.match(digest, /export function verifyInstalledDependencies/u);
+  assert.match(digest, /export function repairWorkspaceLinks/u);
 });
 
 test("root postinstall installs Electron when present and stays safe under skip or omit=dev", () => {

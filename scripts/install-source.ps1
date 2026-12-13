@@ -232,14 +232,29 @@ try {
     }
   }
 
+  Get-ChildItem -LiteralPath $installRoot -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like '.harness-npm-staging-*' -or $_.Name -like '.harness-node_modules-old-*' -or $_.Name -like 'node_modules.old.*' } |
+    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+
   $depsDigest = (& $nodeCmd.Source (Join-Path $installRoot 'scripts\install-source-dependency-digest.mjs') $installRoot) | Out-String
   if ($LASTEXITCODE -ne 0) { throw 'Failed to compute dependency digest.' }
   $depsDigest = $depsDigest.Trim()
   $depsStamp = Join-Path $installRoot 'node_modules\.harness-install-deps.sha256'
 
+  $skipNpmCi = $false
   if (-not $forceDeps -and (Test-Path (Join-Path $installRoot 'node_modules\.package-lock.json')) -and (Test-Path (Join-Path $installRoot 'node_modules\typescript\bin\tsc')) -and (Test-Path (Join-Path $installRoot 'node_modules\electron\install.js')) -and (Test-Path $depsStamp) -and ((Get-Content $depsStamp -Raw).Trim() -eq $depsDigest)) {
     Write-Output ("Dependencies unchanged ({0}); skipping npm ci." -f $depsDigest.Substring(0, [Math]::Min(12, $depsDigest.Length)))
-  } else {
+    $skipNpmCi = $true
+  } elseif (-not $forceDeps) {
+    & $nodeCmd.Source (Join-Path $installRoot 'scripts\install-source-dependency-digest.mjs') '--verify-installed' $installRoot 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      Set-Content -Path $depsStamp -Value "$depsDigest`n" -NoNewline -Encoding ASCII
+      Write-Output ("Dependencies unchanged ({0}); skipping npm ci." -f $depsDigest.Substring(0, [Math]::Min(12, $depsDigest.Length)))
+      $skipNpmCi = $true
+    }
+  }
+
+  if (-not $skipNpmCi) {
     $electronBinary = Join-Path $installRoot 'node_modules\electron\dist\electron.exe'
     try {
       Import-Module (Join-Path $installRoot 'scripts\install-source-windows-preflight.psm1') -Force
@@ -251,15 +266,53 @@ try {
     if ($electronInUse) {
       throw "Cannot reinstall dependencies while this Electron runtime is running: $electronBinary. Close the ha gui window and retry."
     }
-    Write-Output 'Installing dependencies. The Electron runtime downloads separately and a first run can take several minutes; later runs reuse the caches.'
-    $previousSkip = $env:ELECTRON_SKIP_BINARY_DOWNLOAD
+    Write-Output 'Installing dependencies in an isolated staging directory. The Electron runtime downloads separately and a first run can take several minutes; later runs reuse the caches.'
+    $stagingDir = Join-Path $installRoot ('.harness-npm-staging-' + $PID + '-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    $liveNodeModules = Join-Path $installRoot 'node_modules'
+    $oldBackup = Join-Path $stagingDir 'node_modules.old'
+    $swapCommitted = $false
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
     try {
-      $env:ELECTRON_SKIP_BINARY_DOWNLOAD = '1'
-      Invoke-Checked $npmCmd.Source @('ci', '--no-audit', '--no-fund')
+      & $nodeCmd.Source (Join-Path $installRoot 'scripts\install-source-dependency-digest.mjs') '--prepare-staging' $installRoot $stagingDir
+      if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare isolated npm staging directory.' }
+
+      $previousSkip = $env:ELECTRON_SKIP_BINARY_DOWNLOAD
+      Push-Location $stagingDir
+      try {
+        $env:ELECTRON_SKIP_BINARY_DOWNLOAD = '1'
+        Invoke-Checked $npmCmd.Source @('ci', '--no-audit', '--no-fund')
+      } finally {
+        Pop-Location
+        $env:ELECTRON_SKIP_BINARY_DOWNLOAD = $previousSkip
+      }
+
+      & $nodeCmd.Source (Join-Path $installRoot 'scripts\install-source-dependency-digest.mjs') '--verify-installed' $stagingDir
+      if ($LASTEXITCODE -ne 0) { throw 'Staged npm ci failed dependency verification.' }
+
+      $stagedNodeModules = Join-Path $stagingDir 'node_modules'
+      Set-Content -Path (Join-Path $stagedNodeModules '.harness-install-deps.sha256') -Value "$depsDigest`n" -NoNewline -Encoding ASCII
+
+      if (Test-Path -LiteralPath $liveNodeModules) {
+        Move-Item -LiteralPath $liveNodeModules -Destination $oldBackup
+      }
+      try {
+        Move-Item -LiteralPath $stagedNodeModules -Destination $liveNodeModules
+        $swapCommitted = $true
+      } catch {
+        if ((Test-Path -LiteralPath $oldBackup) -and -not (Test-Path -LiteralPath $liveNodeModules)) {
+          Move-Item -LiteralPath $oldBackup -Destination $liveNodeModules -ErrorAction SilentlyContinue
+        }
+        throw
+      }
+
+      & $nodeCmd.Source (Join-Path $installRoot 'scripts\install-source-dependency-digest.mjs') '--repair-workspace-links' $installRoot
+      if ($LASTEXITCODE -ne 0) { throw 'Failed to repair workspace links after swapping node_modules.' }
     } finally {
-      $env:ELECTRON_SKIP_BINARY_DOWNLOAD = $previousSkip
+      if (-not $swapCommitted -and (Test-Path -LiteralPath $oldBackup) -and -not (Test-Path -LiteralPath $liveNodeModules)) {
+        Move-Item -LiteralPath $oldBackup -Destination $liveNodeModules -ErrorAction SilentlyContinue
+      }
+      Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Set-Content -Path $depsStamp -Value "$depsDigest`n" -NoNewline -Encoding ASCII
   }
 
   $electronInstall = { & $nodeCmd.Source 'node_modules/electron/install.js' }
