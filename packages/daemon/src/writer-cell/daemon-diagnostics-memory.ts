@@ -116,14 +116,18 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
     if (channel || !channelName || closed) return;
     channel = new BroadcastChannel(channelName);
     channel.onmessage = ({ data }: { data: Inventory | "sample" }) => {
-      if (data === "sample") refresh();
-      else {
-        hasRemoteObserver = true;
-        inventories.set(data.parent, data.isolates);
-        if (data.churnDelta) {
-          for (const [role, delta] of Object.entries(data.churnDelta)) {
-            recordRoleDelta(role, delta.spawnCount, delta.exitCount);
-          }
+      if (data === "sample") {
+        if (!isLedgerRoot) refresh();
+        return;
+      }
+      // Only the ledger root aggregates peer inventories and churn deltas; non-root workers
+      // only report their own direct children and must never retain or re-broadcast peer deltas.
+      if (!isLedgerRoot) return;
+      hasRemoteObserver = true;
+      inventories.set(data.parent, data.isolates);
+      if (data.churnDelta) {
+        for (const [role, delta] of Object.entries(data.churnDelta)) {
+          recordRoleDelta(role, delta.spawnCount, delta.exitCount);
         }
       }
     };

@@ -1,8 +1,8 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import test from "node:test";
-import type { Worker } from "node:worker_threads";
+import { BroadcastChannel, getEnvironmentData, Worker } from "node:worker_threads";
 import { openDaemonMemoryLedger, labelWorkerMemory } from "../src/writer-cell/daemon-diagnostics-memory.ts";
 
 test("memory ledger sums isolate heaps and external without adding its arrayBuffers subset", async () => {
@@ -117,3 +117,111 @@ test("workerChurn tracks per-role spawn, exit and active counts with bounded rol
     ledger.close();
   }
 });
+
+async function until<T>(read: () => Promise<T | null>): Promise<T> {
+  for (;;) {
+    const value = await read();
+    if (value !== null) return value;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+test(
+  "non-root workers sharing BroadcastChannel do not echo churnDelta across sample rounds",
+  { timeout: 10_000 },
+  async () => {
+    const ledger = openDaemonMemoryLedger();
+    const channelName = getEnvironmentData("harness-daemon-memory-ledger") as string;
+    const seenExits = new Set<number>();
+    const seenSampleReplies = new Set<number>();
+    const probeChannel = new BroadcastChannel(channelName);
+    probeChannel.onmessage = ({ data }: { data: { parent?: number; isolates?: unknown[] } | "sample" }) => {
+      if (typeof data === "object" && data !== null && typeof data.parent === "number") {
+        seenSampleReplies.add(data.parent);
+        if (Array.isArray(data.isolates) && data.isolates.length === 0) {
+          seenExits.add(data.parent);
+        }
+      }
+    };
+    const moduleUrl = new URL("../src/writer-cell/daemon-diagnostics-memory.ts", import.meta.url).href;
+    const workerScript = `
+    const { EventEmitter } = require("node:events");
+    const { parentPort, threadId, workerData } = require("node:worker_threads");
+    import(workerData.moduleUrl).then(({ observeWorkerMemory }) => {
+      observeWorkerMemory();
+      parentPort.on("message", (msg) => {
+        if (msg.type === "spawn-exit") {
+          const child = new EventEmitter();
+          Object.assign(child, {
+            threadId: msg.childThreadId,
+            threadName: msg.role,
+            getHeapStatistics: async () => ({ total_heap_size: 10, used_heap_size: 5, external_memory: 1 }),
+          });
+          process.emit("worker", child);
+          child.emit("exit", 0);
+          parentPort.postMessage({ type: "spawned", threadId });
+        }
+      });
+      parentPort.postMessage({ type: "ready", threadId });
+    }, (error) => {
+      setImmediate(() => { throw error; });
+    });
+  `;
+    const observerA = new Worker(workerScript, {
+      eval: true,
+      name: "repo-orchestration",
+      workerData: { moduleUrl },
+    });
+    const observerB = new Worker(workerScript, {
+      eval: true,
+      name: "diagnostics",
+      workerData: { moduleUrl },
+    });
+    const readyA = once(observerA, "message");
+    const readyB = once(observerB, "message");
+    try {
+      const [[{ threadId: tidA }], [{ threadId: tidB }]] = (await Promise.all([readyA, readyB])) as [
+        [{ threadId: number }],
+        [{ threadId: number }],
+      ];
+
+      // Attach observerB first so it listens on the shared BroadcastChannel before observerA reports churn.
+      const spawnedB = once(observerB, "message");
+      observerB.postMessage({ type: "spawn-exit", childThreadId: 9001, role: "stack-collector" });
+      await spawnedB;
+      await until(async () =>
+        seenExits.has(tidB) && ledger.churnSnapshot().byRole["stack-collector"]?.exitCount === 1 ? true : null,
+      );
+
+      const spawnedA = once(observerA, "message");
+      observerA.postMessage({ type: "spawn-exit", childThreadId: 9002, role: "workspace-monitor" });
+      await spawnedA;
+      await until(async () =>
+        seenExits.has(tidA) && ledger.churnSnapshot().byRole["workspace-monitor"]?.exitCount === 1 ? true : null,
+      );
+
+      for (let round = 1; round <= 3; round += 1) {
+        seenSampleReplies.clear();
+        ledger.sample();
+        await until(async () => (seenSampleReplies.has(tidA) && seenSampleReplies.has(tidB) ? true : null));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        const churn = ledger.churnSnapshot();
+        assert.deepEqual(
+          churn.byRole["workspace-monitor"],
+          { spawnCount: 1, exitCount: 1, activeCount: 0 },
+          `round ${round}: non-root observers must not echo workspace-monitor churnDelta`,
+        );
+        assert.deepEqual(
+          churn.byRole["stack-collector"],
+          { spawnCount: 1, exitCount: 1, activeCount: 0 },
+          `round ${round}: non-root observers must not echo stack-collector churnDelta`,
+        );
+      }
+    } finally {
+      probeChannel.close();
+      await observerA.terminate();
+      await observerB.terminate();
+      ledger.close();
+    }
+  },
+);
