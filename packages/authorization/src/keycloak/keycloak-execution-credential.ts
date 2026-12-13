@@ -137,10 +137,61 @@ export async function authenticateRuntimeExecutionCredential(
   return principal;
 }
 
+async function enforceActiveNodeOwner(center: ExecutionCenter, principal: RuntimeExecutionPrincipal): Promise<void> {
+  if (typeof principal.source !== "object" || principal.source.kind !== "node") return;
+  const node = await center.provider.readNode(center.accessToken, principal.source.nodeId);
+  if (node?.personId !== principal.personId || node.state !== "active" || node.revocation !== "complete") {
+    throw executionCredentialRejected("scope", {
+      dispatchId: principal.dispatchId,
+      role: principal.role,
+      detail: `Node ${principal.source.nodeId} ownership moved away from ${principal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
+    });
+  }
+}
+
+async function verifyHostSettlementFallback(
+  center: ExecutionCenter,
+  dispatchId: string,
+  fallback: RuntimeExecutionPrincipal,
+  nowMs: number,
+): Promise<RuntimeExecutionPrincipal> {
+  if (fallback.dispatchId !== dispatchId || !isValidExecutionPrincipal(fallback, nowMs)) {
+    throw executionCredentialRejected("scope", {
+      dispatchId,
+      detail: `Host settlement fallback principal for dispatch ${dispatchId} is invalid or mismatched.`,
+    });
+  }
+  if (typeof fallback.source !== "object" || fallback.source.kind !== "node") {
+    throw executionCredentialRejected("scope", {
+      dispatchId: fallback.dispatchId,
+      role: fallback.role,
+      detail: `Host settlement fallback for dispatch ${fallback.dispatchId} requires a verified node source.`,
+    });
+  }
+  const revocations = center.runtime?.executionCapabilities.revocations ?? center.runtime?.revocations;
+  if (
+    revocations &&
+    (revocations.isDispatchRevoked(dispatchId, nowMs) ||
+      revocations.isPersonRevokedAt(fallback.personId, undefined, nowMs) ||
+      revocations.isNodeRevokedAt(fallback.source.nodeId, undefined, nowMs))
+  ) {
+    throw executionCredentialRejected("revoked", {
+      dispatchId: fallback.dispatchId,
+      role: fallback.role,
+    });
+  }
+  await enforceActiveNodeOwner(center, fallback);
+  return fallback;
+}
+
 export async function readRuntimeExecutionPrincipal(
   center: ExecutionCenter,
   dispatchId: string,
-  options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+  options?: {
+    readonly hostSettlement?: boolean;
+    readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+    readonly nowMs?: number;
+  },
 ): Promise<RuntimeExecutionPrincipal> {
   const nowMs = options?.nowMs ?? Date.now();
   const localPrincipal = center.runtime?.executionCapabilities.readPrincipal(dispatchId, {
@@ -148,16 +199,7 @@ export async function readRuntimeExecutionPrincipal(
     nowMs,
   });
   if (localPrincipal !== undefined) {
-    if (typeof localPrincipal.source === "object" && localPrincipal.source.kind === "node") {
-      const node = await center.provider.readNode(center.accessToken, localPrincipal.source.nodeId);
-      if (node?.personId !== localPrincipal.personId || node.state !== "active" || node.revocation !== "complete") {
-        throw executionCredentialRejected("scope", {
-          dispatchId: localPrincipal.dispatchId,
-          role: localPrincipal.role,
-          detail: `Node ${localPrincipal.source.nodeId} ownership moved away from ${localPrincipal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
-        });
-      }
-    }
+    await enforceActiveNodeOwner(center, localPrincipal);
     return localPrincipal;
   }
   return readLegacyExecutionPrincipal(center, dispatchId, options);
@@ -167,14 +209,24 @@ export async function readRuntimeExecutionPrincipal(
 async function readLegacyExecutionPrincipal(
   center: ExecutionCenter,
   dispatchId: string,
-  options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+  options?: {
+    readonly hostSettlement?: boolean;
+    readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+    readonly nowMs?: number;
+  },
 ): Promise<RuntimeExecutionPrincipal> {
   const nowMs = options?.nowMs ?? Date.now();
   const clientId = `${clientPrefix}${dispatchId}`;
   const clients: unknown = await (
     await center.request(`/clients?clientId=${encodeURIComponent(clientId)}&max=2`)
   ).json();
-  if (!Array.isArray(clients) || clients.length !== 1) throw executionCredentialRejected("revoked", { dispatchId });
+  if (!Array.isArray(clients) || clients.length > 1) throw executionCredentialRejected("revoked", { dispatchId });
+  if (clients.length === 0) {
+    if (options?.hostSettlement && options.hostSettlementFallback) {
+      return verifyHostSettlementFallback(center, dispatchId, options.hostSettlementFallback, nowMs);
+    }
+    throw executionCredentialRejected("revoked", { dispatchId });
+  }
   const client = clients[0];
   if (client.enabled !== true) {
     let disabledRole: RuntimeExecutionPrincipal["role"] | undefined;

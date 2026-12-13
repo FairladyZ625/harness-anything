@@ -164,7 +164,10 @@ export interface AuthorizationExecutionCredentialPort {
   readonly readExecutionPrincipal: (
     adminAccessToken: string,
     dispatchId: string,
-    options?: { readonly hostSettlement?: boolean },
+    options?: {
+      readonly hostSettlement?: boolean;
+      readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+    },
   ) => Promise<RuntimeExecutionPrincipal>;
   readonly pruneExpiredExecutionClients?: (
     adminAccessToken: string,

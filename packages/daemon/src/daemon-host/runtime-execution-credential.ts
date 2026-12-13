@@ -62,7 +62,10 @@ export function readRuntimeExecutionPrincipal(
   center: RuntimeExecutionCredentialAuthority,
   dispatchId: string,
   fetchPort?: typeof fetch,
-  options?: { readonly hostSettlement?: boolean },
+  options?: {
+    readonly hostSettlement?: boolean;
+    readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+  },
 ): Promise<RuntimeExecutionPrincipal> {
   return executionProvider(center, fetchPort)
     .readExecutionPrincipal(center.accessToken, dispatchId, options)

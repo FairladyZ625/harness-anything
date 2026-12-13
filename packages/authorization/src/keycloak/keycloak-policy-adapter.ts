@@ -251,7 +251,11 @@ export class KeycloakPolicyAdapter
   readExecutionPrincipal(
     token: string,
     dispatchId: string,
-    options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+    options?: {
+      readonly hostSettlement?: boolean;
+      readonly hostSettlementFallback?: RuntimeExecutionPrincipal;
+      readonly nowMs?: number;
+    },
   ): Promise<RuntimeExecutionPrincipal> {
     return readRuntimeExecutionPrincipal(
       {
