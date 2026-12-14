@@ -4,6 +4,7 @@ import {
   effectiveResidentCeoExecutionPolicy,
   effectiveResidentCeoProposalActionKind,
   effectiveResidentCeoProposalSourceChannel,
+  evaluateResidentCeoLeaseBlock,
   explainResidentCeoProposalBlock,
   parseResidentCeoTurnActions,
   recordResidentCeoProposalTerminalOutcome,
@@ -37,7 +38,12 @@ import type { DaemonHost } from "./daemon-host-types.ts";
 import type { DecisionPort } from "./decision-provider.ts";
 import { selectDecisionProvider } from "./decision-provider-doctor.ts";
 import { makeResidentCeoExtendedActionMethods, type ResidentCeoActionBridge } from "./resident-ceo-action-executor.ts";
-import { makeResidentCeoHaBroker, residentCeoHaCommandProtocolLines } from "./resident-ceo-ha-broker.ts";
+import {
+  isResidentCeoAcceptedWriteOutcome,
+  makeResidentCeoHaBroker,
+  residentCeoHaCommandProtocolLines,
+  residentCeoReceiptFailureMessage,
+} from "./resident-ceo-ha-broker.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
 export type ResidentCeoDaemonBridge = ResidentCeoActionBridge;
@@ -83,13 +89,6 @@ function parseReceiptEvidence(evidence: unknown): Record<string, unknown> | null
     : null;
 }
 
-function receiptFailureMessage(
-  receipt: { readonly rejectionExplanation?: string | null; readonly nextAction?: string },
-  fallback: string,
-): string {
-  return receipt.rejectionExplanation?.trim() || receipt.nextAction?.trim() || fallback;
-}
-
 export function makeResidentCeoDelegationExecutor(
   bridge: ResidentCeoDaemonBridge,
   repoId: string,
@@ -100,7 +99,10 @@ export function makeResidentCeoDelegationExecutor(
     if (shown.outcome !== "applied" && shown.outcome !== "no_changes")
       throw bridge.codedError(
         shown.code ?? "resident_ceo_assign_failed",
-        receiptFailureMessage(shown, `Failed to read promoted task ${input.taskId} before remote node assignment.`),
+        residentCeoReceiptFailureMessage(
+          shown,
+          `Failed to read promoted task ${input.taskId} before remote node assignment.`,
+        ),
       );
     const taskEvidence = parseReceiptEvidence(shown.evidence);
     const revisionCandidates = [
@@ -130,10 +132,10 @@ export function makeResidentCeoDelegationExecutor(
       },
       auth,
     );
-    if (assigned.outcome === "applied" || assigned.outcome === "no_changes") return;
+    if (isResidentCeoAcceptedWriteOutcome(assigned.outcome)) return;
     throw bridge.codedError(
       assigned.code ?? "resident_ceo_assign_failed",
-      receiptFailureMessage(
+      residentCeoReceiptFailureMessage(
         assigned,
         `Failed to assign promoted task ${input.taskId} to remote node ${input.targetNodeId}.`,
       ),
@@ -170,13 +172,19 @@ export function makeResidentCeoDelegationExecutor(
         },
         auth,
       );
-      if (receipt.outcome !== "applied")
+      if (!isResidentCeoAcceptedWriteOutcome(receipt.outcome))
         throw bridge.codedError(
           receipt.code ?? "resident_ceo_promote_failed",
-          receiptFailureMessage(receipt, "PeerRequest promotion was rejected."),
+          residentCeoReceiptFailureMessage(receipt, "PeerRequest promotion was rejected."),
         );
-      const parsed = parseReceiptEvidence(receipt.evidence);
-      const promotedTaskId = typeof parsed?.promotedTaskId === "string" ? parsed.promotedTaskId : null;
+      const directPromotedTaskId =
+        "promotedTaskId" in receipt &&
+        typeof (receipt as { readonly promotedTaskId?: unknown }).promotedTaskId === "string"
+          ? (receipt as { readonly promotedTaskId: string }).promotedTaskId
+          : null;
+      const parsed = directPromotedTaskId === null ? parseReceiptEvidence(receipt.evidence) : null;
+      const promotedTaskId =
+        directPromotedTaskId ?? (typeof parsed?.promotedTaskId === "string" ? parsed.promotedTaskId : null);
       if (promotedTaskId === null)
         throw bridge.codedError(
           "resident_ceo_promote_failed",
@@ -191,7 +199,7 @@ export function makeResidentCeoDelegationExecutor(
       if (shown.outcome !== "applied" && shown.outcome !== "no_changes")
         throw bridge.codedError(
           shown.code ?? "resident_ceo_supersede_failed",
-          receiptFailureMessage(shown, `Failed to inspect superseded task ${input.taskId}.`),
+          residentCeoReceiptFailureMessage(shown, `Failed to inspect superseded task ${input.taskId}.`),
         );
       const parsed = parseReceiptEvidence(shown.evidence);
       const task =
@@ -212,25 +220,34 @@ export function makeResidentCeoDelegationExecutor(
         parsed?.lease && typeof parsed.lease === "object" && !Array.isArray(parsed.lease)
           ? (parsed.lease as { readonly phase?: unknown; readonly executionId?: unknown })
           : null;
-      if (lease !== null) {
-        if (lease.phase === "orphaned") {
-          const released = await bridge.host.run(
-            repoId,
-            { kind: "task-release", taskId: input.taskId, reason: input.rationale },
-            auth,
-          );
-          if (released.outcome !== "applied" && released.outcome !== "no_changes")
-            throw bridge.codedError(
-              released.code ?? "lease_conflict",
-              receiptFailureMessage(released, `Cannot release orphaned lease on superseded task ${input.taskId}.`),
-            );
-        } else if (lease.phase !== "released") {
-          const execDetail = typeof lease.executionId === "string" ? ` (${lease.executionId})` : "";
+      const leaseCheck = evaluateResidentCeoLeaseBlock({
+        taskId: input.taskId,
+        lease,
+        principalPersonId: null,
+        nowIso: bridge.now?.() ?? new Date().toISOString(),
+      });
+      if (leaseCheck.blocked) {
+        const executionId = lease?.executionId;
+        const execDetail = typeof executionId === "string" ? ` (${executionId})` : "";
+        throw bridge.codedError(
+          "active_lease",
+          `Cannot supersede task ${input.taskId}: task holds an active ${String(lease?.phase ?? "held")} lease${execDetail}.`,
+        );
+      }
+      if (leaseCheck.hasOwnExpiredLease) {
+        const released = await bridge.host.run(
+          repoId,
+          { kind: "task-release", taskId: input.taskId, reason: input.rationale },
+          auth,
+        );
+        if (!isResidentCeoAcceptedWriteOutcome(released.outcome))
           throw bridge.codedError(
-            "active_lease",
-            `Cannot supersede task ${input.taskId}: task holds an active ${String(lease.phase ?? "held")} lease${execDetail}.`,
+            released.code ?? "lease_conflict",
+            residentCeoReceiptFailureMessage(
+              released,
+              `Cannot release orphaned lease on superseded task ${input.taskId}.`,
+            ),
           );
-        }
       }
       const hasExecutions = Array.isArray(parsed?.executions) && parsed.executions.length > 0;
       const transitioned = await bridge.host.run(
@@ -245,10 +262,10 @@ export function makeResidentCeoDelegationExecutor(
         },
         auth,
       );
-      if (transitioned.outcome === "applied" || transitioned.outcome === "no_changes") return;
+      if (isResidentCeoAcceptedWriteOutcome(transitioned.outcome)) return;
       throw bridge.codedError(
         transitioned.code ?? "resident_ceo_supersede_failed",
-        receiptFailureMessage(transitioned, `Failed to cancel superseded task ${input.taskId}.`),
+        residentCeoReceiptFailureMessage(transitioned, `Failed to cancel superseded task ${input.taskId}.`),
       );
     },
     dispatchAgent: async (input) => {
@@ -260,10 +277,13 @@ export function makeResidentCeoDelegationExecutor(
           : undefined;
       if (taskStatus === "planned") {
         const started = await bridge.host.run(repoId, { kind: "task-start", taskId: input.taskId }, auth);
-        if (started.outcome !== "applied")
+        if (!isResidentCeoAcceptedWriteOutcome(started.outcome))
           throw bridge.codedError(
             started.code ?? "resident_ceo_task_start_failed",
-            receiptFailureMessage(started, `Failed to start promoted task ${input.taskId} before agent dispatch.`),
+            residentCeoReceiptFailureMessage(
+              started,
+              `Failed to start promoted task ${input.taskId} before agent dispatch.`,
+            ),
           );
       }
       const spawned = await bridge.host.spawnRuntime(
@@ -298,11 +318,11 @@ export function makeResidentCeoDelegationExecutor(
         },
         auth,
       );
-      if (receipt.outcome === "applied" || receipt.outcome === "no_changes") return;
+      if (isResidentCeoAcceptedWriteOutcome(receipt.outcome)) return;
       if (receipt.outcome === "op_rejected" && receipt.code === "peer_request_transition_invalid") return;
       throw bridge.codedError(
         receipt.code ?? "resident_ceo_reject_failed",
-        receiptFailureMessage(receipt, "PeerRequest rejection was not confirmed."),
+        residentCeoReceiptFailureMessage(receipt, "PeerRequest rejection was not confirmed."),
       );
     },
     reportTerminalOutcome: async (input) => {
@@ -318,10 +338,10 @@ export function makeResidentCeoDelegationExecutor(
         },
         auth,
       );
-      if (receipt.outcome === "applied" || receipt.outcome === "no_changes") return;
+      if (isResidentCeoAcceptedWriteOutcome(receipt.outcome)) return;
       throw bridge.codedError(
         receipt.code ?? "resident_ceo_outcome_report_failed",
-        receiptFailureMessage(receipt, "Promoted task outcome propagation was not confirmed."),
+        residentCeoReceiptFailureMessage(receipt, "Promoted task outcome propagation was not confirmed."),
       );
     },
   };

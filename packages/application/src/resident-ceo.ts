@@ -1560,41 +1560,48 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const saved = await commitProfileMutation(principalPersonId, repoId, (current) =>
         upsertResidentCeoProposal(current, proposal, createdAt),
       );
+      const settleAutoApproval = async (
+        approvalMode: "owner-direct" | "allowlist-auto" | "decider-auto",
+        workId: string | null,
+        fallbackErrorCode: string,
+      ) => {
+        const [executed] = await Promise.allSettled([
+          approveProposal(
+            principalPersonId,
+            {
+              proposalId,
+              ...(workId ? { workId } : {}),
+              approvalMode,
+            },
+            repoId,
+          ),
+        ]);
+        if (executed.status === "fulfilled") {
+          return { ...executed.value, autoApproved: true };
+        }
+        const errCode = errorCodeOf(executed.reason, fallbackErrorCode);
+        const errMessage = executed.reason instanceof Error ? executed.reason.message : String(executed.reason);
+        const failedAt = input.now();
+        const failedProfile = await commitProfileMutation(principalPersonId, repoId, (current) =>
+          transitionResidentCeoProposal(current, proposalId, {
+            status: "failed",
+            decidedAt: failedAt,
+            decidedByPersonId: principalPersonId,
+            dispatchError: errMessage,
+          }),
+        );
+        return {
+          profile: failedProfile,
+          proposal: findResidentCeoProposal(failedProfile, proposalId),
+          autoApproved: false,
+          errorCode: errCode,
+        };
+      };
       // Track A: Principal local human-chat -> owner-direct auto execution for Tier 1 actions
       if (sourceChannel === "human-chat") {
         const ownerDirect = evaluateResidentCeoOwnerDirectApproval(saved, proposal);
         if (ownerDirect.autoApprove && input.delegation) {
-          const [executed] = await Promise.allSettled([
-            approveProposal(
-              principalPersonId,
-              {
-                proposalId,
-                ...(ownerDirect.workId ? { workId: ownerDirect.workId } : {}),
-                approvalMode: "owner-direct",
-              },
-              repoId,
-            ),
-          ]);
-          if (executed.status === "fulfilled") {
-            return { ...executed.value, autoApproved: true };
-          }
-          const errCode = errorCodeOf(executed.reason, "resident_ceo_owner_direct_failed");
-          const errMessage = executed.reason instanceof Error ? executed.reason.message : String(executed.reason);
-          const failedAt = input.now();
-          const failedProfile = await commitProfileMutation(principalPersonId, repoId, (current) =>
-            transitionResidentCeoProposal(current, proposalId, {
-              status: "failed",
-              decidedAt: failedAt,
-              decidedByPersonId: principalPersonId,
-              dispatchError: errMessage,
-            }),
-          );
-          return {
-            profile: failedProfile,
-            proposal: findResidentCeoProposal(failedProfile, proposalId),
-            autoApproved: false,
-            errorCode: errCode,
-          };
+          return settleAutoApproval("owner-direct", ownerDirect.workId, "resident_ceo_owner_direct_failed");
         }
         return { profile: saved, proposal, autoApproved: false };
       }
@@ -1603,16 +1610,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       if (gate.mode === "off") {
         const auto = evaluateResidentCeoAutoApproval(saved, proposal);
         if (auto.autoApprove && input.delegation) {
-          const approved = await approveProposal(
-            principalPersonId,
-            {
-              proposalId,
-              ...(auto.workId ? { workId: auto.workId } : {}),
-              approvalMode: "allowlist-auto",
-            },
-            repoId,
-          );
-          return { ...approved, autoApproved: true };
+          return settleAutoApproval("allowlist-auto", auto.workId, "resident_ceo_allowlist_auto_failed");
         }
         return { profile: saved, proposal, autoApproved: false };
       }
@@ -1692,16 +1690,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           autoApproved: false,
         };
       }
-      const approved = await approveProposal(
-        principalPersonId,
-        {
-          proposalId,
-          ...(evaluation.workId ? { workId: evaluation.workId } : {}),
-          approvalMode: "decider-auto",
-        },
-        repoId,
-      );
-      return { ...approved, autoApproved: true };
+      return settleAutoApproval("decider-auto", evaluation.workId, "resident_ceo_decider_auto_failed");
     },
     approveProposal: async (person: string, approval: ResidentCeoApproveProposalInput, repo?: string) => {
       const profile = await requiredProfile(person, repo);

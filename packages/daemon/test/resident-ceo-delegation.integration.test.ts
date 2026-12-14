@@ -830,3 +830,319 @@ test(
     await controller.closeResidentCeos();
   },
 );
+
+test("residentCeoService auto-renews expiring OIDC principal mid-wake and fails closed on sessionUnavailable, empty principal, or personId drift", async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-ceo-oidc-renew-"));
+  const rootDir = path.join(parent, "repo");
+  const layout = resolveHarnessLayout(rootDir);
+  mkdirSync(path.dirname(layout.settingsLocalPath), { recursive: true });
+  t.after(() => removeTempRepository(parent));
+
+  const makePrincipal = (pid: string, token: string, expiresAt: number) => ({
+    provider: {} as never,
+    personId: pid,
+    subject: `sub:${pid}`,
+    accessToken: token,
+    expiresAt,
+    authority: { url: "https://idp.example.invalid" },
+  });
+
+  const runScenario = async (options: {
+    readonly name: string;
+    readonly bindMode: "renew-same" | "session-unavailable" | "empty-principal" | "person-drift";
+  }) => {
+    const scenarioRoot = path.join(parent, options.name);
+    const scenarioLayout = resolveHarnessLayout(scenarioRoot);
+    mkdirSync(path.dirname(scenarioLayout.settingsLocalPath), { recursive: true });
+
+    let clockMs = Date.parse("2026-12-14T11:49:00.000Z");
+    const ac = new AbortController();
+    const bindCalls: { readonly hadStalePrincipal: boolean; readonly preservedOwnerUid: number | undefined }[] = [];
+    const seenTokensByAction: { readonly action: string; readonly token: string }[] = [];
+    let writeActionCountAfterExpiry = 0;
+
+    const assertFreshAuth = (receivedAuth: {
+      readonly oidcPrincipal?: { readonly accessToken: string; readonly expiresAt: number; readonly personId: string };
+    }) => {
+      const p = receivedAuth.oidcPrincipal;
+      if (!p || p.expiresAt <= clockMs) {
+        throw Object.assign(new Error("Sign in with the configured identity provider before performing this action."), {
+          code: "authentication_required",
+        });
+      }
+      return p;
+    };
+
+    const cell = {
+      status: () => ({ rootDir: scenarioRoot, mode: "remote-edge" as const }),
+      writeResidentCeoProfilesJson: async (value: string) => {
+        writeFileSync(
+          scenarioLayout.settingsLocalPath,
+          serializeLocalSettings(localSettings({ residentCeoProfilesJson: value })),
+        );
+      },
+    };
+
+    let round = 0;
+    const fakeHost = {
+      run: async (
+        _repoId: string,
+        action: { readonly kind: string; readonly taskId?: string },
+        receivedAuth: Parameters<typeof assertFreshAuth>[0],
+      ) => {
+        const p = assertFreshAuth(receivedAuth);
+        seenTokensByAction.push({ action: action.kind, token: p.accessToken });
+        if (action.kind === "task-list") {
+          return { outcome: "applied", evidence: JSON.stringify({ tasks: [] }) };
+        }
+        if (action.kind === "task-show") {
+          return {
+            outcome: "applied",
+            evidence: JSON.stringify({
+              task: { taskId: action.taskId ?? "task_old_cleanup", status: "done", packageDisposition: "active" },
+              lease: null,
+              executions: [],
+            }),
+          };
+        }
+        if (action.kind === "task-archive") {
+          writeActionCountAfterExpiry += 1;
+          return { outcome: "pending", opId: "op_archive_pending" };
+        }
+        if (action.kind === "task-create") {
+          writeActionCountAfterExpiry += 1;
+          return {
+            outcome: "pending",
+            taskId: "task_renewed_created",
+            evidence: "event-object:op_create_pending",
+          };
+        }
+        return { outcome: "applied", evidence: "{}" };
+      },
+      read: async (
+        _repoId: string,
+        method: string,
+        _payload: Record<string, unknown>,
+        receivedAuth: Parameters<typeof assertFreshAuth>[0],
+      ) => {
+        assertFreshAuth(receivedAuth);
+        if (method === "repo.agentRuntime.sessions.read") {
+          return {
+            session: { runtimeSessionId: "rt-1", providerSessionId: "ps-1", instanceId: "inst-1" },
+            settlement: { outcome: "succeeded", reason: null },
+          };
+        }
+        return { ok: true };
+      },
+      spawnRuntime: async (
+        _repoId: string,
+        payload: { readonly taskId?: string | null },
+        receivedAuth: Parameters<typeof assertFreshAuth>[0],
+      ) => {
+        const p = assertFreshAuth(receivedAuth);
+        seenTokensByAction.push({ action: payload.taskId ? "spawn-worker" : "spawn-ceo", token: p.accessToken });
+        if (payload.taskId) {
+          writeActionCountAfterExpiry += 1;
+          return { runtimeSessionId: "rt-worker-renewed" };
+        }
+        return { runtimeSessionId: `rt-ceo-r${round}` };
+      },
+      awaitRuntimeSessions: async (
+        _repoId: string,
+        payload: { readonly runtimeSessionIds: readonly string[] },
+        receivedAuth: Parameters<typeof assertFreshAuth>[0],
+      ) => {
+        assertFreshAuth(receivedAuth);
+        const sid = payload.runtimeSessionIds[0]!;
+        const currentRound = round;
+        round += 1;
+        // Advance clock after Round 0 so Round 1's token is expired (> 5m elapsed).
+        if (currentRound === 1) {
+          clockMs = Date.parse("2026-12-14T11:54:15.000Z");
+        }
+        const text =
+          currentRound === 0
+            ? JSON.stringify({
+                actions: [{ action: "ha_command", command: "task-list", args: {}, rationale: "Round 0 read" }],
+              })
+            : JSON.stringify({
+                actions: [
+                  {
+                    action: "archive_or_cancel_unleased",
+                    taskId: "task_old_cleanup",
+                    cleanupMode: "archive",
+                    rationale: "Cleanup done task after token expiry",
+                  },
+                  {
+                    action: "promote_and_dispatch",
+                    title: "Task created after OIDC renewal",
+                    workId: "task_work_1",
+                    agentId: "worker-1",
+                    prompt: "Run task",
+                    rationale: "Create and dispatch with renewed token",
+                  },
+                ],
+              });
+        return {
+          session: {
+            runtimeSessionId: sid,
+            providerSessionId: "ps-renew",
+            instanceId: "inst-1",
+            effectivePermissionMode: "read-only",
+            metrics: { inputTokens: 10, cacheReadTokens: 0, outputTokens: 5, totalTokens: 15, toolCallCount: 0 },
+          },
+          settlement: { outcome: "succeeded", reason: null },
+          result: { text },
+        };
+      },
+      cancelRuntime: async (
+        _repoId: string,
+        _payload: Record<string, unknown>,
+        receivedAuth: Parameters<typeof assertFreshAuth>[0],
+      ) => {
+        assertFreshAuth(receivedAuth);
+        return { ok: true };
+      },
+      residentCeo: async () => ({ ok: true }),
+      runtimeInstance: async () => ({ ok: true }),
+    };
+
+    const controller = createResidentCeoRuntimeController({
+      context: {
+        closeSignal: ac.signal,
+        closing: false,
+        now: () => new Date(clockMs).toISOString(),
+        code: (error: unknown) =>
+          error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
+            ? error.code
+            : "",
+        daemonErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        hostCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
+        requiredCell: () => cell,
+        cells: new Map([[options.name, cell]]),
+        warming: new Map(),
+        unavailable: new Map(),
+        binding: async (_root: string, receivedAuth: Parameters<typeof assertFreshAuth>[0]) => {
+          assertFreshAuth(receivedAuth);
+          return {};
+        },
+        oidc: {
+          bind: async (incomingAuth: {
+            readonly transportKind: "unix-socket";
+            readonly oidcPrincipal?: unknown;
+            readonly unixSocketOwnerBoundary?: { readonly ownerUid: number };
+          }) => {
+            bindCalls.push({
+              hadStalePrincipal: incomingAuth.oidcPrincipal !== undefined,
+              preservedOwnerUid: incomingAuth.unixSocketOwnerBoundary?.ownerUid,
+            });
+            if (options.bindMode === "session-unavailable") {
+              return {
+                ...incomingAuth,
+                sessionUnavailable: Object.assign(new Error("Keycloak unreachable during renewal"), {
+                  code: "identity_provider_unavailable",
+                }),
+              };
+            }
+            if (options.bindMode === "empty-principal") {
+              return { ...incomingAuth };
+            }
+            if (options.bindMode === "person-drift") {
+              return {
+                ...incomingAuth,
+                oidcPrincipal: makePrincipal("person_intruder", "tok-intruder", clockMs + 300_000),
+              };
+            }
+            return {
+              ...incomingAuth,
+              oidcPrincipal: makePrincipal(personId, "tok-renewed-2", clockMs + 300_000),
+            };
+          },
+        },
+        decisionProviders: { list: () => [], port: {} as never },
+        host: fakeHost,
+      } as never,
+      guardCenterRelocation: () => undefined,
+      runtimeNodeId: () => "lab-next",
+    });
+
+    const initialAuth = {
+      ...auth,
+      sessionEnvironment: { cwd: scenarioRoot },
+      oidcPrincipal: makePrincipal(personId, "tok-initial-1", Date.parse("2026-12-14T11:54:00.000Z")),
+    };
+    const svc = controller.service(options.name, initialAuth as never);
+    await svc.configure(personId, {
+      repoId: options.name,
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      defaultWorkId: "task_work_1",
+      trustedSenders: [{ personId: "lab-runner", trust: "ha-full-trusted" }],
+    });
+    await svc.start(personId, options.name);
+    // Before token expiry (> 30s left), zero oidc.bind calls occur (O(1) fastpath).
+    assert.equal(bindCalls.length, 0);
+
+    try {
+      const result = await svc.submitDelegation(
+        personId,
+        {
+          external: true,
+          callerId: "lab-runner",
+          callerKind: "agent",
+          idempotencyKey: `idem-${options.name}`,
+          message: "Inspect and act across rounds",
+          prompt: "Inspect and act across rounds",
+        },
+        options.name,
+      );
+      return { result, bindCalls, seenTokensByAction, writeActionCountAfterExpiry, controller };
+    } catch (error) {
+      return { error, bindCalls, seenTokensByAction, writeActionCountAfterExpiry, controller };
+    } finally {
+      await controller.closeResidentCeos();
+    }
+  };
+
+  // Positive control: token expires mid-wake; single-point resolver strips stale principal, renews via context.oidc.bind,
+  // and completes Round 2 archive_or_cancel_unleased + promote_and_dispatch (with durable pending receipts).
+  const ok = await runScenario({ name: "renew-ok", bindMode: "renew-same" });
+  assert.equal("error" in ok, false, String((ok as { error?: unknown }).error));
+  assert.equal(ok.bindCalls.length, 1, "should renew exactly once after expiry");
+  assert.equal(ok.bindCalls[0]?.hadStalePrincipal, false, "must strip stale oidcPrincipal before calling oidc.bind");
+  assert.equal(ok.bindCalls[0]?.preservedOwnerUid, auth.unixSocketOwnerBoundary.ownerUid);
+  assert.ok(
+    ok.seenTokensByAction.some((entry) => entry.action === "task-list" && entry.token === "tok-initial-1"),
+    `round 0 must reuse initial token: ${JSON.stringify(ok.seenTokensByAction)}`,
+  );
+  assert.ok(
+    ok.seenTokensByAction.some((entry) => entry.action === "task-archive" && entry.token === "tok-renewed-2"),
+    `round 1 archive must use renewed token: ${JSON.stringify(ok.seenTokensByAction)}`,
+  );
+  assert.ok(
+    ok.seenTokensByAction.some((entry) => entry.action === "task-create" && entry.token === "tok-renewed-2"),
+    `round 1 createTask must use renewed token: ${JSON.stringify(ok.seenTokensByAction)}`,
+  );
+  assert.equal(ok.writeActionCountAfterExpiry, 3, "archive + create + worker spawn all succeeded after renewal");
+
+  // Negative control 1: sessionUnavailable -> fail-closed with exact sessionUnavailable error and zero writes.
+  const unavail = await runScenario({ name: "renew-unavail", bindMode: "session-unavailable" });
+  assert.equal(unavail.writeActionCountAfterExpiry, 0, "must not execute write actions when renewal is unavailable");
+  assert.equal(
+    (unavail as { error?: { code?: string } }).error?.code,
+    "identity_provider_unavailable",
+    "must surface sessionUnavailable fail-closed",
+  );
+
+  // Negative control 2: empty principal -> fail-closed with authentication_required and zero writes.
+  const empty = await runScenario({ name: "renew-empty", bindMode: "empty-principal" });
+  assert.equal(empty.writeActionCountAfterExpiry, 0, "must not execute write actions on empty principal");
+  assert.equal((empty as { error?: { code?: string } }).error?.code, "authentication_required");
+
+  // Negative control 3: personId drift -> fail-closed with authentication_required and zero writes.
+  const drift = await runScenario({ name: "renew-drift", bindMode: "person-drift" });
+  assert.equal(drift.writeActionCountAfterExpiry, 0, "must never execute write actions across a different personId");
+  assert.equal((drift as { error?: { code?: string } }).error?.code, "authentication_required");
+});

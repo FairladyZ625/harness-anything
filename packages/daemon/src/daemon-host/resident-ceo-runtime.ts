@@ -39,6 +39,7 @@ import {
   settleResidentCeoPeerTurn,
   syncResidentCeoPromotedTaskOutcomes,
 } from "./resident-ceo-delegation.ts";
+import { isResidentCeoAcceptedWriteOutcome, residentCeoReceiptFailureMessage } from "./resident-ceo-ha-broker.ts";
 import { openResidentCeoHistoryStore } from "./resident-ceo-history-store.ts";
 import { openResidentCeoProfileStore } from "./resident-ceo-profile-store.ts";
 import { runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
@@ -77,6 +78,21 @@ interface InFlightRestoreHandle {
 const TERMINAL_PEER_STATES = new Set<PeerRequestV1["state"]>(["ANSWERED", "DONE", "REJECTED", "PROMOTED"]);
 const WATCHER_RETRY_DELAY_MS = 5_000;
 const MAX_CONSECUTIVE_EDGE_LAG_RETRIES = 10;
+const OIDC_REFRESH_LEAD_MS = 30_000;
+const FRESH_HOST_AUTH_ARG_INDEX = new Map<string, number>([
+  ["run", 2],
+  ["read", 3],
+  ["spawnRuntime", 2],
+  ["cancelRuntime", 2],
+  ["steerRuntime", 2],
+  ["handoffRuntime", 2],
+  ["residentCeo", 3],
+  ["runtimeInstance", 2],
+  ["decisionProvider", 2],
+  ["configureNodeAutoClaim", 1],
+  ["awaitRuntimeSessions", 2],
+  ["runtimeIngress", 2],
+]);
 
 function residentCeoDispatchKey(principalPersonId: string, wakeId: string): string {
   return `resident-ceo:${principalPersonId}:${wakeId}`;
@@ -102,7 +118,7 @@ function peerReplyRejectionMessage(reply: Readonly<Record<string, unknown>>): st
     nestedError.message.trim().length > 0
   )
     return nestedError.message;
-  return "Peer reply was not confirmed.";
+  return residentCeoReceiptFailureMessage(reply, "Peer reply was not confirmed.");
 }
 
 function hasRunningResidentCeoCandidate(rootDir: string, repoId: string): boolean {
@@ -140,7 +156,86 @@ export function createResidentCeoRuntimeController(input: {
 
   const waitForInFlightResidentCeoWake = (watcherKey: string): Promise<void> => mailboxPump.waitForInFlight(watcherKey);
 
-  const residentCeoProfiles = (repoId: string, auth: DaemonAuthenticationContext) =>
+  const withResidentCeoSignal = (
+    auth: DaemonAuthenticationContext,
+    signal?: AbortSignal,
+  ): DaemonAuthenticationContext => {
+    const signals = [auth.connectionSignal, signal, context.closeSignal].filter(
+      (candidate): candidate is AbortSignal => candidate !== undefined,
+    );
+    return { ...auth, connectionSignal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) };
+  };
+
+  const currentNowMs = (): number => {
+    const parsed = Date.parse(context.now());
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  };
+
+  const createFreshAuthResolver = (
+    repoId: string,
+    initialAuth: DaemonAuthenticationContext,
+  ): ((signal?: AbortSignal) => Promise<DaemonAuthenticationContext>) => {
+    let currentAuth: DaemonAuthenticationContext = initialAuth;
+    const expectedPersonId = initialAuth.oidcPrincipal?.personId ?? null;
+    let refreshInFlight: Promise<DaemonAuthenticationContext> | null = null;
+
+    return async (signal?: AbortSignal): Promise<DaemonAuthenticationContext> => {
+      const attachSignal = (resolved: DaemonAuthenticationContext): DaemonAuthenticationContext =>
+        signal ? withResidentCeoSignal(resolved, signal) : resolved;
+      if (currentAuth.executionPrincipal != null || expectedPersonId === null) {
+        return attachSignal(currentAuth);
+      }
+      if (
+        currentAuth.oidcPrincipal &&
+        currentAuth.oidcPrincipal.personId === expectedPersonId &&
+        currentAuth.oidcPrincipal.expiresAt - currentNowMs() > OIDC_REFRESH_LEAD_MS
+      ) {
+        return attachSignal(currentAuth);
+      }
+      if (refreshInFlight === null) {
+        const {
+          oidcPrincipal: _stalePrincipal,
+          localSessionAccessToken: _staleToken,
+          replicaReadPrincipal: _staleReplicaPrincipal,
+          replicaReadDenied: _staleReplicaDenied,
+          sessionUnavailable: _staleUnavailable,
+          ...transportAuth
+        } = currentAuth;
+        const refreshSignal = withResidentCeoSignal(transportAuth).connectionSignal;
+        refreshInFlight = (async () => {
+          if (!context.oidc?.bind) {
+            throw context.hostCodedError(
+              "authentication_required",
+              "Resident CEO requires an active local session renewal port.",
+            );
+          }
+          const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
+          const refreshed = await raceLifetime(context.oidc.bind(transportAuth, cell.status().rootDir), refreshSignal);
+          if (refreshed.sessionUnavailable) throw refreshed.sessionUnavailable;
+          if (
+            !refreshed.oidcPrincipal ||
+            refreshed.oidcPrincipal.personId !== expectedPersonId ||
+            refreshed.oidcPrincipal.expiresAt <= currentNowMs()
+          ) {
+            throw context.hostCodedError(
+              "authentication_required",
+              "Resident CEO requires its principal's active local session.",
+            );
+          }
+          currentAuth = { ...transportAuth, ...refreshed };
+          return currentAuth;
+        })().finally(() => {
+          refreshInFlight = null;
+        });
+      }
+      return attachSignal(await raceLifetime(refreshInFlight, signal));
+    };
+  };
+
+  const residentCeoProfiles = (
+    repoId: string,
+    auth: DaemonAuthenticationContext | (() => Promise<DaemonAuthenticationContext>),
+  ) =>
     openResidentCeoProfileStore({
       key: repoId,
       readSerialized: async () => {
@@ -151,7 +246,8 @@ export function createResidentCeoRuntimeController(input: {
         if (context.closeSignal.aborted || context.closing)
           throw context.hostCodedError("repo_unavailable", "Daemon is closing; Resident CEO profile write cancelled.");
         const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId),
-          binding = await context.binding(cell.status().rootDir, auth, undefined, repoId);
+          resolvedAuth = typeof auth === "function" ? await auth() : auth,
+          binding = await context.binding(cell.status().rootDir, resolvedAuth, undefined, repoId);
         if (!cell.writeResidentCeoProfilesJson)
           throw context.hostCodedError("repo_unavailable", "RepoCell has no Resident CEO profile writer.");
         await cell.writeResidentCeoProfilesJson(value, binding);
@@ -165,16 +261,6 @@ export function createResidentCeoRuntimeController(input: {
     },
     { once: true },
   );
-
-  const withResidentCeoSignal = (
-    auth: DaemonAuthenticationContext,
-    signal?: AbortSignal,
-  ): DaemonAuthenticationContext => {
-    const signals = [auth.connectionSignal, signal, context.closeSignal].filter(
-      (candidate): candidate is AbortSignal => candidate !== undefined,
-    );
-    return { ...auth, connectionSignal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) };
-  };
 
   const acknowledgeResidentCeoPeer = async (
     repoId: string,
@@ -193,7 +279,7 @@ export function createResidentCeoRuntimeController(input: {
       },
       auth,
     );
-    if (reply.outcome === "applied" || reply.outcome === "no_changes") return;
+    if (isResidentCeoAcceptedWriteOutcome(reply.outcome)) return;
     if (reply.outcome === "op_rejected" && reply.code === "peer_request_transition_invalid") return;
     if (reply.outcome === "op_rejected" && reply.code === "fleet_task_rejected") {
       const cell = context.cells.get(repoId);
@@ -214,11 +300,14 @@ export function createResidentCeoRuntimeController(input: {
     runtimeSessionId: string,
     auth: DaemonAuthenticationContext,
     signal?: AbortSignal,
+    resolveAuth?: (signal?: AbortSignal) => Promise<DaemonAuthenticationContext>,
   ): Promise<AgentRuntimeSessionResult | null> => {
-    const waitAuth = withResidentCeoSignal(auth, signal);
-    const waitSignal = waitAuth.connectionSignal;
+    const waitSignal = withResidentCeoSignal(auth, signal).connectionSignal;
+    const resolveWaitAuth = async (): Promise<DaemonAuthenticationContext> =>
+      resolveAuth ? resolveAuth(signal) : withResidentCeoSignal(auth, signal);
     return runDaemonRetry({
       run: async () => {
+        const waitAuth = await resolveWaitAuth();
         const [awaitedSettled] = await Promise.allSettled([
           context.host.awaitRuntimeSessions(repoId, { runtimeSessionIds: [runtimeSessionId], mode: "all" }, waitAuth),
         ]);
@@ -247,8 +336,9 @@ export function createResidentCeoRuntimeController(input: {
           )
         )
           return null;
+        const readAuth = await resolveWaitAuth();
         const [readSettled] = await Promise.allSettled([
-          context.host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, waitAuth),
+          context.host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, readAuth),
         ]);
         if (readSettled.status === "rejected") {
           if (context.code(readSettled.reason) === "runtime_session_not_found") return null;
@@ -286,21 +376,35 @@ export function createResidentCeoRuntimeController(input: {
     activePeerRequest?: PeerRequestV1,
     activeCommanderReport?: ActiveCommanderReportWake,
   ) => {
-    const profiles = residentCeoProfiles(repoId, auth);
+    const resolveFreshAuth = createFreshAuthResolver(repoId, auth);
+    const freshHost = new Proxy(context.host, {
+      get(target, prop, receiver) {
+        const value: unknown = Reflect.get(target, prop, receiver);
+        if (typeof prop !== "string" || typeof value !== "function") return value;
+        const authIndex = FRESH_HOST_AUTH_ARG_INDEX.get(prop);
+        if (authIndex === undefined) return value;
+        return async (...args: unknown[]) => {
+          const nextArgs = [...args];
+          nextArgs[authIndex] = await resolveFreshAuth();
+          return Reflect.apply(value, target, nextArgs);
+        };
+      },
+    });
+    const profiles = residentCeoProfiles(repoId, resolveFreshAuth);
     const history = residentCeoHistory(repoId);
     const service = makeResidentCeoService({
       profiles,
       history,
       syncPromotedTasks: async (profile) =>
         syncResidentCeoPromotedTaskOutcomes({
-          host: context.host,
+          host: freshHost,
           repoId,
           profile,
           auth,
           persistOutcome: auth.executionPrincipal == null,
           now: context.now,
           reportOutcome: async (proposalId, taskStatus, summary, deliveryCommitSha, executionId) => {
-            const result = await residentCeoService(repoId, auth).reportPromotedTaskOutcome(
+            const result = await residentCeoService(repoId, await resolveFreshAuth()).reportPromotedTaskOutcome(
               profile.principalPersonId,
               { proposalId, taskStatus, summary, deliveryCommitSha, executionId },
               repoId,
@@ -310,7 +414,7 @@ export function createResidentCeoRuntimeController(input: {
         }),
       delegation: makeResidentCeoDelegationExecutor(
         {
-          host: context.host,
+          host: freshHost,
           codedError: context.hostCodedError,
           resolveLocalNodeId: () => runtimeNodeId(repoId),
           resolveRepoRoot: () => context.cells.get(repoId)?.status().rootDir ?? null,
@@ -323,7 +427,7 @@ export function createResidentCeoRuntimeController(input: {
         decisionProviders: context.decisionProviders,
         readVerifiedTaskContext: (taskId) =>
           readResidentCeoGateVerifiedTaskContext({
-            host: context.host,
+            host: freshHost,
             repoId,
             auth,
             taskId,
@@ -335,11 +439,11 @@ export function createResidentCeoRuntimeController(input: {
       runtime: {
         trackOwnerWake: (person, run) => runTrackedResidentCeoWake(repoId, person, run),
         isActive: async (runtimeSessionId) => {
-          const result = await context.host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, auth);
+          const result = await freshHost.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, auth);
           return result.settlement == null;
         },
         cancel: async (runtimeSessionId, reason) => {
-          await context.host.cancelRuntime(repoId, { runtimeSessionId, reason }, auth);
+          await freshHost.cancelRuntime(repoId, { runtimeSessionId, reason }, auth);
         },
         run: async (request) => {
           let initialSpawnPayload: Parameters<typeof context.host.spawnRuntime>[1] | null = null;
@@ -347,7 +451,7 @@ export function createResidentCeoRuntimeController(input: {
             initialSpawnPayload = payload;
             return payload;
           };
-          const receipt = await context.host.spawnRuntime(
+          const receipt = await freshHost.spawnRuntime(
               repoId,
               captureInitialSpawn({
                 runtimeInstanceId: request.runtimeInstanceId,
@@ -368,7 +472,13 @@ export function createResidentCeoRuntimeController(input: {
           return {
             runtimeSessionId,
             awaitResponse: async () => {
-              const session = await awaitResidentCeoRuntimeSettlement(repoId, runtimeSessionId, auth);
+              const session = await awaitResidentCeoRuntimeSettlement(
+                repoId,
+                runtimeSessionId,
+                auth,
+                undefined,
+                resolveFreshAuth,
+              );
               if (session === null || session.settlement === null || session.settlement.outcome !== "succeeded")
                 throw context.hostCodedError(
                   "resident_ceo_runtime_failed",
@@ -391,7 +501,7 @@ export function createResidentCeoRuntimeController(input: {
                     await context.host.steerRuntime(
                       repoId,
                       { taskId: targetTaskId, mode: "queue", prompt, idempotencyKey },
-                      auth,
+                      await resolveFreshAuth(),
                     );
                   },
                   recordEscalationProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
@@ -407,12 +517,12 @@ export function createResidentCeoRuntimeController(input: {
                     peerRequest:
                       activePeerRequest?.requestId === request.peerRequestId
                         ? activePeerRequest
-                        : await lookupOpenPeerRequest(context.host, repoId, request.peerRequestId, auth),
+                        : await lookupOpenPeerRequest(freshHost, repoId, request.peerRequestId, auth),
                     peerRequestId: request.peerRequestId,
                     wakeId: request.wakeId,
                     response,
-                    acknowledgePeer: (reqId, text) =>
-                      acknowledgeResidentCeoPeer(repoId, reqId, auth, boundPeerReplyText(text)),
+                    acknowledgePeer: async (reqId, text) =>
+                      acknowledgeResidentCeoPeer(repoId, reqId, await resolveFreshAuth(), boundPeerReplyText(text)),
                     recordProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
                     executeTier0Action: (actionInput) =>
                       service.executeTier0Action(request.principalPersonId, actionInput, repoId),
@@ -423,7 +533,12 @@ export function createResidentCeoRuntimeController(input: {
                       service.recordDeniedAction(request.principalPersonId, denied, repoId),
                   });
                 } else {
-                  await acknowledgeResidentCeoPeer(repoId, request.peerRequestId, auth, boundPeerReplyText(response));
+                  await acknowledgeResidentCeoPeer(
+                    repoId,
+                    request.peerRequestId,
+                    await resolveFreshAuth(),
+                    boundPeerReplyText(response),
+                  );
                 }
                 return { response, persistentSessionId: session.session.providerSessionId, proposalId, execution };
               }
@@ -488,7 +603,7 @@ export function createResidentCeoRuntimeController(input: {
                       request.wakeId,
                       async () => {
                         const { providerSessionId: _initialProviderSessionId, ...sharedSpawn } = initialSpawnPayload!;
-                        const followupReceipt = await context.host.spawnRuntime(
+                        const followupReceipt = await freshHost.spawnRuntime(
                           repoId,
                           {
                             ...sharedSpawn,
@@ -522,6 +637,8 @@ export function createResidentCeoRuntimeController(input: {
                       repoId,
                       followupRuntimeSessionId,
                       auth,
+                      undefined,
+                      resolveFreshAuth,
                     );
                     if (
                       followupSession === null ||
@@ -602,12 +719,19 @@ export function createResidentCeoRuntimeController(input: {
     const wake = profile.lastWake;
     if (wake?.status !== "running") return false;
     if (mailboxPump.inFlightCount(residentCeoWatcherKey(repoId, principalPersonId)) > 0) return false;
+    const resolveFreshAuth = createFreshAuthResolver(repoId, auth);
     const targetRuntimeSessionId =
       wake.runtimeSessionId ??
       runtimeDispatchIdentity(repoId, residentCeoDispatchKey(principalPersonId, wake.wakeId)).runtimeSessionId;
     let settled: AgentRuntimeSessionResult | null;
     if (options.waitForSettlement) {
-      settled = await awaitResidentCeoRuntimeSettlement(repoId, targetRuntimeSessionId, auth, options.signal);
+      settled = await awaitResidentCeoRuntimeSettlement(
+        repoId,
+        targetRuntimeSessionId,
+        auth,
+        options.signal,
+        resolveFreshAuth,
+      );
     } else {
       const [probe] = await Promise.allSettled([
         context.host.read(
@@ -668,7 +792,7 @@ export function createResidentCeoRuntimeController(input: {
       if (settled !== null && settled.settlement === null) return false;
     }
     if (settled === null) {
-      await residentCeoService(repoId, auth).reconcileWake(principalPersonId, wake.wakeId, {
+      await residentCeoService(repoId, await resolveFreshAuth()).reconcileWake(principalPersonId, wake.wakeId, {
         runtimeSessionId: targetRuntimeSessionId,
         succeeded: false,
         persistentSessionId: null,
@@ -677,17 +801,19 @@ export function createResidentCeoRuntimeController(input: {
       return true;
     }
     if (settled.settlement === null) return false;
-    const service = residentCeoService(repoId, auth);
+    const freshAuth = await resolveFreshAuth();
+    const service = residentCeoService(repoId, freshAuth);
     const settledResponse = settled.result?.text?.trim() || "No response text was produced.";
     let proposalId: string | null = null;
     if (settled.settlement.outcome === "succeeded" && wake.peerRequestId !== undefined) {
       proposalId = await settleResidentCeoPeerTurn({
         profile,
-        peerRequest: await lookupOpenPeerRequest(context.host, repoId, wake.peerRequestId, auth),
+        peerRequest: await lookupOpenPeerRequest(context.host, repoId, wake.peerRequestId, await resolveFreshAuth()),
         peerRequestId: wake.peerRequestId,
         wakeId: wake.wakeId,
         response: settledResponse,
-        acknowledgePeer: (reqId, text) => acknowledgeResidentCeoPeer(repoId, reqId, auth, boundPeerReplyText(text)),
+        acknowledgePeer: async (reqId, text) =>
+          acknowledgeResidentCeoPeer(repoId, reqId, await resolveFreshAuth(), boundPeerReplyText(text)),
         recordProposal: (draft) => service.recordProposal(principalPersonId, draft, repoId),
         executeTier0Action: (actionInput) => service.executeTier0Action(principalPersonId, actionInput, repoId),
         executeHaCommand: (haInput) => service.executeHaCommand(principalPersonId, haInput, repoId),
@@ -714,11 +840,6 @@ export function createResidentCeoRuntimeController(input: {
     const watcherKey = residentCeoWatcherKey(repoId, principalPersonId);
     mailboxPump.stopWatcher(watcherKey);
     if (context.closeSignal.aborted || context.closing) return;
-
-    const currentNowMs = (): number => {
-      const parsed = Date.parse(context.now());
-      return Number.isFinite(parsed) ? parsed : Date.now();
-    };
 
     // Preserve heartbeat schedule across transient retries so intermittent auth or transport
     // errors cannot perpetually push nextHeartbeat forward and starve periodic heartbeats.
@@ -872,7 +993,7 @@ export function createResidentCeoRuntimeController(input: {
             itemId: report.item.itemId,
             dispatchId: null,
             now: context.now,
-            auth: boundAuth,
+            auth: await createFreshAuthResolver(repoId, boundAuth)(signal),
           }).catch(consumeKnownError);
           return "continue";
         }
