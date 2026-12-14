@@ -1203,22 +1203,30 @@ function retainBoundedProposals(
   return [...settled.slice(-remainingSlots), ...active];
 }
 
-export function upsertResidentCeoProposal(
+/** Updates proposals with bounded retention and reconciles the linked delegation without re-binding wake state. */
+function applyResidentCeoProposalUpdate(
   profile: ResidentCeoProfile,
   proposal: ResidentCeoDelegationProposal,
   updatedAt: string,
 ): ResidentCeoProfile {
-  proposal = bindResidentCeoProposal(profile, proposal);
   const existing = profile.proposals ?? [];
   const next = existing.some((entry) => entry.proposalId === proposal.proposalId)
     ? existing.map((entry) => (entry.proposalId === proposal.proposalId ? proposal : entry))
     : [...existing, proposal];
-  const updated = {
+  const updated: ResidentCeoProfile = {
     ...profile,
     proposals: retainBoundedProposals(next),
     updatedAt,
   };
   return proposal.delegationId ? reconcileResidentCeoDelegation(updated, proposal.delegationId, updatedAt) : updated;
+}
+
+export function upsertResidentCeoProposal(
+  profile: ResidentCeoProfile,
+  proposal: ResidentCeoDelegationProposal,
+  updatedAt: string,
+): ResidentCeoProfile {
+  return applyResidentCeoProposalUpdate(profile, bindResidentCeoProposal(profile, proposal), updatedAt);
 }
 
 export function findResidentCeoProposal(
@@ -1343,7 +1351,9 @@ export function recordResidentCeoProposalTerminalOutcome(
     );
   }
   if (current.terminalOutcome !== null) return profile;
-  return upsertResidentCeoProposal(profile, { ...current, terminalOutcome: outcome }, outcome.reportedAt);
+  // Terminal outcome observes an already-promoted task; skip bindResidentCeoProposal so
+  // cancelled parent delegations record terminalOutcome once without looping on watcher ticks.
+  return applyResidentCeoProposalUpdate(profile, { ...current, terminalOutcome: outcome }, outcome.reportedAt);
 }
 
 export function upsertResidentCeoHistoryEntry(

@@ -377,3 +377,90 @@ test("capacity runtime preflight protects settled live sessions and skips ordina
     false,
   );
 });
+
+test("cancelled delegation allows terminalOutcome writeback on promoted proposal without reviving delegation or loosening late-write fences", async () => {
+  let syncs = 0;
+  let terminal = false;
+  const db = fixture(
+    {
+      run: async () => ({
+        runtimeSessionId: "wake",
+        awaitResponse: async () => ({ response: "wake response", persistentSessionId: null }),
+      }),
+    },
+    async (profile) => {
+      syncs++;
+      if (!terminal) return;
+      for (const proposal of profile.proposals ?? []) {
+        if (proposal.status === "promoted" && proposal.terminalOutcome === null) {
+          await db.open().reportPromotedTaskOutcome(owner, {
+            proposalId: proposal.proposalId,
+            taskStatus: "cancelled",
+            summary: "cleaned up cancelled task",
+            deliveryCommitSha: null,
+            executionId: null,
+          });
+        }
+      }
+    },
+    {
+      createTask: async () => ({ taskId: "task-child" }),
+      promote: async () => assert.fail("delegation proposals create tasks directly"),
+      rejectPeerRequest: async () => assert.fail("no peer rejection expected"),
+      reportTerminalOutcome: async () => assert.fail("delegation source channel should not report to peer inbox"),
+    },
+  );
+  const service = db.open();
+  const submitted = await service.submitDelegation(owner, external("cancelled-outcome"));
+  const { proposal } = await service.recordProposal(owner, {
+    wakeId: submitted.delegation.wake.wakeId,
+    sourceChannel: "delegation",
+    fromPersonId: "sender",
+    peerRequestId: "synthetic",
+    summary: "child work",
+    proposedTitle: "task",
+    proposedWorkId: "work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "reason",
+  });
+  await service.approveProposal(owner, { proposalId: proposal.proposalId });
+  await service.cancelDelegation(owner, submitted.delegationId, "parent withdrawn");
+
+  terminal = true;
+  const shown = await service.getDelegation(owner, submitted.delegationId);
+  assert.equal(syncs, 1);
+  assert.equal(shown.delegation.status, "cancelled");
+  assert.equal(shown.delivery, null);
+  assert.equal(shown.proposals[0]?.terminalOutcome?.taskStatus, "cancelled");
+  assert.equal(shown.proposals[0]?.terminalOutcome?.summary, "cleaned up cancelled task");
+
+  // Idempotent on subsequent sync/read and direct reportPromotedTaskOutcome
+  await service.getDelegation(owner, submitted.delegationId);
+  await service.listDelegations(owner, {});
+  assert.equal(syncs, 1);
+  const duplicate = await service.reportPromotedTaskOutcome(owner, {
+    proposalId: proposal.proposalId,
+    taskStatus: "done",
+    summary: "duplicate",
+  });
+  assert.equal(duplicate.reported, false);
+  assert.equal(duplicate.proposal.terminalOutcome?.taskStatus, "cancelled");
+
+  // Negative control: late proposal write on cancelled delegation still throws resident_ceo_delegation_cancelled
+  await assert.rejects(
+    service.recordProposal(owner, {
+      wakeId: submitted.delegation.wake.wakeId,
+      sourceChannel: "delegation",
+      fromPersonId: "sender",
+      peerRequestId: "late-after-cancel",
+      summary: "late",
+      proposedTitle: "late",
+      proposedWorkId: "work",
+      proposedAgentId: null,
+      proposedPrompt: null,
+      rationale: "late",
+    }),
+    { code: "resident_ceo_delegation_cancelled" },
+  );
+});

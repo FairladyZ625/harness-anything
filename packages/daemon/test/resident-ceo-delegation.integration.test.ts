@@ -175,6 +175,112 @@ test("execution-credential task reconciliation returns completed delivery withou
   }
 });
 
+test("promoted task outcome sync settles terminalOutcome on cancelled delegation without retrying indefinitely", async () => {
+  const delegation = {
+    delegationId: "del_9fa8e275",
+    rootDelegationVersion: 1,
+    version: 2,
+    idempotencyKey: "cancelled-parent",
+    caller: { id: "sender", kind: "agent" },
+    status: "cancelled",
+    wake: {
+      wakeId: "wake-cancelled-parent",
+      cause: "delegation",
+      requestedAt: "2026-12-13T00:00:00.000Z",
+      completedAt: "2026-12-13T00:00:01.000Z",
+      status: "succeeded",
+      runtimeSessionId: null,
+      detail: null,
+    },
+    childRuntimeSessionIds: [],
+    delivery: null,
+    cancellationReason: "cancelled by operator",
+  };
+  const proposal = {
+    proposalId: "prop_a1281d0d373f4b9e",
+    peerRequestId: "peer-cancelled-parent",
+    fromPersonId: personId,
+    summary: "summary",
+    proposedTitle: "cleanup task",
+    proposedWorkId: "work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "reason",
+    wakeId: "wake-cancelled-parent",
+    delegationId: delegation.delegationId,
+    rootDelegationVersion: 1,
+    status: "promoted",
+    approvalMode: "manual",
+    createdAt: "2026-12-13T00:00:00.000Z",
+    decidedAt: "2026-12-13T00:00:01.000Z",
+    decidedByPersonId: personId,
+    promotedTaskId: "task_1059e559",
+    dispatchRuntimeSessionId: null,
+    dispatchError: null,
+    rejectionReason: null,
+    terminalOutcome: null,
+  };
+  const profile = {
+    schema: "resident-ceo-profile/v1",
+    principalPersonId: personId,
+    runtimeInstanceId: "runtime",
+    model: "model",
+    heartbeatIntervalSec: 0,
+    persistentSessionId: null,
+    status: "running",
+    lastWake: null,
+    delegations: [delegation],
+    proposals: [proposal],
+    updatedAt: "2026-12-13T00:00:01.000Z",
+  };
+
+  let taskShowCalls = 0;
+  let reportCalls = 0;
+  const host = {
+    run: async () => {
+      taskShowCalls++;
+      return {
+        outcome: "applied",
+        evidence: JSON.stringify({
+          task: { status: "cancelled", title: "cleanup task" },
+          executions: [],
+        }),
+      };
+    },
+  } as never;
+
+  const afterFirstSync = await syncResidentCeoPromotedTaskOutcomes({
+    host,
+    repoId: "repo",
+    profile: profile as never,
+    auth: {} as never,
+    now: () => "2026-12-13T00:00:02.000Z",
+    reportOutcome: async () => {
+      reportCalls++;
+    },
+  });
+  assert.equal(taskShowCalls, 1);
+  assert.equal(reportCalls, 1);
+  assert.equal(afterFirstSync.proposals?.[0]?.terminalOutcome?.taskStatus, "cancelled");
+  assert.equal(afterFirstSync.delegations?.[0]?.status, "cancelled");
+  assert.equal(afterFirstSync.delegations?.[0]?.delivery, null);
+
+  // Second watcher sync is a complete no-op (0 task-show, 0 reportOutcome)
+  const afterSecondSync = await syncResidentCeoPromotedTaskOutcomes({
+    host,
+    repoId: "repo",
+    profile: afterFirstSync,
+    auth: {} as never,
+    now: () => "2026-12-13T00:00:03.000Z",
+    reportOutcome: async () => {
+      reportCalls++;
+    },
+  });
+  assert.equal(taskShowCalls, 1);
+  assert.equal(reportCalls, 1);
+  assert.equal(afterSecondSync, afterFirstSync);
+});
+
 test(
   "RPC retry, external policy, proposal lineage, integrated delivery and restricted reads",
   { timeout: 90000 },
