@@ -889,7 +889,7 @@ test("buildResidentCeoHumanChatPrompt distinguishes external delegation trust/Re
   assert.equal(humanPrompt.includes("Delegation Read-Then-Act:"), false);
 });
 
-test("shouldContinueResidentCeoDelegationReadFollowup enforces channel, turn cap, and all-read-only-executed invariants", () => {
+test("shouldContinueResidentCeoDelegationReadFollowup allows read_only executed/failed and enforces channel, turn cap, and security negative controls", () => {
   const readOk = {
     tier: "ha_command" as const,
     actionKind: "task-list",
@@ -902,6 +902,18 @@ test("shouldContinueResidentCeoDelegationReadFollowup enforces channel, turn cap
     errorCode: null,
     detail: "task-list: []",
   };
+  const readFailed = {
+    tier: "ha_command" as const,
+    actionKind: "work-show",
+    riskTier: "read_only" as const,
+    outcome: "failed" as const,
+    approvalMode: "allowlist-auto" as const,
+    targetRef: null,
+    resultRef: null,
+    proposalId: null,
+    errorCode: "invalid_command",
+    detail: "taskId is required.",
+  };
   assert.equal(
     shouldContinueResidentCeoDelegationReadFollowup({
       cause: "delegation",
@@ -913,17 +925,33 @@ test("shouldContinueResidentCeoDelegationReadFollowup enforces channel, turn cap
   assert.equal(
     shouldContinueResidentCeoDelegationReadFollowup({
       cause: "delegation",
-      roundIndex: 1,
-      actionReceipts: [readOk, { ...readOk, actionKind: "work-list" }],
+      roundIndex: 0,
+      actionReceipts: [readOk, readFailed],
     }),
     true,
   );
-  // Hard cap at turn 3 (roundIndex 2 -> 3rd turn already executed).
+  assert.equal(
+    shouldContinueResidentCeoDelegationReadFollowup({
+      cause: "delegation",
+      roundIndex: 1,
+      actionReceipts: [readOk, { ...readOk, actionKind: "work-list" }, readFailed],
+    }),
+    true,
+  );
+  // Hard cap at turn 3 (roundIndex 2 -> 3rd turn already executed), including failed read-only receipts.
   assert.equal(
     shouldContinueResidentCeoDelegationReadFollowup({
       cause: "delegation",
       roundIndex: RESIDENT_CEO_MAX_DELEGATION_TURNS - 1,
       actionReceipts: [readOk],
+    }),
+    false,
+  );
+  assert.equal(
+    shouldContinueResidentCeoDelegationReadFollowup({
+      cause: "delegation",
+      roundIndex: RESIDENT_CEO_MAX_DELEGATION_TURNS - 1,
+      actionReceipts: [readFailed],
     }),
     false,
   );
@@ -934,21 +962,29 @@ test("shouldContinueResidentCeoDelegationReadFollowup enforces channel, turn cap
       false,
       `cause=${cause} must not continue`,
     );
+    assert.equal(
+      shouldContinueResidentCeoDelegationReadFollowup({ cause, roundIndex: 0, actionReceipts: [readFailed] }),
+      false,
+      `cause=${cause} with failed read_only must not continue`,
+    );
   }
   // Plain text / 0 receipts never loop.
   assert.equal(
     shouldContinueResidentCeoDelegationReadFollowup({ cause: "delegation", roundIndex: 0, actionReceipts: [] }),
     false,
   );
-  // Mixed operational / governance / tier0 / tier1 / proposed / denied / failed / unclassified never loop.
+  // Mixed operational / governance / tier0 / tier1 / proposed / denied / unclassified never loop.
   const stopCases = [
     { ...readOk, riskTier: "operational" as const },
+    { ...readOk, riskTier: "operational" as const, outcome: "failed" as const },
     { ...readOk, riskTier: "high_impact_governance" as const },
+    { ...readOk, riskTier: "high_impact_governance" as const, outcome: "failed" as const },
     { ...readOk, riskTier: null },
+    { ...readOk, riskTier: null, outcome: "failed" as const },
     { ...readOk, outcome: "proposed" as const },
     { ...readOk, outcome: "denied" as const },
-    { ...readOk, outcome: "failed" as const },
     { ...readOk, tier: "tier0" as const, actionKind: "peer_ask" },
+    { ...readOk, tier: "tier0" as const, actionKind: "peer_ask", outcome: "failed" as const },
     { ...readOk, tier: "tier1" as const, actionKind: "promote_and_dispatch" },
   ];
   for (const nonRead of stopCases) {
@@ -964,7 +1000,7 @@ test("shouldContinueResidentCeoDelegationReadFollowup enforces channel, turn cap
   }
 });
 
-test("buildResidentCeoReadFollowupPrompt bounds receipts to 12,000 chars and marks final turn", () => {
+test("buildResidentCeoReadFollowupPrompt bounds receipts to 12,000 chars, marks FAILED(errorCode), and marks final turn", () => {
   const huge = "x".repeat(25_000);
   const receipts = [
     {
@@ -991,6 +1027,18 @@ test("buildResidentCeoReadFollowupPrompt bounds receipts to 12,000 chars and mar
       errorCode: null,
       detail: `task-list: ${huge}`,
     },
+    {
+      tier: "ha_command" as const,
+      actionKind: "work-show",
+      riskTier: "read_only" as const,
+      outcome: "failed" as const,
+      approvalMode: "allowlist-auto" as const,
+      targetRef: null,
+      resultRef: null,
+      proposalId: null,
+      errorCode: "invalid_command",
+      detail: "taskId is required.",
+    },
   ];
   const turn2Prompt = buildResidentCeoReadFollowupPrompt({ roundIndex: 0, actionReceipts: receipts });
   assert.ok(turn2Prompt.length <= RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS, `len=${turn2Prompt.length}`);
@@ -998,6 +1046,18 @@ test("buildResidentCeoReadFollowupPrompt bounds receipts to 12,000 chars and mar
   assert.match(turn2Prompt, /turn 2\/3/u);
   assert.match(turn2Prompt, /\[work-list\]/u);
   assert.match(turn2Prompt, /\[task-list \(work\/w1\)\]/u);
+
+  const failedPrompt = buildResidentCeoReadFollowupPrompt({
+    roundIndex: 0,
+    actionReceipts: [
+      { ...receipts[0]!, detail: "work-list: ok" },
+      receipts[2]!,
+      { ...receipts[2]!, actionKind: "task-show", targetRef: "task/t_missing", errorCode: null, detail: "not found" },
+    ],
+  });
+  assert.match(failedPrompt, /- \[work-list\] work-list: ok/u);
+  assert.match(failedPrompt, /- \[work-show\] FAILED\(invalid_command\): taskId is required\./u);
+  assert.match(failedPrompt, /- \[task-show \(task\/t_missing\)\] FAILED\(unknown\): not found/u);
 
   const turn3Prompt = buildResidentCeoReadFollowupPrompt({ roundIndex: 1, actionReceipts: receipts });
   assert.ok(turn3Prompt.length <= RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS, `len=${turn3Prompt.length}`);

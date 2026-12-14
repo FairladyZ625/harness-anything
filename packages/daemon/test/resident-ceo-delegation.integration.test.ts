@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { localSettings, resolveHarnessLayout, serializeLocalSettings } from "@harness-anything/kernel";
 import type {
+  ResidentCeoActionAuditEntry,
   ResidentCeoDelegationRecord,
   ResidentCeoDelegationProposal,
   ResidentCeoHistoryEntry,
@@ -521,6 +522,50 @@ test(
     assert.equal(posEntry?.execution?.outputTokens, 80);
     assert.match(String(posHistory.summary ?? ""), /turns=2/u);
 
+    // 1b. Positive self-correction: turn 1 mixes read_only executed + read_only failed (work-show missing taskId)
+    // -> turn 2 receives FAILED(invalid_command): taskId is required. and completes promote_and_dispatch.
+    resetStub("pos-failed-read", [
+      JSON.stringify({
+        reply: "Checking work root and tasks.",
+        actions: [
+          { action: "ha_command", command: "work-list", args: {}, rationale: "List works" },
+          { action: "ha_command", command: "work-show", args: {}, rationale: "Accidental missing taskId" },
+        ],
+      }),
+      JSON.stringify({
+        reply: "Corrected after read_only failure; promoting and dispatching now.",
+        actions: [
+          {
+            action: "promote_and_dispatch",
+            title: "Self-corrected after read_only error",
+            prompt: "WORKER_EXEC_MARKER implement after read self-correction",
+            rationale: "Recovered from FAILED(invalid_command) in turn 2",
+          },
+        ],
+      }),
+      "SHOULD_NOT_RUN_TURN_3",
+    ]);
+    const posFailed = await ceo("delegate", {
+      message: "Check work and dispatch fix",
+      idempotencyKey: "rta-pos-failed-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(posFailed.ok, true, JSON.stringify(posFailed));
+    const posFailedCalls = readStubCalls();
+    assert.equal(
+      posFailedCalls.length,
+      2,
+      `expected 2 CEO turns after read_only failure, got ${posFailedCalls.length}`,
+    );
+    assert.match(posFailedCalls[1]!.prompt, /\[work-list\]/u);
+    assert.match(posFailedCalls[1]!.prompt, /- \[work-show\] FAILED\(invalid_command\): taskId is required\./u);
+    const posFailedRead = await ceo("delegation.read", { delegationId: posFailed.delegationId });
+    const posFailedProposals = posFailedRead.proposals as ResidentCeoDelegationProposal[];
+    assert.equal(posFailedProposals.length, 1);
+    assert.equal(posFailedProposals[0]?.status, "promoted");
+    assert.ok(posFailedProposals[0]?.promotedTaskId, JSON.stringify(posFailedProposals[0]));
+
     // 2. Hard 3-turn cap: 3 consecutive read-only turns stop after turn 3 without spawning turn 4.
     const readOnlyTurn = JSON.stringify({
       actions: [{ action: "ha_command", command: "task-list", args: {}, rationale: "Check again" }],
@@ -543,6 +588,28 @@ test(
     );
     assert.equal(capEntry?.execution?.sessionTurnCount, 3);
     assert.match(String(capHistory.summary ?? ""), /turns=3/u);
+
+    // 2b. Hard 3-turn cap also holds across 3 consecutive read_only failures.
+    const failedReadOnlyTurn = JSON.stringify({
+      actions: [{ action: "ha_command", command: "work-show", args: {}, rationale: "Missing taskId" }],
+    });
+    resetStub("cap-failed", [failedReadOnlyTurn, failedReadOnlyTurn, failedReadOnlyTurn, "SHOULD_NEVER_RUN_TURN_4"]);
+    const cappedFailed = await ceo("delegate", {
+      message: "Repeatedly fail read_only",
+      idempotencyKey: "rta-cap-failed-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(cappedFailed.ok, true, JSON.stringify(cappedFailed));
+    const capFailedCalls = readStubCalls();
+    assert.equal(
+      capFailedCalls.length,
+      3,
+      `expected hard cap at 3 turns for failed reads, got ${capFailedCalls.length}`,
+    );
+    assert.match(capFailedCalls[1]!.prompt, /FAILED\(invalid_command\): taskId is required\./u);
+    assert.match(capFailedCalls[2]!.prompt, /turn 3\/3 \(final turn\)/u);
+    assert.equal((cappedFailed.delegation as ResidentCeoDelegationRecord).status, "completed");
 
     // 3a. Negative control: plain text reply stops in 1 turn.
     resetStub("plain", ["Plain advisory response without actions.", "SHOULD_NOT_RUN"]);
@@ -574,6 +641,45 @@ test(
     assert.equal(mixed.ok, true, JSON.stringify(mixed));
     assert.equal(readStubCalls().length, 1);
 
+    // 3b-2. Negative control: operational command failure (outcome=failed) stops in 1 turn.
+    resetStub("op-failed", [
+      JSON.stringify({
+        actions: [
+          { action: "ha_command", command: "task-list", args: {}, rationale: "Read" },
+          {
+            action: "ha_command",
+            command: "task-release",
+            args: { taskId: "task_rta_work" },
+            rationale: "Fail operational",
+          },
+        ],
+      }),
+      "SHOULD_NOT_RUN",
+    ]);
+    const opFailed = await ceo("delegate", {
+      message: "Read and fail operational release",
+      idempotencyKey: "rta-op-failed-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(opFailed.ok, true, JSON.stringify(opFailed));
+    assert.equal(readStubCalls().length, 1);
+    const opFailedAudit = (
+      (await ceo("status")) as {
+        readonly profile?: { readonly actionAuditLog?: readonly ResidentCeoActionAuditEntry[] };
+      }
+    ).profile?.actionAuditLog;
+    assert.ok(
+      opFailedAudit?.some(
+        (entry) =>
+          entry.commandKind === "task-release" &&
+          entry.riskTier === "operational" &&
+          entry.outcome === "failed" &&
+          entry.errorCode === "lease_not_found",
+      ),
+      `expected operational task-release failed audit entry: ${JSON.stringify(opFailedAudit)}`,
+    );
+
     // 3c. Negative control: untrusted sender read_only command becomes proposed -> stops in 1 turn.
     resetStub("untrusted", [readOnlyTurn, "SHOULD_NOT_RUN"]);
     const untrusted = await ceo("delegate", {
@@ -603,6 +709,37 @@ test(
     });
     assert.equal(denied.ok, true, JSON.stringify(denied));
     assert.equal(readStubCalls().length, 1);
+
+    // 3e. Negative control: denied read_only command (missing required guard arg -> outcome=denied) stops in 1 turn.
+    resetStub("read-denied", [
+      JSON.stringify({
+        actions: [{ action: "ha_command", command: "task-pr-status", args: {}, rationale: "Missing required taskId" }],
+      }),
+      "SHOULD_NOT_RUN",
+    ]);
+    const readDenied = await ceo("delegate", {
+      message: "Invalid read_only arg",
+      idempotencyKey: "rta-read-denied-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(readDenied.ok, true, JSON.stringify(readDenied));
+    assert.equal(readStubCalls().length, 1);
+    const readDeniedAudit = (
+      (await ceo("status")) as {
+        readonly profile?: { readonly actionAuditLog?: readonly ResidentCeoActionAuditEntry[] };
+      }
+    ).profile?.actionAuditLog;
+    assert.ok(
+      readDeniedAudit?.some(
+        (entry) =>
+          entry.commandKind === "task-pr-status" &&
+          entry.riskTier === "read_only" &&
+          entry.outcome === "denied" &&
+          entry.errorCode === "resident_ceo_ha_command_invalid_args",
+      ),
+      `expected read_only task-pr-status denied audit entry: ${JSON.stringify(readDeniedAudit)}`,
+    );
 
     // 4. Negative control: human-chat with read_only ha_command stays single-turn (no follow-up).
     resetStub("human", [readOnlyTurn, "SHOULD_NOT_RUN"]);
