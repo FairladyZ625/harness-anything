@@ -1218,3 +1218,412 @@ test(
     }
   },
 );
+
+test(
+  "start_and_dispatch_existing reuses active own/released tasks without in-flight dispatches and rejects active dispatches, foreign leases, remote targets, and cancelled tasks",
+  { timeout: 120_000 },
+  async (t) => {
+    const responses = [
+      // Turn 1: Positive 1 — active + own_active + dispatches=[] -> reuse directly without task-start
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_own_empty",
+        agentId: "delegated-worker",
+        prompt: "Reuse active task directly.",
+        rationale: "Retry after prior pre-dispatch failure.",
+      }),
+      // Turn 2: Positive 2 — active + released lease (none) -> task-start reacquires lease then spawns
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_released",
+        agentId: "delegated-worker",
+        prompt: "Reacquire released active task.",
+        rationale: "Resume released active task.",
+      }),
+      // Turn 3: Negative 1 — active + in-flight HOLD_OPEN_WORKER dispatch -> resident_ceo_task_dispatch_active
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_inflight",
+        agentId: "delegated-worker",
+        prompt: "Should reject in-flight dispatch.",
+        rationale: "Test in-flight dispatch rejection.",
+      }),
+      // Turn 4: Negative 2 — active + foreign_active lease held by person_other -> resident_ceo_foreign_lease_blocked
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_foreign",
+        agentId: "delegated-worker",
+        prompt: "Should reject foreign lease.",
+        rationale: "Test foreign lease protection.",
+      }),
+      // Turn 5: Negative 3a — active + remote targetNodeId -> resident_ceo_task_not_planned
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_own_empty",
+        agentId: "delegated-worker",
+        targetNodeId: "remote-edge-node",
+        prompt: "Should reject remote target on active task.",
+        rationale: "Test remote assignment rejection on active task.",
+      }),
+      // Turn 6: Negative 3b — cancelled task -> resident_ceo_task_not_planned
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_cancelled_nonreusable",
+        agentId: "delegated-worker",
+        prompt: "Should reject cancelled task.",
+        rationale: "Test terminal status rejection.",
+      }),
+      // Turn 7: Positive 3a — active + closed recoverable prior dispatch (released lease) -> recovers onto original execution
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_recoverable",
+        agentId: "delegated-worker",
+        prompt: "Recover active task after stopped worker.",
+        rationale: "Re-dispatch recoverable execution with recovery fence.",
+      }),
+      // Turn 8: Positive 3b — active + closed recoverable prior dispatch (own_active lease) -> skips task-start and recovers onto original execution
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_recoverable_owned",
+        agentId: "delegated-worker",
+        prompt: "Recover active own-leased task after stopped worker.",
+        rationale: "Re-dispatch own-leased recoverable execution with recovery fence.",
+      }),
+    ];
+
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-active-reuse-",
+      repoId: "ceo-active-reuse",
+      installationId: "ceo-active-reuse-codex",
+      initialPersonId: "person_bob",
+      turnStub: {
+        responses,
+        options: {
+          mode: "ceo",
+          stateFileName: "codex-active-reuse-turns.json",
+          threadPrefix: "ceo-active-reuse",
+          fallbackText: "plain fallback",
+          holdOpenWorker: true,
+        },
+      },
+    });
+    const { host, userRoot, repoId } = h;
+    const bobAuth = await h.signInAuth("person_bob");
+    await createResidentCeoWorkRoot(
+      host,
+      userRoot,
+      repoId,
+      "task_active_reuse_work",
+      "Active Reuse Work",
+      "person_bob",
+      bobAuth,
+    );
+
+    const installed = await host.run(
+      repoId,
+      {
+        kind: "agent-install",
+        declaration: {
+          schema: "agent-declaration/v1",
+          id: "delegated-worker",
+          name: "Delegated Worker",
+          instructions: "Execute delegated tasks cleanly.",
+          runtimes: [{ type: "codex" }],
+        },
+        expectedVersion: 0,
+        idempotencyKey: "install-delegated-worker-active-reuse",
+      },
+      bobAuth,
+    );
+    assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+
+    for (const spec of [
+      { taskId: "task_active_own_empty", title: "Active Own Empty" },
+      { taskId: "task_active_released", title: "Active Released" },
+      { taskId: "task_active_inflight", title: "Active Inflight" },
+      { taskId: "task_active_foreign", title: "Active Foreign" },
+      { taskId: "task_cancelled_nonreusable", title: "Cancelled Nonreusable" },
+      { taskId: "task_active_recoverable", title: "Active Recoverable Released" },
+      { taskId: "task_active_recoverable_owned", title: "Active Recoverable Owned" },
+    ]) {
+      const created = await host.run(
+        repoId,
+        {
+          kind: "task-create",
+          taskId: spec.taskId,
+          title: spec.title,
+          parentTaskId: "task_active_reuse_work",
+          plan: validResidentCeoTaskPlan(spec.title, `Verify ${spec.title}.`),
+        },
+        bobAuth,
+      );
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+    }
+
+    // Set up task_active_own_empty: active + own_active lease, 0 dispatches
+    assert.equal(
+      (await host.run(repoId, { kind: "task-start", taskId: "task_active_own_empty" }, bobAuth)).outcome,
+      "applied",
+    );
+
+    // Set up task_active_released: active + released lease (ownership=none), 0 dispatches
+    assert.equal(
+      (await host.run(repoId, { kind: "task-start", taskId: "task_active_released" }, bobAuth)).outcome,
+      "applied",
+    );
+    assert.equal(
+      (
+        await host.run(
+          repoId,
+          { kind: "task-release", taskId: "task_active_released", reason: "Release before retry" },
+          bobAuth,
+        )
+      ).outcome,
+      "applied",
+    );
+
+    // Set up task_active_inflight: active + running worker dispatch
+    assert.equal(
+      (await host.run(repoId, { kind: "task-start", taskId: "task_active_inflight" }, bobAuth)).outcome,
+      "applied",
+    );
+    const inflightSpawn = await host.spawnRuntime(
+      repoId,
+      {
+        agentId: "delegated-worker",
+        taskId: "task_active_inflight",
+        prompt: "HOLD_OPEN_WORKER keep dispatch running",
+        dispatchKey: "dk-inflight-worker",
+      },
+      bobAuth,
+    );
+    await eventuallyValue(async () => {
+      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_inflight" }, bobAuth);
+      return read.status === "ready" &&
+        read.dispatches.some(
+          (row) => row.lifecycle?.groupPhase !== "closed" && row.lifecycle?.policy?.groupSettled === false,
+        )
+        ? true
+        : null;
+    }, "task_active_inflight dispatch becomes visible and unsettled");
+
+    // Set up task_cancelled_nonreusable: cancelled
+    assert.equal(
+      (
+        await host.run(
+          repoId,
+          { kind: "task-transition", taskId: "task_cancelled_nonreusable", status: "cancelled", reason: "Obsolete" },
+          bobAuth,
+        )
+      ).outcome,
+      "applied",
+    );
+
+    // Set up task_active_recoverable: active + prior implementation dispatch settled as closed & canRecover=true (lease released)
+    const recStart1 = await host.run(repoId, { kind: "task-start", taskId: "task_active_recoverable" }, bobAuth);
+    assert.equal(recStart1.outcome, "applied");
+    const recOrigExec1 = String((recStart1 as { readonly executionId?: unknown }).executionId ?? "");
+    assert.ok(recOrigExec1.length > 0, JSON.stringify(recStart1));
+    const recFirstSpawn1 = await host.spawnRuntime(
+      repoId,
+      {
+        agentId: "delegated-worker",
+        taskId: "task_active_recoverable",
+        prompt: "Initial worker stops without submitting cut",
+        dispatchKey: "dk-rec-first-1",
+      },
+      bobAuth,
+    );
+    const recFirstDispatch1 = String(recFirstSpawn1.dispatchId ?? "");
+    const recFirstSession1 = String(recFirstSpawn1.runtimeSessionId ?? "");
+    await eventuallyValue(async () => {
+      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_recoverable" }, bobAuth);
+      return read.status === "ready" &&
+        read.dispatches.some(
+          (row) =>
+            row.dispatchId === recFirstDispatch1 &&
+            row.lifecycle?.groupPhase === "closed" &&
+            row.lifecycle?.policy?.canRecover === true,
+        )
+        ? true
+        : null;
+    }, "task_active_recoverable first dispatch settles into closed recoverable state");
+
+    // Set up task_active_recoverable_owned: same recoverable stopped dispatch, then owner re-holds bare lease via task-start (own_active)
+    const recStart2 = await host.run(repoId, { kind: "task-start", taskId: "task_active_recoverable_owned" }, bobAuth);
+    assert.equal(recStart2.outcome, "applied");
+    const recOrigExec2 = String((recStart2 as { readonly executionId?: unknown }).executionId ?? "");
+    assert.ok(recOrigExec2.length > 0, JSON.stringify(recStart2));
+    const recFirstSpawn2 = await host.spawnRuntime(
+      repoId,
+      {
+        agentId: "delegated-worker",
+        taskId: "task_active_recoverable_owned",
+        prompt: "Initial worker stops without submitting cut (owned)",
+        dispatchKey: "dk-rec-first-2",
+      },
+      bobAuth,
+    );
+    const recFirstDispatch2 = String(recFirstSpawn2.dispatchId ?? "");
+    const recFirstSession2 = String(recFirstSpawn2.runtimeSessionId ?? "");
+    await eventuallyValue(async () => {
+      const read = await host.read(
+        repoId,
+        "repo.task.dispatches",
+        { taskId: "task_active_recoverable_owned" },
+        bobAuth,
+      );
+      return read.status === "ready" &&
+        read.dispatches.some(
+          (row) =>
+            row.dispatchId === recFirstDispatch2 &&
+            row.lifecycle?.groupPhase === "closed" &&
+            row.lifecycle?.policy?.canRecover === true,
+        )
+        ? true
+        : null;
+    }, "task_active_recoverable_owned first dispatch settles into closed recoverable state");
+    const recReown2 = await host.run(repoId, { kind: "task-start", taskId: "task_active_recoverable_owned" }, bobAuth);
+    assert.equal(recReown2.outcome, "applied", JSON.stringify(recReown2));
+    assert.equal((recReown2 as { readonly executionId?: unknown }).executionId, recOrigExec2);
+
+    // Set up task_active_foreign: active + lease held by person_other
+    signInPolicyTestUser(userRoot, "person_other", [repoId], "admin");
+    const otherAuth = {
+      ...auth,
+      oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", { repo: { repoId }, payload: {} }),
+    };
+    assert.equal(
+      (await host.run(repoId, { kind: "task-start", taskId: "task_active_foreign" }, otherAuth)).outcome,
+      "applied",
+    );
+
+    // Switch back to person_bob and configure/start Resident CEO
+    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
+    const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
+      rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
+    assert.equal(
+      (
+        await ceo("config", {
+          runtimeInstanceId: "codex-provider",
+          model: "test-model",
+          heartbeatIntervalSec: 0,
+          executionPolicy: "approval-gated",
+          defaultWorkId: "task_active_reuse_work",
+          defaultAgentId: "delegated-worker",
+        })
+      ).ok,
+      true,
+    );
+    assert.equal((await ceo("start")).ok, true);
+
+    type ReceiptItem = {
+      readonly actionKind: string;
+      readonly outcome: string;
+      readonly errorCode: string | null;
+      readonly taskId?: string | null;
+      readonly runtimeSessionId?: string | null;
+    };
+
+    // 1. Positive 1: active + own_active + dispatches=[] -> succeeds and returns runtimeSessionId
+    const chat1 = await ceo("chat", { message: "复用自己的 active 空派工任务 task_active_own_empty" });
+    const r1 = (chat1.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r1[0]?.actionKind, "start_and_dispatch_existing", JSON.stringify(chat1));
+    assert.equal(r1[0]?.outcome, "executed", JSON.stringify(chat1));
+    assert.equal(r1[0]?.taskId, "task_active_own_empty");
+    assert.ok((r1[0]?.runtimeSessionId ?? "").length > 0, JSON.stringify(r1));
+
+    // 2. Positive 2: active + released lease -> reacquires lease via task-start and dispatches worker
+    const chat2 = await ceo("chat", { message: "续租并派工已释放的 active 任务 task_active_released" });
+    const r2 = (chat2.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r2[0]?.outcome, "executed", JSON.stringify(chat2));
+    assert.equal(r2[0]?.taskId, "task_active_released");
+    assert.ok((r2[0]?.runtimeSessionId ?? "").length > 0, JSON.stringify(r2));
+    const releasedAfter = evidence(
+      await host.run(repoId, { kind: "task-show", taskId: "task_active_released" }, bobAuth),
+    ) as { readonly task: { readonly status: string }; readonly lease: { readonly phase: string } | null };
+    assert.equal(releasedAfter.task.status, "active");
+    assert.equal(releasedAfter.lease?.phase, "held");
+
+    // 3. Negative 1: active + in-flight dispatch -> resident_ceo_task_dispatch_active
+    const chat3 = await ceo("chat", { message: "尝试对有在飞派工的 task_active_inflight 补派" });
+    const r3 = (chat3.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r3[0]?.outcome, "denied", JSON.stringify(chat3));
+    assert.equal(r3[0]?.errorCode, "resident_ceo_task_dispatch_active", JSON.stringify(r3));
+
+    // 4. Negative 2: active + foreign_active lease -> resident_ceo_foreign_lease_blocked
+    const chat4 = await ceo("chat", { message: "尝试接管他人租约的 task_active_foreign" });
+    const r4 = (chat4.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r4[0]?.outcome, "denied", JSON.stringify(chat4));
+    assert.equal(r4[0]?.errorCode, "resident_ceo_foreign_lease_blocked", JSON.stringify(r4));
+    const foreignAfter = evidence(
+      await host.run(repoId, { kind: "task-show", taskId: "task_active_foreign" }, bobAuth),
+    ) as { readonly lease?: { readonly actor?: { readonly principal?: { readonly personId?: string } } } | null };
+    assert.equal(foreignAfter.lease?.actor?.principal?.personId, "person_other");
+
+    // 5. Negative 3a: active + remote targetNodeId -> resident_ceo_task_not_planned
+    // Wait until turn 1's spawned worker finishes (or check dispatches settled) before reusing task_active_own_empty,
+    // because remote rejection happens BEFORE dispatch read anyway — let's verify it rejects immediately!
+    const chat5 = await ceo("chat", { message: "尝试把 active 任务 task_active_own_empty 指派到远端节点" });
+    const r5 = (chat5.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r5[0]?.outcome, "denied", JSON.stringify(chat5));
+    assert.equal(r5[0]?.errorCode, "resident_ceo_task_not_planned", JSON.stringify(r5));
+
+    // 6. Negative 3b: cancelled task -> resident_ceo_task_not_planned
+    const chat6 = await ceo("chat", { message: "尝试派工已取消任务 task_cancelled_nonreusable" });
+    const r6 = (chat6.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r6[0]?.outcome, "denied", JSON.stringify(chat6));
+    assert.equal(r6[0]?.errorCode, "resident_ceo_task_not_planned", JSON.stringify(r6));
+
+    // 7. Positive 3a: active + closed recoverable prior dispatch (released lease) -> recovers onto original execution
+    const chat7 = await ceo("chat", { message: "补派已停止可恢复任务 task_active_recoverable" });
+    const r7 = (chat7.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r7[0]?.actionKind, "start_and_dispatch_existing", JSON.stringify(chat7));
+    assert.equal(r7[0]?.outcome, "executed", JSON.stringify(chat7));
+    assert.equal(r7[0]?.taskId, "task_active_recoverable");
+    const recSecondSession1 = r7[0]?.runtimeSessionId ?? "";
+    assert.ok(recSecondSession1.length > 0, JSON.stringify(r7));
+    assert.notEqual(recSecondSession1, recFirstSession1);
+    const recDispatchesAfter1 = await eventuallyValue(async () => {
+      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_recoverable" }, bobAuth);
+      return read.status === "ready" && read.dispatches.some((row) => row.runtimeSessionId === recSecondSession1)
+        ? read.dispatches
+        : null;
+    }, "task_active_recoverable recovered dispatch appears in repo.task.dispatches");
+    const recRow1 = recDispatchesAfter1.find((row) => row.runtimeSessionId === recSecondSession1);
+    assert.equal(recRow1?.executionId, recOrigExec1, JSON.stringify(recRow1));
+    assert.notEqual(recRow1?.dispatchId, recFirstDispatch1);
+
+    // 8. Positive 3b: active + closed recoverable prior dispatch (own_active lease) -> skips task-start and recovers onto original execution
+    const chat8 = await ceo("chat", { message: "补派本主体持租约且有已停止派工的 task_active_recoverable_owned" });
+    const r8 = (chat8.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r8[0]?.actionKind, "start_and_dispatch_existing", JSON.stringify(chat8));
+    assert.equal(r8[0]?.outcome, "executed", JSON.stringify(chat8));
+    assert.equal(r8[0]?.taskId, "task_active_recoverable_owned");
+    const recSecondSession2 = r8[0]?.runtimeSessionId ?? "";
+    assert.ok(recSecondSession2.length > 0, JSON.stringify(r8));
+    assert.notEqual(recSecondSession2, recFirstSession2);
+    const recDispatchesAfter2 = await eventuallyValue(async () => {
+      const read = await host.read(
+        repoId,
+        "repo.task.dispatches",
+        { taskId: "task_active_recoverable_owned" },
+        bobAuth,
+      );
+      return read.status === "ready" && read.dispatches.some((row) => row.runtimeSessionId === recSecondSession2)
+        ? read.dispatches
+        : null;
+    }, "task_active_recoverable_owned recovered dispatch appears in repo.task.dispatches");
+    const recRow2 = recDispatchesAfter2.find((row) => row.runtimeSessionId === recSecondSession2);
+    assert.equal(recRow2?.executionId, recOrigExec2, JSON.stringify(recRow2));
+    assert.notEqual(recRow2?.dispatchId, recFirstDispatch2);
+
+    // Cancel the held-open worker so harness teardown closes promptly
+    await host.cancelRuntime(
+      repoId,
+      { runtimeSessionId: inflightSpawn.runtimeSessionId, reason: "test cleanup" },
+      bobAuth,
+    );
+  },
+);

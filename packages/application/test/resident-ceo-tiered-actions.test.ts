@@ -10,7 +10,11 @@ test("Tier 0 actions, Tier 1 owner-direct fastpath, active-lease rejection, and 
   const peerAsks: unknown[] = [];
   const peerReplies: unknown[] = [];
   const steers: unknown[] = [];
-  const startedExisting: unknown[] = [];
+  const startedExisting: {
+    readonly taskId: string;
+    readonly principalPersonId: string;
+    readonly agentId?: string | null;
+  }[] = [];
   const cleanups: unknown[] = [];
   const syncedPlans: unknown[] = [];
   const rejectedPeers: unknown[] = [];
@@ -151,6 +155,7 @@ test("Tier 0 actions, Tier 1 owner-direct fastpath, active-lease rejection, and 
   assert.equal(started.proposal.promotedTaskId, "task_pr1b");
   assert.equal(started.proposal.dispatchRuntimeSessionId, "rs_started_1");
   assert.equal(startedExisting.length, 1);
+  assert.equal(startedExisting[0]?.principalPersonId, "person_owner");
 
   const synced = await service.recordProposal("person_owner", {
     peerRequestId: "human-chat:wake_4:0",
@@ -254,4 +259,51 @@ test("Tier 0 actions, Tier 1 owner-direct fastpath, active-lease rejection, and 
     ),
   );
   assert.equal(rejectedPeers.length, 0);
+
+  // 7. start_and_dispatch_existing error codes propagate cleanly to proposal status=failed + errorCode
+  const serviceWithActiveReject = makeResidentCeoService({
+    profiles: {
+      read: async () => profile,
+      write: async (next, expectedUpdatedAt) => {
+        assert.equal(expectedUpdatedAt, profile?.updatedAt ?? null);
+        profile = next;
+      },
+    },
+    runtime: {
+      run: async () => ({
+        runtimeSessionId: "session-2",
+        awaitResponse: async () => ({ response: "ok", persistentSessionId: "p-2" }),
+      }),
+    },
+    delegation: {
+      promote: async () => ({ promotedTaskId: "task_promoted_2" }),
+      rejectPeerRequest: async () => undefined,
+      reportTerminalOutcome: async () => undefined,
+      startExistingTask: async (req) => {
+        assert.equal(req.principalPersonId, "person_owner");
+        throw Object.assign(new Error("Active dispatch running."), {
+          code: "resident_ceo_task_dispatch_active",
+        });
+      },
+    },
+    now: () => "2026-11-27T04:11:00.000Z",
+    createId: () => `tier${++seq}abcdef0123456789`,
+  });
+  const rejectedStart = await serviceWithActiveReject.recordProposal("person_owner", {
+    peerRequestId: "human-chat:wake_9:0",
+    fromPersonId: "person_owner",
+    summary: "Retry active task with running dispatch",
+    actionKind: "start_and_dispatch_existing",
+    sourceChannel: "human-chat",
+    targetTaskId: "task_active_busy",
+    proposedTitle: "Retry active task",
+    proposedWorkId: null,
+    proposedAgentId: "neon",
+    proposedPrompt: "Retry",
+    rationale: "Check error propagation",
+    wakeId: "wake_9",
+  });
+  assert.equal(rejectedStart.autoApproved, false);
+  assert.equal(rejectedStart.errorCode, "resident_ceo_task_dispatch_active");
+  assert.equal(rejectedStart.proposal.status, "failed");
 });
