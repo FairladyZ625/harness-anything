@@ -71,6 +71,7 @@ export interface ResidentCeoHaCommandInput {
 export interface ResidentCeoHaCommandReceipt {
   readonly tier: "ha_command";
   readonly actionKind: string;
+  readonly riskTier?: ResidentCeoHaCommandRiskTier | null;
   readonly outcome: ResidentCeoActionAuditOutcome;
   readonly approvalMode: ResidentCeoApprovalMode | null;
   readonly targetRef: string | null;
@@ -219,6 +220,7 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
       return {
         tier: "ha_command",
         actionKind: input.command,
+        riskTier,
         outcome: "denied",
         approvalMode: null,
         targetRef,
@@ -274,6 +276,7 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
       return {
         tier: "ha_command",
         actionKind: input.command,
+        riskTier: prep.riskTier,
         outcome: ran.ok ? "executed" : "failed",
         approvalMode: authorization.approvalMode,
         targetRef: prep.targetRef,
@@ -330,6 +333,7 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
     const proposedReceipt = (detail: string): ResidentCeoHaCommandReceipt => ({
       tier: "ha_command",
       actionKind: input.command,
+      riskTier: prep.riskTier,
       outcome: "proposed",
       approvalMode: null,
       targetRef: prep.targetRef,
@@ -513,6 +517,7 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
       receipt: {
         tier: "ha_command",
         actionKind: haCommand.command,
+        riskTier: prep.riskTier,
         outcome: ran.ok ? "executed" : blocked ? "denied" : "failed",
         approvalMode,
         targetRef: haCommand.targetRef,

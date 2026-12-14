@@ -41,6 +41,7 @@ import {
   type ResidentCeoConfigurationRequest,
   type ResidentCeoDelegationProposal,
   type ResidentCeoGateObservation,
+  type ResidentCeoHaCommandRiskTier,
   type ResidentCeoHistoryEntry,
   type ResidentCeoHistoryExecutionSummary,
   type ResidentCeoHistoryPage,
@@ -80,6 +81,7 @@ export interface ResidentCeoProfileStore {
 export interface ResidentCeoActionReceipt {
   readonly tier: ResidentCeoActionTier;
   readonly actionKind: string;
+  readonly riskTier?: ResidentCeoHaCommandRiskTier | null;
   readonly outcome: ResidentCeoActionAuditOutcome;
   readonly approvalMode: ResidentCeoApprovalMode | null;
   readonly targetRef: string | null;
@@ -908,7 +910,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         }),
         sessionRotated,
         rotationReason,
-        sessionTurnCount: (coldStart ? 0 : (current.sessionTurnCount ?? 0)) + 1,
+        sessionTurnCount: patch.execution?.sessionTurnCount ?? (coldStart ? 0 : (current.sessionTurnCount ?? 0)) + 1,
       },
     });
     await migrateLegacyHistory(principalPersonId, profile);
@@ -1021,6 +1023,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
   });
   return {
     ...lifecycle,
+    recordChildRuntimeSession: recordChild,
     wake,
     reconcileWake: async (
       principalPersonId: string,

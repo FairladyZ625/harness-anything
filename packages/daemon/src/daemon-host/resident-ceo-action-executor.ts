@@ -8,6 +8,7 @@ import {
   parseResidentCeoTurnActions,
   RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN,
   RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN,
+  type ResidentCeoHistoryExecutionSummary,
   type ResidentCeoWakeCause,
   type ResidentCeoLeaseSnapshot,
   type ResidentCeoProfile,
@@ -103,6 +104,107 @@ function requireUnblockedLease(
   return { hasOwnExpiredLease: checked.hasOwnExpiredLease };
 }
 
+export const RESIDENT_CEO_MAX_DELEGATION_TURNS = 3;
+export const RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS = 12_000;
+
+function boundText(value: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (value.length <= maxChars) return value;
+  return maxChars === 1 ? "…" : `${value.slice(0, maxChars - 1)}…`;
+}
+
+export function shouldContinueResidentCeoDelegationReadFollowup(input: {
+  readonly cause: ResidentCeoWakeCause;
+  readonly roundIndex: number;
+  readonly maxTurns?: number;
+  readonly actionReceipts: readonly ResidentCeoActionReceipt[];
+}): boolean {
+  const maxTurns = input.maxTurns ?? RESIDENT_CEO_MAX_DELEGATION_TURNS;
+  return (
+    input.cause === "delegation" &&
+    input.roundIndex + 1 < maxTurns &&
+    input.actionReceipts.length > 0 &&
+    input.actionReceipts.every(
+      (receipt) => receipt.tier === "ha_command" && receipt.outcome === "executed" && receipt.riskTier === "read_only",
+    )
+  );
+}
+
+export function buildResidentCeoReadFollowupPrompt(input: {
+  readonly roundIndex: number;
+  readonly maxTurns?: number;
+  readonly actionReceipts: readonly ResidentCeoActionReceipt[];
+  readonly maxChars?: number;
+}): string {
+  const maxTurns = input.maxTurns ?? RESIDENT_CEO_MAX_DELEGATION_TURNS;
+  const maxChars = input.maxChars ?? RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS;
+  const completedTurn = input.roundIndex + 1;
+  const nextTurn = completedTurn + 1;
+  const header = `Read-only HA command receipts from turn ${completedTurn}/${maxTurns}:`;
+  const footer =
+    nextTurn >= maxTurns
+      ? `This is turn ${nextTurn}/${maxTurns} (final turn). Based on the receipts above, emit the concrete authorized action JSON (for example promote_and_dispatch, start_and_dispatch_existing, or an operational ha_command) or a final plain-text answer.`
+      : `This is turn ${nextTurn}/${maxTurns}. Based on the receipts above, emit the concrete authorized action JSON (for example promote_and_dispatch or start_and_dispatch_existing), run another read-only ha_command lookup if needed, or reply in plain text.`;
+  const overhead = header.length + footer.length + 4;
+  const bodyCharCap = Math.max(0, maxChars - overhead);
+  const lines: string[] = [];
+  let used = 0;
+  for (let index = 0; index < input.actionReceipts.length; index += 1) {
+    const item = input.actionReceipts[index]!;
+    const remainingItems = input.actionReceipts.length - index;
+    const separatorCost = lines.length > 0 ? 1 : 0;
+    const remainingChars = bodyCharCap - used - separatorCost;
+    if (remainingChars <= 0) break;
+    const share = Math.max(1, Math.floor(remainingChars / remainingItems));
+    const refPart = item.targetRef ? ` (${item.targetRef})` : item.resultRef ? ` (${item.resultRef})` : "";
+    const line = boundText(`- [${item.actionKind}${refPart}] ${item.detail}`, share);
+    lines.push(line);
+    used += separatorCost + line.length;
+  }
+  const combined = lines.length > 0 ? `${header}\n${lines.join("\n")}\n\n${footer}` : `${header}\n\n${footer}`;
+  return boundText(combined, maxChars);
+}
+
+export function mergeResidentCeoExecutionSummaries(
+  summaries: readonly ResidentCeoHistoryExecutionSummary[],
+): ResidentCeoHistoryExecutionSummary {
+  let inputTokens: number | undefined;
+  let cachedInputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let totalTokens: number | undefined;
+  let toolCallCount: number | undefined;
+  let model: string | undefined;
+  let runtimeInstanceId: string | undefined;
+  let permissionMode: string | null | undefined;
+  for (const entry of summaries) {
+    if (entry.model !== undefined) model = entry.model;
+    if (entry.runtimeInstanceId !== undefined) runtimeInstanceId = entry.runtimeInstanceId;
+    if (entry.permissionMode !== undefined) permissionMode = entry.permissionMode;
+    if (typeof entry.inputTokens === "number") inputTokens = (inputTokens ?? 0) + entry.inputTokens;
+    if (typeof entry.cachedInputTokens === "number")
+      cachedInputTokens = (cachedInputTokens ?? 0) + entry.cachedInputTokens;
+    if (typeof entry.outputTokens === "number") outputTokens = (outputTokens ?? 0) + entry.outputTokens;
+    if (typeof entry.totalTokens === "number") totalTokens = (totalTokens ?? 0) + entry.totalTokens;
+    if (typeof entry.toolCallCount === "number") toolCallCount = (toolCallCount ?? 0) + entry.toolCallCount;
+  }
+  const cacheDenominator = (inputTokens ?? 0) + (cachedInputTokens ?? 0);
+  const hasCacheMetrics = inputTokens !== undefined || cachedInputTokens !== undefined;
+  return {
+    ...(runtimeInstanceId === undefined ? {} : { runtimeInstanceId }),
+    ...(model === undefined ? {} : { model }),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(hasCacheMetrics
+      ? { cacheHitRate: cacheDenominator > 0 ? (cachedInputTokens ?? 0) / cacheDenominator : 0 }
+      : {}),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
+    ...(totalTokens === undefined ? {} : { totalTokens }),
+    ...(toolCallCount === undefined ? {} : { toolCallCount }),
+    sessionTurnCount: summaries.length,
+  };
+}
+
 export function buildResidentCeoHumanChatPrompt(
   profile: ResidentCeoProfile,
   message: string,
@@ -114,9 +216,16 @@ export function buildResidentCeoHumanChatPrompt(
     "For normal questions, reply in plain text.",
     'When the sender asks you to execute an authorized Tier 0 or Tier 1 action, respond with a JSON object (optionally fenced in ```json) using either a single action or {"reply":"...","actions":[...]}.',
     "Supported Tier 0 actions (max 3 per turn): peer_ask {action,toPersonId,summary,requestKind?,claim?,requestedAction?,workId?}, peer_reply {action,requestId,claim,requestedAction?,outcome?,reason?}, runtime_steer {action,runtimeSessionId|dispatchId,prompt}.",
-    'Supported Tier 1 actions (owner-direct auto-executed on human-chat): promote_and_dispatch {action,title,workId?,agentId?,targetNodeId?,prompt?,rationale}, start_and_dispatch_existing {action,taskId,agentId?,targetNodeId?,prompt?,rationale}, archive_or_cancel_unleased {action,taskId,cleanupMode?:"archive"|"cancel",rationale}, doc_sync_plan {action,taskId,planContent,rationale}.',
+    external
+      ? 'Supported Tier 1 actions (auto-executed for trusted senders under delegation trust/gate policy; otherwise queued for owner approval): promote_and_dispatch {action,title,workId?,agentId?,targetNodeId?,prompt?,rationale}, start_and_dispatch_existing {action,taskId,agentId?,targetNodeId?,prompt?,rationale}, archive_or_cancel_unleased {action,taskId,cleanupMode?:"archive"|"cancel",rationale}, doc_sync_plan {action,taskId,planContent,rationale}.'
+      : 'Supported Tier 1 actions (owner-direct auto-executed on human-chat): promote_and_dispatch {action,title,workId?,agentId?,targetNodeId?,prompt?,rationale}, start_and_dispatch_existing {action,taskId,agentId?,targetNodeId?,prompt?,rationale}, archive_or_cancel_unleased {action,taskId,cleanupMode?:"archive"|"cancel",rationale}, doc_sync_plan {action,taskId,planContent,rationale}.',
     "Tier 2 actions (review_consent, task_complete, force_takeover, merge_pr, modify_ci_gate) are strictly forbidden and always fail-closed rejected.",
     ...residentCeoHaCommandProtocolLines(),
+    ...(external
+      ? [
+          `Delegation Read-Then-Act: if your turn emits only read-only ha_command actions and all succeed, HA feeds the bounded receipts back in this same session (up to ${RESIDENT_CEO_MAX_DELEGATION_TURNS} turns total) so you can inspect the results and follow up with promote_and_dispatch or other authorized actions. If you already know the target action, emit it directly in this turn.`,
+        ]
+      : []),
     ...(profile.defaultWorkId ? [`Configured default workId: ${profile.defaultWorkId}`] : []),
     ...(profile.defaultAgentId ? [`Configured default agentId: ${profile.defaultAgentId}`] : []),
     external ? "External delegation (sender trust policy applies):" : "Owner message:",
@@ -247,17 +356,22 @@ export function makeResidentCeoExtendedActionMethods(
           receiptFailureMessage(receipt, "Task creation was rejected."),
         );
       }
-      const parsed = parseReceiptEvidence(receipt.evidence);
+      const directTaskId =
+        "taskId" in receipt && typeof (receipt as { readonly taskId?: unknown }).taskId === "string"
+          ? (receipt as { readonly taskId: string }).taskId
+          : null;
+      const parsed = directTaskId === null ? parseReceiptEvidence(receipt.evidence) : null;
       const taskObj =
         parsed?.task && typeof parsed.task === "object" && !Array.isArray(parsed.task)
           ? (parsed.task as { readonly taskId?: unknown })
           : null;
       const taskId =
-        typeof taskObj?.taskId === "string"
+        directTaskId ??
+        (typeof taskObj?.taskId === "string"
           ? taskObj.taskId
           : typeof parsed?.taskId === "string"
             ? parsed.taskId
-            : null;
+            : null);
       if (taskId === null) {
         throw bridge.codedError("resident_ceo_task_create_failed", "Task creation did not return a taskId.");
       }
@@ -520,15 +634,31 @@ function extractOwnerMessage(prompt: string): string {
   return index >= 0 ? prompt.slice(index + marker.length).trim() : prompt.trim();
 }
 
-export async function settleResidentCeoHumanChatTurn(input: {
+export async function settleResidentCeoHumanChatTurn(rawInput: {
   readonly profile: ResidentCeoProfile;
   readonly principalPersonId: string;
   readonly callerId?: string;
   readonly wakeId: string;
+  readonly roundIndex?: number;
   readonly userMessage: string;
   readonly response: string;
   readonly service: ResidentCeoTurnActionServicePort;
 }): Promise<{ readonly response: string; readonly actionReceipts: readonly ResidentCeoActionReceipt[] }> {
+  const roundIndex = rawInput.roundIndex ?? 0;
+  const input =
+    roundIndex === 0 || !rawInput.service.executeHaCommand
+      ? rawInput
+      : {
+          ...rawInput,
+          service: {
+            ...rawInput.service,
+            executeHaCommand: (haInput: ResidentCeoHaCommandInput) =>
+              rawInput.service.executeHaCommand!({
+                ...haInput,
+                sequence: roundIndex * 1_000 + haInput.sequence,
+              }),
+          },
+        };
   if (effectiveResidentCeoExecutionPolicy(input.profile) !== "approval-gated") {
     return { response: input.response, actionReceipts: [] };
   }
@@ -641,7 +771,8 @@ export async function settleResidentCeoHumanChatTurn(input: {
       );
       continue;
     }
-    const syntheticPeerId = `${channel}:${input.wakeId}:${index}`;
+    const syntheticPeerId =
+      roundIndex === 0 ? `${channel}:${input.wakeId}:${index}` : `${channel}:${input.wakeId}:r${roundIndex}:${index}`;
     const recorded = await input.service.recordProposal({
       peerRequestId: syntheticPeerId,
       fromPersonId: actorPersonId,

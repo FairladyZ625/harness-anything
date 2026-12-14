@@ -21,6 +21,15 @@ import {
 import { validateCatalogActionPayload } from "../src/daemon-host/protocol/daemon-protocol-validate-task.ts";
 import { buildResidentCeoApprovalGateState } from "../src/daemon-host/resident-ceo-delegation.ts";
 import {
+  buildResidentCeoHumanChatPrompt,
+  buildResidentCeoReadFollowupPrompt,
+  mergeResidentCeoExecutionSummaries,
+  RESIDENT_CEO_MAX_DELEGATION_TURNS,
+  RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS,
+  settleResidentCeoHumanChatTurn,
+  shouldContinueResidentCeoDelegationReadFollowup,
+} from "../src/daemon-host/resident-ceo-action-executor.ts";
+import {
   makeResidentCeoHaBroker,
   parseResidentCeoTrustedSendersPayload,
   residentCeoHaCommandProtocolLines,
@@ -849,4 +858,255 @@ test("resident CEO profile writes preserve concurrent principals in one reposito
   await Promise.all([firstStore.write(owner, null), secondStore.write(peer, null)]);
   assert.deepEqual(await firstStore.read("person_owner"), owner);
   assert.deepEqual(await firstStore.read("person_peer"), peer);
+});
+
+test("buildResidentCeoHumanChatPrompt distinguishes external delegation trust/Read-Then-Act guidance from human-chat", () => {
+  const profile = createResidentCeoProfile(
+    {
+      principalPersonId: "person_owner",
+      runtimeInstanceId: "instance-one",
+      model: "model-a",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      defaultWorkId: "work_1",
+      defaultAgentId: "agent_1",
+    },
+    "2026-12-14T00:00:00.000Z",
+  );
+  const externalPrompt = buildResidentCeoHumanChatPrompt(profile, "Investigate and fix bug X", true);
+  assert.equal(externalPrompt.includes("owner-direct auto-executed on human-chat"), false);
+  assert.match(externalPrompt, /auto-executed for trusted senders under delegation trust\/gate policy/u);
+  assert.match(externalPrompt, /Delegation Read-Then-Act:.*up to 3 turns total/u);
+  assert.match(externalPrompt, /External delegation \(sender trust policy applies\):\nInvestigate and fix bug X$/u);
+
+  const humanPrompt = buildResidentCeoHumanChatPrompt(profile, "Check status", false);
+  assert.match(humanPrompt, /owner-direct auto-executed on human-chat/u);
+  assert.equal(humanPrompt.includes("Delegation Read-Then-Act:"), false);
+});
+
+test("shouldContinueResidentCeoDelegationReadFollowup enforces channel, turn cap, and all-read-only-executed invariants", () => {
+  const readOk = {
+    tier: "ha_command" as const,
+    actionKind: "task-list",
+    riskTier: "read_only" as const,
+    outcome: "executed" as const,
+    approvalMode: "allowlist-auto" as const,
+    targetRef: null,
+    resultRef: null,
+    proposalId: null,
+    errorCode: null,
+    detail: "task-list: []",
+  };
+  assert.equal(
+    shouldContinueResidentCeoDelegationReadFollowup({
+      cause: "delegation",
+      roundIndex: 0,
+      actionReceipts: [readOk],
+    }),
+    true,
+  );
+  assert.equal(
+    shouldContinueResidentCeoDelegationReadFollowup({
+      cause: "delegation",
+      roundIndex: 1,
+      actionReceipts: [readOk, { ...readOk, actionKind: "work-list" }],
+    }),
+    true,
+  );
+  // Hard cap at turn 3 (roundIndex 2 -> 3rd turn already executed).
+  assert.equal(
+    shouldContinueResidentCeoDelegationReadFollowup({
+      cause: "delegation",
+      roundIndex: RESIDENT_CEO_MAX_DELEGATION_TURNS - 1,
+      actionReceipts: [readOk],
+    }),
+    false,
+  );
+  // Non-delegation channels never loop.
+  for (const cause of ["human-chat", "peer-request", "heartbeat"] as const) {
+    assert.equal(
+      shouldContinueResidentCeoDelegationReadFollowup({ cause, roundIndex: 0, actionReceipts: [readOk] }),
+      false,
+      `cause=${cause} must not continue`,
+    );
+  }
+  // Plain text / 0 receipts never loop.
+  assert.equal(
+    shouldContinueResidentCeoDelegationReadFollowup({ cause: "delegation", roundIndex: 0, actionReceipts: [] }),
+    false,
+  );
+  // Mixed operational / governance / tier0 / tier1 / proposed / denied / failed / unclassified never loop.
+  const stopCases = [
+    { ...readOk, riskTier: "operational" as const },
+    { ...readOk, riskTier: "high_impact_governance" as const },
+    { ...readOk, riskTier: null },
+    { ...readOk, outcome: "proposed" as const },
+    { ...readOk, outcome: "denied" as const },
+    { ...readOk, outcome: "failed" as const },
+    { ...readOk, tier: "tier0" as const, actionKind: "peer_ask" },
+    { ...readOk, tier: "tier1" as const, actionKind: "promote_and_dispatch" },
+  ];
+  for (const nonRead of stopCases) {
+    assert.equal(
+      shouldContinueResidentCeoDelegationReadFollowup({
+        cause: "delegation",
+        roundIndex: 0,
+        actionReceipts: [readOk, nonRead],
+      }),
+      false,
+      `mixed receipt ${JSON.stringify(nonRead)} must stop followup`,
+    );
+  }
+});
+
+test("buildResidentCeoReadFollowupPrompt bounds receipts to 12,000 chars and marks final turn", () => {
+  const huge = "x".repeat(25_000);
+  const receipts = [
+    {
+      tier: "ha_command" as const,
+      actionKind: "work-list",
+      riskTier: "read_only" as const,
+      outcome: "executed" as const,
+      approvalMode: "allowlist-auto" as const,
+      targetRef: null,
+      resultRef: null,
+      proposalId: null,
+      errorCode: null,
+      detail: `work-list: ${huge}`,
+    },
+    {
+      tier: "ha_command" as const,
+      actionKind: "task-list",
+      riskTier: "read_only" as const,
+      outcome: "executed" as const,
+      approvalMode: "allowlist-auto" as const,
+      targetRef: "work/w1",
+      resultRef: null,
+      proposalId: null,
+      errorCode: null,
+      detail: `task-list: ${huge}`,
+    },
+  ];
+  const turn2Prompt = buildResidentCeoReadFollowupPrompt({ roundIndex: 0, actionReceipts: receipts });
+  assert.ok(turn2Prompt.length <= RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS, `len=${turn2Prompt.length}`);
+  assert.match(turn2Prompt, /turn 1\/3/u);
+  assert.match(turn2Prompt, /turn 2\/3/u);
+  assert.match(turn2Prompt, /\[work-list\]/u);
+  assert.match(turn2Prompt, /\[task-list \(work\/w1\)\]/u);
+
+  const turn3Prompt = buildResidentCeoReadFollowupPrompt({ roundIndex: 1, actionReceipts: receipts });
+  assert.ok(turn3Prompt.length <= RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS, `len=${turn3Prompt.length}`);
+  assert.match(turn3Prompt, /turn 3\/3 \(final turn\)/u);
+});
+
+test("settleResidentCeoHumanChatTurn offsets sequence and syntheticPeerId across roundIndex and mergeResidentCeoExecutionSummaries accumulates usage", async () => {
+  const profile = createResidentCeoProfile(
+    {
+      principalPersonId: "person_owner",
+      runtimeInstanceId: "instance-one",
+      model: "model-a",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      defaultWorkId: "work_1",
+    },
+    "2026-12-14T00:00:00.000Z",
+  );
+  const seenSequences: number[] = [];
+  const seenPeerIds: string[] = [];
+  const stubService = {
+    executeTier0Action: async () => assert.fail("unexpected tier0"),
+    executeHaCommand: async (haInput: { readonly sequence: number; readonly command: string }) => {
+      seenSequences.push(haInput.sequence);
+      return {
+        tier: "ha_command" as const,
+        actionKind: haInput.command,
+        riskTier: "read_only" as const,
+        outcome: "executed" as const,
+        approvalMode: "allowlist-auto" as const,
+        targetRef: null,
+        resultRef: null,
+        proposalId: null,
+        errorCode: null,
+        detail: `${haInput.command}: ok`,
+      };
+    },
+    recordProposal: async (draft: { readonly peerRequestId: string }) => {
+      seenPeerIds.push(draft.peerRequestId);
+      return {
+        proposal: {
+          proposalId: `prop_${seenPeerIds.length}`,
+          status: "promoted",
+          approvalMode: "allowlist-auto" as const,
+          promotedTaskId: `task_${seenPeerIds.length}`,
+          dispatchRuntimeSessionId: null,
+          dispatchError: null,
+        },
+        autoApproved: true,
+      };
+    },
+    recordTier2Rejection: async () => assert.fail("unexpected tier2"),
+    recordDeniedAction: async () => assert.fail("unexpected denied"),
+  };
+  await settleResidentCeoHumanChatTurn({
+    profile,
+    principalPersonId: "person_owner",
+    callerId: "lab-runner",
+    wakeId: "wake_x",
+    roundIndex: 0,
+    userMessage: "External delegation (sender trust policy applies):\nDo X",
+    response: JSON.stringify({
+      actions: [
+        { action: "ha_command", command: "task-list", args: {}, rationale: "r0" },
+        { action: "promote_and_dispatch", title: "T0", rationale: "r0" },
+      ],
+    }),
+    service: stubService,
+  });
+  await settleResidentCeoHumanChatTurn({
+    profile,
+    principalPersonId: "person_owner",
+    callerId: "lab-runner",
+    wakeId: "wake_x",
+    roundIndex: 1,
+    userMessage: "External delegation (sender trust policy applies):\nDo X",
+    response: JSON.stringify({
+      actions: [
+        { action: "ha_command", command: "task-list", args: {}, rationale: "r1" },
+        { action: "promote_and_dispatch", title: "T1", rationale: "r1" },
+      ],
+    }),
+    service: stubService,
+  });
+  assert.deepEqual(seenSequences, [0, 1000]);
+  assert.deepEqual(seenPeerIds, ["delegation:wake_x:1", "delegation:wake_x:r1:1"]);
+
+  const merged = mergeResidentCeoExecutionSummaries([
+    {
+      runtimeInstanceId: "inst-1",
+      model: "model-a",
+      permissionMode: "read-only",
+      inputTokens: 100,
+      cachedInputTokens: 20,
+      outputTokens: 30,
+      totalTokens: 150,
+      toolCallCount: 1,
+    },
+    {
+      runtimeInstanceId: "inst-1",
+      model: "model-a",
+      permissionMode: "read-only",
+      inputTokens: 80,
+      cachedInputTokens: 60,
+      outputTokens: 50,
+      totalTokens: 190,
+      toolCallCount: 2,
+    },
+  ]);
+  assert.equal(merged.sessionTurnCount, 2);
+  assert.equal(merged.inputTokens, 180);
+  assert.equal(merged.cachedInputTokens, 80);
+  assert.equal(merged.outputTokens, 80);
+  assert.equal(merged.totalTokens, 340);
+  assert.equal(merged.toolCallCount, 3);
+  assert.equal(merged.cacheHitRate, 80 / 260);
 });

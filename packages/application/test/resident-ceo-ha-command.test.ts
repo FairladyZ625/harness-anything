@@ -526,3 +526,173 @@ test("controlled PR hosting commands enforce trust boundaries across delegation-
     ),
   );
 });
+
+test("executeHaCommand exposes riskTier on receipts, recordChildRuntimeSession is idempotent, and wake preserves multi-turn sessionTurnCount", async () => {
+  let turnMetrics = 2;
+  const fx = makeFixture({
+    prepare: async ({ command, args }) => ({
+      known: command !== "unknown-cmd",
+      internal: false,
+      routable: command !== "daemon-stop",
+      riskTier:
+        command === "task-list"
+          ? "read_only"
+          : command === "task-complete"
+            ? "high_impact_governance"
+            : command === "daemon-stop"
+              ? "host_admin_forbidden"
+              : command === "unclassified-cmd"
+                ? null
+                : "operational",
+      argErrors: [],
+      ownership: "own",
+      targetRef: typeof args.taskId === "string" ? `task/${args.taskId}` : null,
+    }),
+  });
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+    trustedSenders: [{ personId: "person_ops", trust: "ha-operational" }],
+  });
+  await fx.service.start("person_owner");
+
+  const readReceipt = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_rt_1",
+    channel: "delegation",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-list",
+    args: {},
+    rationale: "Check open tasks",
+    summary: "Check tasks",
+  });
+  assert.equal(readReceipt.outcome, "executed");
+  assert.equal(readReceipt.riskTier, "read_only");
+
+  const opReceipt = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_rt_2",
+    channel: "delegation",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_1" },
+    rationale: "Release",
+    summary: "Release",
+  });
+  assert.equal(opReceipt.outcome, "executed");
+  assert.equal(opReceipt.riskTier, "operational");
+
+  const proposedReceipt = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_rt_3",
+    channel: "delegation",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-complete",
+    args: { taskId: "task_1" },
+    rationale: "Complete",
+    summary: "Complete",
+  });
+  assert.equal(proposedReceipt.outcome, "proposed");
+  assert.equal(proposedReceipt.riskTier, "high_impact_governance");
+
+  const deniedReceipt = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_rt_4",
+    channel: "delegation",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "daemon-stop",
+    args: {},
+    rationale: "Stop",
+    summary: "Stop",
+  });
+  assert.equal(deniedReceipt.outcome, "denied");
+  assert.equal(deniedReceipt.riskTier, "host_admin_forbidden");
+
+  const unclassifiedReceipt = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_rt_5",
+    channel: "delegation",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "unclassified-cmd",
+    args: {},
+    rationale: "Unknown",
+    summary: "Unknown",
+  });
+  assert.equal(unclassifiedReceipt.outcome, "denied");
+  assert.equal(unclassifiedReceipt.riskTier, null);
+
+  // recordChildRuntimeSession + multi-turn execution.sessionTurnCount preservation
+  let profile: ResidentCeoProfile | null = null;
+  let seq = 0;
+  const service = makeResidentCeoService({
+    profiles: {
+      read: async () => profile,
+      write: async (next, expectedUpdatedAt) => {
+        assert.equal(expectedUpdatedAt, profile?.updatedAt ?? null);
+        profile = next;
+      },
+    },
+    runtime: {
+      run: async (req) => ({
+        runtimeSessionId: `wake-session-${req.wakeId}`,
+        awaitResponse: async () => ({
+          response: "done",
+          persistentSessionId: "ps-1",
+          execution:
+            req.cause === "delegation"
+              ? {
+                  model: req.model,
+                  runtimeInstanceId: req.runtimeInstanceId,
+                  permissionMode: "read-only",
+                  inputTokens: 200,
+                  outputTokens: 80,
+                  sessionTurnCount: turnMetrics,
+                }
+              : {
+                  model: req.model,
+                  runtimeInstanceId: req.runtimeInstanceId,
+                  permissionMode: "read-only",
+                  inputTokens: 10,
+                  outputTokens: 5,
+                },
+        }),
+      }),
+    },
+    now: () => NOW,
+    createId: () => `id${String(++seq).padStart(4, "0")}`,
+  });
+  await service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+  });
+  await service.start("person_owner");
+  const del = await service.submitDelegation("person_owner", {
+    external: true,
+    callerId: "lab-runner",
+    callerKind: "agent",
+    idempotencyKey: "k-rta-1",
+    message: "do work",
+    prompt: "do work",
+  });
+  await service.recordChildRuntimeSession("person_owner", undefined, del.delegation.wake.wakeId, "child-r1");
+  await service.recordChildRuntimeSession("person_owner", undefined, del.delegation.wake.wakeId, "child-r1");
+  await service.recordChildRuntimeSession("person_owner", undefined, del.delegation.wake.wakeId, "child-r2");
+  const shown = await service.getDelegation("person_owner", del.delegationId);
+  assert.deepEqual(shown.delegation.childRuntimeSessionIds, ["child-r1", "child-r2"]);
+
+  const delHistory = await service.listHistoryPage("person_owner", { cause: "delegation" });
+  assert.equal(delHistory.entries[0]?.execution?.sessionTurnCount, 2);
+  turnMetrics = 3;
+  const chat = await service.submitDelegation("person_owner", {
+    external: false,
+    message: "hello",
+    prompt: "hello",
+  });
+  assert.equal(chat.delegation.wake.cause, "human-chat");
+  const chatHistory = await service.listHistoryPage("person_owner", { cause: "human-chat" });
+  assert.equal(chatHistory.entries[0]?.execution?.sessionTurnCount, 1);
+});
