@@ -16,7 +16,12 @@ import { exponentialBackoffMs, raceLifetime, runDaemonRetry } from "./daemon-ret
 import { createMailboxWakePump, type MailboxWakePumpEntry } from "./mailbox-wake-pump.ts";
 import { PEER_BODY_MAX_LENGTH } from "./protocol/daemon-protocol-commands.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
-import { settleResidentCeoHumanChatTurn } from "./resident-ceo-action-executor.ts";
+import {
+  buildResidentCeoReadFollowupPrompt,
+  mergeResidentCeoExecutionSummaries,
+  settleResidentCeoHumanChatTurn,
+  shouldContinueResidentCeoDelegationReadFollowup,
+} from "./resident-ceo-action-executor.ts";
 import {
   buildResidentCeoCommanderReportPrompt,
   completePersonInboxItem,
@@ -337,9 +342,14 @@ export function createResidentCeoRuntimeController(input: {
           await context.host.cancelRuntime(repoId, { runtimeSessionId, reason }, auth);
         },
         run: async (request) => {
+          let initialSpawnPayload: Parameters<typeof context.host.spawnRuntime>[1] | null = null;
+          const captureInitialSpawn = <T extends Parameters<typeof context.host.spawnRuntime>[1]>(payload: T): T => {
+            initialSpawnPayload = payload;
+            return payload;
+          };
           const receipt = await context.host.spawnRuntime(
               repoId,
-              {
+              captureInitialSpawn({
                 runtimeInstanceId: request.runtimeInstanceId,
                 model: request.model,
                 ...(request.persistentSessionId ? { providerSessionId: request.persistentSessionId } : {}),
@@ -349,7 +359,7 @@ export function createResidentCeoRuntimeController(input: {
                 cwd: { scope: "repo-root" },
                 taskId: null,
                 dispatchKey: residentCeoDispatchKey(request.principalPersonId, request.wakeId),
-              },
+              }),
               auth,
             ),
             runtimeSessionId = typeof receipt.runtimeSessionId === "string" ? receipt.runtimeSessionId : null;
@@ -418,45 +428,153 @@ export function createResidentCeoRuntimeController(input: {
                 return { response, persistentSessionId: session.session.providerSessionId, proposalId, execution };
               }
               if (request.cause === "human-chat" || request.cause === "delegation") {
-                const currentProfile = await profiles.read(request.principalPersonId);
-                if (currentProfile !== null) {
-                  const record = assertResidentCeoWakeActive(currentProfile, request.wakeId);
+                let activeProfile = await profiles.read(request.principalPersonId);
+                if (activeProfile !== null) {
+                  let record = assertResidentCeoWakeActive(activeProfile, request.wakeId);
                   if (request.cause === "delegation" && !record)
                     throw context.hostCodedError("resident_ceo_delegation_not_found", "Missing delegation.");
-                  const settledChat = await service.withDelegationEffect(
+                  const turnActionService = {
+                    executeTier0Action: (actionInput: Parameters<typeof service.executeTier0Action>[1]) =>
+                      service.executeTier0Action(request.principalPersonId, actionInput, repoId),
+                    executeHaCommand: (haInput: Parameters<typeof service.executeHaCommand>[1]) =>
+                      service.executeHaCommand(request.principalPersonId, haInput, repoId),
+                    recordProposal: (draft: Parameters<typeof service.recordProposal>[1]) =>
+                      service.recordProposal(request.principalPersonId, draft, repoId),
+                    recordTier2Rejection: (rejection: Parameters<typeof service.recordTier2Rejection>[1]) =>
+                      service.recordTier2Rejection(request.principalPersonId, rejection, repoId),
+                    recordDeniedAction: (denied: Parameters<typeof service.recordDeniedAction>[1]) =>
+                      service.recordDeniedAction(request.principalPersonId, denied, repoId),
+                  };
+                  let persistentSessionId = session.session.providerSessionId;
+                  const executions = [execution];
+                  let roundIndex = 0;
+                  let settledChat = await service.withDelegationEffect(
                     request.principalPersonId,
                     repoId,
                     request.wakeId,
                     () =>
                       settleResidentCeoHumanChatTurn({
                         ...(record?.wake.cause === "delegation" && { callerId: record.caller.id }),
-                        profile: currentProfile,
+                        profile: activeProfile!,
                         principalPersonId: request.principalPersonId,
                         wakeId: request.wakeId,
+                        roundIndex,
                         userMessage: request.message,
                         response,
-                        service: {
-                          executeTier0Action: (actionInput) =>
-                            service.executeTier0Action(request.principalPersonId, actionInput, repoId),
-                          executeHaCommand: (haInput) =>
-                            service.executeHaCommand(request.principalPersonId, haInput, repoId),
-                          recordProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
-                          recordTier2Rejection: (rejection) =>
-                            service.recordTier2Rejection(request.principalPersonId, rejection, repoId),
-                          recordDeniedAction: (denied) =>
-                            service.recordDeniedAction(request.principalPersonId, denied, repoId),
-                        },
+                        service: turnActionService,
                       }),
                   );
+                  const allReceipts = [...settledChat.actionReceipts];
+                  while (
+                    shouldContinueResidentCeoDelegationReadFollowup({
+                      cause: request.cause,
+                      roundIndex,
+                      actionReceipts: settledChat.actionReceipts,
+                    })
+                  ) {
+                    const preSpawnProfile = await profiles.read(request.principalPersonId);
+                    if (preSpawnProfile === null) break;
+                    record = assertResidentCeoWakeActive(preSpawnProfile, request.wakeId);
+                    if (!record)
+                      throw context.hostCodedError("resident_ceo_delegation_not_found", "Missing delegation.");
+                    const nextRound = roundIndex + 1;
+                    const followupPrompt = buildResidentCeoReadFollowupPrompt({
+                      roundIndex,
+                      actionReceipts: settledChat.actionReceipts,
+                    });
+                    const followupRuntimeSessionId = await service.withDelegationEffect(
+                      request.principalPersonId,
+                      repoId,
+                      request.wakeId,
+                      async () => {
+                        const { providerSessionId: _initialProviderSessionId, ...sharedSpawn } = initialSpawnPayload!;
+                        const followupReceipt = await context.host.spawnRuntime(
+                          repoId,
+                          {
+                            ...sharedSpawn,
+                            ...(persistentSessionId ? { providerSessionId: persistentSessionId } : {}),
+                            prompt: followupPrompt,
+                            dispatchKey: `${residentCeoDispatchKey(request.principalPersonId, request.wakeId)}:r${nextRound}`,
+                          },
+                          auth,
+                        );
+                        const spawnedId =
+                          typeof followupReceipt.runtimeSessionId === "string"
+                            ? followupReceipt.runtimeSessionId
+                            : null;
+                        if (spawnedId === null)
+                          throw context.hostCodedError(
+                            "runtime_spawn_failed",
+                            "Resident CEO runtime did not return a session id.",
+                          );
+                        await service.recordChildRuntimeSession(
+                          request.principalPersonId,
+                          repoId,
+                          request.wakeId,
+                          spawnedId,
+                        );
+                        return spawnedId;
+                      },
+                    );
+                    const postSpawnProfile = await profiles.read(request.principalPersonId);
+                    if (postSpawnProfile !== null) assertResidentCeoWakeActive(postSpawnProfile, request.wakeId);
+                    const followupSession = await awaitResidentCeoRuntimeSettlement(
+                      repoId,
+                      followupRuntimeSessionId,
+                      auth,
+                    );
+                    if (
+                      followupSession === null ||
+                      followupSession.settlement === null ||
+                      followupSession.settlement.outcome !== "succeeded"
+                    )
+                      throw context.hostCodedError(
+                        "resident_ceo_runtime_failed",
+                        followupSession?.settlement?.reason ?? "Resident CEO runtime did not complete successfully.",
+                      );
+                    persistentSessionId = followupSession.session.providerSessionId ?? persistentSessionId;
+                    executions.push(
+                      extractResidentCeoExecutionSummary(followupSession, {
+                        runtimeInstanceId: request.runtimeInstanceId,
+                        model: request.model,
+                      }),
+                    );
+                    const followupResponse =
+                      followupSession.result?.text?.trim() ||
+                      "The request was received. No response text was produced.";
+                    activeProfile = await profiles.read(request.principalPersonId);
+                    if (activeProfile === null) break;
+                    record = assertResidentCeoWakeActive(activeProfile, request.wakeId);
+                    if (!record)
+                      throw context.hostCodedError("resident_ceo_delegation_not_found", "Missing delegation.");
+                    roundIndex = nextRound;
+                    settledChat = await service.withDelegationEffect(
+                      request.principalPersonId,
+                      repoId,
+                      request.wakeId,
+                      () =>
+                        settleResidentCeoHumanChatTurn({
+                          callerId: record!.caller.id,
+                          profile: activeProfile!,
+                          principalPersonId: request.principalPersonId,
+                          wakeId: request.wakeId,
+                          roundIndex,
+                          userMessage: request.message,
+                          response: followupResponse,
+                          service: turnActionService,
+                        }),
+                    );
+                    allReceipts.push(...settledChat.actionReceipts);
+                  }
                   const chatProposalId =
-                    settledChat.actionReceipts.find((entry) => typeof entry.proposalId === "string")?.proposalId ??
-                    null;
+                    allReceipts.find((entry) => typeof entry.proposalId === "string")?.proposalId ?? null;
                   return {
                     response: settledChat.response,
-                    persistentSessionId: session.session.providerSessionId,
+                    persistentSessionId,
                     proposalId: chatProposalId,
-                    execution,
-                    ...(settledChat.actionReceipts.length > 0 ? { actionReceipts: settledChat.actionReceipts } : {}),
+                    execution:
+                      request.cause === "delegation" ? mergeResidentCeoExecutionSummaries(executions) : execution,
+                    ...(allReceipts.length > 0 ? { actionReceipts: allReceipts } : {}),
                   };
                 }
               }

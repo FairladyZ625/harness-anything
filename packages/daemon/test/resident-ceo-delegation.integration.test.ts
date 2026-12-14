@@ -1,18 +1,23 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { localSettings, resolveHarnessLayout, serializeLocalSettings } from "@harness-anything/kernel";
 import type {
   ResidentCeoDelegationRecord,
   ResidentCeoDelegationProposal,
+  ResidentCeoHistoryEntry,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
+import { createResidentCeoRuntimeController } from "../src/daemon-host/resident-ceo-runtime.ts";
 import { requireExecutionRequestScope } from "../src/daemon-host/runtime-execution-scope.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
-import { openResidentCeoDaemonHarness } from "./fixtures/daemon-pilot-harness.ts";
+import { createResidentCeoWorkRoot, openResidentCeoDaemonHarness } from "./fixtures/daemon-pilot-harness.ts";
 import { syncResidentCeoPromotedTaskOutcomes } from "../src/daemon-host/resident-ceo-delegation.ts";
 import { eventuallyValue } from "./fixtures/runtime-ingress.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
@@ -368,5 +373,460 @@ test(
     }
     assert.equal(((await other).delegation as ResidentCeoDelegationRecord).status, "completed");
     assert.equal(((await ceo("stop")).profile as { status: string }).status, "stopped");
+  },
+);
+
+test(
+  "delegation Read-Then-Act loops read-only ha_command into promote_and_dispatch, caps at 3 turns, and stops on plain/mixed/human-chat",
+  { timeout: 120_000 },
+  async (t) => {
+    let stateFile = "";
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-rta-",
+      repoId: "rta-repo",
+      initialPersonId: personId,
+      executablePath: (dir) => {
+        stateFile = path.join(dir, "rta-turns.json");
+        writeFileSync(stateFile, JSON.stringify({ responses: [], calls: [] }));
+        return writeProviderExecutable(
+          path.join(dir, "codex.mjs"),
+          `
+          import { readFileSync, writeFileSync } from "node:fs";
+          if (process.argv[2] === "auth" || process.argv[2] === "login") process.exit(0);
+          if (!(process.argv[2] === "exec" && process.argv.includes("--json"))) process.exit(9);
+          const prompt = readFileSync(0, "utf8");
+          const isWorker = prompt.includes("WORKER_EXEC_MARKER");
+          let text = "worker completed";
+          let threadId = "worker-thread";
+          if (!isWorker) {
+            const state = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
+            const idx = state.calls.length;
+            text = state.responses[idx] ?? "unexpected extra turn";
+            state.calls.push({ argv: process.argv.slice(2), prompt });
+            writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
+            threadId = "rta-thread-" + (state.threadTag ?? "default");
+          }
+          console.log(JSON.stringify({ type: "thread.started", thread_id: threadId }));
+          console.log(JSON.stringify({ type: "item.completed", item: { id: "msg", type: "agent_message", text } }));
+          console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 25, output_tokens: 40 } }));
+          `,
+        );
+      },
+    });
+    const resetStub = (threadTag: string, responses: readonly string[]) => {
+      writeFileSync(stateFile, JSON.stringify({ threadTag, responses, calls: [] }));
+    };
+    const readStubCalls = (): { readonly argv: readonly string[]; readonly prompt: string }[] =>
+      (JSON.parse(readFileSync(stateFile, "utf8")) as { calls: { argv: string[]; prompt: string }[] }).calls;
+
+    const ownerAuth = await h.signInAuth(personId);
+    const ceo = h.ceoFor(ownerAuth);
+    await createResidentCeoWorkRoot(
+      h.host,
+      path.join(h.parent, "user"),
+      h.repoId,
+      "task_rta_work",
+      "Read-Then-Act Work",
+      personId,
+      ownerAuth,
+    );
+    const installed = await h.host.run(
+      h.repoId,
+      {
+        kind: "agent-install",
+        declaration: {
+          schema: "agent-declaration/v1",
+          id: "rta-worker",
+          name: "RTA Worker",
+          instructions: "Execute promoted task.",
+          runtimes: [{ type: "codex" }],
+        },
+        expectedVersion: 0,
+        idempotencyKey: "install-rta-worker",
+      },
+      ownerAuth,
+    );
+    assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+    assert.equal(
+      (
+        await ceo("config", {
+          ...config,
+          executionPolicy: "approval-gated",
+          defaultWorkId: "task_rta_work",
+          defaultAgentId: "rta-worker",
+          trustedSenders: [{ personId: "lab-runner", trust: "ha-full-trusted" }],
+        })
+      ).ok,
+      true,
+    );
+    assert.equal((await ceo("start")).ok, true);
+
+    // 1. Positive closed loop: turn 1 runs read-only work-list + task-list -> turn 2 resumes same session and runs promote_and_dispatch.
+    resetStub("pos", [
+      JSON.stringify({
+        reply: "Inspecting existing works and tasks first.",
+        actions: [
+          { action: "ha_command", command: "work-list", args: {}, rationale: "Check works" },
+          { action: "ha_command", command: "task-list", args: {}, rationale: "Check open tasks" },
+        ],
+      }),
+      JSON.stringify({
+        reply: "No duplicate task found; promoting and dispatching now.",
+        actions: [
+          {
+            action: "promote_and_dispatch",
+            title: "Fix lab black-box flow",
+            prompt: "WORKER_EXEC_MARKER implement fix",
+            rationale: "Verified via read-only lookup",
+          },
+        ],
+      }),
+      "SHOULD_NOT_RUN_TURN_3",
+    ]);
+    const pos = await ceo("delegate", {
+      message: "Fix the lab black-box bug",
+      idempotencyKey: "rta-pos-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(pos.ok, true, JSON.stringify(pos));
+    const posCalls = readStubCalls();
+    assert.equal(posCalls.length, 2, `expected 2 CEO turns, got ${posCalls.length}`);
+    assert.equal(posCalls[0]!.prompt.includes("owner-direct auto-executed on human-chat"), false);
+    assert.match(posCalls[0]!.prompt, /Delegation Read-Then-Act:/u);
+    assert.ok(posCalls[1]!.argv.includes("resume"), JSON.stringify(posCalls[1]!.argv));
+    assert.ok(posCalls[1]!.argv.includes("rta-thread-pos"), JSON.stringify(posCalls[1]!.argv));
+    assert.match(posCalls[1]!.prompt, /Read-only HA command receipts from turn 1\/3:/u);
+    assert.match(posCalls[1]!.prompt, /\[work-list\]/u);
+    assert.match(posCalls[1]!.prompt, /\[task-list\]/u);
+    assert.match(posCalls[1]!.prompt, /task_rta_work/u);
+
+    const posRead = await ceo("delegation.read", { delegationId: pos.delegationId });
+    const posDelegation = posRead.delegation as ResidentCeoDelegationRecord;
+    const posProposals = posRead.proposals as ResidentCeoDelegationProposal[];
+    assert.equal(posDelegation.status, "running");
+    assert.equal(posProposals.length, 1);
+    assert.equal(posProposals[0]?.status, "promoted");
+    assert.ok(posProposals[0]?.promotedTaskId, JSON.stringify(posProposals[0]));
+    assert.match(posProposals[0]!.peerRequestId, /:r1:0$/u);
+    assert.ok(posDelegation.childRuntimeSessionIds.length >= 2, JSON.stringify(posDelegation.childRuntimeSessionIds));
+    assert.notEqual(posDelegation.wake.runtimeSessionId, posDelegation.childRuntimeSessionIds[0]);
+
+    const posHistory = await ceo("history", { cause: "delegation" });
+    const posEntry = (posHistory.history as ResidentCeoHistoryEntry[]).find(
+      (entry) => entry.delegationId === pos.delegationId,
+    );
+    assert.equal(posEntry?.execution?.sessionTurnCount, 2);
+    assert.equal(posEntry?.execution?.outputTokens, 80);
+    assert.match(String(posHistory.summary ?? ""), /turns=2/u);
+
+    // 2. Hard 3-turn cap: 3 consecutive read-only turns stop after turn 3 without spawning turn 4.
+    const readOnlyTurn = JSON.stringify({
+      actions: [{ action: "ha_command", command: "task-list", args: {}, rationale: "Check again" }],
+    });
+    resetStub("cap", [readOnlyTurn, readOnlyTurn, readOnlyTurn, "SHOULD_NEVER_RUN_TURN_4"]);
+    const capped = await ceo("delegate", {
+      message: "Keep checking tasks",
+      idempotencyKey: "rta-cap-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(capped.ok, true, JSON.stringify(capped));
+    const capCalls = readStubCalls();
+    assert.equal(capCalls.length, 3, `expected hard cap at 3 turns, got ${capCalls.length}`);
+    assert.match(capCalls[2]!.prompt, /turn 3\/3 \(final turn\)/u);
+    assert.equal((capped.delegation as ResidentCeoDelegationRecord).status, "completed");
+    const capHistory = await ceo("history", { cause: "delegation" });
+    const capEntry = (capHistory.history as ResidentCeoHistoryEntry[]).find(
+      (entry) => entry.delegationId === capped.delegationId,
+    );
+    assert.equal(capEntry?.execution?.sessionTurnCount, 3);
+    assert.match(String(capHistory.summary ?? ""), /turns=3/u);
+
+    // 3a. Negative control: plain text reply stops in 1 turn.
+    resetStub("plain", ["Plain advisory response without actions.", "SHOULD_NOT_RUN"]);
+    const plain = await ceo("delegate", {
+      message: "Just answer a question",
+      idempotencyKey: "rta-plain-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(plain.ok, true, JSON.stringify(plain));
+    assert.equal(readStubCalls().length, 1);
+
+    // 3b. Negative control: mixed read_only + operational stops in 1 turn.
+    resetStub("mixed", [
+      JSON.stringify({
+        actions: [
+          { action: "ha_command", command: "task-list", args: {}, rationale: "Read" },
+          { action: "ha_command", command: "ceo-start", args: {}, rationale: "Operational write" },
+        ],
+      }),
+      "SHOULD_NOT_RUN",
+    ]);
+    const mixed = await ceo("delegate", {
+      message: "Read and start",
+      idempotencyKey: "rta-mixed-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(mixed.ok, true, JSON.stringify(mixed));
+    assert.equal(readStubCalls().length, 1);
+
+    // 3c. Negative control: untrusted sender read_only command becomes proposed -> stops in 1 turn.
+    resetStub("untrusted", [readOnlyTurn, "SHOULD_NOT_RUN"]);
+    const untrusted = await ceo("delegate", {
+      message: "Untrusted read",
+      idempotencyKey: "rta-untrusted-1",
+      callerId: "untrusted-bot",
+      callerKind: "agent",
+    });
+    assert.equal(untrusted.ok, true, JSON.stringify(untrusted));
+    assert.equal(readStubCalls().length, 1);
+
+    // 3d. Negative control: denied host_admin_forbidden alongside read_only -> stops in 1 turn.
+    resetStub("denied", [
+      JSON.stringify({
+        actions: [
+          { action: "ha_command", command: "task-list", args: {}, rationale: "Read" },
+          { action: "ha_command", command: "daemon-stop", args: {}, rationale: "Forbidden" },
+        ],
+      }),
+      "SHOULD_NOT_RUN",
+    ]);
+    const denied = await ceo("delegate", {
+      message: "Read and stop daemon",
+      idempotencyKey: "rta-denied-1",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    assert.equal(denied.ok, true, JSON.stringify(denied));
+    assert.equal(readStubCalls().length, 1);
+
+    // 4. Negative control: human-chat with read_only ha_command stays single-turn (no follow-up).
+    resetStub("human", [readOnlyTurn, "SHOULD_NOT_RUN"]);
+    const human = await ceo("chat", { message: "Show tasks" });
+    assert.equal(human.ok, true, JSON.stringify(human));
+    assert.equal((human.delegation as ResidentCeoDelegationRecord).wake.cause, "human-chat");
+    assert.equal(readStubCalls().length, 1);
+
+    assert.equal((await ceo("stop")).ok, true);
+  },
+);
+
+test(
+  "delegation Read-Then-Act cancel safety: mid-round-2 cancel stops child with quiescent=true and pre-round-2 cancel blocks spawn",
+  { timeout: 90_000 },
+  async (t) => {
+    // Part A: Live mid-round-2 cancellation via real daemon harness.
+    const h = await openResidentCeoDaemonHarness({
+      t,
+      prefix: "ha-ceo-rta-cancel-",
+      repoId: "rta-cancel-repo",
+      initialPersonId: personId,
+      executablePath: (dir) =>
+        writeProviderExecutable(
+          path.join(dir, "codex.mjs"),
+          `
+          import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
+          if (process.argv[2] !== "exec") process.exit(0);
+          const dir = ${JSON.stringify(dir)};
+          const prompt = readFileSync(0, "utf8");
+          if (prompt.includes("Read-only HA command receipts from turn 1/3:")) {
+            process.on("SIGTERM", () => process.exit(0));
+            process.on("SIGINT", () => process.exit(0));
+            setTimeout(() => process.exit(9), 60000).unref();
+            console.log(JSON.stringify({ type: "thread.started", thread_id: "rta-cancel-thread" }));
+            const release = () => {
+              if (!existsSync(dir + "/release-r2")) return;
+              watcher.close();
+              console.log(JSON.stringify({ type: "item.completed", item: { id: "m2", type: "agent_message", text: "late" } }));
+              console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));
+            };
+            const watcher = watch(dir, release);
+            writeFileSync(dir + "/started-r2", "");
+            release();
+          } else {
+            const text = JSON.stringify({
+              actions: [{ action: "ha_command", command: "task-list", args: {}, rationale: "Check tasks" }],
+            });
+            console.log(JSON.stringify({ type: "thread.started", thread_id: "rta-cancel-thread" }));
+            console.log(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text } }));
+            console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));
+          }
+          `,
+        ),
+    });
+    const ceo = h.ceoFor(await h.signInAuth(personId));
+    assert.equal(
+      (
+        await ceo("config", {
+          ...config,
+          executionPolicy: "approval-gated",
+          trustedSenders: [{ personId: "lab-runner", trust: "ha-full-trusted" }],
+        })
+      ).ok,
+      true,
+    );
+    assert.equal((await ceo("start")).ok, true);
+    const live = ceo("delegate", {
+      message: "Check then hold in round 2",
+      idempotencyKey: "rta-cancel-live",
+      callerId: "lab-runner",
+      callerKind: "agent",
+    });
+    try {
+      const record = await eventuallyValue(async () => {
+        if (!existsSync(path.join(h.parent, "started-r2"))) return null;
+        const dedup = await ceo("delegate", {
+          message: "Check then hold in round 2",
+          idempotencyKey: "rta-cancel-live",
+          callerId: "lab-runner",
+          callerKind: "agent",
+        });
+        assert.equal(dedup.deduplicated, true);
+        const current = dedup.delegation as ResidentCeoDelegationRecord;
+        return current.childRuntimeSessionIds.length === 1 && (current.pendingEffects ?? 0) === 0 ? current : null;
+      }, "round 2 provider registered and active");
+      const round2SessionId = record.childRuntimeSessionIds[0]!;
+      const proof = await ceo("delegation.cancel", { delegationId: record.delegationId, reason: "abort round 2" });
+      assert.equal(proof.status, "cancelled", JSON.stringify(proof));
+      assert.equal(proof.quiescent, true, JSON.stringify(proof));
+      assert.deepEqual(proof.cancelledChildRuntimeSessionIds, [round2SessionId]);
+      assert.deepEqual(proof.remainingActiveRuntimeSessionIds, []);
+      assert.equal(((await live).delegation as ResidentCeoDelegationRecord).status, "cancelled");
+    } finally {
+      writeFileSync(path.join(h.parent, "release-r2"), "");
+    }
+    assert.equal((await ceo("stop")).ok, true);
+
+    // Part B: Deterministic pre-round-2 cancellation right after round 1 succeeds and before round 2 spawns.
+    const preParent = mkdtempSync(path.join(tmpdir(), "ha-ceo-rta-precancel-"));
+    const preRoot = path.join(preParent, "repo");
+    const layout = resolveHarnessLayout(preRoot);
+    mkdirSync(path.dirname(layout.settingsLocalPath), { recursive: true });
+    t.after(() => removeTempRepository(preParent));
+
+    const ac = new AbortController();
+    const spawnedKeys: string[] = [];
+    const activeSessions = new Set<string>();
+    let delegationIdToCancel = "";
+    let controller!: ReturnType<typeof createResidentCeoRuntimeController>;
+    const cell = {
+      status: () => ({ rootDir: preRoot, mode: "local" as const }),
+      writeResidentCeoProfilesJson: async (value: string) => {
+        writeFileSync(
+          layout.settingsLocalPath,
+          serializeLocalSettings(localSettings({ residentCeoProfilesJson: value })),
+        );
+      },
+    };
+    const fakeHost = {
+      run: async (_repoId: string, action: { readonly kind: string }) => {
+        if (action.kind === "task-list" && delegationIdToCancel) {
+          const proof = await controller
+            .service("pre-repo", auth)
+            .cancelDelegation(personId, delegationIdToCancel, "cancelled before round 2", "pre-repo");
+          assert.equal(proof.status, "cancelled");
+        }
+        return { outcome: "applied", evidence: JSON.stringify({ tasks: [] }) };
+      },
+      read: async (_repoId: string, method: string, payload: { readonly runtimeSessionId?: string }) => {
+        if (method === "repo.agentRuntime.sessions.read") {
+          const sid = payload.runtimeSessionId ?? "";
+          return {
+            session: { runtimeSessionId: sid, providerSessionId: "ps-pre", instanceId: "inst-1" },
+            settlement: activeSessions.has(sid) ? null : { outcome: "succeeded", reason: null },
+          };
+        }
+        return { ok: true };
+      },
+      spawnRuntime: async (_repoId: string, payload: { readonly dispatchKey?: string }) => {
+        spawnedKeys.push(payload.dispatchKey ?? "");
+        const sid = `rt-pre-${spawnedKeys.length}`;
+        return { runtimeSessionId: sid };
+      },
+      awaitRuntimeSessions: async (_repoId: string, payload: { readonly runtimeSessionIds: readonly string[] }) => {
+        const sid = payload.runtimeSessionIds[0]!;
+        return {
+          session: {
+            runtimeSessionId: sid,
+            providerSessionId: "ps-pre",
+            instanceId: "inst-1",
+            effectivePermissionMode: "read-only",
+            metrics: { inputTokens: 10, cacheReadTokens: 0, outputTokens: 5, totalTokens: 15, toolCallCount: 0 },
+          },
+          settlement: { outcome: "succeeded", reason: null },
+          result: {
+            text: JSON.stringify({
+              actions: [{ action: "ha_command", command: "task-list", args: {}, rationale: "Check tasks" }],
+            }),
+          },
+        };
+      },
+      cancelRuntime: async (_repoId: string, payload: { readonly runtimeSessionId: string }) => {
+        activeSessions.delete(payload.runtimeSessionId);
+        return { ok: true };
+      },
+      residentCeo: async () => ({ ok: true }),
+      runtimeInstance: async () => ({ ok: true }),
+    };
+    controller = createResidentCeoRuntimeController({
+      context: {
+        closeSignal: ac.signal,
+        closing: false,
+        now: () => "2026-12-14T10:00:00.000Z",
+        code: (error: unknown) =>
+          error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
+            ? error.code
+            : "",
+        daemonErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        hostCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
+        requiredCell: () => cell,
+        cells: new Map([["pre-repo", cell]]),
+        warming: new Map(),
+        unavailable: new Map(),
+        binding: async () => ({}),
+        decisionProviders: { list: () => [], port: {} as never },
+        host: fakeHost,
+      } as never,
+      guardCenterRelocation: () => undefined,
+      runtimeNodeId: () => "center",
+    });
+    const svc = controller.service("pre-repo", auth);
+    await svc.configure(personId, {
+      repoId: "pre-repo",
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      trustedSenders: [{ personId: "lab-runner", trust: "ha-full-trusted" }],
+    });
+    await svc.start(personId, "pre-repo");
+    // Pre-capture delegationId right after admission inside spawnRuntime:
+    const originalSpawn = fakeHost.spawnRuntime;
+    fakeHost.spawnRuntime = async (repoId, payload) => {
+      const profile = await controller.profiles(repoId, auth).read(personId);
+      delegationIdToCancel = profile?.delegations?.[0]?.delegationId ?? "";
+      return originalSpawn(repoId, payload);
+    };
+    const cancelled = await svc.submitDelegation(
+      personId,
+      {
+        external: true,
+        callerId: "lab-runner",
+        callerKind: "agent",
+        idempotencyKey: "rta-precancel-1",
+        message: "Check tasks",
+        prompt: "Check tasks",
+      },
+      "pre-repo",
+    );
+    assert.equal(cancelled.delegation.status, "cancelled");
+    assert.equal(spawnedKeys.length, 1, `round 2 must not spawn after cancel; got ${JSON.stringify(spawnedKeys)}`);
+    const finalProof = await svc.cancelDelegation(personId, cancelled.delegationId, "verify quiescent", "pre-repo");
+    assert.equal(finalProof.quiescent, true);
+    await controller.closeResidentCeos();
   },
 );
