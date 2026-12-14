@@ -6,7 +6,12 @@ import {
   createResidentCeoProfile,
   isResidentCeoDelegationOpen,
   reconcileResidentCeoDelegation,
+  recordResidentCeoProposalTerminalOutcome,
   RESIDENT_CEO_MAX_DELEGATIONS,
+  ResidentCeoProfileError,
+  transitionResidentCeoProposal,
+  upsertResidentCeoProposal,
+  type ResidentCeoDelegationProposal,
   type ResidentCeoDelegationRecord,
   type ResidentCeoProfile,
 } from "../../src/domain/resident-ceo.ts";
@@ -192,4 +197,144 @@ test("wake reconciliation keeps open proposals running and records terminal chil
   assert.equal(complete.delegations?.[0]?.delivery?.response, "wake reply");
   assert.equal(complete.delegations?.[0]?.delivery?.deliveryCommitSha, "a".repeat(40));
   assert.equal(complete.delegations?.[0]?.delivery?.taskDeliveries?.[0]?.executionId, "execution-1");
+});
+
+test("terminalOutcome records on promoted proposal under cancelled delegation while keeping cancellation fences intact", () => {
+  const promotedProposal: ResidentCeoDelegationProposal = {
+    proposalId: "prop_cancelled",
+    peerRequestId: "peer_cancelled",
+    fromPersonId: "sender",
+    summary: "promoted before cancel",
+    proposedTitle: "cleanup task",
+    proposedWorkId: "work",
+    proposedAgentId: null,
+    proposedPrompt: null,
+    rationale: "rationale",
+    wakeId: "wake0",
+    status: "promoted",
+    approvalMode: "manual",
+    createdAt: at,
+    decidedAt: at,
+    decidedByPersonId: "owner",
+    promotedTaskId: "task_1059e559",
+    dispatchRuntimeSessionId: null,
+    dispatchError: null,
+    rejectionReason: null,
+    terminalOutcome: null,
+    delegationId: "d0",
+    rootDelegationVersion: 1,
+  };
+  const pendingProposal: ResidentCeoDelegationProposal = {
+    ...promotedProposal,
+    proposalId: "prop_pending",
+    peerRequestId: "peer_pending",
+    status: "pending_approval",
+    approvalMode: null,
+    decidedAt: null,
+    decidedByPersonId: null,
+    promotedTaskId: null,
+  };
+  const cancelledDelegation: ResidentCeoDelegationRecord = {
+    ...record(0),
+    status: "cancelled",
+    cancellationReason: "cancelled by operator",
+    wake: { ...record(0).wake, status: "failed", completedAt: at },
+  };
+  const profile: ResidentCeoProfile = {
+    ...createResidentCeoProfile(
+      { principalPersonId: "owner", runtimeInstanceId: "instance", model: "model", heartbeatIntervalSec: 0 },
+      at,
+    ),
+    status: "running",
+    delegations: [cancelledDelegation],
+    proposals: [promotedProposal, pendingProposal],
+  };
+
+  // Positive: recording terminal outcome on promoted proposal of cancelled delegation succeeds and preserves cancelled state
+  const withOutcome = recordResidentCeoProposalTerminalOutcome(profile, "prop_cancelled", {
+    taskStatus: "cancelled",
+    summary: "task cleaned up",
+    reportedAt: "2026-12-12T10:05:00.000Z",
+    deliveryCommitSha: null,
+    executionId: null,
+  });
+  assert.equal(
+    withOutcome.proposals?.find((p) => p.proposalId === "prop_cancelled")?.terminalOutcome?.taskStatus,
+    "cancelled",
+  );
+  assert.equal(withOutcome.delegations?.[0]?.status, "cancelled");
+  assert.equal(withOutcome.delegations?.[0]?.delivery, null);
+  assert.equal(
+    isResidentCeoDelegationOpen(
+      { ...withOutcome, proposals: [withOutcome.proposals![0]!] },
+      withOutcome.delegations![0]!,
+    ),
+    false,
+  );
+  // Idempotent repeat call
+  assert.equal(
+    recordResidentCeoProposalTerminalOutcome(withOutcome, "prop_cancelled", {
+      taskStatus: "done",
+      summary: "duplicate",
+      reportedAt: "2026-12-12T10:06:00.000Z",
+    }),
+    withOutcome,
+  );
+
+  // Negative control 1: non-promoted proposal still throws resident_ceo_proposal_transition_invalid
+  assert.throws(
+    () =>
+      recordResidentCeoProposalTerminalOutcome(withOutcome, "prop_pending", {
+        taskStatus: "done",
+        summary: "invalid",
+        reportedAt: "2026-12-12T10:05:00.000Z",
+      }),
+    (error: unknown) =>
+      error instanceof ResidentCeoProfileError && error.code === "resident_ceo_proposal_transition_invalid",
+  );
+
+  // Negative control 2: late upsert / transition on cancelled delegation still throws resident_ceo_delegation_cancelled
+  assert.throws(
+    () =>
+      upsertResidentCeoProposal(
+        withOutcome,
+        { ...pendingProposal, proposalId: "prop_late", peerRequestId: "peer_late" },
+        "2026-12-12T10:05:00.000Z",
+      ),
+    { code: "resident_ceo_delegation_cancelled" },
+  );
+  assert.throws(
+    () =>
+      transitionResidentCeoProposal(withOutcome, "prop_pending", {
+        status: "rejected",
+        decidedAt: "2026-12-12T10:05:00.000Z",
+        decidedByPersonId: "owner",
+        rejectionReason: "late",
+      }),
+    { code: "resident_ceo_delegation_cancelled" },
+  );
+
+  // Negative control 3: active (non-cancelled) delegation still reconciles to completed with deliveryCommitSha
+  const activeProfile: ResidentCeoProfile = {
+    ...profile,
+    delegations: [
+      {
+        ...record(0),
+        status: "running",
+        wakeResponse: "wake reply",
+        wake: { ...record(0).wake, status: "succeeded", completedAt: at },
+      },
+    ],
+    proposals: [promotedProposal],
+  };
+  const completed = recordResidentCeoProposalTerminalOutcome(activeProfile, "prop_cancelled", {
+    taskStatus: "done",
+    summary: "merged",
+    reportedAt: "2026-12-12T10:05:00.000Z",
+    deliveryCommitSha: "b".repeat(40),
+    executionId: "exec-active",
+  });
+  assert.equal(completed.delegations?.[0]?.status, "completed");
+  assert.equal(completed.delegations?.[0]?.delivery?.deliveryCommitSha, "b".repeat(40));
+  assert.equal(completed.delegations?.[0]?.delivery?.taskDeliveries?.[0]?.taskId, "task_1059e559");
 });
