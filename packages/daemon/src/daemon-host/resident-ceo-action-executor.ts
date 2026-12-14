@@ -122,7 +122,10 @@ export function shouldContinueResidentCeoDelegationReadFollowup(input: {
     input.roundIndex + 1 < maxTurns &&
     input.actionReceipts.length > 0 &&
     input.actionReceipts.every(
-      (receipt) => receipt.tier === "ha_command" && receipt.outcome === "executed" && receipt.riskTier === "read_only",
+      (receipt) =>
+        receipt.tier === "ha_command" &&
+        receipt.riskTier === "read_only" &&
+        (receipt.outcome === "executed" || receipt.outcome === "failed"),
     )
   );
 }
@@ -154,7 +157,8 @@ export function buildResidentCeoReadFollowupPrompt(input: {
     if (remainingChars <= 0) break;
     const share = Math.max(1, Math.floor(remainingChars / remainingItems));
     const refPart = item.targetRef ? ` (${item.targetRef})` : item.resultRef ? ` (${item.resultRef})` : "";
-    const line = boundText(`- [${item.actionKind}${refPart}] ${item.detail}`, share);
+    const statusPrefix = item.outcome === "failed" ? `FAILED(${item.errorCode || "unknown"}): ` : "";
+    const line = boundText(`- [${item.actionKind}${refPart}] ${statusPrefix}${item.detail}`, share);
     lines.push(line);
     used += separatorCost + line.length;
   }
