@@ -170,6 +170,7 @@ export interface ResidentCeoDelegationExecutor {
   }) => Promise<{ readonly taskId: string }>;
   readonly startExistingTask?: (input: {
     readonly taskId: string;
+    readonly principalPersonId: string;
     readonly targetNodeId?: string | null;
     readonly agentId?: string | null;
     readonly runtimeInstanceId?: string;
@@ -704,6 +705,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         throw codedError("resident_ceo_delegation_unavailable", "startExistingTask executor is not available.");
       const started = await delegation.startExistingTask({
         taskId: targetTaskId,
+        principalPersonId,
         targetNodeId,
         agentId,
         ...(overrideRuntimeInstanceId === undefined ? {} : { runtimeInstanceId: overrideRuntimeInstanceId }),

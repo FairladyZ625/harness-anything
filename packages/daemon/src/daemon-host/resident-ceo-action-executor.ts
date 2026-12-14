@@ -3,6 +3,7 @@ import path from "node:path";
 import { resolveHarnessLayout } from "@harness-anything/kernel";
 import { writeFileDurably } from "@harness-anything/storage";
 import {
+  classifyResidentCeoLeaseOwnership,
   effectiveResidentCeoExecutionPolicy,
   evaluateResidentCeoLeaseBlock,
   parseResidentCeoTurnActions,
@@ -99,6 +100,56 @@ function requireUnblockedLease(
   const checked = evaluateResidentCeoLeaseBlock({ taskId, lease, principalPersonId, nowIso });
   if (checked.blocked) throw bridge.codedError(checked.code, checked.message);
   return { hasOwnExpiredLease: checked.hasOwnExpiredLease };
+}
+
+const TERMINAL_DISPATCH_STATES = new Set([
+  "closed",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "stopped",
+  "lost",
+  "completed",
+]);
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function findInFlightDispatchId(rows: readonly unknown[]): string | null {
+  for (const raw of rows) {
+    const row = asRecord(raw);
+    if (row === null) return "unknown";
+    const id = typeof row.dispatchId === "string" && row.dispatchId.length > 0 ? row.dispatchId : "unknown";
+    const lifecycle = asRecord(row.lifecycle);
+    if (lifecycle !== null) {
+      if (typeof lifecycle.status === "string" && lifecycle.status !== "ready") return id;
+      if (typeof lifecycle.groupPhase === "string" && lifecycle.groupPhase !== "closed") return id;
+      if (typeof lifecycle.state === "string" && lifecycle.state !== "closed") return id;
+      const stagePhase = lifecycle.attemptPhase;
+      if (typeof stagePhase === "string" && stagePhase !== "closed") return id;
+      const lcRules = asRecord(lifecycle.policy);
+      if (lcRules !== null) {
+        const settled = lcRules.groupSettled;
+        const alive = lcRules.processAlive;
+        if (settled === false || alive === true) return id;
+      }
+    }
+    if (typeof row.state === "string" && !TERMINAL_DISPATCH_STATES.has(row.state)) return id;
+    if (row.status === "running" || row.status === "queued") return id;
+    if (
+      lifecycle === null &&
+      row.state === undefined &&
+      row.status === undefined &&
+      row.endedAt === null &&
+      row.outcome === null
+    ) {
+      return id;
+    }
+  }
+  return null;
 }
 
 export const RESIDENT_CEO_MAX_DELEGATION_TURNS = 3;
@@ -390,35 +441,88 @@ export function makeResidentCeoExtendedActionMethods(
       if (!task) {
         throw bridge.codedError("task_not_found", `Task ${input.taskId} was not found.`);
       }
-      if (task.status !== "planned") {
+      if (task.status !== "planned" && task.status !== "active") {
         throw bridge.codedError(
           "resident_ceo_task_not_planned",
-          `start_and_dispatch_existing requires task ${input.taskId} to be planned, but its status is ${String(task.status)}.`,
+          `start_and_dispatch_existing requires task ${input.taskId} to be planned or active, but its status is ${String(task.status)}.`,
         );
       }
-      requireUnblockedLease(bridge, input.taskId, lease, null, nowIso());
       const localNodeId = bridge.resolveLocalNodeId?.() ?? null;
       const targetNodeId = input.targetNodeId ?? null;
       const isRemoteTargetNode = targetNodeId !== null && targetNodeId !== localNodeId;
-      if (isRemoteTargetNode) {
-        await assignToNode({
-          taskId: input.taskId,
-          targetNodeId,
-          idempotencyKey: `resident-ceo-assign-existing-${input.idempotencyKey}`,
+      let needTaskStart = true;
+
+      if (task.status === "planned") {
+        requireUnblockedLease(bridge, input.taskId, lease, null, nowIso());
+        if (isRemoteTargetNode) {
+          await assignToNode({
+            taskId: input.taskId,
+            targetNodeId,
+            idempotencyKey: `resident-ceo-assign-existing-${input.idempotencyKey}`,
+          });
+          return {
+            taskId: input.taskId,
+            dispatchedTargetNodeId: targetNodeId,
+            dispatchRuntimeSessionId: null,
+            dispatchError: null,
+          };
+        }
+      } else {
+        if (isRemoteTargetNode) {
+          throw bridge.codedError(
+            "resident_ceo_task_not_planned",
+            `start_and_dispatch_existing cannot assign active task ${input.taskId} to remote node ${targetNodeId}; cross-node assignment requires a planned task.`,
+          );
+        }
+        const ownership = classifyResidentCeoLeaseOwnership({
+          lease,
+          principalPersonId: input.principalPersonId,
+          nowIso: nowIso(),
         });
-        return {
-          taskId: input.taskId,
-          dispatchedTargetNodeId: targetNodeId,
-          dispatchRuntimeSessionId: null,
-          dispatchError: null,
-        };
+        if (ownership !== "none" && ownership !== "own_active" && ownership !== "own_expired") {
+          throw bridge.codedError(
+            "resident_ceo_foreign_lease_blocked",
+            `Task ${input.taskId} holds a ${ownership} lease not owned by ${input.principalPersonId}; Resident CEO refuses to hijack it.`,
+          );
+        }
+        if (!bridge.host.read) {
+          throw bridge.codedError(
+            "resident_ceo_task_dispatches_unavailable",
+            `Cannot verify dispatches for active task ${input.taskId}: host.read is unavailable.`,
+          );
+        }
+        const dispatchRead = await bridge.host.read(repoId, "repo.task.dispatches", { taskId: input.taskId }, auth);
+        if (
+          dispatchRead?.status !== "ready" ||
+          !("dispatches" in dispatchRead) ||
+          !Array.isArray(dispatchRead.dispatches)
+        ) {
+          throw bridge.codedError(
+            "resident_ceo_task_dispatches_unavailable",
+            `Cannot verify dispatches for active task ${input.taskId}: repo.task.dispatches status is ${String(dispatchRead?.status)}.`,
+          );
+        }
+        const activeDispatchId = findInFlightDispatchId(dispatchRead.dispatches);
+        if (activeDispatchId !== null) {
+          throw bridge.codedError(
+            "resident_ceo_task_dispatch_active",
+            `Active task ${input.taskId} already has an in-flight dispatch (${activeDispatchId}).`,
+          );
+        }
+        needTaskStart = ownership !== "own_active";
       }
-      const started = await bridge.host.run(repoId, { kind: "task-start", taskId: input.taskId }, auth);
-      if (!isResidentCeoAcceptedWriteOutcome(started.outcome)) {
-        throw bridge.codedError(
-          started.code ?? "resident_ceo_task_start_failed",
-          residentCeoReceiptFailureMessage(started, `Failed to start existing planned task ${input.taskId}.`),
-        );
+
+      if (needTaskStart) {
+        const started = await bridge.host.run(repoId, { kind: "task-start", taskId: input.taskId }, auth);
+        if (!isResidentCeoAcceptedWriteOutcome(started.outcome)) {
+          throw bridge.codedError(
+            started.code ?? "resident_ceo_task_start_failed",
+            residentCeoReceiptFailureMessage(
+              started,
+              `Failed to start existing ${String(task.status)} task ${input.taskId}.`,
+            ),
+          );
+        }
       }
       let dispatchRuntimeSessionId: string | null = null;
       let dispatchError: string | null = null;
@@ -431,7 +535,7 @@ export function makeResidentCeoExtendedActionMethods(
               taskId: input.taskId,
               ...(input.runtimeInstanceId ? { runtimeInstanceId: input.runtimeInstanceId } : {}),
               ...(input.model ? { model: input.model } : {}),
-              prompt: input.prompt?.trim() || `Execute planned task ${input.taskId}.`,
+              prompt: input.prompt?.trim() || `Execute ${String(task.status)} task ${input.taskId}.`,
               dispatchKey: input.dispatchKey,
             },
             auth,
