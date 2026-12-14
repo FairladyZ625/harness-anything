@@ -138,14 +138,86 @@ function Test-PackageNpmCmdShim {
   if ($normalized.Length -gt 0 -and $normalized[0] -eq [char]0xFEFF) {
     $normalized = $normalized.Substring(1)
   }
-  if (-not $normalized.Contains('$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent')) {
+  $normalized = ($normalized -replace "`r`n", "`n") -replace "`n+$", ''
+
+  $header = @'
+#!/usr/bin/env pwsh
+\$basedir=Split-Path \$MyInvocation\.MyCommand\.Definition -Parent
+
+\$exe=""
+if \(\$PSVersionTable\.PSVersion -lt "6\.0" -or \$IsWindows\) \{
+  # Fix case when both the Windows and Linux builds of Node
+  # are installed in the same directory
+  \$exe="\.exe"
+\}
+'@ -replace "`r`n", "`n"
+
+  $prog = '(?<prog>[A-Za-z0-9._/-]+)'
+  $mid = '(?<mid>[^\S\r\n]+(?:[A-Za-z0-9._=:/+-]+(?:[^\S\r\n]+[A-Za-z0-9._=:/+-]+)*[^\S\r\n]+)?)'
+  $target = '(?<target>[^"\r\n$`]+)'
+
+  $bodies = @(
+    @'
+\$ret=0
+if \(Test-Path "\$basedir/__PROG__\$exe"\) \{
+  # Support pipeline input
+  if \(\$MyInvocation\.ExpectingInput\) \{
+    \$input \| & "\$basedir/\k<prog>\$exe"__MID__"\$basedir/__TARGET__" \$args
+  \} else \{
+    & "\$basedir/\k<prog>\$exe"\k<mid>"\$basedir/\k<target>" \$args
+  \}
+  \$ret=\$LASTEXITCODE
+\} else \{
+  # Support pipeline input
+  if \(\$MyInvocation\.ExpectingInput\) \{
+    \$input \| & "\k<prog>\$exe"\k<mid>"\$basedir/\k<target>" \$args
+  \} else \{
+    & "\k<prog>\$exe"\k<mid>"\$basedir/\k<target>" \$args
+  \}
+  \$ret=\$LASTEXITCODE
+\}
+exit \$ret
+'@
+    @'
+\$ret=0
+if \(Test-Path "\$basedir/__PROG__\$exe"\) \{
+  & "\$basedir/\k<prog>\$exe"__MID__"\$basedir/__TARGET__" \$args
+  \$ret=\$LASTEXITCODE
+\} else \{
+  & "\k<prog>\$exe"\k<mid>"\$basedir/\k<target>" \$args
+  \$ret=\$LASTEXITCODE
+\}
+exit \$ret
+'@
+    @'
+# Support pipeline input
+if \(\$MyInvocation\.ExpectingInput\) \{
+  \$input \| & "\$basedir/__TARGET__"[^\S\r\n]+\$args
+\} else \{
+  & "\$basedir/\k<target>"[^\S\r\n]+\$args
+\}
+exit \$LASTEXITCODE
+'@
+    @'
+& "\$basedir/__TARGET__"[^\S\r\n]+\$args
+exit \$LASTEXITCODE
+'@
+  )
+
+  $matchedTarget = $null
+  foreach ($body in $bodies) {
+    $normalizedBody = ($body -replace "`r`n", "`n").TrimEnd("`n")
+    $pattern = '\A' + $header + "`n" + $normalizedBody.Replace('__PROG__', $prog).Replace('__MID__', $mid).Replace('__TARGET__', $target) + '\z'
+    $match = [regex]::Match($normalized, $pattern, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+    if ($match.Success) {
+      $matchedTarget = $match.Groups['target'].Value
+      break
+    }
+  }
+  if (-not $matchedTarget) {
     return $false
   }
-  $target = Get-NpmCmdShimTarget -Content $normalized
-  if (-not $target) {
-    return $false
-  }
-  $normalizedTarget = $target -replace '/', '\'
+  $normalizedTarget = $matchedTarget -replace '/', '\'
   if ([System.IO.Path]::IsPathRooted($normalizedTarget)) {
     return $false
   }

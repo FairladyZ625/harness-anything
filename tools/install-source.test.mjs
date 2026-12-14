@@ -556,9 +556,7 @@ test(
       assert.equal(readFileSync(ps1, "utf8"), thirdPartyContent, "third-party ha.ps1 content must stay intact");
 
       // Also reject an npm cmd-shim belonging to a different package without invoking npm link.
-      const foreignShim =
-        "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n" +
-        '& "$basedir/node$exe" "$basedir/node_modules/@other/cli/bin/ha.js" $args\n';
+      const foreignShim = buildNpmCmdShimPs1("node_modules/@other/cli/bin/ha.js");
       writeFileSync(ps1, foreignShim, "utf8");
       writeFileSync(fixture.npmLog, "");
       const foreignResult = runPowerShellInstall(fixture, ["--offline"], { STUB_LINK_SIMULATE_CHANGE: "1" });
@@ -569,6 +567,26 @@ test(
         false,
       );
       assert.equal(readFileSync(ps1, "utf8"), foreignShim);
+
+      // Also reject an npm cmd-shim for this package when user logic was added before $ret=0.
+      const normalCmdShim = buildNpmCmdShimPs1("node_modules/@fixture/cli/dist/cli/src/index.js");
+      const customizedCmdShim = normalCmdShim.replace("$ret=0", "Write-Host 'local pre-launch hook'\n$ret=0");
+      assert.notEqual(customizedCmdShim, normalCmdShim);
+      writeFileSync(ps1, customizedCmdShim, "utf8");
+      writeFileSync(fixture.npmLog, "");
+      const customizedResult = runPowerShellInstall(fixture, ["--offline"], {
+        HARNESS_INSTALL_ROOT: secondInstallRoot,
+        STUB_LINK_SIMULATE_CHANGE: "1",
+      });
+      assert.notEqual(customizedResult.status, 0);
+      assert.match(customizedResult.stderr, /Refusing to overwrite existing third-party/u);
+      assert.equal(
+        readLines(fixture.npmLog).some((line) => line === "npm link"),
+        false,
+        "npm link must not be called for customized npm cmd-shim",
+      );
+      assert.equal(existsSync(ps1), true, "customized npm cmd-shim ha.ps1 must not be deleted");
+      assert.equal(readFileSync(ps1, "utf8"), customizedCmdShim, "customized npm cmd-shim must stay byte-identical");
       const leftoverBackups = readdirSync(fixture.npmPrefix).filter((name) => name.startsWith("ha.ps1.bak."));
       assert.deepEqual(leftoverBackups, []);
     });
@@ -582,11 +600,7 @@ test(
     withPowerShellFixture((fixture) => {
       mkdirSync(fixture.npmPrefix, { recursive: true });
       const ps1 = path.join(fixture.npmPrefix, "ha.ps1");
-      const ownCmdShim =
-        "#!/usr/bin/env pwsh\n" +
-        "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n" +
-        '& "$basedir/node$exe" "$basedir/node_modules/@fixture/cli/dist/cli/src/index.js" $args\n' +
-        "exit $LASTEXITCODE\n";
+      const ownCmdShim = buildNpmCmdShimPs1("node_modules/@fixture/cli/dist/cli/src/index.js");
       writeFileSync(ps1, ownCmdShim, "utf8");
 
       const upgraded = runPowerShellInstall(fixture);
@@ -906,7 +920,43 @@ writeFileSync(process.env.HA_ARGV_CAPTURE, JSON.stringify(process.argv.slice(1))
 process.exit(Number(process.env.HA_STUB_EXIT || "0"));
 `;
 
-const stubNpmLinkHelperSource = String.raw`import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+function buildNpmCmdShimPs1(targetRelativePath) {
+  const shTarget = `"$basedir/${targetRelativePath}"`;
+  return [
+    "#!/usr/bin/env pwsh",
+    "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent",
+    "",
+    '$exe=""',
+    'if ($PSVersionTable.PSVersion -lt "6.0" -or $IsWindows) {',
+    "  # Fix case when both the Windows and Linux builds of Node",
+    "  # are installed in the same directory",
+    '  $exe=".exe"',
+    "}",
+    "$ret=0",
+    'if (Test-Path "$basedir/node$exe") {',
+    "  # Support pipeline input",
+    "  if ($MyInvocation.ExpectingInput) {",
+    `    $input | & "$basedir/node$exe"  ${shTarget} $args`,
+    "  } else {",
+    `    & "$basedir/node$exe"  ${shTarget} $args`,
+    "  }",
+    "  $ret=$LASTEXITCODE",
+    "} else {",
+    "  # Support pipeline input",
+    "  if ($MyInvocation.ExpectingInput) {",
+    `    $input | & "node$exe"  ${shTarget} $args`,
+    "  } else {",
+    `    & "node$exe"  ${shTarget} $args`,
+    "  }",
+    "  $ret=$LASTEXITCODE",
+    "}",
+    "exit $ret",
+    "",
+  ].join("\n");
+}
+
+const stubNpmLinkHelperSource =
+  String.raw`import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const prefix = process.env.STUB_NPM_PREFIX;
@@ -915,8 +965,7 @@ const cmdPath = path.join(prefix, "ha.cmd");
 const shPath = path.join(prefix, "ha");
 const altPs1Path = path.join(prefix, "harness-anything.ps1");
 const pkgPrefix = path.resolve(prefix, "node_modules", "@fixture", "cli").toLowerCase() + path.sep;
-const standardPs1Header = "#!/usr/bin/env pwsh\n$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n";
-const ps1TargetLine = '& "$basedir/node$exe" "$basedir/node_modules/@fixture/cli/dist/cli/src/index.js" $args\n';
+const standardCmdShimPs1 = __STANDARD_PS1__;
 
 if (process.env.STUB_LINK_FAIL === "1") {
   if (process.env.STUB_LINK_FAIL_PARTIAL_WRITE === "1") {
@@ -949,14 +998,12 @@ mkdirSync(prefix, { recursive: true });
 writeFileSync(cmdPath, "@echo off\r\necho fixture ps ha: %*\r\n", "utf8");
 writeFileSync(shPath, "#!/bin/sh\necho fixture ps ha\n", "utf8");
 if (process.env.STUB_OMIT_PS1_SHIM !== "1") {
-  writeFileSync(ps1Path, standardPs1Header + ps1TargetLine + "exit $LASTEXITCODE\n", "utf8");
+  writeFileSync(ps1Path, standardCmdShimPs1, "utf8");
 }
-writeFileSync(
-  altPs1Path,
-  standardPs1Header + '& "$basedir/node$exe" "$basedir/node_modules/@fixture/cli/dist/cli/src/index.js" $args\nexit $LASTEXITCODE\n',
-  "utf8",
-);
-`;
+writeFileSync(altPs1Path, standardCmdShimPs1, "utf8");
+`.replace("__STANDARD_PS1__", () =>
+    JSON.stringify(buildNpmCmdShimPs1("node_modules/@fixture/cli/dist/cli/src/index.js")),
+  );
 
 function withPowerShellFixture(fn) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-ps-install-source-"));
