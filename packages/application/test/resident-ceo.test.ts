@@ -1333,3 +1333,129 @@ test("anti-regression: local delegation does not pass CEO profile instance/model
   assert.equal(startedExisting[1]?.runtimeInstanceId, "override-inst-2");
   assert.equal(startedExisting[1]?.model, "override-model-2");
 });
+
+test("Track B allowlist-auto and decider-auto settle approveProposal errors to status=failed with dispatchError instead of leaving ghost pending_approval proposals", async () => {
+  let profile: ResidentCeoProfile | null = null;
+  let seq = 0;
+  let failCreateTask: Error | null = null;
+
+  const service = makeResidentCeoService({
+    profiles: {
+      read: async () => profile,
+      write: async (next, expectedUpdatedAt) => {
+        assert.equal(expectedUpdatedAt, profile?.updatedAt ?? null);
+        profile = next;
+      },
+    },
+    runtime: {
+      run: async () => ({
+        runtimeSessionId: "session-trackb",
+        awaitResponse: async () => ({ response: "ok", persistentSessionId: "p-trackb" }),
+      }),
+    },
+    delegation: {
+      promote: async () => ({ promotedTaskId: `task_prom_${++seq}` }),
+      createTask: async () => {
+        if (failCreateTask) throw failCreateTask;
+        return { taskId: `task_created_${++seq}` };
+      },
+      dispatchAgent: async () => ({ runtimeSessionId: `rt_trackb_${seq}` }),
+      rejectPeerRequest: async () => undefined,
+      reportTerminalOutcome: async () => undefined,
+    },
+    approvalGate: {
+      evaluate: async () => ({
+        selected: "approve_low_risk",
+        distribution: { approve_low_risk: 0.96, require_human_approval: 0.02, insufficient_information: 0.02 },
+        providerId: "decider-1",
+        model: "decider-model",
+        evaluatedAt: "2026-12-14T12:00:00.000Z",
+      }),
+    },
+    now: () => "2026-12-14T12:00:00.000Z",
+    createId: () => `tb${++seq}abcdef0123456789`,
+  });
+
+  await service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+    defaultWorkId: "task_work_1",
+    defaultAgentId: "worker-1",
+    trustedSenders: [{ personId: "lab-runner", trust: "ha-full-trusted" }],
+    approvalGate: { mode: "off" },
+  });
+  await service.start("person_owner");
+
+  // Positive control: allowlist-auto succeeds -> promoted & autoApproved=true.
+  const ok = await service.recordProposal("person_owner", {
+    peerRequestId: "delegation:wake_1:0",
+    fromPersonId: "lab-runner",
+    sourceChannel: "delegation",
+    actionKind: "promote_and_dispatch",
+    summary: "Create valid task",
+    proposedTitle: "Create valid task",
+    proposedWorkId: "task_work_1",
+    proposedAgentId: "worker-1",
+    proposedPrompt: "Do work",
+    rationale: "Trusted sender",
+    wakeId: "wake_1",
+  });
+  assert.equal(ok.autoApproved, true);
+  assert.equal(ok.proposal.status, "promoted");
+  assert.equal(ok.proposal.approvalMode, "allowlist-auto");
+
+  // Negative control 1: Track B allowlist-auto failure -> transitions to status="failed" + dispatchError, NOT pending_approval.
+  failCreateTask = Object.assign(new Error("Task creation was rejected. (outcome=op_rejected, code=quota_exceeded)"), {
+    code: "quota_exceeded",
+  });
+  const failed = await service.recordProposal("person_owner", {
+    peerRequestId: "delegation:wake_2:0",
+    fromPersonId: "lab-runner",
+    sourceChannel: "delegation",
+    actionKind: "promote_and_dispatch",
+    summary: "Create failing task",
+    proposedTitle: "Create failing task",
+    proposedWorkId: "task_work_1",
+    proposedAgentId: "worker-1",
+    proposedPrompt: "Do failing work",
+    rationale: "Trusted sender",
+    wakeId: "wake_2",
+  });
+  assert.equal(failed.autoApproved, false);
+  assert.equal(failed.errorCode, "quota_exceeded");
+  assert.equal(failed.proposal.status, "failed");
+  assert.equal(failed.proposal.decidedAt, "2026-12-14T12:00:00.000Z");
+  assert.equal(failed.proposal.decidedByPersonId, "person_owner");
+  assert.match(failed.proposal.dispatchError ?? "", /quota_exceeded/u);
+  const pendingAfterAllowlistFail = await service.listProposals("person_owner", { status: "pending_approval" });
+  assert.deepEqual(pendingAfterAllowlistFail, [], "failed allowlist-auto proposal must not remain in pending_approval");
+
+  // Negative control 2: Track B decider-auto failure -> also transitions to status="failed" instead of pending_approval.
+  await service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    approvalGate: { mode: "auto-promote", providerId: "decider-1", minConfidence: 0.85 },
+  });
+  const failedDecider = await service.recordProposal("person_owner", {
+    peerRequestId: "delegation:wake_3:0",
+    fromPersonId: "lab-runner",
+    sourceChannel: "delegation",
+    actionKind: "promote_and_dispatch",
+    summary: "Create failing decider task",
+    proposedTitle: "Create failing decider task",
+    proposedWorkId: "task_work_1",
+    proposedAgentId: "worker-1",
+    proposedPrompt: "Do failing decider work",
+    rationale: "Decider auto",
+    wakeId: "wake_3",
+  });
+  assert.equal(failedDecider.autoApproved, false);
+  assert.equal(failedDecider.errorCode, "quota_exceeded");
+  assert.equal(failedDecider.proposal.status, "failed");
+  assert.match(failedDecider.proposal.dispatchError ?? "", /quota_exceeded/u);
+  const pendingAfterDeciderFail = await service.listProposals("person_owner", { status: "pending_approval" });
+  assert.deepEqual(pendingAfterDeciderFail, [], "failed decider-auto proposal must not remain in pending_approval");
+});

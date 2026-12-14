@@ -44,6 +44,7 @@ const directRepoActionMethods = new Set([
   "repo.task.witness.run",
 ]);
 const envelopeRepoActionMethods = new Set(["repo.task.run", "repo.task.read", "repo.trace.read"]);
+const readOnlyRepoActionMethods = new Set(["repo.task.read", "repo.trace.read"]);
 const residentCeoOperations = new Set([
   "start",
   "stop",
@@ -132,14 +133,28 @@ function parseEvidence(evidence: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function receiptFailureMessage(receipt: Readonly<Record<string, unknown>>, fallback: string): string {
-  const explanation = receipt.rejectionExplanation;
-  const nextAction = receipt.nextAction;
-  return (
-    (typeof explanation === "string" && explanation.trim()) ||
-    (typeof nextAction === "string" && nextAction.trim()) ||
-    fallback
-  );
+export function isResidentCeoAcceptedWriteOutcome(outcome: unknown): boolean {
+  return outcome === "applied" || outcome === "no_changes" || outcome === "pending";
+}
+
+export function residentCeoReceiptFailureMessage(
+  receipt: {
+    readonly rejectionExplanation?: unknown;
+    readonly nextAction?: unknown;
+    readonly outcome?: unknown;
+    readonly code?: unknown;
+  },
+  fallback: string,
+): string {
+  const explanation = typeof receipt.rejectionExplanation === "string" ? receipt.rejectionExplanation.trim() : "";
+  if (explanation.length > 0) return explanation;
+  const nextAction = typeof receipt.nextAction === "string" ? receipt.nextAction.trim() : "";
+  if (nextAction.length > 0) return nextAction;
+  const details: string[] = [];
+  if (typeof receipt.outcome === "string" && receipt.outcome.trim().length > 0)
+    details.push(`outcome=${receipt.outcome.trim()}`);
+  if (typeof receipt.code === "string" && receipt.code.trim().length > 0) details.push(`code=${receipt.code.trim()}`);
+  return details.length > 0 ? `${fallback} (${details.join(", ")})` : fallback;
 }
 
 function boundDetail(value: string, limit = RESIDENT_CEO_MAX_HA_DETAIL_CHARS): string {
@@ -337,7 +352,10 @@ export function makeResidentCeoHaBroker(
           string,
           unknown
         >;
-        if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes") {
+        const accepted = readOnlyRepoActionMethods.has(entry.method)
+          ? receipt.outcome === "applied" || receipt.outcome === "no_changes"
+          : isResidentCeoAcceptedWriteOutcome(receipt.outcome);
+        if (!accepted) {
           // A preceding `runtime-cancel` settles an implementer runtime and releases its task lease
           // atomically; a follow-up `task-release` for that same task then sees `lease_not_found`.
           // Report truthful `no_changes` when `task-show` confirms the task had executions and now
@@ -354,17 +372,24 @@ export function makeResidentCeoHaBroker(
           }
           throw bridge.codedError(
             typeof receipt.code === "string" ? receipt.code : "resident_ceo_ha_command_failed",
-            receiptFailureMessage(receipt, `${input.command} was rejected.`),
+            residentCeoReceiptFailureMessage(receipt, `${input.command} was rejected.`),
           );
         }
         const evidence = typeof receipt.evidence === "string" ? receipt.evidence : "";
-        const parsed = entry.method === "repo.task.create" ? parseEvidence(evidence) : null;
+        const directTaskId =
+          entry.method === "repo.task.create" && typeof receipt.taskId === "string" && receipt.taskId.trim().length > 0
+            ? receipt.taskId.trim()
+            : null;
+        const parsed = entry.method === "repo.task.create" && directTaskId === null ? parseEvidence(evidence) : null;
         const createdTask =
-          parsed?.task &&
+          directTaskId ??
+          (parsed?.task &&
           typeof parsed.task === "object" &&
           typeof (parsed.task as { taskId?: unknown }).taskId === "string"
             ? (parsed.task as { taskId: string }).taskId
-            : null;
+            : typeof parsed?.taskId === "string"
+              ? parsed.taskId
+              : null);
         const summary = typeof receipt.summary === "string" ? receipt.summary.trim() : "";
         return {
           resultRef: createdTask ? `task/${createdTask}` : targetRef,

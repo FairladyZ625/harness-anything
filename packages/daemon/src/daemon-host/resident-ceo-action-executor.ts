@@ -22,7 +22,11 @@ import type {
   ResidentCeoTier0ActionInput,
 } from "@harness-anything/application/internal/commands/resident-ceo.ts";
 import type { DaemonHost } from "./daemon-host-types.ts";
-import { residentCeoHaCommandProtocolLines } from "./resident-ceo-ha-broker.ts";
+import {
+  isResidentCeoAcceptedWriteOutcome,
+  residentCeoHaCommandProtocolLines,
+  residentCeoReceiptFailureMessage,
+} from "./resident-ceo-ha-broker.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
 export interface ResidentCeoActionBridge {
@@ -53,13 +57,6 @@ function parseReceiptEvidence(evidence: unknown): Record<string, unknown> | null
   return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
     ? (parsed as Record<string, unknown>)
     : null;
-}
-
-function receiptFailureMessage(
-  receipt: { readonly rejectionExplanation?: string | null; readonly nextAction?: string },
-  fallback: string,
-): string {
-  return receipt.rejectionExplanation?.trim() || receipt.nextAction?.trim() || fallback;
 }
 
 function extractTaskSnapshot(evidence: Record<string, unknown> | null): {
@@ -267,10 +264,10 @@ export function makeResidentCeoExtendedActionMethods(
         },
         auth,
       );
-      if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes") {
+      if (!isResidentCeoAcceptedWriteOutcome(receipt.outcome)) {
         throw bridge.codedError(
           receipt.code ?? "resident_ceo_peer_ask_failed",
-          receiptFailureMessage(receipt, "PeerRequest creation was rejected."),
+          residentCeoReceiptFailureMessage(receipt, "PeerRequest creation was rejected."),
         );
       }
       const parsed = parseReceiptEvidence(receipt.evidence);
@@ -309,12 +306,12 @@ export function makeResidentCeoExtendedActionMethods(
         },
         auth,
       );
-      if (receipt.outcome === "applied" || receipt.outcome === "no_changes") {
+      if (isResidentCeoAcceptedWriteOutcome(receipt.outcome)) {
         return { requestId: input.requestId, outcome };
       }
       throw bridge.codedError(
         receipt.code ?? "resident_ceo_peer_reply_failed",
-        receiptFailureMessage(receipt, `Peer reply to ${input.requestId} was rejected.`),
+        residentCeoReceiptFailureMessage(receipt, `Peer reply to ${input.requestId} was rejected.`),
       );
     },
     runtimeSteer: async (input) => {
@@ -350,10 +347,10 @@ export function makeResidentCeoExtendedActionMethods(
         },
         auth,
       );
-      if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes") {
+      if (!isResidentCeoAcceptedWriteOutcome(receipt.outcome)) {
         throw bridge.codedError(
           receipt.code ?? "resident_ceo_task_create_failed",
-          receiptFailureMessage(receipt, "Task creation was rejected."),
+          residentCeoReceiptFailureMessage(receipt, "Task creation was rejected."),
         );
       }
       const directTaskId =
@@ -382,7 +379,7 @@ export function makeResidentCeoExtendedActionMethods(
       if (shown.outcome !== "applied" && shown.outcome !== "no_changes") {
         throw bridge.codedError(
           shown.code ?? "resident_ceo_task_show_failed",
-          receiptFailureMessage(shown, `Failed to inspect existing task ${input.taskId}.`),
+          residentCeoReceiptFailureMessage(shown, `Failed to inspect existing task ${input.taskId}.`),
         );
       }
       const { task, lease } = extractTaskSnapshot(parseReceiptEvidence(shown.evidence));
@@ -413,10 +410,10 @@ export function makeResidentCeoExtendedActionMethods(
         };
       }
       const started = await bridge.host.run(repoId, { kind: "task-start", taskId: input.taskId }, auth);
-      if (started.outcome !== "applied" && started.outcome !== "no_changes") {
+      if (!isResidentCeoAcceptedWriteOutcome(started.outcome)) {
         throw bridge.codedError(
           started.code ?? "resident_ceo_task_start_failed",
-          receiptFailureMessage(started, `Failed to start existing planned task ${input.taskId}.`),
+          residentCeoReceiptFailureMessage(started, `Failed to start existing planned task ${input.taskId}.`),
         );
       }
       let dispatchRuntimeSessionId: string | null = null;
@@ -456,7 +453,7 @@ export function makeResidentCeoExtendedActionMethods(
       if (shown.outcome !== "applied" && shown.outcome !== "no_changes") {
         throw bridge.codedError(
           shown.code ?? "resident_ceo_task_show_failed",
-          receiptFailureMessage(shown, `Failed to inspect task ${input.taskId} before cleanup.`),
+          residentCeoReceiptFailureMessage(shown, `Failed to inspect task ${input.taskId} before cleanup.`),
         );
       }
       const { task, lease, executions } = extractTaskSnapshot(parseReceiptEvidence(shown.evidence));
@@ -486,10 +483,10 @@ export function makeResidentCeoExtendedActionMethods(
           },
           auth,
         );
-        if (archived.outcome !== "applied" && archived.outcome !== "no_changes") {
+        if (!isResidentCeoAcceptedWriteOutcome(archived.outcome)) {
           throw bridge.codedError(
             archived.code ?? "resident_ceo_archive_failed",
-            receiptFailureMessage(archived, `Failed to archive task ${input.taskId}.`),
+            residentCeoReceiptFailureMessage(archived, `Failed to archive task ${input.taskId}.`),
           );
         }
         return { taskId: input.taskId, appliedAction: "archived" };
@@ -513,10 +510,10 @@ export function makeResidentCeoExtendedActionMethods(
           },
           auth,
         );
-        if (released.outcome !== "applied" && released.outcome !== "no_changes") {
+        if (!isResidentCeoAcceptedWriteOutcome(released.outcome)) {
           throw bridge.codedError(
             released.code ?? "resident_ceo_release_failed",
-            receiptFailureMessage(released, `Failed to release expired own lease on ${input.taskId}.`),
+            residentCeoReceiptFailureMessage(released, `Failed to release expired own lease on ${input.taskId}.`),
           );
         }
       }
@@ -531,10 +528,10 @@ export function makeResidentCeoExtendedActionMethods(
         },
         auth,
       );
-      if (cancelled.outcome !== "applied" && cancelled.outcome !== "no_changes") {
+      if (!isResidentCeoAcceptedWriteOutcome(cancelled.outcome)) {
         throw bridge.codedError(
           cancelled.code ?? "resident_ceo_cancel_failed",
-          receiptFailureMessage(cancelled, `Failed to cancel unleased task ${input.taskId}.`),
+          residentCeoReceiptFailureMessage(cancelled, `Failed to cancel unleased task ${input.taskId}.`),
         );
       }
       return { taskId: input.taskId, appliedAction: "cancelled" };
@@ -544,7 +541,7 @@ export function makeResidentCeoExtendedActionMethods(
       if (shown.outcome !== "applied" && shown.outcome !== "no_changes") {
         throw bridge.codedError(
           shown.code ?? "resident_ceo_task_show_failed",
-          receiptFailureMessage(shown, `Failed to inspect task ${input.taskId} before plan sync.`),
+          residentCeoReceiptFailureMessage(shown, `Failed to inspect task ${input.taskId} before plan sync.`),
         );
       }
       const { task, lease, packagePath } = extractTaskSnapshot(parseReceiptEvidence(shown.evidence));
@@ -581,10 +578,10 @@ export function makeResidentCeoExtendedActionMethods(
       const normalizedBody = input.planContent.endsWith("\n") ? input.planContent : `${input.planContent}\n`;
       writeFileDurably(planAbsPath, normalizedBody);
       const submitted = await bridge.host.run(repoId, { kind: "doc-submit", paths: [planLogicalPath] }, auth);
-      if (submitted.outcome !== "applied" && submitted.outcome !== "no_changes") {
+      if (!isResidentCeoAcceptedWriteOutcome(submitted.outcome)) {
         throw bridge.codedError(
           submitted.code ?? "resident_ceo_doc_sync_failed",
-          receiptFailureMessage(submitted, `doc-submit failed for ${planLogicalPath}.`),
+          residentCeoReceiptFailureMessage(submitted, `doc-submit failed for ${planLogicalPath}.`),
         );
       }
       return { taskId: input.taskId, path: planLogicalPath };

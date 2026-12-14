@@ -19,7 +19,10 @@ import {
   staleResidentCeoRiskDeclarations,
 } from "../src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts";
 import { validateCatalogActionPayload } from "../src/daemon-host/protocol/daemon-protocol-validate-task.ts";
-import { buildResidentCeoApprovalGateState } from "../src/daemon-host/resident-ceo-delegation.ts";
+import {
+  buildResidentCeoApprovalGateState,
+  makeResidentCeoDelegationExecutor,
+} from "../src/daemon-host/resident-ceo-delegation.ts";
 import {
   buildResidentCeoHumanChatPrompt,
   buildResidentCeoReadFollowupPrompt,
@@ -30,9 +33,11 @@ import {
   shouldContinueResidentCeoDelegationReadFollowup,
 } from "../src/daemon-host/resident-ceo-action-executor.ts";
 import {
+  isResidentCeoAcceptedWriteOutcome,
   makeResidentCeoHaBroker,
   parseResidentCeoTrustedSendersPayload,
   residentCeoHaCommandProtocolLines,
+  residentCeoReceiptFailureMessage,
   type ResidentCeoHaBrokerBridge,
 } from "../src/daemon-host/resident-ceo-ha-broker.ts";
 import { openResidentCeoHistoryStore } from "../src/daemon-host/resident-ceo-history-store.ts";
@@ -1109,4 +1114,242 @@ test("settleResidentCeoHumanChatTurn offsets sequence and syntheticPeerId across
   assert.equal(merged.totalTokens, 340);
   assert.equal(merged.toolCallCount, 3);
   assert.equal(merged.cacheHitRate, 80 / 260);
+});
+
+test("durable write outcome 'pending' converges across executor, delegation, and ha-broker while op_rejected and read-only pending stay rejected with real outcome/code", async () => {
+  assert.equal(isResidentCeoAcceptedWriteOutcome("applied"), true);
+  assert.equal(isResidentCeoAcceptedWriteOutcome("no_changes"), true);
+  assert.equal(isResidentCeoAcceptedWriteOutcome("pending"), true);
+  assert.equal(isResidentCeoAcceptedWriteOutcome("op_rejected"), false);
+  assert.equal(isResidentCeoAcceptedWriteOutcome("indeterminate"), false);
+
+  assert.equal(
+    residentCeoReceiptFailureMessage({ outcome: "op_rejected", code: "some_err" }, "Task creation was rejected."),
+    "Task creation was rejected. (outcome=op_rejected, code=some_err)",
+  );
+  assert.equal(
+    residentCeoReceiptFailureMessage(
+      { outcome: "op_rejected", code: "some_err", rejectionExplanation: "Explicit reason" },
+      "Fallback",
+    ),
+    "Explicit reason",
+  );
+
+  const spawned: string[] = [];
+  const executor = makeResidentCeoDelegationExecutor(
+    {
+      host: makeStubBrokerHost({
+        run: async (_repoId, action) => {
+          const kind = (action as { readonly kind: string }).kind;
+          if (kind === "task-create") {
+            return {
+              outcome: "pending",
+              taskId: "task_pending_created_1",
+              evidence: "event-object:op_create_1",
+            } as never;
+          }
+          if (kind === "task-show") {
+            const taskId = (action as { readonly taskId?: string }).taskId;
+            if (taskId === "task_done_archive") {
+              return {
+                outcome: "applied",
+                evidence: JSON.stringify({
+                  task: { taskId, status: "done", packageDisposition: "active" },
+                  lease: null,
+                  executions: [],
+                }),
+              } as never;
+            }
+            return {
+              outcome: "applied",
+              evidence: JSON.stringify({
+                task: { taskId, status: "planned", packageDisposition: "active" },
+                lease: null,
+                executions: [],
+                revision: 3,
+              }),
+            } as never;
+          }
+          if (
+            kind === "task-archive" ||
+            kind === "task-start" ||
+            kind === "task-assign" ||
+            kind === "task-transition"
+          ) {
+            return { outcome: "pending", opId: `op_${kind}`, evidence: "{}" } as never;
+          }
+          if (kind === "peer-promote") {
+            return {
+              outcome: "pending",
+              evidence: JSON.stringify({ promotedTaskId: "task_pending_promoted_1" }),
+            } as never;
+          }
+          return { outcome: "applied", evidence: "{}" } as never;
+        },
+        spawnRuntime: async (_repoId, payload) => {
+          spawned.push(String((payload as { readonly taskId?: unknown }).taskId ?? ""));
+          return { runtimeSessionId: `rt_pending_${spawned.length}` };
+        },
+      }),
+      codedError,
+      resolveLocalNodeId: () => "center",
+      now: () => "2026-12-14T12:00:00.000Z",
+    },
+    "repo_edge",
+    unixAuth,
+  );
+
+  // Positive: createTask / archiveOrCancelUnleased / startExistingTask / promote / dispatchAgent / assignToNode all accept durable pending.
+  const created = await executor.createTask!({
+    title: "Edge pending task",
+    workId: "task_work_1",
+    plan: "# Plan\n",
+    idempotencyKey: "idem-create-pending",
+  });
+  assert.equal(created.taskId, "task_pending_created_1");
+
+  const dispatched = await executor.dispatchAgent({
+    taskId: created.taskId,
+    agentId: "worker-1",
+    prompt: "Execute pending task",
+    dispatchKey: "dk-pending-1",
+  });
+  assert.equal(dispatched.runtimeSessionId, "rt_pending_1");
+  assert.deepEqual(spawned, ["task_pending_created_1"]);
+
+  const archived = await executor.archiveOrCancelUnleased!({
+    taskId: "task_done_archive",
+    cleanupMode: "archive",
+    principalPersonId: "person_owner",
+    reason: "Cleanup done task",
+    idempotencyKey: "idem-archive-pending",
+  });
+  assert.deepEqual(archived, { taskId: "task_done_archive", appliedAction: "archived" });
+
+  const startedExisting = await executor.startExistingTask!({
+    taskId: "task_planned_pending",
+    agentId: "worker-1",
+    prompt: "Start pending",
+    dispatchKey: "dk-pending-2",
+    idempotencyKey: "idem-start-pending",
+  });
+  assert.equal(startedExisting.dispatchRuntimeSessionId, "rt_pending_2");
+  assert.equal(startedExisting.dispatchError, null);
+
+  const promoted = await executor.promote({
+    peerRequestId: "peer_pending_1",
+    workId: "task_work_1",
+    title: "Promoted pending",
+    idempotencyKey: "idem-promote-pending",
+  });
+  assert.equal(promoted.promotedTaskId, "task_pending_promoted_1");
+
+  await executor.assignToNode!({
+    taskId: "task_pending_created_1",
+    targetNodeId: "node_remote",
+    idempotencyKey: "idem-assign-pending",
+  });
+
+  // Positive: ha-broker write commands accept outcome: "pending" and extract direct receipt.taskId without JSON-parsing event-object evidence.
+  const broker = makeResidentCeoHaBroker(
+    {
+      host: makeStubBrokerHost({
+        run: async (_repoId, action) => {
+          const kind = (action as { readonly kind: string }).kind;
+          if (kind === "task-create") {
+            return {
+              outcome: "pending",
+              taskId: "task_broker_pending_1",
+              evidence: "event-object:op_broker_create",
+            } as never;
+          }
+          if (kind === "task-archive") {
+            return { outcome: "pending", opId: "op_broker_archive" } as never;
+          }
+          if (kind === "task-list") {
+            return { outcome: "pending", code: "write_committed_read_pending" } as never;
+          }
+          return { outcome: "op_rejected", code: "some_err" } as never;
+        },
+      }),
+      codedError,
+    },
+    "repo_edge",
+    unixAuth,
+  );
+
+  const brokerCreated = await broker.execute({
+    command: "task-create",
+    args: { title: "Broker pending", parentTaskId: "task_work_1" },
+    idempotencyKey: "idem-broker-create",
+  });
+  assert.equal(brokerCreated.taskId, "task_broker_pending_1");
+  assert.equal(brokerCreated.resultRef, "task/task_broker_pending_1");
+
+  const brokerArchived = await broker.execute({
+    command: "task-archive",
+    args: { taskId: "task_done_archive", reason: "Edge cleanup" },
+    idempotencyKey: "idem-broker-archive",
+  });
+  assert.equal(brokerArchived.taskId, "task_done_archive");
+  assert.match(brokerArchived.detail, /task-archive pending/u);
+
+  // Negative 1: read-only broker command returning pending must still fail-closed and retain outcome/code.
+  await assert.rejects(
+    broker.execute({
+      command: "task-list",
+      args: {},
+      idempotencyKey: "idem-broker-read-pending",
+    }),
+    (err: unknown) => {
+      const e = err as Error & { code?: string };
+      assert.equal(e.code, "write_committed_read_pending");
+      assert.match(e.message, /outcome=pending/u);
+      assert.match(e.message, /code=write_committed_read_pending/u);
+      return true;
+    },
+  );
+
+  // Negative 2: op_rejected without rejectionExplanation must be strictly rejected and surface real outcome/code.
+  await assert.rejects(
+    broker.execute({
+      command: "task-start",
+      args: { taskId: "task_rejected_1" },
+      idempotencyKey: "idem-broker-rejected",
+    }),
+    (err: unknown) => {
+      const e = err as Error & { code?: string };
+      assert.equal(e.code, "some_err");
+      assert.match(e.message, /outcome=op_rejected/u);
+      assert.match(e.message, /code=some_err/u);
+      return true;
+    },
+  );
+
+  const rejectingExecutor = makeResidentCeoDelegationExecutor(
+    {
+      host: makeStubBrokerHost({
+        run: async () => ({ outcome: "op_rejected", code: "some_err" }) as never,
+      }),
+      codedError,
+    },
+    "repo_edge",
+    unixAuth,
+  );
+  await assert.rejects(
+    rejectingExecutor.createTask!({
+      title: "Should reject",
+      workId: "task_work_1",
+      plan: "# Plan\n",
+      idempotencyKey: "idem-create-reject",
+    }),
+    (err: unknown) => {
+      const e = err as Error & { code?: string };
+      assert.equal(e.code, "some_err");
+      assert.match(e.message, /Task creation was rejected\./u);
+      assert.match(e.message, /outcome=op_rejected/u);
+      assert.match(e.message, /code=some_err/u);
+      return true;
+    },
+  );
 });
