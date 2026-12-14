@@ -1273,6 +1273,22 @@ test(
         prompt: "Should reject cancelled task.",
         rationale: "Test terminal status rejection.",
       }),
+      // Turn 7: Positive 3a — active + closed recoverable prior dispatch (released lease) -> recovers onto original execution
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_recoverable",
+        agentId: "delegated-worker",
+        prompt: "Recover active task after stopped worker.",
+        rationale: "Re-dispatch recoverable execution with recovery fence.",
+      }),
+      // Turn 8: Positive 3b — active + closed recoverable prior dispatch (own_active lease) -> skips task-start and recovers onto original execution
+      JSON.stringify({
+        action: "start_and_dispatch_existing",
+        taskId: "task_active_recoverable_owned",
+        agentId: "delegated-worker",
+        prompt: "Recover active own-leased task after stopped worker.",
+        rationale: "Re-dispatch own-leased recoverable execution with recovery fence.",
+      }),
     ];
 
     const h = await openResidentCeoDaemonHarness({
@@ -1328,6 +1344,8 @@ test(
       { taskId: "task_active_inflight", title: "Active Inflight" },
       { taskId: "task_active_foreign", title: "Active Foreign" },
       { taskId: "task_cancelled_nonreusable", title: "Cancelled Nonreusable" },
+      { taskId: "task_active_recoverable", title: "Active Recoverable Released" },
+      { taskId: "task_active_recoverable_owned", title: "Active Recoverable Owned" },
     ]) {
       const created = await host.run(
         repoId,
@@ -1401,6 +1419,74 @@ test(
       ).outcome,
       "applied",
     );
+
+    // Set up task_active_recoverable: active + prior implementation dispatch settled as closed & canRecover=true (lease released)
+    const recStart1 = await host.run(repoId, { kind: "task-start", taskId: "task_active_recoverable" }, bobAuth);
+    assert.equal(recStart1.outcome, "applied");
+    const recOrigExec1 = String((recStart1 as { readonly executionId?: unknown }).executionId ?? "");
+    assert.ok(recOrigExec1.length > 0, JSON.stringify(recStart1));
+    const recFirstSpawn1 = await host.spawnRuntime(
+      repoId,
+      {
+        agentId: "delegated-worker",
+        taskId: "task_active_recoverable",
+        prompt: "Initial worker stops without submitting cut",
+        dispatchKey: "dk-rec-first-1",
+      },
+      bobAuth,
+    );
+    const recFirstDispatch1 = String(recFirstSpawn1.dispatchId ?? "");
+    const recFirstSession1 = String(recFirstSpawn1.runtimeSessionId ?? "");
+    await eventuallyValue(async () => {
+      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_recoverable" }, bobAuth);
+      return read.status === "ready" &&
+        read.dispatches.some(
+          (row) =>
+            row.dispatchId === recFirstDispatch1 &&
+            row.lifecycle?.groupPhase === "closed" &&
+            row.lifecycle?.policy?.canRecover === true,
+        )
+        ? true
+        : null;
+    }, "task_active_recoverable first dispatch settles into closed recoverable state");
+
+    // Set up task_active_recoverable_owned: same recoverable stopped dispatch, then owner re-holds bare lease via task-start (own_active)
+    const recStart2 = await host.run(repoId, { kind: "task-start", taskId: "task_active_recoverable_owned" }, bobAuth);
+    assert.equal(recStart2.outcome, "applied");
+    const recOrigExec2 = String((recStart2 as { readonly executionId?: unknown }).executionId ?? "");
+    assert.ok(recOrigExec2.length > 0, JSON.stringify(recStart2));
+    const recFirstSpawn2 = await host.spawnRuntime(
+      repoId,
+      {
+        agentId: "delegated-worker",
+        taskId: "task_active_recoverable_owned",
+        prompt: "Initial worker stops without submitting cut (owned)",
+        dispatchKey: "dk-rec-first-2",
+      },
+      bobAuth,
+    );
+    const recFirstDispatch2 = String(recFirstSpawn2.dispatchId ?? "");
+    const recFirstSession2 = String(recFirstSpawn2.runtimeSessionId ?? "");
+    await eventuallyValue(async () => {
+      const read = await host.read(
+        repoId,
+        "repo.task.dispatches",
+        { taskId: "task_active_recoverable_owned" },
+        bobAuth,
+      );
+      return read.status === "ready" &&
+        read.dispatches.some(
+          (row) =>
+            row.dispatchId === recFirstDispatch2 &&
+            row.lifecycle?.groupPhase === "closed" &&
+            row.lifecycle?.policy?.canRecover === true,
+        )
+        ? true
+        : null;
+    }, "task_active_recoverable_owned first dispatch settles into closed recoverable state");
+    const recReown2 = await host.run(repoId, { kind: "task-start", taskId: "task_active_recoverable_owned" }, bobAuth);
+    assert.equal(recReown2.outcome, "applied", JSON.stringify(recReown2));
+    assert.equal((recReown2 as { readonly executionId?: unknown }).executionId, recOrigExec2);
 
     // Set up task_active_foreign: active + lease held by person_other
     signInPolicyTestUser(userRoot, "person_other", [repoId], "admin");
@@ -1489,6 +1575,49 @@ test(
     const r6 = (chat6.actionReceipts ?? []) as readonly ReceiptItem[];
     assert.equal(r6[0]?.outcome, "denied", JSON.stringify(chat6));
     assert.equal(r6[0]?.errorCode, "resident_ceo_task_not_planned", JSON.stringify(r6));
+
+    // 7. Positive 3a: active + closed recoverable prior dispatch (released lease) -> recovers onto original execution
+    const chat7 = await ceo("chat", { message: "补派已停止可恢复任务 task_active_recoverable" });
+    const r7 = (chat7.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r7[0]?.actionKind, "start_and_dispatch_existing", JSON.stringify(chat7));
+    assert.equal(r7[0]?.outcome, "executed", JSON.stringify(chat7));
+    assert.equal(r7[0]?.taskId, "task_active_recoverable");
+    const recSecondSession1 = r7[0]?.runtimeSessionId ?? "";
+    assert.ok(recSecondSession1.length > 0, JSON.stringify(r7));
+    assert.notEqual(recSecondSession1, recFirstSession1);
+    const recDispatchesAfter1 = await eventuallyValue(async () => {
+      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_recoverable" }, bobAuth);
+      return read.status === "ready" && read.dispatches.some((row) => row.runtimeSessionId === recSecondSession1)
+        ? read.dispatches
+        : null;
+    }, "task_active_recoverable recovered dispatch appears in repo.task.dispatches");
+    const recRow1 = recDispatchesAfter1.find((row) => row.runtimeSessionId === recSecondSession1);
+    assert.equal(recRow1?.executionId, recOrigExec1, JSON.stringify(recRow1));
+    assert.notEqual(recRow1?.dispatchId, recFirstDispatch1);
+
+    // 8. Positive 3b: active + closed recoverable prior dispatch (own_active lease) -> skips task-start and recovers onto original execution
+    const chat8 = await ceo("chat", { message: "补派本主体持租约且有已停止派工的 task_active_recoverable_owned" });
+    const r8 = (chat8.actionReceipts ?? []) as readonly ReceiptItem[];
+    assert.equal(r8[0]?.actionKind, "start_and_dispatch_existing", JSON.stringify(chat8));
+    assert.equal(r8[0]?.outcome, "executed", JSON.stringify(chat8));
+    assert.equal(r8[0]?.taskId, "task_active_recoverable_owned");
+    const recSecondSession2 = r8[0]?.runtimeSessionId ?? "";
+    assert.ok(recSecondSession2.length > 0, JSON.stringify(r8));
+    assert.notEqual(recSecondSession2, recFirstSession2);
+    const recDispatchesAfter2 = await eventuallyValue(async () => {
+      const read = await host.read(
+        repoId,
+        "repo.task.dispatches",
+        { taskId: "task_active_recoverable_owned" },
+        bobAuth,
+      );
+      return read.status === "ready" && read.dispatches.some((row) => row.runtimeSessionId === recSecondSession2)
+        ? read.dispatches
+        : null;
+    }, "task_active_recoverable_owned recovered dispatch appears in repo.task.dispatches");
+    const recRow2 = recDispatchesAfter2.find((row) => row.runtimeSessionId === recSecondSession2);
+    assert.equal(recRow2?.executionId, recOrigExec2, JSON.stringify(recRow2));
+    assert.notEqual(recRow2?.dispatchId, recFirstDispatch2);
 
     // Cancel the held-open worker so harness teardown closes promptly
     await host.cancelRuntime(

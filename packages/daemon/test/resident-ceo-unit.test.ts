@@ -1422,6 +1422,10 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
 
   type TaskFixture = {
     readonly status: string;
+    readonly iteration?: number;
+    readonly revision?: number;
+    readonly executions?: readonly Record<string, unknown>[];
+    readonly taskStartRevision?: number;
     readonly lease: Record<string, unknown> | null;
     readonly dispatchRead: Record<string, unknown>;
   };
@@ -1431,7 +1435,13 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
       taskStart: [] as string[],
       taskAssign: [] as string[],
       dispatchesRead: [] as string[],
-      spawnRuntime: [] as Array<{ readonly taskId: string; readonly agentId: string; readonly prompt: string }>,
+      spawnRuntime: [] as Array<{
+        readonly taskId: string;
+        readonly agentId: string;
+        readonly prompt: string;
+        readonly dispatchKey?: string;
+        readonly recovery?: Record<string, unknown>;
+      }>,
     };
     const host = makeStubBrokerHost({
       run: async (_repoId, action) => {
@@ -1440,17 +1450,29 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
           const fixture = fixtures[payload.taskId ?? ""];
           return {
             outcome: "applied",
+            revision: fixture.revision ?? 5,
             evidence: JSON.stringify({
-              task: { taskId: payload.taskId, status: fixture.status, packageDisposition: "active" },
+              task: {
+                taskId: payload.taskId,
+                status: fixture.status,
+                iteration: fixture.iteration ?? 0,
+                packageDisposition: "active",
+              },
               lease: fixture.lease,
-              executions: [],
-              revision: 5,
+              executions: fixture.executions ?? [],
+              revision: fixture.revision ?? 5,
             }),
           } as never;
         }
         if (payload.kind === "task-start") {
-          calls.taskStart.push(payload.taskId ?? "");
-          return { outcome: "applied", evidence: "{}" } as never;
+          const taskId = payload.taskId ?? "";
+          calls.taskStart.push(taskId);
+          const fixture = fixtures[taskId];
+          return {
+            outcome: "applied",
+            ...(fixture?.taskStartRevision === undefined ? {} : { revision: fixture.taskStartRevision }),
+            evidence: "{}",
+          } as never;
         }
         if (payload.kind === "task-assign") {
           calls.taskAssign.push(payload.taskId ?? "");
@@ -1469,7 +1491,13 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
             return { ok: true } as never;
           },
       spawnRuntime: async (_repoId, payload) => {
-        const req = payload as { readonly taskId: string; readonly agentId: string; readonly prompt: string };
+        const req = payload as {
+          readonly taskId: string;
+          readonly agentId: string;
+          readonly prompt: string;
+          readonly dispatchKey?: string;
+          readonly recovery?: Record<string, unknown>;
+        };
         calls.spawnRuntime.push(req);
         return { runtimeSessionId: `rt_reuse_${calls.spawnRuntime.length}` };
       },
@@ -1515,6 +1543,38 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
     assert.equal(calls.spawnRuntime.length, 1);
   }
 
+  const closedDispatchRow = (
+    dispatchId: string,
+    outcome: string,
+    extra: {
+      readonly executionId?: string;
+      readonly role?: string;
+      readonly startedAt?: string;
+      readonly canRecover?: boolean;
+    } = {},
+  ) => ({
+    dispatchId,
+    ...(extra.executionId ? { executionId: extra.executionId } : {}),
+    ...(extra.role ? { role: extra.role } : {}),
+    ...(extra.startedAt ? { startedAt: extra.startedAt } : {}),
+    status: outcome,
+    outcome,
+    endedAt: PAST,
+    lifecycle: {
+      status: "ready",
+      groupPhase: "closed",
+      attemptPhase: "closed",
+      outcome,
+      displayStatus: outcome,
+      policy: {
+        groupSettled: true,
+        attemptSettled: true,
+        processAlive: false,
+        ...(extra.canRecover === undefined ? {} : { canRecover: extra.canRecover }),
+      },
+    },
+  });
+
   // Positive 1b: active + own_active + all dispatches terminal (canonical closed lifecycle & legacy terminal state) -> skips task-start and spawns
   {
     const { executor, calls } = makeExecutor({
@@ -1526,34 +1586,8 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
           status: "ready",
           taskId: "task_own_terminal",
           dispatches: [
-            {
-              dispatchId: "dispatch_closed_1",
-              status: "failed",
-              outcome: "failed",
-              endedAt: PAST,
-              lifecycle: {
-                status: "ready",
-                groupPhase: "closed",
-                attemptPhase: "closed",
-                outcome: "failed",
-                displayStatus: "failed",
-                policy: { groupSettled: true, attemptSettled: true, processAlive: false },
-              },
-            },
-            {
-              dispatchId: "dispatch_closed_unknown",
-              status: "unknown",
-              outcome: "unknown",
-              endedAt: PAST,
-              lifecycle: {
-                status: "ready",
-                groupPhase: "closed",
-                attemptPhase: "closed",
-                outcome: "unknown",
-                displayStatus: "unknown",
-                policy: { groupSettled: true, attemptSettled: true, processAlive: false },
-              },
-            },
+            closedDispatchRow("dispatch_closed_1", "failed"),
+            closedDispatchRow("dispatch_closed_unknown", "unknown"),
             { dispatchId: "dispatch_legacy_done", state: "succeeded", lifecycle: { state: "closed" } },
           ],
         },
@@ -1569,6 +1603,156 @@ test("startExistingTask reuses own/unleased active tasks without in-flight dispa
     assert.equal(res.dispatchRuntimeSessionId, "rt_reuse_1");
     assert.deepEqual(calls.taskStart, []);
     assert.equal(calls.spawnRuntime[0]?.prompt, "Execute active task task_own_terminal.");
+    assert.equal(calls.spawnRuntime[0]?.recovery, undefined);
+  }
+
+  // Positive 1c: active + own_active + closed recoverable implementation dispatch on current active execution -> passes recovery fence bound to latest impl dispatch & revision
+  {
+    const { executor, calls } = makeExecutor({
+      task_own_recoverable: {
+        status: "active",
+        iteration: 1,
+        revision: 12,
+        executions: [
+          { executionId: "exe_iter_0", state: "changes_requested", iteration: 0 },
+          { executionId: "exe_iter_1", state: "active", iteration: 1 },
+        ],
+        lease: {
+          phase: "held",
+          executionId: "exe_iter_1",
+          expiresAt: FUTURE,
+          actor: { principal: { personId: "person_zeyu" } },
+        },
+        dispatchRead: {
+          ok: true,
+          status: "ready",
+          taskId: "task_own_recoverable",
+          dispatches: [
+            closedDispatchRow("dispatch_old_exec", "failed", {
+              executionId: "exe_iter_0",
+              startedAt: "2026-12-14T20:00:00.000Z",
+              canRecover: true,
+            }),
+            closedDispatchRow("dispatch_impl_1", "failed", {
+              executionId: "exe_iter_1",
+              startedAt: "2026-12-14T21:00:00.000Z",
+              canRecover: true,
+            }),
+            closedDispatchRow("dispatch_impl_2", "stopped", {
+              executionId: "exe_iter_1",
+              startedAt: "2026-12-14T22:00:00.000Z",
+              canRecover: true,
+            }),
+            closedDispatchRow("dispatch_reviewer_later", "failed", {
+              executionId: "exe_iter_1",
+              role: "reviewer",
+              startedAt: "2026-12-14T22:30:00.000Z",
+              canRecover: true,
+            }),
+          ],
+        },
+      },
+    });
+    const res = await executor.startExistingTask!({
+      taskId: "task_own_recoverable",
+      principalPersonId: "person_zeyu",
+      agentId: "hydrogen",
+      prompt: "Recover latest stopped worker",
+      dispatchKey: "dk-recover-own",
+      idempotencyKey: "idem-recover-own",
+    });
+    assert.equal(res.dispatchRuntimeSessionId, "rt_reuse_1");
+    assert.equal(res.dispatchError, null);
+    assert.deepEqual(calls.taskStart, []);
+    assert.deepEqual(calls.spawnRuntime[0]?.recovery, {
+      dispatchId: "dispatch_impl_2",
+      executionId: "exe_iter_1",
+      expectedVersion: 12,
+    });
+  }
+
+  // Positive 1d: active + own_active + latest implementation dispatch has canRecover=false -> omits recovery fence
+  {
+    const { executor, calls } = makeExecutor({
+      task_own_unrecoverable: {
+        status: "active",
+        iteration: 0,
+        revision: 7,
+        executions: [{ executionId: "exe_unrec", state: "active", iteration: 0 }],
+        lease: {
+          phase: "held",
+          executionId: "exe_unrec",
+          expiresAt: FUTURE,
+          actor: { principal: { personId: "person_zeyu" } },
+        },
+        dispatchRead: {
+          ok: true,
+          status: "ready",
+          taskId: "task_own_unrecoverable",
+          dispatches: [
+            closedDispatchRow("dispatch_ok_1", "succeeded", {
+              executionId: "exe_unrec",
+              startedAt: "2026-12-14T22:00:00.000Z",
+              canRecover: false,
+            }),
+          ],
+        },
+      },
+    });
+    const res = await executor.startExistingTask!({
+      taskId: "task_own_unrecoverable",
+      principalPersonId: "person_zeyu",
+      agentId: "hydrogen",
+      dispatchKey: "dk-unrec",
+      idempotencyKey: "idem-unrec",
+    });
+    assert.equal(res.dispatchRuntimeSessionId, "rt_reuse_1");
+    assert.equal(calls.spawnRuntime[0]?.recovery, undefined);
+  }
+
+  // Positive 2b: active + released lease + recoverable impl dispatch -> calls task-start first and uses post-start revision in recovery fence
+  {
+    const { executor, calls } = makeExecutor({
+      task_released_recoverable: {
+        status: "active",
+        iteration: 0,
+        revision: 9,
+        taskStartRevision: 10,
+        executions: [{ executionId: "exe_rel_rec", state: "active", iteration: 0 }],
+        lease: {
+          phase: "released",
+          executionId: "exe_rel_rec",
+          expiresAt: FUTURE,
+          actor: { principal: { personId: "person_zeyu" } },
+        },
+        dispatchRead: {
+          ok: true,
+          status: "ready",
+          taskId: "task_released_recoverable",
+          dispatches: [
+            closedDispatchRow("dispatch_stopped_rel", "stopped", {
+              executionId: "exe_rel_rec",
+              startedAt: "2026-12-14T22:00:00.000Z",
+              canRecover: true,
+            }),
+          ],
+        },
+      },
+    });
+    const res = await executor.startExistingTask!({
+      taskId: "task_released_recoverable",
+      principalPersonId: "person_zeyu",
+      agentId: "hydrogen",
+      dispatchKey: "dk-rel-rec",
+      idempotencyKey: "idem-rel-rec",
+    });
+    assert.equal(res.dispatchRuntimeSessionId, "rt_reuse_1");
+    assert.deepEqual(calls.taskStart, ["task_released_recoverable"]);
+    assert.deepEqual(calls.spawnRuntime[0]?.recovery, {
+      dispatchId: "dispatch_stopped_rel",
+      executionId: "exe_rel_rec",
+      expectedVersion: 10,
+    });
   }
 
   // Positive 2: active + none (released/null) OR own_expired + no in-flight dispatch -> calls task-start first, then spawnRuntime

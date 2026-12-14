@@ -64,17 +64,20 @@ function extractTaskSnapshot(evidence: Record<string, unknown> | null): {
   readonly task: {
     readonly taskId?: unknown;
     readonly status?: unknown;
+    readonly iteration?: unknown;
     readonly packageDisposition?: unknown;
   } | null;
   readonly lease: ResidentCeoLeaseSnapshot | null;
   readonly executions: readonly unknown[];
   readonly packagePath: string | null;
+  readonly revision: number | null;
 } {
   const task =
     evidence?.task && typeof evidence.task === "object" && !Array.isArray(evidence.task)
       ? (evidence.task as {
           readonly taskId?: unknown;
           readonly status?: unknown;
+          readonly iteration?: unknown;
           readonly packageDisposition?: unknown;
         })
       : null;
@@ -87,7 +90,11 @@ function extractTaskSnapshot(evidence: Record<string, unknown> | null): {
     typeof evidence?.packagePath === "string" && evidence.packagePath.trim().length > 0
       ? evidence.packagePath.trim()
       : null;
-  return { task, lease, executions, packagePath };
+  const revision =
+    typeof evidence?.revision === "number" && Number.isSafeInteger(evidence.revision) && evidence.revision >= 0
+      ? evidence.revision
+      : null;
+  return { task, lease, executions, packagePath, revision };
 }
 
 function requireUnblockedLease(
@@ -150,6 +157,41 @@ function findInFlightDispatchId(rows: readonly unknown[]): string | null {
     }
   }
   return null;
+}
+
+function findActiveExecutionId(task: { readonly iteration?: unknown }, executions: readonly unknown[]): string | null {
+  const iteration = typeof task.iteration === "number" ? task.iteration : null;
+  for (const raw of executions) {
+    const candidate = asRecord(raw);
+    if (candidate === null || candidate.state !== "active") continue;
+    if (iteration !== null && candidate.iteration !== iteration) continue;
+    if (typeof candidate.executionId === "string" && candidate.executionId.length > 0) {
+      return candidate.executionId;
+    }
+  }
+  return null;
+}
+
+function findRecoverableImplementationDispatchId(rows: readonly unknown[], executionId: string): string | null {
+  let latest: Record<string, unknown> | null = null;
+  let latestStartedAt = "";
+  for (const raw of rows) {
+    const row = asRecord(raw);
+    if (row === null) continue;
+    if (typeof row.dispatchId !== "string" || row.dispatchId.length === 0) continue;
+    if (row.executionId !== executionId) continue;
+    if (row.role === "reviewer" || row.role === "read-only") continue;
+    const startedAt = typeof row.startedAt === "string" ? row.startedAt : "";
+    if (latest === null || startedAt.localeCompare(latestStartedAt) >= 0) {
+      latest = row;
+      latestStartedAt = startedAt;
+    }
+  }
+  if (latest === null) return null;
+  const lifecycle = asRecord(latest.lifecycle);
+  const lcRules = lifecycle !== null ? asRecord(lifecycle.policy) : null;
+  const recoverable = lcRules?.canRecover;
+  return recoverable === true && typeof latest.dispatchId === "string" ? latest.dispatchId : null;
 }
 
 export const RESIDENT_CEO_MAX_DELEGATION_TURNS = 3;
@@ -437,7 +479,7 @@ export function makeResidentCeoExtendedActionMethods(
           residentCeoReceiptFailureMessage(shown, `Failed to inspect existing task ${input.taskId}.`),
         );
       }
-      const { task, lease } = extractTaskSnapshot(parseReceiptEvidence(shown.evidence));
+      const { task, lease, executions, revision } = extractTaskSnapshot(parseReceiptEvidence(shown.evidence));
       if (!task) {
         throw bridge.codedError("task_not_found", `Task ${input.taskId} was not found.`);
       }
@@ -451,6 +493,12 @@ export function makeResidentCeoExtendedActionMethods(
       const targetNodeId = input.targetNodeId ?? null;
       const isRemoteTargetNode = targetNodeId !== null && targetNodeId !== localNodeId;
       let needTaskStart = true;
+      let recoverySource: { readonly dispatchId: string; readonly executionId: string } | null = null;
+      let recoveryExpectedVersion: number | null =
+        revision ??
+        (typeof shown.revision === "number" && Number.isSafeInteger(shown.revision) && shown.revision >= 0
+          ? shown.revision
+          : null);
 
       if (task.status === "planned") {
         requireUnblockedLease(bridge, input.taskId, lease, null, nowIso());
@@ -509,6 +557,16 @@ export function makeResidentCeoExtendedActionMethods(
             `Active task ${input.taskId} already has an in-flight dispatch (${activeDispatchId}).`,
           );
         }
+        const activeExecutionId = findActiveExecutionId(task, executions);
+        if (activeExecutionId !== null) {
+          const recoverableDispatchId = findRecoverableImplementationDispatchId(
+            dispatchRead.dispatches,
+            activeExecutionId,
+          );
+          if (recoverableDispatchId !== null) {
+            recoverySource = { dispatchId: recoverableDispatchId, executionId: activeExecutionId };
+          }
+        }
         needTaskStart = ownership !== "own_active";
       }
 
@@ -523,10 +581,24 @@ export function makeResidentCeoExtendedActionMethods(
             ),
           );
         }
+        recoveryExpectedVersion =
+          started.outcome === "applied" &&
+          typeof started.revision === "number" &&
+          Number.isSafeInteger(started.revision) &&
+          started.revision >= 0
+            ? started.revision
+            : null;
       }
       let dispatchRuntimeSessionId: string | null = null;
       let dispatchError: string | null = null;
       if (input.agentId) {
+        const recoveryFence = recoverySource
+          ? {
+              dispatchId: recoverySource.dispatchId,
+              executionId: recoverySource.executionId,
+              ...(recoveryExpectedVersion === null ? {} : { expectedVersion: recoveryExpectedVersion }),
+            }
+          : null;
         const [spawned] = await Promise.allSettled([
           bridge.host.spawnRuntime(
             repoId,
@@ -536,7 +608,8 @@ export function makeResidentCeoExtendedActionMethods(
               ...(input.runtimeInstanceId ? { runtimeInstanceId: input.runtimeInstanceId } : {}),
               ...(input.model ? { model: input.model } : {}),
               prompt: input.prompt?.trim() || `Execute ${String(task.status)} task ${input.taskId}.`,
-              dispatchKey: input.dispatchKey,
+              dispatchKey: input.dispatchKey || input.idempotencyKey,
+              ...(recoveryFence ? { recovery: recoveryFence } : {}),
             },
             auth,
           ),
