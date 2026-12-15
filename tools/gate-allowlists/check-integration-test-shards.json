@@ -2890,6 +2890,151 @@
         "value": "packages/daemon/test/runtime-workspace-burst.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/runtime-execution-target.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/application/test/fact-event-service-decision-lifecycle.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/application/test/execution-lifecycle-integrity.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/application/test/fact-event-service-decision-read-model.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/application/test/execution-lifecycle-integrity.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/application/test/fact-event-service.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/application/test/execution-lifecycle-integrity.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/application/test/task-action-explanation-service.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/application/test/task-lifecycle-transition-service.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/application/test/work-member-projection.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/application/test/task-lifecycle-transition-service.test.ts (all 2 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-complete-edge-docs.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-respond-review-rework.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-completion-review-lowrisk.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-maintenance-acceptance.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-completion-review.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-maintenance-acceptance.integration.test.ts (all 22 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-core-query-pg.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-documents-list.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-lifecycle-rpc.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-dispatch-recovery.integration.test.ts (all 10 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-review-dispatch.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-execution-arrangement.integration.test.ts (all 30 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-surface-query.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-documents-list.integration.test.ts (all 13 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-surface.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts (all 16 test() and 1 subtest case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-wip.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-dispatch-recovery.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/task-worktree-concurrency.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-worktree.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/awaits-answer-gui.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/daemon-autostart-bridge.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/runtime-instance-gui-bridge.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/daemon-host-root-guard.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/runtime-instance-gui-bridge.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/e2e-probe-ambient-execution-credential.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/e2e-probe-fault-closure.test.mjs (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/e2e-probe-canonical-read-only.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/e2e-probe-fault-closure.test.mjs (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/gui-cli-writer-lock.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/gui-upgrade-profile-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/runtime-instance-gui-bridge.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/gui-write-receipt-settlement.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/repository-read-failure.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/runtime-instance-gui-bridge.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/service-bridge-entities-terminal.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/service-bridge.test.ts (all 4 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/service-bridge-repositories-attach.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/service-bridge.test.ts (all 2 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/task-assignment-gui.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/task-pin-gui.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/gui/test/task-rework-gui.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
       }
     ],
     "overBudgetFiles": []

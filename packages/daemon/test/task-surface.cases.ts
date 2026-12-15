@@ -1,5 +1,6 @@
-// harness-test-tier: integration
-import test, { describe, after, before } from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
+type HookFn = () => void | Promise<void>;
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import assert from "node:assert/strict";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
@@ -14,24 +15,26 @@ import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { actor, git, initRepo } from "./task-surface.fixtures.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
-import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 
 const ciBin = mkdtempSync(path.join(tmpdir(), "ha-submit-ci-bin-"));
+
 const originalPath = process.env.PATH;
-before(() => {
+
+export const hook_before_1: HookFn = () => {
   writeProviderExecutable(
     path.join(ciBin, "gh"),
     'if (process.argv[2] !== "run" || process.argv[3] !== "list") process.exit(1); console.log("[]");\n',
   );
   process.env.PATH = `${ciBin}${path.delimiter}${originalPath ?? ""}`;
-});
-after(() => {
+};
+
+export const hook_after_2: HookFn = () => {
   if (originalPath === undefined) delete process.env.PATH;
   else process.env.PATH = originalPath;
   removeTempRepository(ciBin);
-});
+};
 
-test("work owner appends without a lease while outsider and ordinary task require one, including cold replay", async (t) => {
+export const case_01: CaseFn = async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-work-progress-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   t.after(async () => {
@@ -95,9 +98,9 @@ test("work owner appends without a lease while outsider and ordinary task requir
   } finally {
     projection.close();
   }
-});
+};
 
-test("task create rejects ids that cannot form task entity references", async (t) => {
+export const case_02: CaseFn = async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-id-ref-"));
   initRepo(rootDir);
   const cell = await openRepoCell({
@@ -152,9 +155,9 @@ test("task create rejects ids that cannot form task entity references", async (t
   }
   const listed = await cell.run({ kind: "task-list" }, withPolicyGroup({ actor, source: "local" }, "admin"));
   assert.match(String(listed.evidence), /task-t0/u);
-});
+};
 
-test("task create publishes complete metadata and first-class relations survive cold rebuild", async () => {
+export const case_03: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-surface-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -286,9 +289,9 @@ test("task create publishes complete metadata and first-class relations survive 
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("task lifecycle mutations publish L1 events, exact documents, and replayable dispositions", async () => {
+export const case_04: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-lifecycle-surface-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -662,9 +665,9 @@ test("task lifecycle mutations publish L1 events, exact documents, and replayabl
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("a lifecycle rejection bound to a declared criterion reports the guard's own reason", async (t) => {
+export const case_05: CaseFn = async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-rejection-reason-"));
   initRepo(rootDir);
   const cell = await openRepoCell({
@@ -699,9 +702,9 @@ test("a lifecycle rejection bound to a declared criterion reports the guard's ow
   assert.equal(refused.unmetCriteria?.[0]?.ref, "task-lifecycle-review-transitions/review.validate");
   assert.match(String(refused.rejectionExplanation), /Current submitted execution candidates: none/u);
   assert.notEqual(refused.rejectionExplanation, refused.unmetCriteria?.[0]?.explain);
-});
+};
 
-test("cancellation and reinstatement are audited and terminal tasks require supersede instead of reopen", async () => {
+export const case_06: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-terminal-surface-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -845,9 +848,9 @@ test("cancellation and reinstatement are audited and terminal tasks require supe
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("aggregate-authored status events rebuild to the exact hot snapshot", async () => {
+export const case_07: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-status-replay-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -955,9 +958,9 @@ test("aggregate-authored status events rebuild to the exact hot snapshot", async
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("batch archive preflights every selected task before publishing any event", async () => {
+export const case_08: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-archive-preflight-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -999,9 +1002,9 @@ test("batch archive preflights every selected task before publishing any event",
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("contract migration keeps incomplete legacy L1 tasks in the manual queue", async () => {
+export const case_09: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-contract-manual-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -1069,9 +1072,9 @@ test("contract migration keeps incomplete legacy L1 tasks in the manual queue", 
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("task move refuses cyclic parents and the receipt names the landed work", async () => {
+export const case_10: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-move-guard-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -1136,9 +1139,9 @@ test("task move refuses cyclic parents and the receipt names the landed work", a
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("task move re-hangs a leased task while every other amendment stays fenced", async () => {
+export const case_11: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-move-lease-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -1217,9 +1220,9 @@ test("task move re-hangs a leased task while every other amendment stays fenced"
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("task amend refuses to retitle a plan with unsynced local edits, then retitles once synced", async () => {
+export const case_12: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-amend-prose-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -1278,7 +1281,7 @@ test("task amend refuses to retitle a plan with unsynced local edits, then retit
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
 async function waitForWorktree(cell: Awaited<ReturnType<typeof openRepoCell>>, receipt: { readonly opId: string }) {
   const shown = await cell.run(
@@ -1294,354 +1297,3 @@ async function waitForWorktree(cell: Awaited<ReturnType<typeof openRepoCell>>, r
   assert.equal(shown.wait?.state, "satisfied", JSON.stringify(shown));
   return shown;
 }
-
-describe("task-supersede-atomic", () => {
-  test("supersede with a new task accepts both events atomically and retries after rollback", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-supersede-atomic-")),
-      repoId = workspaceId("task-supersede-atomic"),
-      binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
-      action = {
-        kind: "task-supersede",
-        oldTaskId: "task_atomic_old",
-        title: "Atomic replacement",
-        slug: "atomic-replacement",
-        reason: "Replace the original scope atomically",
-      } as const;
-    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined,
-      failBeforeOutcome = false;
-    try {
-      initRepo(rootDir);
-      cell = await openRepoCell({
-        repoId,
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "task-supersede-atomic-first",
-        now: () => "2026-09-06T00:00:00.000Z",
-        killpoint: (point) => {
-          if (failBeforeOutcome && point === "after_event_write") {
-            failBeforeOutcome = false;
-            throw new Error("crash before command outcome");
-          }
-        },
-      });
-      const created = await cell.run(
-        { kind: "task-create", taskId: "task_atomic_old", title: "Original task" },
-        binding,
-      );
-      assert.equal(created.status, "accepted_durable", JSON.stringify(created));
-      const before = makeTaskEventReader({ repoId, rootDir }).read().revision;
-
-      failBeforeOutcome = true;
-      const rolledBack = await cell.run(action, binding);
-      assert.equal(rolledBack.outcome, "op_rejected", JSON.stringify(rolledBack));
-      assert.equal(rolledBack.acceptance, null);
-      const afterFailure = makeTaskEventReader({ repoId, rootDir });
-      assert.equal(afterFailure.read().revision, before);
-      assert.equal(afterFailure.readCommandOutcome(rolledBack.opId), null);
-      await afterFailure.drain();
-      assert.equal(cell.status().state, "unavailable");
-      assert.equal(cell.status().projectionReadable, true);
-      const listed = JSON.parse(String((await cell.run({ kind: "task-list" }, binding)).evidence)) as {
-        readonly rows: readonly { readonly taskId: string }[];
-      };
-      assert.deepEqual(
-        listed.rows.map(({ taskId }) => taskId),
-        ["task_atomic_old"],
-      );
-      const oldAfterFailure = JSON.parse(
-        String((await cell.run({ kind: "task-show", taskId: "task_atomic_old" }, binding)).evidence),
-      ) as { readonly task: { readonly packageDisposition?: string; readonly supersededBy?: string | null } };
-      assert.equal(oldAfterFailure.task.packageDisposition ?? "active", "active");
-      assert.equal(oldAfterFailure.task.supersededBy ?? null, null);
-
-      await cell.close();
-      cell = await openRepoCell({
-        repoId,
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "task-supersede-atomic-retry",
-        now: () => "2026-09-06T00:00:00.000Z",
-      });
-      const accepted = await cell.run(action, binding);
-      assert.equal(accepted.status, "accepted_durable", JSON.stringify(accepted));
-      assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
-      assert.equal(accepted.acceptance?.revisionFrom, before + 1);
-      assert.equal(accepted.acceptance?.revisionTo, before + 2);
-      assert.equal(accepted.acceptance?.memberOpIds.length, 2);
-      assert.equal(accepted.acceptance?.memberOpIds.at(-1), accepted.opId);
-      assert.equal(typeof accepted.replacementTaskId, "string");
-
-      const reader = makeTaskEventReader({ repoId, rootDir }),
-        members = accepted.acceptance?.memberOpIds.map((opId) => reader.readEvent(opId));
-      assert.deepEqual(
-        members?.map((event) => event?.type),
-        ["task_bootstrapped", "task_superseded"],
-      );
-      assert.equal(reader.read().revision, before + 2);
-      assert.deepEqual(reader.readCommandOutcome(accepted.opId)?.memberOpIds, accepted.acceptance?.memberOpIds);
-      await reader.drain();
-
-      const oldAfterRetry = JSON.parse(
-        String((await cell.run({ kind: "task-show", taskId: "task_atomic_old" }, binding)).evidence),
-      ) as {
-        readonly task: {
-          readonly status: string;
-          readonly packageDisposition: string;
-          readonly supersededBy: string | null;
-        };
-      };
-      assert.equal(oldAfterRetry.task.status, "cancelled");
-      assert.equal(oldAfterRetry.task.packageDisposition, "archived");
-      assert.equal(oldAfterRetry.task.supersededBy, accepted.replacementTaskId);
-      const replacement = await cell.run({ kind: "task-show", taskId: String(accepted.replacementTaskId) }, binding);
-      assert.equal(replacement.outcome, "applied", JSON.stringify(replacement));
-      const replay = await cell.run(action, binding);
-      assert.equal(replay.status, "accepted_durable", JSON.stringify(replay));
-      assert.equal(replay.opId, accepted.opId);
-      assert.equal(replay.replacementTaskId, accepted.replacementTaskId);
-      assert.deepEqual(replay.acceptance, accepted.acceptance);
-      const afterReplay = makeTaskEventReader({ repoId, rootDir });
-      assert.equal(afterReplay.read().revision, before + 2);
-      await afterReplay.drain();
-    } finally {
-      await cell?.close();
-      removeTempRepository(rootDir);
-    }
-  });
-
-  test("supersede derives replacement profiles from risk tiers", async (context) => {
-    for (const scenario of [
-      {
-        name: "automatically selected low-risk lightweight profile",
-        taskId: "task_supersede_low",
-        riskTier: "low",
-        sourceProfileId: undefined,
-        expectedProfileId: "lightweight",
-        createMode: undefined,
-      },
-      {
-        name: "normal-risk imported task with a lightweight profile",
-        taskId: "task_supersede_medium_imported",
-        riskTier: "medium",
-        sourceProfileId: "lightweight",
-        expectedProfileId: "baseline",
-        createMode: "import",
-      },
-    ] as const)
-      await context.test(scenario.name, async () => {
-        const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-supersede-profile-")),
-          repoId = workspaceId("task-supersede-profile"),
-          binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
-        let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-        try {
-          initRepo(rootDir);
-          cell = await openRepoCell({
-            repoId,
-            rootDir: canonicalRoot(rootDir),
-            ownerId: scenario.taskId,
-          });
-
-          const created = await cell.run(
-            {
-              kind: "task-create",
-              taskId: scenario.taskId,
-              title: `Original ${scenario.riskTier} task`,
-              workKind: "chore",
-              riskTier: scenario.riskTier,
-              ...(scenario.sourceProfileId === undefined ? {} : { profileId: scenario.sourceProfileId }),
-              ...(scenario.createMode === undefined ? {} : { createMode: scenario.createMode }),
-            },
-            binding,
-          );
-          assert.equal(created.outcome, "applied", JSON.stringify(created));
-          const before = makeTaskEventReader({ repoId, rootDir }),
-            original = before
-              .read()
-              .events.find((event) => event.schema === "task-bootstrap-event/v1" && event.taskId === scenario.taskId);
-          assert.ok(original?.schema === "task-bootstrap-event/v1");
-          assert.equal(original.payload.task.metadata.riskTier, scenario.riskTier);
-          assert.equal(
-            original.payload.task.metadata.profileId,
-            scenario.sourceProfileId ?? scenario.expectedProfileId,
-          );
-          await before.drain();
-
-          const superseded = await cell.run(
-            {
-              kind: "task-supersede",
-              oldTaskId: scenario.taskId,
-              title: `Replacement ${scenario.riskTier} task`,
-              reason: "Derive the profile from the declared risk tier",
-            },
-            binding,
-          );
-          assert.equal(superseded.outcome, "applied", JSON.stringify(superseded));
-          assert.equal(typeof superseded.replacementTaskId, "string");
-
-          const after = makeTaskEventReader({ repoId, rootDir }),
-            replacement = after
-              .read()
-              .events.find(
-                (event) => event.schema === "task-bootstrap-event/v1" && event.taskId === superseded.replacementTaskId,
-              );
-          assert.ok(replacement?.schema === "task-bootstrap-event/v1");
-          assert.equal(replacement.payload.task.metadata.riskTier, scenario.riskTier);
-          assert.equal(replacement.payload.task.metadata.profileId, scenario.expectedProfileId);
-          assert.equal(replacement.payload.task.metadata.riskTierFlowVersion, 1);
-          await after.drain();
-        } finally {
-          await cell?.close();
-          removeTempRepository(rootDir);
-        }
-      });
-  });
-
-  test("supersede lands an active task in cancelled and points the receipt at the replacement", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-supersede-active-")),
-      repoId = workspaceId("task-supersede-active"),
-      binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
-      oldTaskId = "task_active_old",
-      replacementTaskId = "task_active_replacement";
-    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-    try {
-      initRepo(rootDir);
-      cell = await openRepoCell({
-        repoId,
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "task-supersede-active",
-        now: () => "2026-09-07T00:00:00.000Z",
-      });
-      assert.equal(
-        (await cell.run({ kind: "task-create", taskId: oldTaskId, title: "Active original" }, binding)).outcome,
-        "applied",
-      );
-      assert.equal(
-        (
-          await cell.run(
-            { kind: "task-transition", taskId: oldTaskId, status: "blocked", reason: "Park before starting" },
-            binding,
-          )
-        ).outcome,
-        "applied",
-      );
-      assert.equal(
-        (
-          await cell.run(
-            { kind: "task-transition", taskId: oldTaskId, status: "active", reason: "Start the work" },
-            binding,
-          )
-        ).outcome,
-        "applied",
-      );
-      assert.equal(
-        (await cell.run({ kind: "task-create", taskId: replacementTaskId, title: "Replacement" }, binding)).outcome,
-        "applied",
-      );
-      const accepted = await cell.run(
-        {
-          kind: "task-supersede",
-          oldTaskId,
-          byTaskId: replacementTaskId,
-          confirm: oldTaskId,
-          reason: "Replacement carries the future work",
-        },
-        binding,
-      );
-      assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
-      assert.equal(accepted.status, "accepted_durable", JSON.stringify(accepted));
-
-      const shown = JSON.parse(
-        String((await cell.run({ kind: "task-show", taskId: oldTaskId }, binding)).evidence),
-      ) as {
-        readonly task: {
-          readonly status: string;
-          readonly packageDisposition: string;
-          readonly supersededBy: string | null;
-        };
-      };
-      assert.equal(shown.task.status, "cancelled");
-      assert.equal(shown.task.packageDisposition, "archived");
-      assert.equal(shown.task.supersededBy, replacementTaskId);
-
-      const reader = makeTaskEventReader({ repoId, rootDir }),
-        event = reader.readEvent(accepted.opId);
-      assert.equal(event?.type, "task_superseded");
-      assert.equal(event?.schema, "task-event/v1");
-      const recordedTask =
-        event?.schema === "task-event/v1" && event.type === "task_superseded" ? event.payload.task : null;
-      assert.equal(recordedTask?.status, "cancelled");
-      assert.notEqual(
-        `${recordedTask?.packageDisposition ?? "active"}/${recordedTask?.status}`,
-        "archived/active",
-        "a supersede event must never record the archived+active pair",
-      );
-      assert.deepEqual(
-        (accepted.next ?? []).map(({ command }) => command).filter((command) => command?.startsWith("ha task start")),
-        [],
-      );
-      assert.ok(
-        (accepted.next ?? []).some(({ command }) => command === `ha task show ${replacementTaskId}`),
-        JSON.stringify(accepted.next),
-      );
-      await reader.drain();
-    } finally {
-      await cell?.close();
-      removeTempRepository(rootDir);
-    }
-  });
-
-  test("supersede refuses while a task dispatch is unsettled", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-supersede-dispatch-")),
-      repoId = workspaceId("task-supersede-dispatch"),
-      binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
-      oldTaskId = "task_dispatch_old",
-      replacementTaskId = "task_dispatch_replacement",
-      dispatchId = "dispatch_333333333333333333333333";
-    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-    try {
-      initRepo(rootDir);
-      cell = await openRepoCell({
-        repoId,
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "task-supersede-dispatch",
-        now: () => "2026-09-07T00:00:00.000Z",
-      });
-      assert.equal(
-        (await cell.run({ kind: "task-create", taskId: oldTaskId, title: "Dispatched original" }, binding)).outcome,
-        "applied",
-      );
-      assert.equal(
-        (await cell.run({ kind: "task-create", taskId: replacementTaskId, title: "Replacement" }, binding)).outcome,
-        "applied",
-      );
-      openDispatchStream(rootDir, {
-        dispatchId,
-        taskId: oldTaskId,
-        executionId: null,
-        runtimeSessionId: "runtime_333333333333333333333333",
-        instanceId: "instance-1",
-        startedAt: "2026-09-07T00:00:00.000Z",
-      });
-      const rejected = await cell.run(
-        {
-          kind: "task-supersede",
-          oldTaskId,
-          byTaskId: replacementTaskId,
-          confirm: oldTaskId,
-          reason: "Replacing a task whose dispatch is still running",
-        },
-        binding,
-      );
-      assert.equal(rejected.outcome, "op_rejected", JSON.stringify(rejected));
-      assert.equal(rejected.code, "unsettled_dispatch");
-      const shown = JSON.parse(
-        String((await cell.run({ kind: "task-show", taskId: oldTaskId }, binding)).evidence),
-      ) as {
-        readonly task: { readonly packageDisposition?: string; readonly supersededBy?: string | null };
-      };
-      assert.equal(shown.task.packageDisposition ?? "active", "active");
-      assert.equal(shown.task.supersededBy ?? null, null);
-    } finally {
-      await cell?.close();
-      removeTempRepository(rootDir);
-    }
-  });
-});

@@ -1,11 +1,10 @@
-// harness-test-tier: integration
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
 import { executionId, fixture, owner, taskId } from "./task-completion-review.fixture.ts";
-
 import {
   grantTestPolicyGroups,
   revokeTestPolicyActions,
@@ -14,9 +13,6 @@ import {
 } from "./keycloak-policy.fixtures.ts";
 import { dispatchStreamPath, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 
-/** The principal that records rework-driving verdicts: a person of its own, so denying its
- * runtime-spawn (which kills the automatic worker continuation at admission) never touches the
- * owner's permissions this file's other tests rely on. A reviewer never needs to spawn. */
 const REWORK_REVIEWER_PERSON = "completion-rework-reviewer";
 
 type Receipt = Record<string, unknown>;
@@ -49,7 +45,6 @@ function runtimeSessionId(receipt: unknown): string {
   return session;
 }
 
-/** The reviewer's own process settles after registering; consent only stands on settled lanes. */
 async function settleReviewerDispatch(f: Awaited<ReturnType<typeof fixture>>): Promise<void> {
   const dispatch = f
     .events()
@@ -107,7 +102,7 @@ async function recordReview(
   );
 }
 
-test("submit enters independent review automatically and completion still requires owner consent", async (t) => {
+export const case_01: CaseFn = async (t) => {
   const f = await fixture(false, true, false, false, false, {
     autoSubmit: false,
     create: { riskTier: "high" },
@@ -158,9 +153,9 @@ test("submit enters independent review automatically and completion still requir
   } finally {
     await f.close();
   }
-});
+};
 
-test("complete starts submission, reports its reviewer dispatch, and accepts consent on the same entry", async () => {
+export const case_02: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     autoSubmit: false,
     create: { riskTier: "high" },
@@ -192,9 +187,9 @@ test("complete starts submission, reports its reviewer dispatch, and accepts con
   } finally {
     await f.close();
   }
-});
+};
 
-test("a low declaration raised to high freezes the assessed tier and consent without GUI acceptance", async () => {
+export const case_03: CaseFn = async () => {
   const f = await fixture(false, true, true, false, false, {
     autoSubmit: false,
     guiDelivery: true,
@@ -247,9 +242,9 @@ test("a low declaration raised to high freezes the assessed tier and consent wit
   } finally {
     await f.close();
   }
-});
+};
 
-test("a low-tier packages/gui delivery freezes no GUI acceptance gate", async () => {
+export const case_04: CaseFn = async () => {
   const f = await fixture(false, true, true, false, false, {
     autoSubmit: false,
     guiDelivery: true,
@@ -270,9 +265,9 @@ test("a low-tier packages/gui delivery freezes no GUI acceptance gate", async ()
   } finally {
     await f.close();
   }
-});
+};
 
-test("medium tier preserves the repository's resolved consent gate", async () => {
+export const case_05: CaseFn = async () => {
   const f = await fixture(false, true, true, false, false, {
     autoSubmit: false,
     create: { riskTier: "medium" },
@@ -290,9 +285,9 @@ test("medium tier preserves the repository's resolved consent gate", async () =>
   } finally {
     await f.close();
   }
-});
+};
 
-test("complete keeps the lightweight path free of review and consent", async () => {
+export const case_06: CaseFn = async () => {
   const f = await fixture(false, true, true, false, false, {
     autoSubmit: false,
     guiDelivery: true,
@@ -333,9 +328,9 @@ test("complete keeps the lightweight path free of review and consent", async () 
   } finally {
     await f.close();
   }
-});
+};
 
-test("a changes_requested verdict below the budget reopens rework in the same write", async () => {
+export const case_07: CaseFn = async () => {
   const f = await fixture();
   try {
     await f.install();
@@ -358,9 +353,9 @@ test("a changes_requested verdict below the budget reopens rework in the same wr
   } finally {
     await f.close();
   }
-});
+};
 
-test("automatic rework settles the submitting worker before launching its continuation", async () => {
+export const case_08: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, { autoSubmit: false, autoProviderSession: true });
   try {
     await f.install();
@@ -485,9 +480,9 @@ test("automatic rework settles the submitting worker before launching its contin
   } finally {
     await f.close();
   }
-});
+};
 
-test("the rework budget stops the loop and leaves the cut to the owner", async () => {
+export const case_09: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, { autoSubmit: false });
   try {
     await f.install();
@@ -547,9 +542,9 @@ test("the rework budget stops the loop and leaves the cut to the owner", async (
   } finally {
     await f.close();
   }
-});
+};
 
-test("concurrent review verdicts have one state-transition winner", async () => {
+export const case_10: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, { autoSubmit: false });
   try {
     await f.install();
@@ -590,9 +585,9 @@ test("concurrent review verdicts have one state-transition winner", async () => 
   } finally {
     await f.close();
   }
-});
+};
 
-test.skip("sibling complete refuses unfinished sources and missing facts, then closes B without execution or duplicate review", async () => {
+export const case_11: CaseFn = async () => {
   const f = await fixture(false, true, true, false, false, { autoSubmit: false });
   try {
     const target = "task-resolved-target";
@@ -640,9 +635,9 @@ test.skip("sibling complete refuses unfinished sources and missing facts, then c
   } finally {
     await f.close();
   }
-});
+};
 
-test("a done lightweight source without independent review cannot resolve a sibling", async () => {
+export const case_12: CaseFn = async () => {
   const f = await fixture(false, true, true, false, false, {
     guiDelivery: true,
     create: { riskTier: "low" },
@@ -676,13 +671,9 @@ test("a done lightweight source without independent review cannot resolve a sibl
   } finally {
     await f.close();
   }
-});
+};
 
-// 2026-10-23 (task_cffec8b1 / PR #3922): consent applied over an approved data-migration review
-// while the functional re-review was still running, and the owner merged on that receipt. Consent
-// is the owner's confirmation that every review lane on this cut concluded, not that one approved
-// verdict happens to exist.
-test("consent refuses an approved review while another review dispatch on the cut is still running", async () => {
+export const case_13: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
   });
@@ -728,9 +719,9 @@ test("consent refuses an approved review while another review dispatch on the cu
   } finally {
     await f.close();
   }
-});
+};
 
-test("consent ignores a failed reviewer dispatch only after its pending retry group is cancelled", async (t) => {
+export const case_14: CaseFn = async (t) => {
   const f = await fixture(1, true, false, false, false, {
     closeoutProfile: "standard",
     providerRoundBackoffBaseSeconds: 60,
@@ -784,14 +775,8 @@ test("consent ignores a failed reviewer dispatch only after its pending retry gr
   } finally {
     await f.close();
   }
-});
+};
 
-/**
- * The canonical terminal events recorded for one session, in ledger order. `runtime_session_cancelled`
- * already reduces liveness to `exited` (agent-runtime.ts:907-916), so the `runtime_session_exited` that
- * `publishTerminalOutcome` still attempts afterwards compiles to `no_changes` and writes nothing. The
- * cancel path's canonical sequence is therefore `cancelled → outcome_observed`.
- */
 function terminalEventsFor(
   f: Awaited<ReturnType<typeof fixture>>,
   runtimeSessionId: string,
@@ -808,13 +793,7 @@ function terminalEventsFor(
     .map((event) => ({ type: event.type, revision: event.workspaceRevision }));
 }
 
-// 2026-10-24 (task_89267edc): `cancelRuntime` awaits `publishExit`, which reaches its single
-// settlement entry and publishes the canonical outcome before `controlReceipt` builds the response
-// (runtime-spawn-control.ts:51 → runtime-spawn-settlement.ts:444/:450). So the receipt is already a
-// completion signal: when it resolves, the canonical outcome must be readable — no polling, no
-// `awaitOutcome`, no grace. The flake was this test dropping that receipt and then reading the ledger
-// at whatever point `awaitOutcome` happened to return, which is a different, earlier signal.
-test("a cancel receipt is returned only after the canonical outcome is readable", async () => {
+export const case_15: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
   });
@@ -846,9 +825,9 @@ test("a cancel receipt is returned only after the canonical outcome is readable"
   } finally {
     await f.close();
   }
-});
+};
 
-test("consent applies once every review dispatch on the cut reached its terminal verdict", async () => {
+export const case_16: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
   });
@@ -871,11 +850,9 @@ test("consent applies once every review dispatch on the cut reached its terminal
   } finally {
     await f.close();
   }
-});
+};
 
-// An owner can return a current cut before any reviewer has recorded a verdict. The owner reason is
-// the worker's continuation context, and the existing rework dispatch path still launches it.
-test("an owner returns an unreviewed cut to implementation", async () => {
+export const case_17: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, { autoSubmit: false });
   try {
     await f.install();
@@ -901,9 +878,9 @@ test("an owner returns an unreviewed cut to implementation", async () => {
   } finally {
     await f.close();
   }
-});
+};
 
-test("an owner rework with no provider session falls back to a fresh worker dispatch", async () => {
+export const case_18: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     autoSubmit: false,
     autoProviderSession: true,
@@ -1006,9 +983,9 @@ test("an owner rework with no provider session falls back to a fresh worker disp
   } finally {
     await f.close();
   }
-});
+};
 
-test("an owner can override the worker identity for a rework continuation", async () => {
+export const case_19: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     autoSubmit: false,
     autoProviderSession: true,
@@ -1079,12 +1056,9 @@ test("an owner can override the worker identity for a rework continuation", asyn
   } finally {
     await f.close();
   }
-});
+};
 
-// The owner's --agent names the declared identity; --instance only names the execution resource.
-// The continuation must therefore let the spawner resolve that Agent's model for the selected
-// instance, exactly like `ha agent run`, instead of pinning the previous dispatch's model.
-test("an agent override resolves the rework continuation model from the declaration", async () => {
+export const case_20: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     autoSubmit: false,
     autoProviderSession: true,
@@ -1162,11 +1136,9 @@ test("an agent override resolves the rework continuation model from the declarat
   } finally {
     await f.close();
   }
-});
+};
 
-// The rework is durable before the dispatch is attempted. A failure must say so and hand back
-// exactly the one command that re-dispatches the same identity instead of leaving a half-done cut.
-test("a failed rework continuation names the single resume command", async () => {
+export const case_21: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, { autoSubmit: false });
   try {
     await f.install();
@@ -1219,9 +1191,9 @@ test("a failed rework continuation names the single resume command", async () =>
   } finally {
     await f.close();
   }
-});
+};
 
-test("a worker resubmission after consented CI rework dispatches the next reviewer", async () => {
+export const case_22: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, { autoSubmit: false });
   try {
     await f.install();
@@ -1275,4 +1247,4 @@ test("a worker resubmission after consented CI rework dispatches the next review
   } finally {
     await f.close();
   }
-});
+};

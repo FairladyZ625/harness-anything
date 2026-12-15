@@ -1,5 +1,5 @@
-// harness-test-tier: integration
-import test, { describe } from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import assert from "node:assert/strict";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -24,7 +24,7 @@ import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak"
 import { parseDaemonReadResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
 import { serveKeycloak } from "./keycloak.fixtures.ts";
 
-test("wide task reads keep byte-identical unparameterized results and serve narrow pages through the cell", async () => {
+export const case_01: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-query-real-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -464,9 +464,9 @@ test("wide task reads keep byte-identical unparameterized results and serve narr
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("fact surface serves controlled types, GUI vocabulary, reclassify, and show without the retired search ingress", async () => {
+export const case_02: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-fact-query-real-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -565,9 +565,9 @@ test("fact surface serves controlled types, GUI vocabulary, reclassify, and show
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("task read surfaces, dry-runs, idempotency, structured input, and supersede facade stay closed", async () => {
+export const case_03: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-read-surface-")),
     repoId = workspaceId("task-read-surface");
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
@@ -836,9 +836,9 @@ test("task read surfaces, dry-runs, idempotency, structured input, and supersede
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("a lapsed lease stays readable through task show and releasable through task release", async () => {
+export const case_04: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-lease-exit-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   let clock = "2026-08-15T02:00:00.000Z";
@@ -999,9 +999,9 @@ test("a lapsed lease stays readable through task show and releasable through tas
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("a released round is re-enterable by its own execution and still refuses a second one", async () => {
+export const case_05: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-round-reenter-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -1122,9 +1122,9 @@ test("a released round is re-enterable by its own execution and still refuses a 
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("read commands report projection readiness instead of asserting canonical visibility", async () => {
+export const case_06: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-readiness-"));
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
@@ -1153,110 +1153,111 @@ test("read commands report projection readiness instead of asserting canonical v
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
+};
 
-describe("task-list-default-page", () => {
-  test("task list defaults to 50 rows and exposes a continuation cursor", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-list-default-page-"));
-    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-    try {
-      initRepo(rootDir);
-      cell = await openRepoCell({
-        repoId: workspaceId("task-list-default-page"),
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "task-list-default-page",
-        now: () => "2026-08-15T03:00:00.000Z",
-      });
-      const binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
-      for (let index = 0; index < 51; index += 1)
-        assert.equal(
-          (
-            await cell.run(
-              { kind: "task-create", taskId: `task_${String(index).padStart(2, "0")}`, title: `Task ${index}` },
-              binding,
-            )
-          ).outcome,
-          "applied",
-        );
-      const listed = evidence(await cell.run({ kind: "task-list" }, binding));
-      assert.equal(listed.rows.length, 50);
-      assert.equal(listed.page.limit, 50);
-      assert.equal(typeof listed.page.nextCursor, "string");
-    } finally {
-      await cell?.close();
-      removeTempRepository(rootDir);
-    }
-  });
-
-  test("completed work presentation agrees across reads while transitions retain raw planned state", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-work-presentation-"));
-    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-    try {
-      initRepo(rootDir);
-      cell = await openRepoCell({
-        repoId: workspaceId("task-work-presentation"),
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "task-work-presentation",
-        now: () => "2026-09-30T03:00:00.000Z",
-      });
-      const binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
-      for (const [taskId, parentTaskId] of [
-        ["task_a_root", null],
-        ["task_b_leaf", "task_a_root"],
-        ["task_c_open", null],
-      ]) {
-        assert.equal(
-          (
-            await cell.run(
-              { kind: "task-create", taskId, title: taskId, ...(parentTaskId ? { parentTaskId } : {}) },
-              binding,
-            )
-          ).outcome,
-          "applied",
-        );
+export function createScope_1() {
+  return {
+    case_07: (async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-list-default-page-"));
+      let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+      try {
+        initRepo(rootDir);
+        cell = await openRepoCell({
+          repoId: workspaceId("task-list-default-page"),
+          rootDir: canonicalRoot(rootDir),
+          ownerId: "task-list-default-page",
+          now: () => "2026-08-15T03:00:00.000Z",
+        });
+        const binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
+        for (let index = 0; index < 51; index += 1)
+          assert.equal(
+            (
+              await cell.run(
+                { kind: "task-create", taskId: `task_${String(index).padStart(2, "0")}`, title: `Task ${index}` },
+                binding,
+              )
+            ).outcome,
+            "applied",
+          );
+        const listed = evidence(await cell.run({ kind: "task-list" }, binding));
+        assert.equal(listed.rows.length, 50);
+        assert.equal(listed.page.limit, 50);
+        assert.equal(typeof listed.page.nextCursor, "string");
+      } finally {
+        await cell?.close();
+        removeTempRepository(rootDir);
       }
-      assert.equal(
-        (
-          await cell.run(
-            { kind: "task-transition", taskId: "task_b_leaf", status: "cancelled", reason: "Scope retired" },
-            binding,
-          )
-        ).outcome,
-        "applied",
-      );
-      const show = evidence(await cell.run({ kind: "task-show", taskId: "task_a_root" }, binding));
-      const works = evidence(await cell.run({ kind: "work-list", all: true }, binding));
-      const work = evidence(await cell.run({ kind: "work-show", taskId: "task_a_root" }, binding));
-      assert.equal(show.task.status, "cancelled");
-      assert.equal(works.rows.find((row) => row.taskId === "task_a_root").status, show.task.status);
-      assert.equal(work.root.status, show.task.status);
-      const planned = evidence(await cell.run({ kind: "task-list", status: "planned", limit: 1 }, binding));
-      assert.deepEqual(
-        planned.rows.map((row) => row.taskId),
-        ["task_c_open"],
-      );
-      assert.equal(planned.page.nextCursor, null);
-      const gui = await cell.read("repo.tasks.list");
-      assert.equal(gui.rows.find((row) => row.taskId === "task_a_root")!.snapshot.task!.status, show.task.status);
-      const agenda = await cell.read("repo.agenda.read");
-      assert.equal(
-        agenda.dispatchable.some((row) => row.taskId === "task_a_root"),
-        false,
-      );
-      // The writer still cancels the raw planned root, even though presentation already says cancelled.
-      const transition = await cell.run(
-        { kind: "task-transition", taskId: "task_a_root", status: "cancelled", reason: "Retire the root itself" },
-        binding,
-      );
-      assert.equal(transition.outcome, "applied", JSON.stringify(transition));
-    } finally {
-      await cell?.close();
-      removeTempRepository(rootDir);
-    }
-  });
-});
+    }) as CaseFn,
+    case_08: (async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-work-presentation-"));
+      let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+      try {
+        initRepo(rootDir);
+        cell = await openRepoCell({
+          repoId: workspaceId("task-work-presentation"),
+          rootDir: canonicalRoot(rootDir),
+          ownerId: "task-work-presentation",
+          now: () => "2026-09-30T03:00:00.000Z",
+        });
+        const binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
+        for (const [taskId, parentTaskId] of [
+          ["task_a_root", null],
+          ["task_b_leaf", "task_a_root"],
+          ["task_c_open", null],
+        ]) {
+          assert.equal(
+            (
+              await cell.run(
+                { kind: "task-create", taskId, title: taskId, ...(parentTaskId ? { parentTaskId } : {}) },
+                binding,
+              )
+            ).outcome,
+            "applied",
+          );
+        }
+        assert.equal(
+          (
+            await cell.run(
+              { kind: "task-transition", taskId: "task_b_leaf", status: "cancelled", reason: "Scope retired" },
+              binding,
+            )
+          ).outcome,
+          "applied",
+        );
+        const show = evidence(await cell.run({ kind: "task-show", taskId: "task_a_root" }, binding));
+        const works = evidence(await cell.run({ kind: "work-list", all: true }, binding));
+        const work = evidence(await cell.run({ kind: "work-show", taskId: "task_a_root" }, binding));
+        assert.equal(show.task.status, "cancelled");
+        assert.equal(works.rows.find((row) => row.taskId === "task_a_root").status, show.task.status);
+        assert.equal(work.root.status, show.task.status);
+        const planned = evidence(await cell.run({ kind: "task-list", status: "planned", limit: 1 }, binding));
+        assert.deepEqual(
+          planned.rows.map((row) => row.taskId),
+          ["task_c_open"],
+        );
+        assert.equal(planned.page.nextCursor, null);
+        const gui = await cell.read("repo.tasks.list");
+        assert.equal(gui.rows.find((row) => row.taskId === "task_a_root")!.snapshot.task!.status, show.task.status);
+        const agenda = await cell.read("repo.agenda.read");
+        assert.equal(
+          agenda.dispatchable.some((row) => row.taskId === "task_a_root"),
+          false,
+        );
+        // The writer still cancels the raw planned root, even though presentation already says cancelled.
+        const transition = await cell.run(
+          { kind: "task-transition", taskId: "task_a_root", status: "cancelled", reason: "Retire the root itself" },
+          binding,
+        );
+        assert.equal(transition.outcome, "applied", JSON.stringify(transition));
+      } finally {
+        await cell?.close();
+        removeTempRepository(rootDir);
+      }
+    }) as CaseFn,
+  };
+}
 
-describe("task-read-set", () => {
+export function createScope_2() {
   const binding = withPolicyGroup(
     {
       actor: {
@@ -1267,7 +1268,6 @@ describe("task-read-set", () => {
     },
     "contributor",
   );
-
   interface ReadSetEvidence {
     readonly schema: string;
     readonly taskRef: string;
@@ -1284,8 +1284,6 @@ describe("task-read-set", () => {
     readonly blockedReasons: readonly { readonly code: string }[];
     readonly projectionCut: { readonly status: string; readonly watermark: number; readonly sourceRevision: number };
   }
-
-  /** Byte-level content of the ledger's task packages, so a read that writes is visible. */
   function taskPackageFingerprint(rootDir: string): readonly string[] {
     const base = path.join(rootDir, "harness", "tasks");
     return readdirSync(base, { recursive: true, encoding: "utf8" })
@@ -1298,41 +1296,95 @@ describe("task-read-set", () => {
             .digest("hex")}`,
       );
   }
+  return {
+    case_09: (async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-read-set-"));
+      initRepo(rootDir);
+      const repoId = workspaceId("task-read-set"),
+        cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "task-read-set-test" });
+      try {
+        for (const [taskId, title] of [
+          ["task_read_set_host", "Read set host"],
+          ["task_read_set_required", "Required dependency"],
+          ["task_read_set_related", "Related sibling"],
+          ["task_read_set_late", "Late sibling"],
+          ["task_read_set_isolated", "Isolated task"],
+        ] as const) {
+          const created = await cell.run({ kind: "task-create", taskId, title }, binding);
+          assert.equal(created.outcome, "applied");
+          // Complete setup publication before fingerprinting reads; acceptance alone leaves the follower running.
+          await waitForFixturePublication(cell, created.opId, binding);
+        }
 
-  test("task read-set derives one ordered projection per cut and never writes back", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-read-set-"));
-    initRepo(rootDir);
-    const repoId = workspaceId("task-read-set"),
-      cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "task-read-set-test" });
-    try {
-      for (const [taskId, title] of [
-        ["task_read_set_host", "Read set host"],
-        ["task_read_set_required", "Required dependency"],
-        ["task_read_set_related", "Related sibling"],
-        ["task_read_set_late", "Late sibling"],
-        ["task_read_set_isolated", "Isolated task"],
-      ] as const) {
-        const created = await cell.run({ kind: "task-create", taskId, title }, binding);
-        assert.equal(created.outcome, "applied");
-        // Complete setup publication before fingerprinting reads; acceptance alone leaves the follower running.
-        await waitForFixturePublication(cell, created.opId, binding);
-      }
+        for (const [targetRef, relationType, rationale] of [
+          ["task/task_read_set_required", "depends-on", "The host waits for the required dependency."],
+          ["task/task_read_set_related", "relates", "The sibling shares the same surface."],
+        ] as const)
+          assert.equal(
+            (
+              await cell.run(
+                {
+                  kind: "relation-relate",
+                  sourceRef: "task/task_read_set_host",
+                  targetRef,
+                  relationType,
+                  direction: "directed",
+                  origin: "declared",
+                  rationale,
+                  expectedVersion: 0,
+                },
+                binding,
+              )
+            ).outcome,
+            "applied",
+          );
 
-      for (const [targetRef, relationType, rationale] of [
-        ["task/task_read_set_required", "depends-on", "The host waits for the required dependency."],
-        ["task/task_read_set_related", "relates", "The sibling shares the same surface."],
-      ] as const)
+        const readSet = async (taskId: string) => await cell.run({ kind: "task-read-set", taskId }, binding),
+          warmed = await readSet("task_read_set_host");
+        assert.equal(warmed.outcome, "applied", JSON.stringify(warmed));
+
+        const fingerprintBefore = taskPackageFingerprint(rootDir),
+          eventsBefore = makeTaskEventReader({ repoId, rootDir }).read().events.length,
+          first = JSON.parse(String((await readSet("task_read_set_host")).evidence)) as ReadSetEvidence,
+          second = JSON.parse(String((await readSet("task_read_set_host")).evidence)) as ReadSetEvidence;
+
+        // (1) Two resolutions at the same cut agree field by field.
+        assert.deepEqual(first, second);
+        assert.equal(first.schema, "read-set/v1");
+        assert.deepEqual(
+          first.entries.map(({ entityRef, required, authority, whyIncluded }) => [
+            entityRef,
+            required,
+            authority,
+            whyIncluded.type,
+          ]),
+          [
+            ["task/task_read_set_required", true, "historical", "depends-on"],
+            ["task/task_read_set_related", false, "historical", "relates"],
+          ],
+        );
+        assert.match(String(first.entries[0]?.locator), /^tasks\/task_read_set_required/u);
+        assert.equal(first.entries[0]?.freshness, "current");
+        assert.equal(first.entries[0]?.whyIncluded.source, "task-relation");
+        assert.equal(first.blocked, false);
+        assert.deepEqual(first.blockedReasons, []);
+
+        // (3) Resolving wrote nothing: no ledger event, no byte changed in any task package.
+        assert.deepEqual(taskPackageFingerprint(rootDir), fingerprintBefore);
+        assert.equal(makeTaskEventReader({ repoId, rootDir }).read().events.length, eventsBefore);
+
+        // (2) The answer is bound to the cut, not to who ran first.
         assert.equal(
           (
             await cell.run(
               {
                 kind: "relation-relate",
                 sourceRef: "task/task_read_set_host",
-                targetRef,
-                relationType,
+                targetRef: "task/task_read_set_late",
+                relationType: "relates",
                 direction: "directed",
                 origin: "declared",
-                rationale,
+                rationale: "A late edge must appear in the next cut, not the previous one.",
                 expectedVersion: 0,
               },
               binding,
@@ -1340,416 +1392,365 @@ describe("task-read-set", () => {
           ).outcome,
           "applied",
         );
+        const third = JSON.parse(String((await readSet("task_read_set_host")).evidence)) as ReadSetEvidence;
+        assert.ok(
+          third.projectionCut.sourceRevision > first.projectionCut.sourceRevision,
+          `${third.projectionCut.sourceRevision} must advance past ${first.projectionCut.sourceRevision}`,
+        );
+        assert.deepEqual(
+          third.entries.map(({ entityRef }) => entityRef),
+          ["task/task_read_set_required", "task/task_read_set_late", "task/task_read_set_related"],
+        );
 
-      const readSet = async (taskId: string) => await cell.run({ kind: "task-read-set", taskId }, binding),
-        warmed = await readSet("task_read_set_host");
-      assert.equal(warmed.outcome, "applied", JSON.stringify(warmed));
+        // Negative control: no active edges yields an empty set, not an error or a filename search.
+        const isolated = JSON.parse(String((await readSet("task_read_set_isolated")).evidence)) as ReadSetEvidence;
+        assert.deepEqual(isolated.entries, []);
+        assert.equal(isolated.blocked, false);
+        assert.equal(isolated.taskRef, "task/task_read_set_isolated");
 
-      const fingerprintBefore = taskPackageFingerprint(rootDir),
-        eventsBefore = makeTaskEventReader({ repoId, rootDir }).read().events.length,
-        first = JSON.parse(String((await readSet("task_read_set_host")).evidence)) as ReadSetEvidence,
-        second = JSON.parse(String((await readSet("task_read_set_host")).evidence)) as ReadSetEvidence;
+        const moved = await cell.run(
+          {
+            kind: "task-amend",
+            taskId: "task_read_set_isolated",
+            patches: [{ field: "parentTaskId", value: "task_read_set_host" }],
+          },
+          binding,
+        );
+        assert.equal(moved.outcome, "applied", JSON.stringify(moved));
+        const inherited = JSON.parse(String((await readSet("task_read_set_isolated")).evidence)) as ReadSetEvidence;
+        assert.equal(inherited.blocked, false, JSON.stringify(inherited));
+        assert.equal(inherited.entries.length, 1);
+        assert.equal(inherited.entries[0]?.entityRef, "task/task_read_set_host");
+        assert.equal(inherited.entries[0]?.whyIncluded.source, "ancestor");
+        assert.equal(inherited.entries[0]?.required, true);
+        assert.equal(inherited.entries[0]?.authority, "normative");
+        assert.match(String(inherited.entries[0]?.locator), /task_plan\.md$/u);
+        assert.equal(typeof inherited.entries[0]?.contentVersion, "number");
 
-      // (1) Two resolutions at the same cut agree field by field.
-      assert.deepEqual(first, second);
-      assert.equal(first.schema, "read-set/v1");
-      assert.deepEqual(
-        first.entries.map(({ entityRef, required, authority, whyIncluded }) => [
-          entityRef,
-          required,
-          authority,
-          whyIncluded.type,
-        ]),
-        [
-          ["task/task_read_set_required", true, "historical", "depends-on"],
-          ["task/task_read_set_related", false, "historical", "relates"],
-        ],
-      );
-      assert.match(String(first.entries[0]?.locator), /^tasks\/task_read_set_required/u);
-      assert.equal(first.entries[0]?.freshness, "current");
-      assert.equal(first.entries[0]?.whyIncluded.source, "task-relation");
-      assert.equal(first.blocked, false);
-      assert.deepEqual(first.blockedReasons, []);
-
-      // (3) Resolving wrote nothing: no ledger event, no byte changed in any task package.
-      assert.deepEqual(taskPackageFingerprint(rootDir), fingerprintBefore);
-      assert.equal(makeTaskEventReader({ repoId, rootDir }).read().events.length, eventsBefore);
-
-      // (2) The answer is bound to the cut, not to who ran first.
-      assert.equal(
-        (
-          await cell.run(
-            {
-              kind: "relation-relate",
-              sourceRef: "task/task_read_set_host",
-              targetRef: "task/task_read_set_late",
-              relationType: "relates",
-              direction: "directed",
-              origin: "declared",
-              rationale: "A late edge must appear in the next cut, not the previous one.",
-              expectedVersion: 0,
-            },
-            binding,
-          )
-        ).outcome,
-        "applied",
-      );
-      const third = JSON.parse(String((await readSet("task_read_set_host")).evidence)) as ReadSetEvidence;
-      assert.ok(
-        third.projectionCut.sourceRevision > first.projectionCut.sourceRevision,
-        `${third.projectionCut.sourceRevision} must advance past ${first.projectionCut.sourceRevision}`,
-      );
-      assert.deepEqual(
-        third.entries.map(({ entityRef }) => entityRef),
-        ["task/task_read_set_required", "task/task_read_set_late", "task/task_read_set_related"],
-      );
-
-      // Negative control: no active edges yields an empty set, not an error or a filename search.
-      const isolated = JSON.parse(String((await readSet("task_read_set_isolated")).evidence)) as ReadSetEvidence;
-      assert.deepEqual(isolated.entries, []);
-      assert.equal(isolated.blocked, false);
-      assert.equal(isolated.taskRef, "task/task_read_set_isolated");
-
-      const moved = await cell.run(
-        {
-          kind: "task-amend",
-          taskId: "task_read_set_isolated",
-          patches: [{ field: "parentTaskId", value: "task_read_set_host" }],
-        },
-        binding,
-      );
-      assert.equal(moved.outcome, "applied", JSON.stringify(moved));
-      const inherited = JSON.parse(String((await readSet("task_read_set_isolated")).evidence)) as ReadSetEvidence;
-      assert.equal(inherited.blocked, false, JSON.stringify(inherited));
-      assert.equal(inherited.entries.length, 1);
-      assert.equal(inherited.entries[0]?.entityRef, "task/task_read_set_host");
-      assert.equal(inherited.entries[0]?.whyIncluded.source, "ancestor");
-      assert.equal(inherited.entries[0]?.required, true);
-      assert.equal(inherited.entries[0]?.authority, "normative");
-      assert.match(String(inherited.entries[0]?.locator), /task_plan\.md$/u);
-      assert.equal(typeof inherited.entries[0]?.contentVersion, "number");
-
-      // Negative control: an unknown id and a short prefix of a real id are the same not-found
-      // answer from the shared judgment, naming the id that was asked for.
-      for (const absent of ["task_read_set_absent", "task_read_set_ho"]) {
-        const missing = await readSet(absent);
-        assert.equal(missing.outcome, "op_rejected", JSON.stringify(missing));
-        assert.equal(missing.code, "task_not_found", JSON.stringify(missing));
-        assert.match(String(missing.rejectionExplanation), new RegExp(`${absent} does not exist`, "u"));
+        // Negative control: an unknown id and a short prefix of a real id are the same not-found
+        // answer from the shared judgment, naming the id that was asked for.
+        for (const absent of ["task_read_set_absent", "task_read_set_ho"]) {
+          const missing = await readSet(absent);
+          assert.equal(missing.outcome, "op_rejected", JSON.stringify(missing));
+          assert.equal(missing.code, "task_not_found", JSON.stringify(missing));
+          assert.match(String(missing.rejectionExplanation), new RegExp(`${absent} does not exist`, "u"));
+        }
+      } finally {
+        await cell.close();
+        removeTempRepository(rootDir);
       }
-    } finally {
-      await cell.close();
-      removeTempRepository(rootDir);
-    }
-  });
-
-  test("generated provenance edges do not trigger counterpart reads", async () => {
-    const { readTaskReadSet } = await import("@harness-anything/application");
-    const cut = { status: "ready" as const, watermark: 1, sourceRevision: 1 };
-    const taskRef = "task/task_host";
-    const generated = Array.from({ length: 34_000 }, (_, index) => ({
-      relationId: `rel_generated_${index}`,
-      sourceRef: taskRef,
-      targetRef: `execution/exe_${index}`,
-      relationType: "executes",
-      direction: "directed",
-      state: "active",
-      strength: "strong",
-      origin: "generated",
-      freshness: "current",
-      rationale: "execution provenance",
-      targetObservedVersion: 1,
-      currentTargetVersion: 1,
-    }));
-    const explicit = {
-      relationId: "rel_required",
-      sourceRef: taskRef,
-      targetRef: "task/task_required",
-      relationType: "depends-on",
-      direction: "directed",
-      state: "active",
-      strength: "strong",
-      origin: "declared",
-      freshness: "current",
-      rationale: "required task",
-      targetObservedVersion: 1,
-      currentTargetVersion: 1,
-    };
-    let witnessReads = 0;
-    const indexQueries: string[][] = [];
-    const projection = {
-      readTaskIndex: (query: { taskIds: string[] }) => {
-        indexQueries.push(query.taskIds);
-        return {
+    }) as CaseFn,
+    case_10: (async () => {
+      const { readTaskReadSet } = await import("@harness-anything/application");
+      const cut = { status: "ready" as const, watermark: 1, sourceRevision: 1 };
+      const taskRef = "task/task_host";
+      const generated = Array.from({ length: 34_000 }, (_, index) => ({
+        relationId: `rel_generated_${index}`,
+        sourceRef: taskRef,
+        targetRef: `execution/exe_${index}`,
+        relationType: "executes",
+        direction: "directed",
+        state: "active",
+        strength: "strong",
+        origin: "generated",
+        freshness: "current",
+        rationale: "execution provenance",
+        targetObservedVersion: 1,
+        currentTargetVersion: 1,
+      }));
+      const explicit = {
+        relationId: "rel_required",
+        sourceRef: taskRef,
+        targetRef: "task/task_required",
+        relationType: "depends-on",
+        direction: "directed",
+        state: "active",
+        strength: "strong",
+        origin: "declared",
+        freshness: "current",
+        rationale: "required task",
+        targetObservedVersion: 1,
+        currentTargetVersion: 1,
+      };
+      let witnessReads = 0;
+      const indexQueries: string[][] = [];
+      const projection = {
+        readTaskIndex: (query: { taskIds: string[] }) => {
+          indexQueries.push(query.taskIds);
+          return {
+            ...cut,
+            rows: query.taskIds.includes("task_required")
+              ? [{ taskId: "task_required", packagePath: "tasks/required" }]
+              : [],
+          };
+        },
+        readRelationQuery: () => ({ ...cut, rows: [...generated, explicit] }),
+        readEntityVersionWitness: (entityRef: string) => {
+          witnessReads += 1;
+          return { entityRef, freshness: "current", currentVersion: 1 };
+        },
+        read: () => {
+          throw new Error("generated edges need no task read");
+        },
+        readDocumentMetadata: () => ({
           ...cut,
-          rows: query.taskIds.includes("task_required")
-            ? [{ taskId: "task_required", packagePath: "tasks/required" }]
-            : [],
-        };
-      },
-      readRelationQuery: () => ({ ...cut, rows: [...generated, explicit] }),
-      readEntityVersionWitness: (entityRef: string) => {
-        witnessReads += 1;
-        return { entityRef, freshness: "current", currentVersion: 1 };
-      },
-      read: () => {
-        throw new Error("generated edges need no task read");
-      },
-      readDocumentMetadata: () => ({ ...cut, document: { path: "tasks/required/task_plan.md", workspaceRevision: 1 } }),
-    } as unknown as Parameters<typeof readTaskReadSet>[0];
-    const result = readTaskReadSet(projection, "task_host");
-    assert.equal(result.entries.length, 1);
-    assert.equal(result.blocked, false);
-    assert.equal(witnessReads, 1);
-    assert.deepEqual(indexQueries, [["task_host"], ["task_required"]]);
-  });
-});
+          document: { path: "tasks/required/task_plan.md", workspaceRevision: 1 },
+        }),
+      } as unknown as Parameters<typeof readTaskReadSet>[0];
+      const result = readTaskReadSet(projection, "task_host");
+      assert.equal(result.entries.length, 1);
+      assert.equal(result.blocked, false);
+      assert.equal(witnessReads, 1);
+      assert.deepEqual(indexQueries, [["task_host"], ["task_required"]]);
+    }) as CaseFn,
+  };
+}
 
-describe("task-action-explanation-read", () => {
+export function createScope_3() {
   const method = "repo.entity.actions.explain" as const,
     requestSchema = "entity-action-explain-request/v1" as const,
     fixedNow = "2026-08-31T01:00:00.000Z";
-
-  test("typed Entity Action read preserves one cut for 1..500 refs and has no write side effects", async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-action-explain-")),
-      repoId = workspaceId("action-explain"),
-      realm = await serveKeycloak(),
-      provider = new KeycloakPolicyAdapter(
-        { url: realm.url, realm: "harness", resourceServerClientId: "harness-center" },
-        realm.fetch,
-      ),
-      binding = {
-        actor,
-        source: "local" as const,
-        identityAuthorization: {
-          session: {
-            provider,
-            personId: actor.principal.personId,
-            accessToken: realm.keycloak.account(actor.principal.personId),
-            url: realm.url,
-            realm: "harness",
-            clientId: "harness-center",
-          },
-        },
-      };
-    realm.keycloak.permit(actor.principal.personId, "action-explain", ["task-create"]);
-    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-    try {
-      initRepo(rootDir);
-      cell = await openRepoCell({
-        repoId,
-        rootDir: canonicalRoot(rootDir),
-        ownerId: "action-explain-local",
-        now: () => fixedNow,
-      });
-      const created = await cell.run(
-        { kind: "task-create", taskId: "task-explain", title: "Explain typed daemon read" },
-        binding,
-      );
-      assert.equal(created.outcome, "applied", JSON.stringify(created));
-      await waitForFixturePublication(cell, created.opId, binding);
-      await cell.read("repo.tasks.list");
-
-      const observerStore = makeTaskEventReader({ repoId, rootDir }),
-        observerProjection = makeTaskProjection({ rootDir, eventStore: observerStore, now: () => fixedNow }),
-        beforeStream = observerStore.read(),
-        beforeHead = observerStore.readHead(),
-        beforeLease = observerProjection.currentLease("task-explain", fixedNow),
-        beforeDigest = observerProjection.readStateDigest(),
-        beforeStatus = cell.status(),
-        beforeWorktree = git(rootDir, "status", "--porcelain=v1"),
-        one = await cell.read(
-          method,
-          { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
-          binding,
+  function git(rootDir: string, ...args: readonly string[]): string {
+    return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
+  }
+  return {
+    case_11: (async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "ha-action-explain-")),
+        repoId = workspaceId("action-explain"),
+        realm = await serveKeycloak(),
+        provider = new KeycloakPolicyAdapter(
+          { url: realm.url, realm: "harness", resourceServerClientId: "harness-center" },
+          realm.fetch,
         ),
-        fiveHundred = await cell.read(
+        binding = {
+          actor,
+          source: "local" as const,
+          identityAuthorization: {
+            session: {
+              provider,
+              personId: actor.principal.personId,
+              accessToken: realm.keycloak.account(actor.principal.personId),
+              url: realm.url,
+              realm: "harness",
+              clientId: "harness-center",
+            },
+          },
+        };
+      realm.keycloak.permit(actor.principal.personId, "action-explain", ["task-create"]);
+      let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+      try {
+        initRepo(rootDir);
+        cell = await openRepoCell({
+          repoId,
+          rootDir: canonicalRoot(rootDir),
+          ownerId: "action-explain-local",
+          now: () => fixedNow,
+        });
+        const created = await cell.run(
+          { kind: "task-create", taskId: "task-explain", title: "Explain typed daemon read" },
+          binding,
+        );
+        assert.equal(created.outcome, "applied", JSON.stringify(created));
+        await waitForFixturePublication(cell, created.opId, binding);
+        await cell.read("repo.tasks.list");
+
+        const observerStore = makeTaskEventReader({ repoId, rootDir }),
+          observerProjection = makeTaskProjection({ rootDir, eventStore: observerStore, now: () => fixedNow }),
+          beforeStream = observerStore.read(),
+          beforeHead = observerStore.readHead(),
+          beforeLease = observerProjection.currentLease("task-explain", fixedNow),
+          beforeDigest = observerProjection.readStateDigest(),
+          beforeStatus = cell.status(),
+          beforeWorktree = git(rootDir, "status", "--porcelain=v1"),
+          one = await cell.read(
+            method,
+            { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
+            binding,
+          ),
+          fiveHundred = await cell.read(
+            method,
+            {
+              schema: requestSchema,
+              mode: "object",
+              entityKind: null,
+              refs: Array.from({ length: 500 }, () => "task/task-explain"),
+            },
+            binding,
+          );
+        assert.equal(one.schema, "entity-action-explanation/v1");
+        assert.equal(one.mode, "object");
+        assert.equal(fiveHundred.subjects.length, 500);
+        assert.equal(fiveHundred.evaluatedAtCut, one.evaluatedAtCut);
+        assert.equal(
+          new Set(fiveHundred.subjects.flatMap(({ actions }) => actions.map(({ evaluatedAtCut }) => evaluatedAtCut)))
+            .size,
+          1,
+        );
+        // dec_4190D5EA63D9DD208CE946F133 adds Task-owned claim, publish, revoke and re-run.
+        // Owner 2026-10-21 B3 deletes task-code-doc-reconcile and task-code-doc-repoint with the mechanism.
+        // dec_E369B8616F50A6208B293997E7/CH5 (W2-2) deletes task-adjudicate with the manual corridor.
+        // dec_4352DFAC7C16D1624944D780D7/CH1 adds task-respond-review.
+        // The catalog-runtime mutation set contributes ten invocation-validated Task actions.
+        // dec_6C9E3399972A2F06C046BA89DC/CH1 adds the shared EntityRef pin and unpin actions.
+        // task_b61f743f47a04298a7a96704e0 adds the declared-source witness-run action.
+        // Node-local document materialization is also a declared Task action.
+        // task_734306f7d3c266e1a88aa81388 adds controlled PR actions pr-rerun-failed, pr-update-branch, and land (39 -> 42).
+        assert.equal(one.subjects[0]!.actions.length, 42);
+        assert.ok(one.subjects[0]!.actions.some(({ action }) => action.id === "transfer-owner"));
+        assert.equal(
+          one.subjects[0]!.actions.some(({ action }) => action.id === "witness-run"),
+          true,
+        );
+        assert.equal(
+          one.subjects[0]!.actions.some(({ action }) => action.kind.startsWith("task-code-doc-")),
+          false,
+        );
+        assert.deepEqual(one.subjects[0]!.actions[0]!.authorizationDecision?.actor, actor);
+        assert.doesNotThrow(() => parseDaemonReadResult(method, fiveHundred));
+
+        const failures = await cell.read(
           method,
           {
             schema: requestSchema,
             mode: "object",
             entityKind: null,
-            refs: Array.from({ length: 500 }, () => "task/task-explain"),
+            refs: ["not-a-ref", "task/task-missing", "fact/F-ABCDEFGH", "other:task/task-explain"],
           },
           binding,
         );
-      assert.equal(one.schema, "entity-action-explanation/v1");
-      assert.equal(one.mode, "object");
-      assert.equal(fiveHundred.subjects.length, 500);
-      assert.equal(fiveHundred.evaluatedAtCut, one.evaluatedAtCut);
-      assert.equal(
-        new Set(fiveHundred.subjects.flatMap(({ actions }) => actions.map(({ evaluatedAtCut }) => evaluatedAtCut)))
-          .size,
-        1,
-      );
-      // dec_4190D5EA63D9DD208CE946F133 adds Task-owned claim, publish, revoke and re-run.
-      // Owner 2026-10-21 B3 deletes task-code-doc-reconcile and task-code-doc-repoint with the mechanism.
-      // dec_E369B8616F50A6208B293997E7/CH5 (W2-2) deletes task-adjudicate with the manual corridor.
-      // dec_4352DFAC7C16D1624944D780D7/CH1 adds task-respond-review.
-      // The catalog-runtime mutation set contributes ten invocation-validated Task actions.
-      // dec_6C9E3399972A2F06C046BA89DC/CH1 adds the shared EntityRef pin and unpin actions.
-      // task_b61f743f47a04298a7a96704e0 adds the declared-source witness-run action.
-      // Node-local document materialization is also a declared Task action.
-      // task_734306f7d3c266e1a88aa81388 adds controlled PR actions pr-rerun-failed, pr-update-branch, and land (39 -> 42).
-      assert.equal(one.subjects[0]!.actions.length, 42);
-      assert.ok(one.subjects[0]!.actions.some(({ action }) => action.id === "transfer-owner"));
-      assert.equal(
-        one.subjects[0]!.actions.some(({ action }) => action.id === "witness-run"),
-        true,
-      );
-      assert.equal(
-        one.subjects[0]!.actions.some(({ action }) => action.kind.startsWith("task-code-doc-")),
-        false,
-      );
-      assert.deepEqual(one.subjects[0]!.actions[0]!.authorizationDecision?.actor, actor);
-      assert.doesNotThrow(() => parseDaemonReadResult(method, fiveHundred));
+        assert.equal(failures.mode, "failure");
+        assert.deepEqual(
+          failures.subjects.map(({ failure }) => failure?.code),
+          ["invalid_entity_ref", "entity_not_found", "unsupported_explain_target", "unsupported_explain_target"],
+        );
+        assert.equal(failures.subjects[0]!.kind, null);
+        assert.equal(failures.evaluatedAtCut, one.evaluatedAtCut);
 
-      const failures = await cell.read(
-        method,
-        {
-          schema: requestSchema,
-          mode: "object",
-          entityKind: null,
-          refs: ["not-a-ref", "task/task-missing", "fact/F-ABCDEFGH", "other:task/task-explain"],
-        },
-        binding,
-      );
-      assert.equal(failures.mode, "failure");
-      assert.deepEqual(
-        failures.subjects.map(({ failure }) => failure?.code),
-        ["invalid_entity_ref", "entity_not_found", "unsupported_explain_target", "unsupported_explain_target"],
-      );
-      assert.equal(failures.subjects[0]!.kind, null);
-      assert.equal(failures.evaluatedAtCut, one.evaluatedAtCut);
-
-      const catalog = await cell.read(
-        method,
-        { schema: requestSchema, mode: "catalog", entityKind: "task", refs: [] },
-        binding,
-      );
-      assert.equal(catalog.evaluatedAtCut, null);
-      assert.equal(
-        catalog.subjects[0]!.actions.every(({ available }) => available === null),
-        true,
-      );
-      assert.equal(
-        catalog.subjects[0]!.actions.every(({ criteria }) =>
-          criteria.every(({ status }) => status === "not-evaluated"),
-        ),
-        true,
-      );
-
-      const personRef = `person/${actor.principal.personId}`;
-      realm.keycloak.permit(actor.principal.personId, `action-explain:${personRef}`, ["people-delegate"]);
-      const person = await cell.read(
+        const catalog = await cell.read(
           method,
-          { schema: requestSchema, mode: "object", entityKind: null, refs: [personRef] },
+          { schema: requestSchema, mode: "catalog", entityKind: "task", refs: [] },
           binding,
-        ),
-        personDelegate = person.subjects[0]!.actions.find(({ action }) => action.id === "delegate");
-      assert.equal(person.mode, "object");
-      assert.equal(person.subjects[0]!.ref, personRef);
-      assert.equal(personDelegate?.authorizationDecision?.policyRef, "keycloak-policy@1");
-      assert.equal(personDelegate?.authorizationDecision?.outcome, "allowed");
-      const missingPerson = await cell.read(
-        method,
-        { schema: requestSchema, mode: "object", entityKind: null, refs: ["person/person_missing"] },
-        binding,
-      );
-      assert.equal(missingPerson.subjects[0]!.failure?.code, "entity_not_found");
+        );
+        assert.equal(catalog.evaluatedAtCut, null);
+        assert.equal(
+          catalog.subjects[0]!.actions.every(({ available }) => available === null),
+          true,
+        );
+        assert.equal(
+          catalog.subjects[0]!.actions.every(({ criteria }) =>
+            criteria.every(({ status }) => status === "not-evaluated"),
+          ),
+          true,
+        );
 
-      assert.deepEqual(observerStore.read(), beforeStream);
-      assert.deepEqual(observerStore.readHead(), beforeHead);
-      assert.deepEqual(observerProjection.currentLease("task-explain", fixedNow), beforeLease);
-      assert.equal(observerProjection.readStateDigest(), beforeDigest);
-      assert.equal(cell.status().queueDepth, beforeStatus.queueDepth);
-      assert.equal(git(rootDir, "status", "--porcelain=v1"), beforeWorktree);
-      observerProjection.close();
-
-      const edgeUserRoot = mkdtempSync(path.join(tmpdir(), "ha-action-explain-user-"));
-      try {
-        await materializeCellReplica(rootDir, repoId, actor.principal.personId, edgeUserRoot);
-        await cell.close();
-        cell = await openRepoCell({
-          repoId,
-          rootDir: canonicalRoot(rootDir),
-          userRoot: edgeUserRoot,
-          ownerId: "action-explain-edge",
-          mode: "remote-edge",
-          now: () => fixedNow,
-        });
-        const edgeFirst = await cell.read(
+        const personRef = `person/${actor.principal.personId}`;
+        realm.keycloak.permit(actor.principal.personId, `action-explain:${personRef}`, ["people-delegate"]);
+        const person = await cell.read(
             method,
-            { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
+            { schema: requestSchema, mode: "object", entityKind: null, refs: [personRef] },
             binding,
           ),
-          edgeSecond = await cell.read(
-            method,
-            { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
-            binding,
-          );
-        assert.equal(edgeFirst.subjects[0]!.actions[0]!.available, edgeSecond.subjects[0]!.actions[0]!.available);
-        assert.equal(edgeFirst.evaluatedAtCut, edgeSecond.evaluatedAtCut);
+          personDelegate = person.subjects[0]!.actions.find(({ action }) => action.id === "delegate");
+        assert.equal(person.mode, "object");
+        assert.equal(person.subjects[0]!.ref, personRef);
+        assert.equal(personDelegate?.authorizationDecision?.policyRef, "keycloak-policy@1");
+        assert.equal(personDelegate?.authorizationDecision?.outcome, "allowed");
+        const missingPerson = await cell.read(
+          method,
+          { schema: requestSchema, mode: "object", entityKind: null, refs: ["person/person_missing"] },
+          binding,
+        );
+        assert.equal(missingPerson.subjects[0]!.failure?.code, "entity_not_found");
+
+        assert.deepEqual(observerStore.read(), beforeStream);
+        assert.deepEqual(observerStore.readHead(), beforeHead);
+        assert.deepEqual(observerProjection.currentLease("task-explain", fixedNow), beforeLease);
+        assert.equal(observerProjection.readStateDigest(), beforeDigest);
+        assert.equal(cell.status().queueDepth, beforeStatus.queueDepth);
+        assert.equal(git(rootDir, "status", "--porcelain=v1"), beforeWorktree);
+        observerProjection.close();
+
+        const edgeUserRoot = mkdtempSync(path.join(tmpdir(), "ha-action-explain-user-"));
+        try {
+          await materializeCellReplica(rootDir, repoId, actor.principal.personId, edgeUserRoot);
+          await cell.close();
+          cell = await openRepoCell({
+            repoId,
+            rootDir: canonicalRoot(rootDir),
+            userRoot: edgeUserRoot,
+            ownerId: "action-explain-edge",
+            mode: "remote-edge",
+            now: () => fixedNow,
+          });
+          const edgeFirst = await cell.read(
+              method,
+              { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
+              binding,
+            ),
+            edgeSecond = await cell.read(
+              method,
+              { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
+              binding,
+            );
+          assert.equal(edgeFirst.subjects[0]!.actions[0]!.available, edgeSecond.subjects[0]!.actions[0]!.available);
+          assert.equal(edgeFirst.evaluatedAtCut, edgeSecond.evaluatedAtCut);
+        } finally {
+          removeTempRepository(edgeUserRoot);
+        }
       } finally {
-        removeTempRepository(edgeUserRoot);
+        await cell?.close();
+        await realm.close();
+        removeTempRepository(rootDir);
       }
-    } finally {
-      await cell?.close();
-      await realm.close();
-      removeTempRepository(rootDir);
-    }
-  });
+    }) as CaseFn,
+    case_12: (() => {
+      const params = {
+        repo: { repoId: "action-explain" },
+        payload: { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
+      } as const;
+      assert.deepEqual(validateDaemonRpcCall({ method, params }), []);
+      assert.match(
+        validateDaemonRpcCall({
+          method,
+          params: { ...params, payload: { ...params.payload, actor } },
+        }).join("\n"),
+        /unknown field/u,
+      );
+      assert.match(
+        validateDaemonRpcCall({
+          method,
+          params: { ...params, payload: { ...params.payload, cut: "canonical:1" } },
+        }).join("\n"),
+        /unknown field/u,
+      );
+    }) as CaseFn,
+  };
+}
 
-  test("RPC contract rejects actor and cut overrides at the wire shape", () => {
-    const params = {
-      repo: { repoId: "action-explain" },
-      payload: { schema: requestSchema, mode: "object", entityKind: null, refs: ["task/task-explain"] },
-    } as const;
-    assert.deepEqual(validateDaemonRpcCall({ method, params }), []);
-    assert.match(
-      validateDaemonRpcCall({
-        method,
-        params: { ...params, payload: { ...params.payload, actor } },
-      }).join("\n"),
-      /unknown field/u,
-    );
-    assert.match(
-      validateDaemonRpcCall({
-        method,
-        params: { ...params, payload: { ...params.payload, cut: "canonical:1" } },
-      }).join("\n"),
-      /unknown field/u,
-    );
-  });
-
-  function git(rootDir: string, ...args: readonly string[]): string {
-    return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
-  }
-});
-
-describe("task-query-revision-facet", () => {
+export function createScope_4() {
   const task = (payload: Record<string, unknown>) =>
     parseDaemonRpcParams("repo.tasks.list", { repo: { repoId: "alpha" }, payload });
   const graph = (payload: Record<string, unknown>) =>
     parseDaemonRpcParams("repo.triadic.relationGraph", { repo: { repoId: "alpha" }, payload });
-
-  test("changedAfterRevision is a non-negative integer facet on task list queries only", () => {
-    assert.equal(task({ changedAfterRevision: 0 }).ok, true);
-    assert.equal(task({ changedAfterRevision: 42 }).ok, true);
-    assert.equal(
-      task({
-        status: "blocked",
-        changedAfterRevision: 42,
-        updatedAfter: "2026-08-01T00:00:00.000Z",
-        updatedBefore: "2026-08-31T00:00:00.000Z",
-        limit: 25,
-        cursor: "WyJ0YXNrLTEiXQ",
-      }).ok,
-      true,
-    );
-    assert.equal(task({ changedAfterRevision: -1 }).ok, false);
-    assert.equal(task({ changedAfterRevision: 1.5 }).ok, false);
-    assert.equal(task({ changedAfterRevision: "42" }).ok, false);
-    assert.equal(graph({ changedAfterRevision: 42 }).ok, false);
-  });
-});
+  return {
+    case_13: (() => {
+      assert.equal(task({ changedAfterRevision: 0 }).ok, true);
+      assert.equal(task({ changedAfterRevision: 42 }).ok, true);
+      assert.equal(
+        task({
+          status: "blocked",
+          changedAfterRevision: 42,
+          updatedAfter: "2026-08-01T00:00:00.000Z",
+          updatedBefore: "2026-08-31T00:00:00.000Z",
+          limit: 25,
+          cursor: "WyJ0YXNrLTEiXQ",
+        }).ok,
+        true,
+      );
+      assert.equal(task({ changedAfterRevision: -1 }).ok, false);
+      assert.equal(task({ changedAfterRevision: 1.5 }).ok, false);
+      assert.equal(task({ changedAfterRevision: "42" }).ok, false);
+      assert.equal(graph({ changedAfterRevision: 42 }).ok, false);
+    }) as CaseFn,
+  };
+}
