@@ -1,5 +1,5 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { consumeKnownError, sha256Bytes } from "@harness-anything/kernel";
 
@@ -44,7 +44,6 @@ export interface FleetLeaseClaimsContext {
   readonly persist: () => void;
   readonly FleetFault: typeof FleetFault;
   readonly safeLocal: (repoId: string, child: string) => string;
-  readonly uploadPath: (uploadId: string, upload?: Upload) => string;
 }
 
 export function markClaimStaged(context: Pick<FleetLeaseClaimsContext, "claimGenerations">, uploadId: string): number {
@@ -59,6 +58,27 @@ export function claimGeneration(context: Pick<FleetLeaseClaimsContext, "claimGen
     : 0;
 }
 
+function readExistingClaims(claimsDir: string): ReadonlySet<string> | false {
+  try {
+    return new Set(readdirSync(claimsDir));
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code === "ENOENT") return new Set<string>();
+    if (code === "EACCES" || code === "EPERM") return false;
+    throw error;
+  }
+}
+
+function claimFileExists(claimPath: string): boolean {
+  try {
+    statSync(claimPath);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 /** Consumption may have removed a claim before a crash persisted its metadata deletion.
  * Keep staged claims that still exist: they prove ownership and make finish replay idempotent.
  * Unfinished uploads are never reclaimed here, including a rename interrupted before persistence.
@@ -70,10 +90,17 @@ export function reclaimConsumedClaims(context: FleetLeaseClaimsContext, repoId: 
   }
   if (staged.length === 0) return;
   const claimsDir = context.safeLocal(repoId, "doc-sync-claims");
-  const existingClaims = existsSync(claimsDir) ? new Set(readdirSync(claimsDir)) : new Set<string>();
-  let released = false;
+  const existingClaims = readExistingClaims(claimsDir);
+  const toReclaim: string[] = [];
   for (const [uploadId, upload] of staged) {
-    if (!upload.descriptor || existingClaims.has(path.basename(upload.descriptor.ref))) continue;
+    if (!upload.descriptor) continue;
+    const fileName = path.basename(upload.descriptor.ref);
+    const present =
+      existingClaims instanceof Set ? existingClaims.has(fileName) : claimFileExists(path.join(claimsDir, fileName));
+    if (!present) toReclaim.push(uploadId);
+  }
+  let released = false;
+  for (const uploadId of toReclaim) {
     delete context.state.uploads[uploadId];
     if (context.claimGenerations) delete context.claimGenerations[uploadId];
     released = true;
@@ -224,6 +251,7 @@ export function discardOwnedClaims(
   if (changes.length === 0) return;
   const targetRefs = new Set(changes.map((change) => change.candidate.ref));
   let claimsDir: string | null | undefined;
+  let partsDir: string | null | undefined;
   let released = false;
   for (const [uploadId, upload] of Object.entries(context.state.uploads)) {
     if (
@@ -246,10 +274,14 @@ export function discardOwnedClaims(
       if (claimsDir === undefined) claimsDir = null;
     }
     try {
-      const part = context.uploadPath(uploadId, upload);
-      if (existsSync(part)) /* @gate-identity state-store/document.fleet-claim-cleanup */ unlinkSync(part);
+      if (partsDir === undefined) partsDir = context.safeLocal(repoId, "fleet-uploads");
+      if (partsDir !== null) {
+        const part = path.join(partsDir, `${uploadId}.part`);
+        if (existsSync(part)) /* @gate-identity state-store/document.fleet-claim-cleanup */ unlinkSync(part);
+      }
     } catch (error) {
       consumeKnownError(error);
+      if (partsDir === undefined) partsDir = null;
     }
     delete context.state.uploads[uploadId];
     if (context.claimGenerations) delete context.claimGenerations[uploadId];
