@@ -738,3 +738,368 @@ test("bind refreshes a non-lapsing rejected access token once across concurrent 
   assert.equal(stored, undefined, "invalid_grant clears the dead session");
   assert.equal(refreshCalls, 2);
 });
+
+function edgeOverlayRenewalFixture(
+  t: TestContext,
+  options: {
+    readonly issuer?: string;
+    readonly storedAuthority: {
+      readonly url: string;
+      readonly clientId?: string;
+      readonly clientSecret?: string;
+      readonly servername?: string;
+      readonly certificate?: string;
+    };
+    readonly edge: KeycloakEdgeLogin | null;
+  },
+) {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-oidc-edge-overlay-")),
+    issuer = options.issuer ?? "https://10.211.55.2:18544/realms/harness",
+    selectionAuthority: OidcLoginAuthority = {
+      url: "https://127.0.0.1:18544",
+      realm: "harness",
+      clientId: options.storedAuthority.clientId ?? "harness-gui",
+      servername: "10.211.55.2",
+    };
+  t.after(() => removeTempRepository(root));
+
+  let stored: string | undefined = JSON.stringify({
+    schema: "harness-oidc-session/v3",
+    issuer,
+    accessToken: "expired-access-token",
+    refreshToken: "refresh-v1",
+    subject: "subject-edge-overlay",
+    personId: "person-edge-overlay",
+    expiresAt: 500,
+    sessionExpiresAt: null,
+    roles: [],
+    loginTarget: root,
+    authority: options.storedAuthority,
+  });
+  const store: OidcSessionStorePort = {
+    read: () => stored,
+    write: (value: string) => {
+      stored = value;
+    },
+    delete: () => {
+      stored = undefined;
+    },
+    retireBootstrap: () => {},
+  };
+  const selections = new Map<string, { readonly authority: OidcLoginAuthority; readonly issuer: string }>([
+    [root, { authority: selectionAuthority, issuer }],
+  ]);
+  const calls: Array<{
+    readonly url: string;
+    readonly ca: string | readonly string[];
+    readonly servername?: string;
+    readonly clientId: string | null;
+    readonly clientSecret: string | null;
+  }> = [];
+  const host: KeycloakSessionHost = {
+    centers: {
+      read: (target) => selections.get(target ?? ""),
+      write: (target, selection) => selections.set(target ?? "", selection),
+    },
+    readFleetEdgeConfig: (target) => (target === root ? options.edge : null),
+    readFleetLoginAuthorityClient: async () => selectionAuthority,
+    reportFleetDeviceLogin: async () => {},
+    errorMessageWithCause: (error) => String(error),
+    rootCaFromCertificateChain: () => undefined,
+    systemCaCertificates: () => ["system-ca"],
+    probeSystemCaTrust: async () => true,
+    fetchWithTlsCa: (fetcher, ca, input, init, servername) => {
+      const form = init?.body as URLSearchParams | undefined;
+      calls.push({
+        url: String(input),
+        ca,
+        servername,
+        clientId: form?.get("client_id") ?? null,
+        clientSecret: form?.get("client_secret") ?? null,
+      });
+      return fetcher(input, init);
+    },
+  };
+  const service = new OidcSessionService(root, host, {
+    now: () => 1_000,
+    sessionStore: () => store,
+    fetch: async (input) => {
+      const url = String(input);
+      if (url.startsWith("https://127.0.0.1:59094/")) {
+        // Simulates retired ssh-reverse loopback port refusing connections unless intentionally expected.
+        if (options.edge?.loginUrl === "https://127.0.0.1:18544")
+          throw new TypeError("fetch failed", {
+            cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:59094"), { code: "ECONNREFUSED" }),
+          });
+      }
+      return Response.json({
+        access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, exp: 3_600 })).toString("base64url")}.x`,
+        refresh_token: "refresh-v2",
+        expires_in: 3_600,
+        refresh_expires_in: 0,
+        scope: "openid profile email offline_access",
+      });
+    },
+  });
+  return { root, service, calls, readStored: () => (stored ? JSON.parse(stored) : undefined) };
+}
+
+test("renewal overlays current same-issuer fleet-edge loginUrl, servername, and certificate and persists healed authority", async (t) => {
+  const newCert = "-----BEGIN CERTIFICATE-----\nNEW-EASYTIER-CERT\n-----END CERTIFICATE-----";
+  const oldCert = "-----BEGIN CERTIFICATE-----\nOLD-SSH-REVERSE-CERT\n-----END CERTIFICATE-----";
+  const edgeBase: KeycloakEdgeLogin = {
+    repoId: "lab-next",
+    host: "127.0.0.1",
+    port: 18543,
+    caPath: "/tmp/ca.pem",
+    nodeId: "node-lab",
+    credential: "node-edge-credential",
+    loginUrl: "https://127.0.0.1:18544",
+    loginServername: "10.211.55.2",
+    loginBrowserUrl: "https://10.211.55.2:18544",
+    loginCertificate: newCert,
+  };
+
+  await t.test(
+    "harness-gui session heals retired port 59094 to migrated 18544 and persists back to store",
+    async (st) => {
+      const f = edgeOverlayRenewalFixture(st, {
+        storedAuthority: {
+          url: "https://127.0.0.1:59094/realms/harness",
+          clientId: "harness-gui",
+          clientSecret: "gui-secret",
+          servername: "10.211.55.2",
+          certificate: oldCert,
+        },
+        edge: edgeBase,
+      });
+      const status = await f.service.status(f.root);
+      assert.equal(status.authenticated, true);
+      assert.equal(f.calls.length, 1);
+      assert.deepEqual(f.calls[0], {
+        url: "https://127.0.0.1:18544/realms/harness/protocol/openid-connect/token",
+        ca: newCert,
+        servername: "10.211.55.2",
+        clientId: "harness-gui",
+        clientSecret: "gui-secret",
+      });
+      const persisted = f.readStored() as {
+        readonly refreshToken: string;
+        readonly authority: {
+          readonly url: string;
+          readonly clientId: string;
+          readonly clientSecret?: string;
+          readonly servername?: string;
+          readonly certificate?: string;
+        };
+      };
+      assert.equal(persisted.refreshToken, "refresh-v2");
+      assert.equal(persisted.authority.url, "https://127.0.0.1:18544/realms/harness");
+      assert.equal(persisted.authority.clientId, "harness-gui");
+      assert.equal(persisted.authority.clientSecret, "gui-secret");
+      assert.equal(persisted.authority.servername, "10.211.55.2");
+      assert.equal(persisted.authority.certificate, newCert);
+      await f.service.close();
+    },
+  );
+
+  await t.test(
+    "harness-node session overlays migrated transport while preserving node credential refresh",
+    async (st) => {
+      const f = edgeOverlayRenewalFixture(st, {
+        storedAuthority: {
+          url: "https://127.0.0.1:59094/realms/harness",
+          clientId: "harness-node-old",
+          servername: "10.211.55.2",
+          certificate: oldCert,
+        },
+        edge: edgeBase,
+      });
+      const status = await f.service.status(f.root);
+      assert.equal(status.authenticated, true);
+      assert.equal(f.calls.length, 1);
+      assert.deepEqual(f.calls[0], {
+        url: "https://127.0.0.1:18544/realms/harness/protocol/openid-connect/token",
+        ca: newCert,
+        servername: "10.211.55.2",
+        clientId: "harness-node-node-lab",
+        clientSecret: "node-edge-credential",
+      });
+      const persisted = f.readStored() as { readonly authority: { readonly url: string; readonly clientId: string } };
+      assert.equal(persisted.authority.url, "https://127.0.0.1:18544/realms/harness");
+      assert.equal(persisted.authority.clientId, "harness-node-node-lab");
+      await f.service.close();
+    },
+  );
+
+  await t.test("case-insensitive issuer host and direct loginUrl without loginServername match", async (st) => {
+    const f = edgeOverlayRenewalFixture(st, {
+      issuer: "https://Center.Example.Test:18544/realms/harness",
+      storedAuthority: {
+        url: "https://127.0.0.1:59094/realms/harness",
+        clientId: "harness-gui",
+        servername: "center.example.test",
+        certificate: oldCert,
+      },
+      edge: {
+        repoId: "lab-next",
+        host: "center.example.test",
+        port: 18543,
+        caPath: "/tmp/ca.pem",
+        nodeId: "node-lab",
+        credential: "node-edge-credential",
+        loginUrl: "https://CENTER.EXAMPLE.TEST:18544",
+        loginCertificate: newCert,
+      },
+    });
+    const status = await f.service.status(f.root);
+    assert.equal(status.authenticated, true);
+    assert.equal(f.calls[0]?.url, "https://CENTER.EXAMPLE.TEST:18544/realms/harness/protocol/openid-connect/token");
+    assert.equal(f.calls[0]?.ca, newCert);
+    await f.service.close();
+  });
+
+  await t.test("logout also routes revocation through the migrated same-issuer edge loginUrl", async (st) => {
+    const f = edgeOverlayRenewalFixture(st, {
+      storedAuthority: {
+        url: "https://127.0.0.1:59094/realms/harness",
+        clientId: "harness-gui",
+        servername: "10.211.55.2",
+        certificate: oldCert,
+      },
+      edge: edgeBase,
+    });
+    const out = await f.service.logout(f.root);
+    assert.deepEqual(out, { ok: true, authenticated: false });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0]?.url, "https://127.0.0.1:18544/realms/harness/protocol/openid-connect/revoke");
+    assert.equal(f.calls[0]?.ca, newCert);
+    assert.equal(f.calls[0]?.servername, "10.211.55.2");
+    await f.service.close();
+  });
+});
+
+test("renewal does not overlay fleet-edge loginUrl from a different issuer host (negative control)", async (t) => {
+  const oldCert = "-----BEGIN CERTIFICATE-----\nORIGINAL-CENTER-CERT\n-----END CERTIFICATE-----";
+  const otherCert = "-----BEGIN CERTIFICATE-----\nOTHER-CENTER-CERT\n-----END CERTIFICATE-----";
+
+  const cases: Array<{ readonly name: string; readonly edge: KeycloakEdgeLogin }> = [
+    {
+      name: "mismatched loginServername",
+      edge: {
+        repoId: "lab-next",
+        host: "other-center.local",
+        port: 18543,
+        caPath: "/tmp/ca.pem",
+        nodeId: "node-other",
+        credential: "other-cred",
+        loginUrl: "https://127.0.0.1:19999",
+        loginServername: "other-center.local",
+        loginCertificate: otherCert,
+      },
+    },
+    {
+      name: "mismatched loginUrl hostname without loginServername",
+      edge: {
+        repoId: "lab-next",
+        host: "other-center.local",
+        port: 18543,
+        caPath: "/tmp/ca.pem",
+        nodeId: "node-other",
+        credential: "other-cred",
+        loginUrl: "https://other-center.local:18544",
+        loginCertificate: otherCert,
+      },
+    },
+  ];
+
+  for (const example of cases) {
+    await t.test(example.name, async (st) => {
+      const f = edgeOverlayRenewalFixture(st, {
+        storedAuthority: {
+          url: "https://127.0.0.1:59094/realms/harness",
+          clientId: "harness-gui",
+          servername: "10.211.55.2",
+          certificate: oldCert,
+        },
+        edge: example.edge,
+      });
+      const status = await f.service.status(f.root);
+      assert.equal(status.authenticated, true);
+      assert.equal(f.calls.length, 1);
+      assert.deepEqual(f.calls[0], {
+        url: "https://127.0.0.1:59094/realms/harness/protocol/openid-connect/token",
+        ca: oldCert,
+        servername: "10.211.55.2",
+        clientId: "harness-gui",
+        clientSecret: null,
+      });
+      const persisted = f.readStored() as {
+        readonly authority: { readonly url: string; readonly servername?: string; readonly certificate?: string };
+      };
+      assert.equal(persisted.authority.url, "https://127.0.0.1:59094/realms/harness");
+      assert.equal(persisted.authority.servername, "10.211.55.2");
+      assert.equal(persisted.authority.certificate, oldCert);
+      await f.service.close();
+    });
+  }
+});
+
+test("renewal preserves stored authority when fleet-edge config is absent or loginUrl is missing/invalid (negative control)", async (t) => {
+  const oldCert = "-----BEGIN CERTIFICATE-----\nORIGINAL-CENTER-CERT\n-----END CERTIFICATE-----";
+  const cases: Array<{ readonly name: string; readonly edge: KeycloakEdgeLogin | null }> = [
+    { name: "no fleet-edge config", edge: null },
+    {
+      name: "fleet-edge config without loginUrl",
+      edge: {
+        repoId: "lab-next",
+        host: "127.0.0.1",
+        port: 18543,
+        caPath: "/tmp/ca.pem",
+        nodeId: "node-lab",
+        credential: "cred",
+        loginServername: "10.211.55.2",
+        loginCertificate: "should-not-apply",
+      },
+    },
+    {
+      name: "fleet-edge config with non-http(s) loginUrl",
+      edge: {
+        repoId: "lab-next",
+        host: "127.0.0.1",
+        port: 18543,
+        caPath: "/tmp/ca.pem",
+        nodeId: "node-lab",
+        credential: "cred",
+        loginUrl: "file:///10.211.55.2",
+        loginServername: "10.211.55.2",
+        loginCertificate: "should-not-apply",
+      },
+    },
+  ];
+
+  for (const example of cases) {
+    await t.test(example.name, async (st) => {
+      const f = edgeOverlayRenewalFixture(st, {
+        storedAuthority: {
+          url: "https://127.0.0.1:59094/realms/harness",
+          clientId: "harness-gui",
+          servername: "10.211.55.2",
+          certificate: oldCert,
+        },
+        edge: example.edge,
+      });
+      const status = await f.service.status(f.root);
+      assert.equal(status.authenticated, true);
+      assert.equal(f.calls.length, 1);
+      assert.deepEqual(f.calls[0], {
+        url: "https://127.0.0.1:59094/realms/harness/protocol/openid-connect/token",
+        ca: oldCert,
+        servername: "10.211.55.2",
+        clientId: "harness-gui",
+        clientSecret: null,
+      });
+      await f.service.close();
+    });
+  }
+});
