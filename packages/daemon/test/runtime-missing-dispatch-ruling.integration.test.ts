@@ -684,6 +684,7 @@ describe("runtime-escalation-resolve", () => {
                 event.payload.changes.some((change) => change.path === conflictDocument!.logical),
             )
           ) {
+            mkdirSync(path.dirname(conflictDocument.absolute), { recursive: true });
             writeFileSync(conflictDocument.absolute, "Concurrent local resolution edit\n");
             resolutionConflictInjected = true;
           }
@@ -833,12 +834,19 @@ describe("runtime-escalation-resolve", () => {
         assert.equal(denied.code, "execution_credential_rejected", JSON.stringify(denied));
         let resolved = await resolving;
         if (interrupted) {
-          assert.notEqual(resolved.outcome, "applied", "the injected commit interruption must reach the caller");
+          assert.equal(resolved.outcome, "pending", JSON.stringify(resolved));
+          assert.equal(resolved.code, "publication_indeterminate", JSON.stringify(resolved));
+          assert.equal(resolved.evidence, "publication-cut:indeterminate", JSON.stringify(resolved));
           const accepted = events().findLast(
             (event) =>
               event.type === "runtime_session_outcome_observed" && event.payload.reasonCode === "ruling_resolved",
           );
           assert.ok(accepted, "the fault is after canonical ruling acceptance");
+          assert.equal(
+            resolved.opId,
+            accepted.opId,
+            "the interrupted resolution fault must originate from the ruling_resolved acceptance",
+          );
           const blocked = await cell.run({ kind: "task-show", taskId }, ceo);
           assert.equal(JSON.parse(String(blocked.evidence)).task.status, "blocked", "fault precedes Task recovery");
           await cell.close();
