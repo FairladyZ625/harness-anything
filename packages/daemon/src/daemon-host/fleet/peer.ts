@@ -9,7 +9,6 @@ import { checkServerIdentity, connect, type TLSSocket } from "node:tls";
 import { createHash, hash, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import {
@@ -501,19 +500,36 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     };
     const replicationPeer: ReplicationPeer = {
       send: async (frame) => {
-        if (closed) {
-          // Allow the receiver loop to consume an already-buffered terminal failure/reject frame
-          // (such as node_retired) instead of masking it with a generic close error on ACK/write.
-          if (queue.some((queued) => queued.type === "replica.failure" || queued.type === "replica.reject")) return;
-          throw closed;
-        }
+        // Allow the receiver loop to consume an already-buffered terminal failure/reject frame
+        // (such as node_retired) instead of masking it with a generic close error on ACK/write.
+        if (queue.some((queued) => queued.type === "replica.failure" || queued.type === "replica.reject")) return;
+        if (closed) throw closed;
+        if (socket.destroyed || socket.writableEnded) throw new Error("replication connection closed");
         const flushed = socket.write(serializeReplicationWireFrame(frame));
         if (frame.type === "replica.ack") {
           const changedPaths = pendingChangedPaths;
           pendingChangedPaths = new Set();
           await options.onApplied?.(frame.applied, changedPaths ? [...changedPaths] : undefined);
         }
-        if (!flushed) await Promise.race([once(socket, "drain"), once(socket, "close")]);
+        if (!flushed) {
+          await new Promise<void>((resolve) => {
+            if (socket.closed || socket.destroyed) return resolve();
+            const cleanup = (): void => {
+              socket.removeListener("drain", done);
+              socket.removeListener("error", done);
+              socket.removeListener("close", done);
+            };
+            const done = (): void => {
+              cleanup();
+              resolve();
+            };
+            socket.once("drain", done);
+            socket.once("error", done);
+            socket.once("close", done);
+          });
+          if (queue.some((queued) => queued.type === "replica.failure" || queued.type === "replica.reject")) return;
+          if (closed) throw closed;
+        }
       },
       receive: async (receiveSignal) => {
         receiveSignal?.throwIfAborted();
