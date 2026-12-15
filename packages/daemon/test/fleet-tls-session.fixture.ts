@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
 import { connect, type TLSSocket } from "node:tls";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import {
+  cloneGoldenFleetGitRepo,
   fleetHostWriterOptions,
   fleetLedgerRevision,
   fleetNodeOwners,
   waitForFleetPublication,
+  writeCachedLocalhostTlsCert,
 } from "./fleet-store.fixture.ts";
 import { createNodeRetirement } from "../src/daemon-host/fleet/node-retirement.ts";
 import { AccessAdminService } from "../src/daemon-host/access-admin-service.ts";
@@ -79,40 +81,17 @@ export async function fleetFixture(
   let taskReleaseBarrier: { readonly started: () => void; readonly wait: Promise<void> } | null = null;
   const runtimeArchiveReceipts: Readonly<Record<string, unknown>>[] = [];
   const transportErrors: unknown[] = [];
-  mkdirSync(path.join(repo, "harness"), { recursive: true });
   mkdirSync(emptyPath);
-  initRepo(repo);
-  writeFileSync(
-    path.join(repo, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nname: fleet\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n" +
+  cloneGoldenFleetGitRepo(repo, {
+    harnessYaml:
+      "schema: harness-anything/v1\nname: fleet\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n" +
       `settings:\n  closeout:\n    profile: ${closeoutProfile}\n`,
-  );
-  git(repo, "add", "harness");
-  git(repo, "commit", "-qm", "harness");
+    userName: "Store Test",
+    userEmail: "store@example.invalid",
+    baseVariant: "basic",
+  });
   registerDaemonRepo({ canonicalRoot: repo, repoId: "fleet-repo", userRoot, createConvenienceLinks: false });
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-      "-subj",
-      "/CN=localhost",
-      "-days",
-      "1",
-      "-addext",
-      "subjectAltName=DNS:localhost",
-    ],
-    { stdio: "ignore" },
-  );
-  const key = readFileSync(keyFile),
-    cert = readFileSync(certFile),
+  const { key, cert } = writeCachedLocalhostTlsCert(keyFile, certFile),
     owners = await fleetNodeOwners({
       userRoot,
       owners: { "node-one": "person-owner", "node-two": "person-owner", "node-slow": "person-owner" },

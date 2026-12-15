@@ -15,7 +15,11 @@ import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-target.ts";
 import { steerReceiptOpId } from "../src/daemon-host/dispatch-steer-state.ts";
 import { runFleetRuntimeEventClient, sharedFleetConnectionPool } from "../src/daemon-host/fleet/peer.ts";
-import { waitForFleetReplicaReady } from "../src/daemon-host/fleet/replica-sync.ts";
+import {
+  waitForFleetReplicaReady,
+  waitForFleetReplicaRevision,
+  wakeFleetReplicaSync,
+} from "../src/daemon-host/fleet/replica-sync.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-principal-store.ts";
 import { requireExecutionRequestScope } from "../src/daemon-host/runtime-execution-scope.ts";
@@ -23,7 +27,6 @@ import { createUnixSocketTransportServer } from "../src/daemon-host/transport/un
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
 import { signInAt } from "./keycloak.fixtures.ts";
-import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import {
   allowEdgeRuntimeInstances,
@@ -32,6 +35,7 @@ import {
   readProviderTrace,
   repoId,
   setupEdgeNode,
+  waitForCenterSessionCondition,
   waitForProviderBound,
 } from "./fleet-remote-runtime-control.fixture.ts";
 
@@ -95,20 +99,19 @@ test(
     assert.equal(steer.outcome, "applied", JSON.stringify(steer));
     const requestOpId = String(steer.opId);
 
-    // Wait for Edge A's genuine applied receipt to land.
-    await waitForDurableCondition(async () => {
-      const read = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: sessionId, includeControlReceipts: true },
-        localAuth,
-      );
-      return Boolean(
-        read.session?.controlReceipts?.some(
-          (rcpt) => rcpt.controlRequestId === "ctrl-f15-genuine" && rcpt.status === "applied",
+    // Wait for Edge A's genuine applied receipt to land (event-driven via Center eventWait, zero CPU spin).
+    await waitForCenterSessionCondition(
+      f.host,
+      sessionId,
+      localAuth,
+      (read) =>
+        Boolean(
+          read.session?.controlReceipts?.some(
+            (rcpt) => rcpt.controlRequestId === "ctrl-f15-genuine" && rcpt.status === "applied",
+          ),
         ),
-      );
-    });
+      { includeControlReceipts: true },
+    );
 
     // F15 Negative 1: Forged receipt referencing nonexistent requestOpId must be rejected!
     await assert.rejects(
@@ -232,8 +235,12 @@ test(
     );
     assert.equal(taskSpawn.outcome, "applied", JSON.stringify(taskSpawn));
     const taskSessionId = String(taskSpawn.runtimeSessionId);
-    await waitForProviderBound(f.host, taskSessionId, localAuth);
-    await waitForProviderBound(edgeA.host, taskSessionId, localAuth);
+    const taskSessionBoundRev = await waitForProviderBound(f.host, taskSessionId, localAuth);
+    await waitForFleetReplicaRevision(
+      { viewRoot: edgeA.viewRoot, repoId, nodeId: "node-one" },
+      taskSessionBoundRev,
+      AbortSignal.timeout(15_000),
+    );
     t.diagnostic("F14: taskSession1 provider bound");
 
     // Disconnect Center TLS briefly while persisting TWO steers and a cancel on Center so Edge A
@@ -273,6 +280,8 @@ test(
 
     await f.host.cancelRuntime(repoId, { runtimeSessionId: taskSessionId }, localAuth);
     const reopenedCenter1 = await f.openCenter(f.host, f14CenterPort);
+    // Wake Edge A's resident stream immediately out of reconnect backoff after Center reopens.
+    wakeFleetReplicaSync({ viewRoot: edgeA.viewRoot, repoId, nodeId: "node-one" });
     t.diagnostic("F14: center1 reopened, awaiting taskSession1 exit");
     await f.host.awaitRuntimeSessions(
       repoId,
@@ -282,20 +291,21 @@ test(
     t.diagnostic("F14: taskSession1 exited, waiting for taskSteerOpId rejected receipt");
 
     // F5: Cancel-superseded steer MUST durably record a `rejected` (`runtime_cancelled`) receipt on Center!
-    await waitForDurableCondition(async () => {
-      const read = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: taskSessionId, controlReceiptRequestOpId: taskSteerOpId },
-        localAuth,
-      );
-      return Boolean(
-        read.session?.controlReceipts?.some(
-          (rcpt) =>
-            rcpt.requestOpId === taskSteerOpId && rcpt.status === "rejected" && rcpt.reasonCode === "runtime_cancelled",
+    await waitForCenterSessionCondition(
+      f.host,
+      taskSessionId,
+      localAuth,
+      (read) =>
+        Boolean(
+          read.session?.controlReceipts?.some(
+            (rcpt) =>
+              rcpt.requestOpId === taskSteerOpId &&
+              rcpt.status === "rejected" &&
+              rcpt.reasonCode === "runtime_cancelled",
+          ),
         ),
-      );
-    });
+      { controlReceiptRequestOpId: taskSteerOpId },
+    );
 
     // Now test a direct late authorized receipt AFTER session exit on a separate exited task-bound session
     // where Edge did NOT pre-emit a receipt for `ctrl-f5-post-exit-direct`:
@@ -327,8 +337,12 @@ test(
     assert.equal(taskSpawn2.outcome, "applied", JSON.stringify(taskSpawn2));
     const taskSessionId2 = String(taskSpawn2.runtimeSessionId);
     const taskDispatchId2 = String(taskSpawn2.dispatchId);
-    await waitForProviderBound(f.host, taskSessionId2, localAuth);
-    await waitForProviderBound(edgeA.host, taskSessionId2, localAuth);
+    const taskSession2BoundRev = await waitForProviderBound(f.host, taskSessionId2, localAuth);
+    await waitForFleetReplicaRevision(
+      { viewRoot: edgeA.viewRoot, repoId, nodeId: "node-one" },
+      taskSession2BoundRev,
+      AbortSignal.timeout(15_000),
+    );
     t.diagnostic("F5: taskSession2 provider bound");
     // Disconnect Center, record steer on Center, close Edge A so Edge A cannot emit an early receipt,
     // settle taskSessionId2 as cancelled/exited on Center via owner ruling, reopen Center, and then send
@@ -579,19 +593,18 @@ test(
 
     // Release session1's hung receipt gate and confirm session1's applied receipt lands cleanly!
     releaseHungReceipt1();
-    await waitForDurableCondition(async () => {
-      const read = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: session1, includeControlReceipts: true },
-        localAuth,
-      );
-      return Boolean(
-        read.session?.controlReceipts?.some(
-          (rcpt) => rcpt.controlRequestId === "ctrl-f13-s1-hung" && rcpt.status === "applied",
+    await waitForCenterSessionCondition(
+      f.host,
+      session1,
+      localAuth,
+      (read) =>
+        Boolean(
+          read.session?.controlReceipts?.some(
+            (rcpt) => rcpt.controlRequestId === "ctrl-f13-s1-hung" && rcpt.status === "applied",
+          ),
         ),
-      );
-    });
+      { includeControlReceipts: true },
+    );
     t.diagnostic("F13: session 1 receipt is durable");
 
     // Part 2 (F6): Real CLI lost-first-Center-response retry while Edge B's replica lags behind `persistedRev`!
@@ -612,6 +625,7 @@ test(
     const firstCliConnection = new Promise<net.Socket>((resolve) => {
       firstCliConnectionResolve = resolve;
     });
+    let pausedUpstreams: net.Socket[] = [];
     const proxyServer = net.createServer((downstream) => {
       const upstream = net.connect({ host: "127.0.0.1", port: f.center.port });
       allProxySockets.add(downstream);
@@ -631,7 +645,12 @@ test(
       upstream.on("data", () => {
         // The TLS retry response belongs to a client connection that has sent bytes through this
         // proxy. A concurrently accepted background socket with no request must not satisfy it.
-        if (retryResponseExpected && upstream.bytesWritten > 0) {
+        if (
+          retryResponseExpected &&
+          upstream.bytesWritten > 0 &&
+          !pausedUpstreams.includes(upstream) &&
+          cliCommandUpstreams.includes(upstream)
+        ) {
           retryResponseExpected = false;
           retryResponseReceivedResolve(upstream);
         }
@@ -661,6 +680,7 @@ test(
       nodeId: "node-two",
       personId: "person-one",
       centerPort: proxyPort,
+      waitTimeoutMs: 20_000,
       beforeOpen: (root) => {
         git(root, "remote", "add", "origin", originRemote);
         git(root, "fetch", "-q", "origin");
@@ -678,7 +698,7 @@ test(
     );
     sharedFleetConnectionPool().drainIdle();
     assert.ok(openUpstreams.size >= 1, "Edge B must hold an active resident replication TCP connection");
-    const pausedUpstreams = [...openUpstreams];
+    pausedUpstreams = [...openUpstreams];
     for (const sock of pausedUpstreams) sock.pause();
 
     const pausedDaemonId = "edge-f6-paused-cli";
@@ -792,7 +812,15 @@ test(
     cliCommandUpstreams.splice(unrelatedIndex, 1);
     cliCommandUpstreams.splice(1, 0, unrelatedUpstream);
     assert.equal(cliCommandUpstreams[1], unrelatedUpstream);
-    firstCliSocket.destroy();
+    // Destroy every active non-paused, non-positive-control proxy upstream captured before the first
+    // Center response is released. Background scheduler/pool sockets can connect through the proxy
+    // while the CLI child process boots, so destroying only `cliCommandUpstreams[0]` can miss the
+    // real CLI RPC socket and leave the CLI without a transport retry (causing a 120s timeout).
+    const preRetryUpstreams = new Set<net.Socket>([firstCliSocket, ...cliCommandUpstreams]);
+    for (const sock of preRetryUpstreams) {
+      if (sock === unrelatedUpstream || pausedUpstreams.includes(sock)) continue;
+      sock.destroy();
+    }
     releaseLostFirstResponse();
     t.diagnostic("F6: initial Center response dropped; awaiting transport retry");
 
@@ -821,19 +849,18 @@ test(
     assert.equal(cliReceipt.outcome, "no_changes", JSON.stringify(cliReceipt));
     assert.equal(cliReceipt.revision, persistedRev);
     assert.equal(controlRequestCount, 2, "the retry must reuse the same Center request without another write");
-    await waitForDurableCondition(async () => {
-      const read = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: session1, includeControlReceipts: true },
-        localAuth,
-      );
-      return Boolean(
-        read.session?.controlReceipts?.some(
-          (receipt) => receipt.controlRequestId === lostRespKey && receipt.status === "applied",
+    await waitForCenterSessionCondition(
+      f.host,
+      session1,
+      localAuth,
+      (read) =>
+        Boolean(
+          read.session?.controlReceipts?.some(
+            (receipt) => receipt.controlRequestId === lostRespKey && receipt.status === "applied",
+          ),
         ),
-      );
-    });
+      { includeControlReceipts: true },
+    );
     const readAfterCli = await pausedEdgeB.host.read(
       repoId,
       "repo.agentRuntime.sessions.read",

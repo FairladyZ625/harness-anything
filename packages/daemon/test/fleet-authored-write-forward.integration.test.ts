@@ -19,6 +19,9 @@ import { registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
+import { auth } from "./daemon-host-recovery.fixture.ts";
+import { parseDaemonReadResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
+import type { ScheduleGuiRowDto, SchedulesListResult } from "../src/daemon-host/protocol/schedules-contract.ts";
 import {
   fleetEdgeConfigDir,
   readFleetEdgeConfig,
@@ -65,316 +68,643 @@ function proposal(title: string) {
   };
 }
 
-test("edge task forwarding resolves a relative CA from the edge config directory", { timeout: 90_000 }, async (t) => {
-  const f = await fleetNodeClaimFixture(t);
-  const edge = await fleetEdgeHostFixture(t, f, {
-    beforeOpen: (_edgeRoot, edgeUser) => {
-      const configDir = fleetEdgeConfigDir(edgeUser, "lease-repo"),
-        config = readFleetEdgeConfig(edgeUser, "lease-repo")!;
-      writeFileSync(path.join(configDir, "center-ca.pem"), readFileSync(path.join(f.root, "tls.crt")));
-      writeFleetEdgeConfig(edgeUser, "lease-repo", { ...config, caPath: "center-ca.pem" });
-    },
-  });
-  const receipt = await edge.command({
-    kind: "fact-record",
-    statement: "Relative CA paths use the edge config directory.",
-    evidenceSource: "test:fleet-authored-write",
-    confidence: "high",
-    memoryClass: "semantic",
-  });
-  assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
-});
-
 test(
-  "edge fact reclassification, archive and unarchive carry real payloads and center authorization",
-  { timeout: 90_000 },
-  async (t) => {
-    const f = await fleetNodeClaimFixture(t);
-    const edge = await fleetEdgeHostFixture(t, f);
-    await deniedThenApplied(f, "fact-type-register", () =>
-      edge.command({
-        kind: "fact-type-register",
-        registersDomainType: "edge-routing",
-        statement: "Registered Fact domain type: edge-routing",
-        evidenceSource: "test:fleet-authored-write",
-        confidence: "high",
-        memoryClass: "semantic",
-        memoryTags: [],
-      }),
-    );
-    const recorded = await deniedThenApplied(f, "fact-record", () =>
-      edge.command({
-        kind: "fact-record",
-        statement: "Edge fact writes use the center writer.",
-        evidenceSource: "test:fleet-authored-write",
-        confidence: "high",
-        memoryClass: "semantic",
-      }),
-    );
-    const factId = String(evidence(recorded).factId);
-    for (const action of [
-      { kind: "fact-reclassify", factId, domainTypes: ["edge-routing"], rationale: "Record the verified domain." },
-      { kind: "fact-archive", factId, reason: "The observed experiment finished." },
-      { kind: "fact-unarchive", factId, reason: "The observation is useful again." },
-    ])
-      await deniedThenApplied(f, action.kind, () => edge.command(action));
-    const shown = await f.host.run("lease-repo", { kind: "fact-show", factId }, localAuthFixture());
-    const fact = evidence(shown).fact as Record<string, unknown>;
-    assert.deepEqual(fact.domainTypes, ["edge-routing"]);
-    assert.equal(fact.archived, false);
-  },
-);
-
-test("edge task archive and reopen preserve real lifecycle and center denial", { timeout: 90_000 }, async (t) => {
-  const f = await fleetNodeClaimFixture(t);
-  const edge = await fleetEdgeHostFixture(t, f);
-  assert.equal(
-    (await edge.command({ kind: "task-create", taskId: "task-edge-archive", title: "Archive from the edge" })).outcome,
-    "applied",
-  );
-  for (const action of [
-    { kind: "task-amend", taskId: "task-edge-archive", patches: [{ field: "title", value: "Amended on the edge" }] },
-    { kind: "task-archive", taskId: "task-edge-archive", reason: "Pause the obsolete package." },
-    { kind: "task-reopen", taskId: "task-edge-archive", reason: "Resume the package." },
-  ])
-    await deniedThenApplied(f, action.kind, () => edge.command(action));
-  const shown = evidence(
-    await f.host.run("lease-repo", { kind: "task-show", taskId: "task-edge-archive" }, localAuthFixture()),
-  );
-  assert.equal((shown.task as Record<string, unknown>).title, "Amended on the edge");
-  assert.equal((shown.task as Record<string, unknown>).packageDisposition, "active");
-});
-
-test(
-  "edge decision proposal, amend, claims and review reach the center with authorization intact",
-  { timeout: 90_000 },
-  async (t) => {
-    const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+  "edge authored write forwarding and terminal authorization share one fleet center",
+  { timeout: 180_000 },
+  async (suite) => {
+    const f = await fleetNodeClaimFixture(suite, undefined, undefined, undefined, undefined, true);
     const vertical = await f.host.run("lease-repo", { kind: "vertical-declaration-migrate" }, localAuthFixture());
     assert.equal(vertical.outcome, "applied", JSON.stringify(vertical));
     await waitForFleetPublication(f.host, "lease-repo", String(vertical.opId), localAuthFixture());
-    const edge = await fleetEdgeHostFixture(t, f);
-    // Propose through the ordinary GUI RPC; subsequent commands use the same fleet wire as the CLI.
-    let id = 100;
-    const rpc = async (method: string, payload: Record<string, unknown>) => {
-      const response = await edge.rpc.handle({
-        jsonrpc: "2.0",
-        id: ++id,
-        method,
-        params: { repo: { repoId: "lease-repo" }, payload },
-      });
-      assert.ok(response && !Array.isArray(response) && "result" in response, JSON.stringify(response));
-      return response.result as Record<string, unknown>;
-    };
-    const proposed = await deniedThenApplied(f, "decision-propose", () =>
-      rpc("repo.decision.propose", proposal("Edge decision")),
-    );
-    const decisionId = String(evidence(proposed).decisionId);
-    const original = evidence(
-      await f.host.run("lease-repo", { kind: "decision-show", decisionId }, localAuthFixture()),
-    );
-    const originalDigest = String((original.decision as Record<string, unknown>).currentReviewContentDigest);
-    for (const action of [
-      {
-        kind: "decision-amend",
-        decisionId,
-        reason: "Clarify the center route.",
-        title: "Edge decision amended",
-        standingPolicy: false,
-        fulfillments: [],
-        sets: [],
-        appends: [],
-      },
-      {
-        kind: "decision-claim-add",
-        decisionId,
-        claimId: "C1",
-        text: "The command crosses the fleet port.",
-        loadBearing: false,
-      },
-      { kind: "decision-claim-fulfill", decisionId, claimId: "C1", mode: "evidenced" },
-    ])
-      await deniedThenApplied(f, action.kind, () => edge.command(action));
-    const shown = evidence(await f.host.run("lease-repo", { kind: "decision-show", decisionId }, localAuthFixture()));
-    const decision = shown.decision as Record<string, unknown>;
-    assert.equal(decision.title, "Edge decision amended");
-    const reviewContentDigest = String(decision.currentReviewContentDigest);
-    f.owners.keycloak.revoke("person-one", "lease-repo", ["decision-dispatch-review"]);
-    const beforeDispatch = f.eventCount();
-    const dispatchPayload = { decisionId, expectedDigest: reviewContentDigest };
-    assert.equal((await rpc("repo.decision.dispatchReview", dispatchPayload)).code, "authorization_denied");
-    assert.equal(f.eventCount(), beforeDispatch);
-    f.owners.keycloak.permit("person-one", "lease-repo", ["decision-dispatch-review"]);
-    assert.notEqual(originalDigest, reviewContentDigest, "the amendment invalidates the original content cut");
-    const stale = await rpc("repo.decision.dispatchReview", { decisionId, expectedDigest: originalDigest });
-    assert.equal(stale.outcome, "op_rejected", JSON.stringify(stale));
-    assert.equal(stale.code, "version_conflict", JSON.stringify(stale));
-    assert.equal(f.eventCount(), beforeDispatch, "stale content must not record a dispatch");
-    // Keep this center Cell and edge connection: a business refusal must leave its writer usable.
-    const afterStale = await rpc("repo.decision.propose", proposal("Valid write after stale digest"));
-    assert.equal(afterStale.outcome, "applied", JSON.stringify(afterStale));
-    assert.ok(f.eventCount() > beforeDispatch, "the same center writer must accept the next valid write");
-    const beforeCurrentDispatch = f.eventCount();
-    const dispatch = await rpc("repo.decision.dispatchReview", dispatchPayload);
-    assert.equal(dispatch.code, "agent_runtime_unavailable", JSON.stringify(dispatch));
-    assert.match(String(dispatch.rejectionExplanation), /no enabled instance/u);
-    assert.equal(f.eventCount(), beforeCurrentDispatch, "the center requires an available runtime before dispatch");
-    for (const operation of ["reject", "defer"]) {
-      const other = await rpc("repo.decision.propose", proposal(`Edge GUI ${operation}`));
-      assert.equal(other.outcome, "applied", JSON.stringify(other));
-      await deniedThenApplied(f, `decision-${operation}`, () =>
-        rpc(`repo.decision.${operation}`, {
-          decisionId: String(evidence(other).decisionId),
-          reason: `Human chooses to ${operation} the proposal.`,
-        }),
-      );
-    }
-    // Independent human reviewer on the center; the edge proposer cannot self-review.
-    const reportRef = `decisions/decision-${decisionId}/artifacts/reports/edge-independent.md`;
-    const reportPath = path.join(f.repo, "harness", reportRef);
-    mkdirSync(path.dirname(reportPath), { recursive: true });
-    writeFileSync(reportPath, "# Independent review\n\nThe edge command has the same center authorization boundary.\n");
-    const changesReportRef = `decisions/decision-${decisionId}/artifacts/reports/edge-changes.md`;
-    writeFileSync(
-      path.join(f.repo, "harness", changesReportRef),
-      "# Changes requested\n\nClarify the recorded tradeoff.\n",
-    );
-    const published = await f.host.run(
-      "lease-repo",
-      { kind: "doc-submit", paths: [reportRef, changesReportRef] },
-      localAuthFixture(),
-    );
-    assert.equal(published.outcome, "applied", JSON.stringify(published));
-    await waitForFleetPublication(f.host, "lease-repo", String(published.opId), localAuthFixture());
-    const review = {
-      kind: "decision-review",
-      decisionId,
-      reviewId: "review-edge-independent",
-      reviewContentDigest,
-      verdict: "approved",
-      reason: "The current content was independently reviewed.",
-      findings: [],
-      evidenceChecked: [],
-      reportRef,
-    };
-    f.owners.keycloak.revoke("person-one", "lease-repo", ["decision-review"]);
-    const beforeReview = f.eventCount();
-    const denied = await edge.command(review);
-    assert.equal(denied.code, "authorization_denied", JSON.stringify(denied));
-    assert.equal(f.eventCount(), beforeReview);
-    f.owners.keycloak.permit("person-one", "lease-repo", ["decision-review"]);
-    const selfReview = await edge.command(review);
-    assert.equal(selfReview.outcome, "op_rejected", JSON.stringify(selfReview));
-    assert.equal(f.eventCount(), beforeReview, "forwarding must retain review independence");
-    const reviewer = await fleetEdgeHostFixture(t, f, {
-      name: "reviewer",
-      nodeId: "center-node",
-      personId: "person-center",
-    });
-    const requested = await reviewer.command({
-      ...review,
-      reviewId: "review-edge-changes",
-      verdict: "changes_requested",
-      findings: [{ findingId: "G1", text: "Clarify the tradeoff." }],
-      reportRef: changesReportRef,
-    });
-    assert.equal(requested.outcome, "applied", JSON.stringify(requested));
-    await deniedThenApplied(f, "decision-respond-review", () =>
-      rpc("repo.decision.respondReview", {
-        decisionId,
-        responses: [
-          {
-            reviewId: "review-edge-changes",
-            findingId: "G1",
-            disposition: "rebut",
-            rationale: "The owner explicitly accepts this tradeoff.",
-            amendmentRef: null,
+
+    await suite.test(
+      "edge task forwarding resolves a relative CA from the edge config directory",
+      { timeout: 90_000 },
+      async (t) => {
+        const relativeEdge = await fleetEdgeHostFixture(t, f, {
+          name: "relative-ca-edge",
+          beforeOpen: (_edgeRoot, edgeUser) => {
+            const configDir = fleetEdgeConfigDir(edgeUser, "lease-repo"),
+              config = readFleetEdgeConfig(edgeUser, "lease-repo")!;
+            writeFileSync(path.join(configDir, "center-ca.pem"), readFileSync(path.join(f.root, "tls.crt")));
+            writeFleetEdgeConfig(edgeUser, "lease-repo", { ...config, caPath: "center-ca.pem" });
           },
-        ],
-      }),
+        });
+        const receipt = await relativeEdge.command({
+          kind: "fact-record",
+          statement: "Relative CA paths use the edge config directory.",
+          evidenceSource: "test:fleet-authored-write",
+          confidence: "high",
+          memoryClass: "semantic",
+        });
+        assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+      },
     );
-    await deniedThenApplied(f, "decision-override-review", () =>
-      rpc("repo.decision.overrideReview", {
-        decisionId,
-        reviewContentDigest,
-        reviewIds: ["review-edge-changes"],
-        reason: "The authenticated human accepts the documented tradeoff.",
-      }),
+
+    // Open the shared edge after relativeEdge has closed so both never contend for node-one's replication slot.
+    const edge = await fleetEdgeHostFixture(suite, f);
+
+    await suite.test(
+      "edge fact reclassification, archive and unarchive carry real payloads and center authorization",
+      { timeout: 90_000 },
+      async () => {
+        await deniedThenApplied(f, "fact-type-register", () =>
+          edge.command({
+            kind: "fact-type-register",
+            registersDomainType: "edge-routing",
+            statement: "Registered Fact domain type: edge-routing",
+            evidenceSource: "test:fleet-authored-write",
+            confidence: "high",
+            memoryClass: "semantic",
+            memoryTags: [],
+          }),
+        );
+        const recorded = await deniedThenApplied(f, "fact-record", () =>
+          edge.command({
+            kind: "fact-record",
+            statement: "Edge fact writes use the center writer.",
+            evidenceSource: "test:fleet-authored-write",
+            confidence: "high",
+            memoryClass: "semantic",
+          }),
+        );
+        const factId = String(evidence(recorded).factId);
+        for (const action of [
+          { kind: "fact-reclassify", factId, domainTypes: ["edge-routing"], rationale: "Record the verified domain." },
+          { kind: "fact-archive", factId, reason: "The observed experiment finished." },
+          { kind: "fact-unarchive", factId, reason: "The observation is useful again." },
+        ])
+          await deniedThenApplied(f, action.kind, () => edge.command(action));
+        const shown = await f.host.run("lease-repo", { kind: "fact-show", factId }, localAuthFixture());
+        const fact = evidence(shown).fact as Record<string, unknown>;
+        assert.deepEqual(fact.domainTypes, ["edge-routing"]);
+        assert.equal(fact.archived, false);
+      },
     );
-    const reviewed = await reviewer.command(review);
-    assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
-    const accepted = await deniedThenApplied(f, "decision-accept", () =>
-      rpc("repo.decision.accept", {
-        decisionId,
-        rationale: "The independent reviewer approved this cut.",
-        judgmentOnlyRationale: "Routing is verified by integration evidence.",
-        reviewId: review.reviewId,
-        expectedDigest: reviewContentDigest,
-      }),
+
+    await suite.test(
+      "edge task archive and reopen preserve real lifecycle and center denial",
+      { timeout: 90_000 },
+      async () => {
+        assert.equal(
+          (await edge.command({ kind: "task-create", taskId: "task-edge-archive", title: "Archive from the edge" }))
+            .outcome,
+          "applied",
+        );
+        for (const action of [
+          {
+            kind: "task-amend",
+            taskId: "task-edge-archive",
+            patches: [{ field: "title", value: "Amended on the edge" }],
+          },
+          { kind: "task-archive", taskId: "task-edge-archive", reason: "Pause the obsolete package." },
+          { kind: "task-reopen", taskId: "task-edge-archive", reason: "Resume the package." },
+        ])
+          await deniedThenApplied(f, action.kind, () => edge.command(action));
+        const shown = evidence(
+          await f.host.run("lease-repo", { kind: "task-show", taskId: "task-edge-archive" }, localAuthFixture()),
+        );
+        assert.equal((shown.task as Record<string, unknown>).title, "Amended on the edge");
+        assert.equal((shown.task as Record<string, unknown>).packageDisposition, "active");
+      },
     );
-    assert.equal(
-      (await edge.command({ kind: "task-create", taskId: "task-edge-reckon", title: "Coverage evidence" })).outcome,
-      "applied",
+
+    await suite.test(
+      "edge decision proposal, amend, claims and review reach the center with authorization intact",
+      { timeout: 90_000 },
+      async (t) => {
+        // Propose through the ordinary GUI RPC; subsequent commands use the same fleet wire as the CLI.
+        let id = 100;
+        const rpc = async (method: string, payload: Record<string, unknown>) => {
+          const response = await edge.rpc.handle({
+            jsonrpc: "2.0",
+            id: ++id,
+            method,
+            params: { repo: { repoId: "lease-repo" }, payload },
+          });
+          assert.ok(response && !Array.isArray(response) && "result" in response, JSON.stringify(response));
+          return response.result as Record<string, unknown>;
+        };
+        const proposed = await deniedThenApplied(f, "decision-propose", () =>
+          rpc("repo.decision.propose", proposal("Edge decision")),
+        );
+        const decisionId = String(evidence(proposed).decisionId);
+        const original = evidence(
+          await f.host.run("lease-repo", { kind: "decision-show", decisionId }, localAuthFixture()),
+        );
+        const originalDigest = String((original.decision as Record<string, unknown>).currentReviewContentDigest);
+        for (const action of [
+          {
+            kind: "decision-amend",
+            decisionId,
+            reason: "Clarify the center route.",
+            title: "Edge decision amended",
+            standingPolicy: false,
+            fulfillments: [],
+            sets: [],
+            appends: [],
+          },
+          {
+            kind: "decision-claim-add",
+            decisionId,
+            claimId: "C1",
+            text: "The command crosses the fleet port.",
+            loadBearing: false,
+          },
+          { kind: "decision-claim-fulfill", decisionId, claimId: "C1", mode: "evidenced" },
+        ])
+          await deniedThenApplied(f, action.kind, () => edge.command(action));
+        const shown = evidence(
+          await f.host.run("lease-repo", { kind: "decision-show", decisionId }, localAuthFixture()),
+        );
+        const decision = shown.decision as Record<string, unknown>;
+        assert.equal(decision.title, "Edge decision amended");
+        const reviewContentDigest = String(decision.currentReviewContentDigest);
+        f.owners.keycloak.revoke("person-one", "lease-repo", ["decision-dispatch-review"]);
+        const beforeDispatch = f.eventCount();
+        const dispatchPayload = { decisionId, expectedDigest: reviewContentDigest };
+        assert.equal((await rpc("repo.decision.dispatchReview", dispatchPayload)).code, "authorization_denied");
+        assert.equal(f.eventCount(), beforeDispatch);
+        f.owners.keycloak.permit("person-one", "lease-repo", ["decision-dispatch-review"]);
+        assert.notEqual(originalDigest, reviewContentDigest, "the amendment invalidates the original content cut");
+        const stale = await rpc("repo.decision.dispatchReview", { decisionId, expectedDigest: originalDigest });
+        assert.equal(stale.outcome, "op_rejected", JSON.stringify(stale));
+        assert.equal(stale.code, "version_conflict", JSON.stringify(stale));
+        assert.equal(f.eventCount(), beforeDispatch, "stale content must not record a dispatch");
+        // Keep this center Cell and edge connection: a business refusal must leave its writer usable.
+        const afterStale = await rpc("repo.decision.propose", proposal("Valid write after stale digest"));
+        assert.equal(afterStale.outcome, "applied", JSON.stringify(afterStale));
+        assert.ok(f.eventCount() > beforeDispatch, "the same center writer must accept the next valid write");
+        const beforeCurrentDispatch = f.eventCount();
+        const dispatch = await rpc("repo.decision.dispatchReview", dispatchPayload);
+        assert.equal(dispatch.code, "agent_runtime_unavailable", JSON.stringify(dispatch));
+        assert.match(String(dispatch.rejectionExplanation), /no enabled instance/u);
+        assert.equal(f.eventCount(), beforeCurrentDispatch, "the center requires an available runtime before dispatch");
+        for (const operation of ["reject", "defer"]) {
+          const other = await rpc("repo.decision.propose", proposal(`Edge GUI ${operation}`));
+          assert.equal(other.outcome, "applied", JSON.stringify(other));
+          await deniedThenApplied(f, `decision-${operation}`, () =>
+            rpc(`repo.decision.${operation}`, {
+              decisionId: String(evidence(other).decisionId),
+              reason: `Human chooses to ${operation} the proposal.`,
+            }),
+          );
+        }
+        // Independent human reviewer on the center; the edge proposer cannot self-review.
+        const reportRef = `decisions/decision-${decisionId}/artifacts/reports/edge-independent.md`;
+        const reportPath = path.join(f.repo, "harness", reportRef);
+        mkdirSync(path.dirname(reportPath), { recursive: true });
+        writeFileSync(
+          reportPath,
+          "# Independent review\n\nThe edge command has the same center authorization boundary.\n",
+        );
+        const changesReportRef = `decisions/decision-${decisionId}/artifacts/reports/edge-changes.md`;
+        writeFileSync(
+          path.join(f.repo, "harness", changesReportRef),
+          "# Changes requested\n\nClarify the recorded tradeoff.\n",
+        );
+        const published = await f.host.run(
+          "lease-repo",
+          { kind: "doc-submit", paths: [reportRef, changesReportRef] },
+          localAuthFixture(),
+        );
+        assert.equal(published.outcome, "applied", JSON.stringify(published));
+        await waitForFleetPublication(f.host, "lease-repo", String(published.opId), localAuthFixture());
+        const review = {
+          kind: "decision-review",
+          decisionId,
+          reviewId: "review-edge-independent",
+          reviewContentDigest,
+          verdict: "approved",
+          reason: "The current content was independently reviewed.",
+          findings: [],
+          evidenceChecked: [],
+          reportRef,
+        };
+        f.owners.keycloak.revoke("person-one", "lease-repo", ["decision-review"]);
+        const beforeReview = f.eventCount();
+        const denied = await edge.command(review);
+        assert.equal(denied.code, "authorization_denied", JSON.stringify(denied));
+        assert.equal(f.eventCount(), beforeReview);
+        f.owners.keycloak.permit("person-one", "lease-repo", ["decision-review"]);
+        const selfReview = await edge.command(review);
+        assert.equal(selfReview.outcome, "op_rejected", JSON.stringify(selfReview));
+        assert.equal(f.eventCount(), beforeReview, "forwarding must retain review independence");
+        const reviewer = await fleetEdgeHostFixture(t, f, {
+          name: "reviewer",
+          nodeId: "center-node",
+          personId: "person-center",
+        });
+        const requested = await reviewer.command({
+          ...review,
+          reviewId: "review-edge-changes",
+          verdict: "changes_requested",
+          findings: [{ findingId: "G1", text: "Clarify the tradeoff." }],
+          reportRef: changesReportRef,
+        });
+        assert.equal(requested.outcome, "applied", JSON.stringify(requested));
+        await deniedThenApplied(f, "decision-respond-review", () =>
+          rpc("repo.decision.respondReview", {
+            decisionId,
+            responses: [
+              {
+                reviewId: "review-edge-changes",
+                findingId: "G1",
+                disposition: "rebut",
+                rationale: "The owner explicitly accepts this tradeoff.",
+                amendmentRef: null,
+              },
+            ],
+          }),
+        );
+        await deniedThenApplied(f, "decision-override-review", () =>
+          rpc("repo.decision.overrideReview", {
+            decisionId,
+            reviewContentDigest,
+            reviewIds: ["review-edge-changes"],
+            reason: "The authenticated human accepts the documented tradeoff.",
+          }),
+        );
+        const reviewed = await reviewer.command(review);
+        assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+        const accepted = await deniedThenApplied(f, "decision-accept", () =>
+          rpc("repo.decision.accept", {
+            decisionId,
+            rationale: "The independent reviewer approved this cut.",
+            judgmentOnlyRationale: "Routing is verified by integration evidence.",
+            reviewId: review.reviewId,
+            expectedDigest: reviewContentDigest,
+          }),
+        );
+        assert.equal(
+          (await edge.command({ kind: "task-create", taskId: "task-edge-reckon", title: "Coverage evidence" })).outcome,
+          "applied",
+        );
+        // Acceptance records the initial owner assignment; consume that real cut rather than inventing a revision.
+        const assigned = await deniedThenApplied(f, "decision-assign", () =>
+          edge.command({
+            kind: "decision-assign",
+            decisionId,
+            personId: "person-center",
+            expectedVersion: accepted.revision,
+          }),
+        );
+        await deniedThenApplied(f, "decision-unassign", () =>
+          edge.command({ kind: "decision-unassign", decisionId, expectedVersion: assigned.revision }),
+        );
+        for (const action of [
+          { kind: "decision-reckon", decisionId, taskId: "task-edge-reckon" },
+          { kind: "decision-transition", decisionId, targetState: "outcome_retired", dryRun: false },
+        ])
+          await deniedThenApplied(f, action.kind, () => edge.command(action));
+      },
     );
-    // Acceptance records the initial owner assignment; consume that real cut rather than inventing a revision.
-    const assigned = await deniedThenApplied(f, "decision-assign", () =>
-      edge.command({
-        kind: "decision-assign",
-        decisionId,
-        personId: "person-center",
-        expectedVersion: accepted.revision,
-      }),
+
+    await suite.test(
+      "edge distillation uses canonical source files and promotes through center authorization",
+      { timeout: 90_000 },
+      async () => {
+        assert.equal(
+          (await edge.command({ kind: "task-create", taskId: "task-edge-distill", title: "Distill evidence" })).outcome,
+          "applied",
+        );
+        // File references name center workspace evidence; edge-only source files must be published first.
+        const source = "harness/context/distill-source.md";
+        mkdirSync(path.dirname(path.join(f.repo, source)), { recursive: true });
+        writeFileSync(
+          path.join(f.repo, source),
+          "# Measured observation\n\nThe canonical writer accepted the experiment.\n",
+        );
+        const action = { kind: "distill-candidate", taskId: "task-edge-distill", inputPath: source };
+        f.owners.keycloak.revoke("person-one", "lease-repo", [action.kind]);
+        const before = f.eventCount();
+        assert.equal((await edge.command(action)).code, "authorization_denied");
+        assert.equal(f.eventCount(), before);
+        f.owners.keycloak.permit("person-one", "lease-repo", [action.kind]);
+        const candidate = await edge.command(action);
+        assert.equal(candidate.outcome, "applied", JSON.stringify(candidate));
+        const candidatePath = String(evidence(candidate).candidatePath);
+        assert.equal(existsSync(path.join(f.repo, candidatePath)), true, "the center owns the generated candidate");
+        await deniedThenApplied(f, "distill-promote", () =>
+          edge.command({
+            kind: "distill-promote",
+            taskId: "task-edge-distill",
+            candidatePath,
+            statement: "The canonical writer accepted the experiment.",
+            confidence: "high",
+            memoryClass: "semantic",
+          }),
+        );
+      },
     );
-    await deniedThenApplied(f, "decision-unassign", () =>
-      edge.command({ kind: "decision-unassign", decisionId, expectedVersion: assigned.revision }),
+
+    await suite.test(
+      "authored task mutations forward with the center authorization boundary",
+      { timeout: 90_000 },
+      async () => {
+        const created = await f.host.run(
+          "lease-repo",
+          { kind: "task-create", taskId: "edge-authored-task", title: "Before edge amendment" },
+          localAuthFixture(),
+        );
+        assert.equal(created.outcome, "applied", JSON.stringify(created));
+        const amended = await edge.host.run(
+          "lease-repo",
+          {
+            kind: "task-amend",
+            taskId: "edge-authored-task",
+            patches: [{ field: "title", value: "After edge amendment" }],
+          },
+          localAuthFixture(),
+        );
+        assert.equal(amended.outcome, "applied", JSON.stringify(amended));
+        const shown = await f.host.run(
+          "lease-repo",
+          { kind: "task-show", taskId: "edge-authored-task" },
+          localAuthFixture(),
+        );
+        assert.equal(JSON.parse(String(shown.evidence)).task.title, "After edge amendment");
+        f.owners.keycloak.revoke("person-one", "lease-repo", ["task-amend"]);
+        try {
+          const beforeDenied = f.eventCount();
+          const denied = await edge.host.run(
+            "lease-repo",
+            {
+              kind: "task-amend",
+              taskId: "edge-authored-task",
+              patches: [{ field: "title", value: "Denied amendment" }],
+            },
+            localAuthFixture(),
+          );
+          assert.equal(denied.code, "authorization_denied", JSON.stringify(denied));
+          assert.equal(f.eventCount(), beforeDenied);
+        } finally {
+          f.owners.keycloak.permit("person-one", "lease-repo", ["task-amend"]);
+        }
+      },
     );
-    for (const action of [
-      { kind: "decision-reckon", decisionId, taskId: "task-edge-reckon" },
-      { kind: "decision-transition", decisionId, targetState: "outcome_retired", dryRun: false },
-    ])
-      await deniedThenApplied(f, action.kind, () => edge.command(action));
+
+    // Run last in the shared suite because it switches the center repo mode to remote-center.
+    await suite.test(
+      "terminals stay on the addressed edge or center daemon and preserve authorization",
+      { timeout: 90_000 },
+      async () => {
+        const payload = {
+          idempotencyKey: "node-terminal",
+          backend: "direct-pty",
+          cwd: { scope: "repo-root" },
+          shellProfileId: "default",
+        };
+        const before = f.eventCount();
+        const spawned = await edge.host.terminalAction(
+          "lease-repo",
+          "repo.terminal.spawn",
+          payload,
+          localAuthFixture(),
+        );
+        assert.equal(spawned.ok, true, JSON.stringify(spawned));
+        const sessionId = String(spawned.sessionId);
+        assert.equal(
+          (
+            await edge.host.terminalAction(
+              "lease-repo",
+              "repo.terminal.input",
+              { sessionId, daemonGeneration: spawned.daemonGeneration, clientSeq: 1, utf8: "echo __EDGE_TERMINAL__\r" },
+              localAuthFixture(),
+            )
+          ).acceptedThrough,
+          1,
+        );
+        assert.equal(
+          (
+            await edge.host.terminalAction(
+              "lease-repo",
+              "repo.terminal.resize",
+              { sessionId, cols: 100, rows: 31 },
+              localAuthFixture(),
+            )
+          ).state,
+          "running",
+        );
+        assert.equal(
+          (
+            await edge.host.terminalAction(
+              "lease-repo",
+              "repo.terminal.terminate",
+              { sessionId, confirmed: true },
+              localAuthFixture(),
+            )
+          ).state,
+          "exited",
+        );
+        assert.equal(f.eventCount(), before, "PTY control never writes the center ledger");
+        await assert.rejects(
+          edge.host.terminalAction(
+            "lease-repo",
+            "repo.terminal.spawn",
+            { ...payload, idempotencyKey: "node-denied" },
+            { transportKind: "fleet-tls", nodePrincipal: { nodeId: "node-one", personId: "person-one" } },
+          ),
+          { code: "repo_mode_read_only" },
+        );
+        f.owners.keycloak.revoke("person-one", "lease-repo", ["terminal-spawn"]);
+        await assert.rejects(
+          edge.host.terminalAction(
+            "lease-repo",
+            "repo.terminal.spawn",
+            { ...payload, idempotencyKey: "permission-denied" },
+            localAuthFixture(),
+          ),
+          { code: "authorization_denied" },
+        );
+        for (const mode of ["local", "remote-center"] as const) {
+          if (mode === "remote-center")
+            await f.host.admin({ kind: "update", repoId: "lease-repo", mode }, localAuthFixture());
+          assert.equal(f.host.status().repos.find((repo) => repo.repoId === "lease-repo")?.mode, mode);
+          const center = await f.host.terminalAction(
+            "lease-repo",
+            "repo.terminal.spawn",
+            { ...payload, idempotencyKey: mode },
+            localAuthFixture(),
+          );
+          assert.equal(center.ok, true, JSON.stringify(center));
+          assert.equal(
+            (
+              await f.host.terminalAction(
+                "lease-repo",
+                "repo.terminal.terminate",
+                { sessionId: center.sessionId, confirmed: true },
+                localAuthFixture(),
+              )
+            ).state,
+            "exited",
+          );
+        }
+      },
+    );
   },
 );
 
-test(
-  "edge distillation uses canonical source files and promotes through center authorization",
-  { timeout: 90_000 },
-  async (t) => {
-    const f = await fleetNodeClaimFixture(t);
-    const edge = await fleetEdgeHostFixture(t, f);
-    assert.equal(
-      (await edge.command({ kind: "task-create", taskId: "task-edge-distill", title: "Distill evidence" })).outcome,
-      "applied",
-    );
-    // File references name center workspace evidence; edge-only source files must be published first.
-    const source = "harness/context/distill-source.md";
-    mkdirSync(path.dirname(path.join(f.repo, source)), { recursive: true });
-    writeFileSync(
-      path.join(f.repo, source),
-      "# Measured observation\n\nThe canonical writer accepted the experiment.\n",
-    );
-    const action = { kind: "distill-candidate", taskId: "task-edge-distill", inputPath: source };
-    f.owners.keycloak.revoke("person-one", "lease-repo", [action.kind]);
-    const before = f.eventCount();
-    assert.equal((await edge.command(action)).code, "authorization_denied");
-    assert.equal(f.eventCount(), before);
-    f.owners.keycloak.permit("person-one", "lease-repo", [action.kind]);
-    const candidate = await edge.command(action);
-    assert.equal(candidate.outcome, "applied", JSON.stringify(candidate));
-    const candidatePath = String(evidence(candidate).candidatePath);
-    assert.equal(existsSync(path.join(f.repo, candidatePath)), true, "the center owns the generated candidate");
-    await deniedThenApplied(f, "distill-promote", () =>
-      edge.command({
-        kind: "distill-promote",
-        taskId: "task-edge-distill",
-        candidatePath,
-        statement: "The canonical writer accepted the experiment.",
-        confidence: "high",
-        memoryClass: "semantic",
-      }),
-    );
-  },
-);
+test("edge repository and GUI write RPCs reach the same center command port", { timeout: 90_000 }, async (t) => {
+  const installation = {
+    installationId: "host-forward-codex",
+    kindId: "codex" as const,
+    executablePath: process.execPath,
+    version: "1.0.0",
+    observedAt: "2026-11-01T00:00:00.000Z",
+  };
+  const nodeWrites: string[] = [];
+  const f = await fleetNodeClaimFixture(
+    t,
+    (run) =>
+      async (...args) => {
+        if (args[2].nodePrincipal?.nodeId === "node-one") nodeWrites.push(args[1].kind);
+        return run(...args);
+      },
+    undefined,
+    undefined,
+    undefined,
+    false,
+    { runtimeDiscover: async () => [installation] },
+  );
+  await registerFixtureRuntimeInstance(f.host, "lease-repo", localAuthFixture(), {
+    instanceId: installation.installationId,
+    name: "Host forward Codex",
+    kindId: "codex",
+    installationId: installation.installationId,
+    providerId: "openai",
+    models: ["gpt-5.6-sol"],
+    authMode: "subscription",
+  });
+  const declaration = {
+    schema: "agent-declaration/v1",
+    id: "host-forward-agent",
+    name: "Host forward agent",
+    instructions: "Implement the assigned task and record verified evidence.",
+    runtimes: [{ type: "codex" }],
+  };
+  // Validate the declaration and runtime selection independently of the new route.
+  const control = await f.host.run(
+    "lease-repo",
+    {
+      kind: "agent-install",
+      declaration: { ...declaration, id: "host-forward-control" },
+      expectedVersion: 0,
+    },
+    localAuthFixture(),
+  );
+  assert.equal(control.outcome, "applied", JSON.stringify(control));
+  const edge = await fleetEdgeHostFixture(t, f);
+  let id = 100;
+  const rpc = async (method: string, payload: Record<string, unknown>) => {
+    const response = await edge.rpc.handle({
+      jsonrpc: "2.0",
+      id: ++id,
+      method,
+      params: { repo: { repoId: "lease-repo" }, payload },
+    });
+    assert.ok(response && !Array.isArray(response) && "result" in response, JSON.stringify(response));
+    return response.result as Record<string, unknown>;
+  };
+  const before = f.eventCount();
+  const generic = await rpc("repo.task.run", { action: { kind: "agent-install", declaration, expectedVersion: 0 } });
+  assert.equal(generic.outcome, "applied", JSON.stringify(generic));
+  const gui = await rpc("repo.agent.entity.write", {
+    declaration: { ...declaration, id: "gui-forward-agent" },
+    expectedVersion: 0,
+  });
+  assert.equal(gui.outcome, "applied", JSON.stringify(gui));
+  assert.equal(f.eventCount(), before + 2);
+  assert.deepEqual(nodeWrites, ["agent-install", "agent-install"]);
+  const beforeDenied = f.eventCount();
+  const nodeRefused = await edge.host.run(
+    "lease-repo",
+    { kind: "agent-install", declaration },
+    { transportKind: "fleet-tls", nodePrincipal: { nodeId: "node-one", personId: "person-one" } },
+  );
+  assert.equal(nodeRefused.code, "repo_mode_read_only", JSON.stringify(nodeRefused));
+  const runtimeRefused = await edge.host.run(
+    "lease-repo",
+    { kind: "agent-install", declaration },
+    {
+      ...auth,
+      executionPrincipal: {
+        personId: "person-one",
+        repoId: "lease-repo",
+        runtimeSessionId: "runtime-unrelayed",
+        dispatchId: "dispatch-unrelayed",
+        taskId: "task-unrelayed",
+        executionId: "exe-unrelayed",
+        role: "implementation",
+        source: { kind: "node", nodeId: "node-one" },
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    },
+  );
+  assert.equal(runtimeRefused.code, "execution_credential_rejected", JSON.stringify(runtimeRefused));
+  assert.equal(f.eventCount(), beforeDenied, "node calls do not loop and runtime identity never falls back to a human");
+  f.owners.keycloak.revoke("person-one", "lease-repo", ["agent-install"]);
+  const denied = await rpc("repo.agent.entity.write", {
+    declaration: { ...declaration, id: "denied-gui-agent" },
+    expectedVersion: 0,
+  });
+  assert.equal(denied.code, "authorization_denied", JSON.stringify(denied));
+  assert.equal(f.eventCount(), beforeDenied);
+  const scheduled = await rpc("repo.schedule.create", {
+    scheduleId: "gui-forward-schedule",
+    name: "GUI forward schedule",
+    mode: "detect",
+    everyMs: 300_000,
+    agentId: declaration.id,
+    mission: "Check the task's recorded evidence.",
+    idempotencyKey: "gui-forward-schedule",
+  });
+  assert.equal(scheduled.outcome, "applied", JSON.stringify(scheduled));
+  const plane = parseDaemonReadResult(
+    "repo.projection.read",
+    await edge.host.read("lease-repo", "repo.projection.read", { name: "schedule-plane" }, localAuthFixture()),
+  ).projection as SchedulesListResult;
+  assert.equal(plane.repoMode, "remote-edge");
+  assert.equal(plane.actions.create.available, true, "the GUI offers the same center route that just succeeded");
+  const row = plane.schedules.find((candidate) => candidate.scheduleId === "gui-forward-schedule") as ScheduleGuiRowDto;
+  assert.ok(row);
+  for (const facet of [row.actions.edit, row.actions.delete, row.actions.disable])
+    assert.equal(facet.available, true, JSON.stringify(facet));
+  assert.deepEqual(row.actions.enable, { available: false, code: "no_changes", nextAction: "no_changes" });
+  const runtimeSchedule = await edge.host.run(
+    "lease-repo",
+    { kind: "schedule-disable", scheduleId: "gui-forward-schedule", idempotencyKey: "runtime-cannot-borrow-session" },
+    { ...auth, executionCredential: "unverified-runtime-secret" },
+  );
+  assert.equal(runtimeSchedule.code, "execution_credential_rejected", JSON.stringify(runtimeSchedule));
+  const beforeDoc = f.eventCount();
+  const docWrite = await edge.host.run(
+    "lease-repo",
+    { kind: "doc-submit", taskId: "task-without-document-mirror" },
+    localAuthFixture(),
+  );
+  assert.equal(docWrite.code, "mirror_missing", "document writes require a materialized mirror before submission");
+  assert.equal(f.eventCount(), beforeDoc, "the common RPC must not write the document center");
+  const unconfigured = await fleetEdgeHostFixture(t, f, { name: "unconfigured", writeEdgeConfig: false });
+  const beforeUnconfigured = f.eventCount();
+  const unconfiguredWrite = () =>
+    unconfigured.host.run("lease-repo", { kind: "agent-install", declaration }, localAuthFixture());
+  assert.equal(
+    (await unconfiguredWrite()).code,
+    "fleet_edge_config_invalid",
+    "a registered edge requires its configuration",
+  );
+  writeFleetEdgeConfig(unconfigured.edgeUser, "lease-repo", {
+    ...unconfigured.config,
+    repoId: "different-repository",
+  });
+  assert.equal(
+    (await unconfiguredWrite()).code,
+    "fleet_edge_config_invalid",
+    "config cannot forward another namespace",
+  );
+  assert.equal(f.eventCount(), beforeUnconfigured);
+});
 
 test(
   "edge runs decision-dispatch-review against an unmaterialized zero-instance center and settles on remote decision-review upload",

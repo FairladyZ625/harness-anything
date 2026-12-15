@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type TestContext } from "node:test";
@@ -14,10 +14,12 @@ import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
 import { parseFleetFrame, serializeFleetFrame, type FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
 import { FleetTransferAssembler } from "../src/daemon-host/fleet/command-transfer.ts";
 import {
+  cloneGoldenFleetGitRepo,
   fleetHostWriterOptions,
   fleetLedgerRevision,
   fleetNodeOwners,
   waitForFleetPublication,
+  writeCachedLocalhostTlsCert,
 } from "./fleet-store.fixture.ts";
 import { IdentitySessionPort, signInAt } from "./keycloak.fixtures.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
@@ -62,40 +64,19 @@ export async function fleetFixture(
     runtimeOutcomeFailureObserved: (() => void) | null = null,
     runtimeOutcomeBarrier: { readonly started: () => void; readonly wait: Promise<void> } | null = null;
   const runtimeArchiveReceipts: Readonly<Record<string, unknown>>[] = [];
-  mkdirSync(path.join(repo, "harness"), { recursive: true });
   mkdirSync(emptyPath);
-  initRepo(repo);
+  cloneGoldenFleetGitRepo(repo, {
+    harnessYaml: scheduleRepositoryDocument("fleet", repositoryInstances),
+    userName: "Store Test",
+    userEmail: "store@example.invalid",
+    baseVariant: "basic",
+  });
   if (prTemplate !== undefined) {
     mkdirSync(path.join(repo, ".github"));
     writeFileSync(path.join(repo, ".github/pull_request_template.md"), prTemplate);
   }
-  writeFileSync(path.join(repo, "harness/harness.yaml"), scheduleRepositoryDocument("fleet", repositoryInstances));
-  git(repo, "add", "harness");
-  git(repo, "commit", "-qm", "harness");
   registerDaemonRepo({ canonicalRoot: repo, repoId: "fleet-repo", mode, userRoot, createConvenienceLinks: false });
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-      "-subj",
-      "/CN=localhost",
-      "-days",
-      "1",
-      "-addext",
-      "subjectAltName=DNS:localhost,IP:127.0.0.1",
-    ],
-    { stdio: "ignore" },
-  );
-  const key = readFileSync(keyFile),
-    cert = readFileSync(certFile),
+  const { key, cert } = writeCachedLocalhostTlsCert(keyFile, certFile, { includeIpSan: true }),
     owners = await fleetNodeOwners({
       userRoot,
       owners: { "node-one": "person-owner", "node-two": "person-owner", "node-slow": "person-owner" },

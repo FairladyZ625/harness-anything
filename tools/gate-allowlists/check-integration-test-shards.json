@@ -1590,6 +1590,66 @@
         "value": "packages/daemon/test/runtime-handoff-resolved-home.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/runtime-handoff-product.integration.test.ts via shared fixtures/runtime-handoff.ts; resolved provider directory assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/fleet-host-write-forward.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-authored-write-forward.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 3 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/fleet-request-correlation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-transport-replica-sync.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 2 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/fleet-replica-handshake-lifecycle.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-transport-replica-sync.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 2 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/fleet-device-session.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-unregister-cuts-session.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 3 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/fleet-node-retirement-bounded.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-unregister-cuts-session.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; test case and all assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/fleet-review-readiness-forward.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-review-dispatch-forward.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; test case and all assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/replica-quarantine.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/replica-generation.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 5 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/replica-install-worker.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/replica-generation.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 3 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/replication-commit-file.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/replication-core.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 5 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/replication-large-commit.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/replication-core.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 5 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/center-arbiter-command-entrance.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/center-local-write-entrance.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 3 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/center-builtin-schedule.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/center-local-write-entrance.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 4 test cases and assertions preserved verbatim."
       }
     ],
     "overBudgetFiles": []

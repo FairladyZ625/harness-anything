@@ -11,8 +11,8 @@
 // 会话接线落地时核对暴露面);中心 listener 在已认证会话上服务复制帧的接线是 A/B 剩余工作,
 // 落地前本 fixture 的进程级集成测试按预期红在该接线缺失。
 import assert from "node:assert/strict";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
@@ -35,7 +35,13 @@ import {
   serializeReplicationFrame,
   type ReplicationFrame,
 } from "../src/fleet-sync/fleet/protocol.ts";
-import { fleetHostWriterOptions, fleetLedgerRevision, fleetNodeOwners } from "./fleet-store.fixture.ts";
+import {
+  cloneGoldenFleetGitRepo,
+  fleetHostWriterOptions,
+  fleetLedgerRevision,
+  fleetNodeOwners,
+  writeCachedLocalhostTlsCert,
+} from "./fleet-store.fixture.ts";
 import { rawPeer } from "./fleet-tls-session.fixture.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
@@ -98,25 +104,22 @@ export async function fleetReplicationFixture(
   // mid-stream is not one of these; an unreadable registry or a broken handler is.
   const transportErrors: { readonly nodeId: string | null; readonly error: unknown }[] = [];
   let center: FleetTlsCenter | null = null;
-  mkdirSync(path.join(repo, "harness"), { recursive: true });
   mkdirSync(emptyPath);
-  const git = (...args: readonly string[]): string =>
-    execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  const harnessYaml =
+    "schema: harness-anything/v1\nname: replica\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n";
   if (!options.storage || options.storage.backend === "sqlite" || options.storage.gitFollower) {
-    git("init", "-q");
-    if (options.storage?.backend === "postgres" && options.storage.gitFollower)
-      git("branch", "-M", options.storage.gitFollower.branch);
-    git("config", "user.name", "Replication Test");
-    git("config", "user.email", "replication@example.invalid");
-    git("commit", "--allow-empty", "-qm", "base");
-  }
-  writeFileSync(
-    path.join(repo, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nname: replica\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
-  );
-  if (!options.storage || options.storage.backend === "sqlite" || options.storage.gitFollower) {
-    git("add", "harness");
-    git("commit", "-qm", "harness");
+    cloneGoldenFleetGitRepo(repo, {
+      harnessYaml,
+      userName: "Replication Test",
+      userEmail: "replication@example.invalid",
+      branch:
+        options.storage?.backend === "postgres" && options.storage.gitFollower
+          ? options.storage.gitFollower.branch
+          : undefined,
+    });
+  } else {
+    mkdirSync(path.join(repo, "harness"), { recursive: true });
+    writeFileSync(path.join(repo, "harness/harness.yaml"), harnessYaml);
   }
   if (options.storage) {
     mkdirSync(userRoot, { recursive: true });
@@ -129,29 +132,7 @@ export async function fleetReplicationFixture(
     userRoot,
     createConvenienceLinks: false,
   });
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-      "-subj",
-      "/CN=localhost",
-      "-days",
-      "1",
-      "-addext",
-      "subjectAltName=DNS:localhost",
-    ],
-    { stdio: "ignore" },
-  );
-  const key = readFileSync(keyFile),
-    cert = readFileSync(certFile),
+  const { key, cert } = writeCachedLocalhostTlsCert(keyFile, certFile),
     owners = await fleetNodeOwners({
       userRoot,
       owners: Object.fromEntries(replicationNodes.map((nodeId) => [nodeId, "person-owner"])),
