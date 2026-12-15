@@ -47,7 +47,7 @@ export function pgEpochTransactions(pool: Pool) {
           await client.query("BEGIN");
           await client.query("SET LOCAL statement_timeout = 0");
           if (capabilities.supportsTransactionDurationGuc) await client.query("SET LOCAL transaction_timeout = 0");
-          if (request.operation === "acquire")
+          if (request.operation === "acquire" || (request.operation === "retire" && request.floor !== undefined))
             await client.query(
               `INSERT INTO ha_repo_writer_epochs(repo_id) VALUES($1) ${dialectUpsertDoNothingSql(capabilities)}`,
               [request.repoId],
@@ -58,15 +58,17 @@ export function pgEpochTransactions(pool: Pool) {
             writer_epoch: string;
             writer_holder_id: string | null;
             writer_issued_at: string | null;
+            continuity_floor_epoch?: string | null;
             migration_control: Parameters<typeof migrationWritable>[0];
           }>(
-            `SELECT writer_epoch,writer_holder_id,writer_issued_at,migration_control FROM ha_repo_writer_epochs WHERE repo_id=$1${request.operation === "acquire" || request.operation === "retire" ? " FOR UPDATE" : request.operation === "begin" ? " FOR SHARE" : ""}`,
+            `SELECT writer_epoch,writer_holder_id,writer_issued_at,continuity_floor_epoch,migration_control FROM ha_repo_writer_epochs WHERE repo_id=$1${request.operation === "acquire" || request.operation === "retire" ? " FOR UPDATE" : request.operation === "begin" ? " FOR SHARE" : ""}`,
             [request.repoId],
           )
         ).rows[0];
         let epoch = Number(row?.writer_epoch ?? 0),
           holder = row?.writer_holder_id,
-          issuedAt = row?.writer_issued_at;
+          issuedAt = row?.writer_issued_at,
+          continuityFloorEpoch = row?.continuity_floor_epoch == null ? undefined : Number(row.continuity_floor_epoch);
         if (request.operation === "acquire") {
           if (!migrationWritable(row?.migration_control ?? null))
             throw new WriterEpochError("writer_epoch_stale", "Repository is sealed for storage migration");
@@ -76,12 +78,23 @@ export function pgEpochTransactions(pool: Pool) {
               [request.repoId],
             )
           ).rows[0]!.floor;
-          epoch = Math.max(epoch, Number(floor ?? 0), request.floor ?? 0) + 1;
+          const existingEpoch = epoch,
+            headsFloor = Number(floor ?? 0),
+            observedFloor = request.floor ?? 0,
+            sameCenterRestart =
+              existingEpoch > 0 &&
+              holder !== null &&
+              holder !== undefined &&
+              !holder.startsWith("migration:") &&
+              observedFloor <= existingEpoch &&
+              headsFloor <= existingEpoch;
+          epoch = Math.max(existingEpoch, headsFloor, observedFloor) + 1;
           if (!Number.isSafeInteger(epoch))
             throw new WriterEpochError("writer_epoch_invalid", "PG writer epoch exceeds the safe integer range");
+          continuityFloorEpoch = sameCenterRestart ? (continuityFloorEpoch ?? 1) : epoch;
           await client.query(
-            "UPDATE ha_repo_writer_epochs SET writer_epoch=$2,writer_holder_id=$3,writer_issued_at=$4 WHERE repo_id=$1",
-            [request.repoId, epoch, request.holderId, request.now],
+            "UPDATE ha_repo_writer_epochs SET writer_epoch=$2,writer_holder_id=$3,writer_issued_at=$4,continuity_floor_epoch=$5 WHERE repo_id=$1",
+            [request.repoId, epoch, request.holderId, request.now, continuityFloorEpoch],
           );
           holder = request.holderId;
           issuedAt = request.now;
@@ -103,10 +116,24 @@ export function pgEpochTransactions(pool: Pool) {
           return null;
         }
         if (request.operation === "retire") {
-          await client.query(
-            "UPDATE ha_repo_writer_epochs SET writer_holder_id=NULL,writer_issued_at=NULL WHERE repo_id=$1 AND writer_holder_id=$2",
-            [request.repoId, request.holderId],
-          );
+          if (request.floor !== undefined) {
+            const nextFloor = Math.max(epoch, request.floor);
+            if (!Number.isSafeInteger(nextFloor))
+              throw new WriterEpochError("writer_epoch_invalid", "PG writer epoch exceeds the safe integer range");
+            await client.query(
+              "UPDATE ha_repo_writer_epochs SET writer_epoch=$2,writer_holder_id=NULL,writer_issued_at=NULL,continuity_floor_epoch=NULL WHERE repo_id=$1",
+              [request.repoId, nextFloor],
+            );
+            epoch = nextFloor;
+          } else {
+            await client.query(
+              "UPDATE ha_repo_writer_epochs SET writer_holder_id=NULL,writer_issued_at=NULL,continuity_floor_epoch=NULL WHERE repo_id=$1 AND writer_holder_id=$2",
+              [request.repoId, request.holderId],
+            );
+          }
+          holder = null;
+          issuedAt = null;
+          continuityFloorEpoch = undefined;
         }
         // Snapshot checks neither produce lock WAL nor claim the enclosing write's COMMIT phase.
         if (!snapshot)
@@ -115,7 +142,14 @@ export function pgEpochTransactions(pool: Pool) {
           });
         if (request.operation === "floor") return epoch;
         return holder && issuedAt
-          ? { repoId: request.repoId, holderId: holder, epoch, version: epoch, issuedAt }
+          ? {
+              repoId: request.repoId,
+              holderId: holder,
+              epoch,
+              version: epoch,
+              issuedAt,
+              ...(continuityFloorEpoch !== undefined ? { continuityFloorEpoch } : {}),
+            }
           : null;
       } catch (error) {
         if (snapshot) throw error;

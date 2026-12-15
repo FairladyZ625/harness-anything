@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Pool } from "pg";
+import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
+import { openPgMigrationEndpoint } from "../../src/migration/postgres-endpoint.ts";
 import { withPostgresCommitGuard } from "../../src/postgres/transaction.ts";
 import { pgEpochTransactions } from "../../src/postgres/pg-epoch-transaction.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
@@ -197,3 +199,100 @@ test(
     }
   },
 );
+
+test("PG writer epoch preserves continuityFloorEpoch across pre-upgrade and same-center restarts and advances it on retire, switchover floor, higher observed epoch, or migration change", async () => {
+  const fixture = await pgRuntimeFixture();
+  const pool = new Pool({ connectionString: fixture.managementConnectionString, max: 2 });
+  const epochs = pgEpochTransactions(pool);
+  const repoId = "pg-continuity-probe";
+  const now = "2026-12-15T10:10:00.000Z";
+  try {
+    // Pre-upgrade row with continuity_floor_epoch = NULL at epoch 96.
+    await fixture.adminPool.query(
+      "INSERT INTO ha_repo_writer_epochs(repo_id,writer_epoch,writer_holder_id,writer_issued_at) VALUES($1,96,'pre-upgrade-center',$2)",
+      [repoId, now],
+    );
+
+    // First same-center restart: 96 -> 97, continuityFloorEpoch = 1.
+    const lease97 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-97", now });
+    assert.ok(lease97 && typeof lease97 === "object");
+    assert.equal(lease97.epoch, 97);
+    assert.equal(lease97.continuityFloorEpoch, 1);
+    assert.deepEqual(await epochs.execute({ operation: "current", repoId, holderId: "center-97", now }), lease97);
+
+    // Second same-center restart: 97 -> 98, continuityFloorEpoch remains 1.
+    const lease98 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-98", now });
+    assert.ok(lease98 && typeof lease98 === "object");
+    assert.equal(lease98.epoch, 98);
+    assert.equal(lease98.continuityFloorEpoch, 1);
+
+    // Retire clears holder & floor; next acquire advances continuityFloorEpoch to 99.
+    await epochs.execute({ operation: "retire", repoId, holderId: "center-98", now });
+    assert.equal(await epochs.execute({ operation: "current", repoId, holderId: "center-98", now }), null);
+    const lease99 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-99", now });
+    assert.ok(lease99 && typeof lease99 === "object");
+    assert.equal(lease99.epoch, 99);
+    assert.equal(lease99.continuityFloorEpoch, 99);
+
+    // Same-center restart preserves floor 99 (99 -> 100, floor stays 99).
+    const lease100 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-100", now });
+    assert.ok(lease100 && typeof lease100 === "object");
+    assert.equal(lease100.epoch, 100);
+    assert.equal(lease100.continuityFloorEpoch, 99);
+
+    // Switchover floor advance (retire with floor) fences any holder and advances floor on next acquire.
+    await epochs.execute({ operation: "retire", repoId, holderId: "switchover-other-holder", now, floor: 105 });
+    assert.equal(await epochs.execute({ operation: "floor", repoId, holderId: "center-106", now }), 105);
+    const lease106 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-106", now });
+    assert.ok(lease106 && typeof lease106 === "object");
+    assert.equal(lease106.epoch, 106);
+    assert.equal(lease106.continuityFloorEpoch, 106);
+
+    // Importing a higher observed epoch (> existing 106) advances continuityFloorEpoch to new epoch (121).
+    const lease121 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-121", now, floor: 120 });
+    assert.ok(lease121 && typeof lease121 === "object");
+    assert.equal(lease121.epoch, 121);
+    assert.equal(lease121.continuityFloorEpoch, 121);
+
+    // PG migration endpoint switchover writes continuity_floor_epoch = next.epoch and breaks same-center continuity.
+    const migRepoId = "pg-continuity-migration";
+    const endpoint = await openPgMigrationEndpoint({
+      pool,
+      repoId: migRepoId,
+      scope: { tenantId: "tenant-mig", projectId: "proj-mig", policyEpoch: 0, readers: [] },
+    });
+    const preMig = await epochs.execute({ operation: "acquire", repoId: migRepoId, holderId: "old-center", now });
+    assert.ok(preMig && typeof preMig === "object");
+    const activatedRecord = {
+      runId: "run-switchover-1",
+      source: "sqlite:src",
+      target: endpoint.id,
+      role: "target" as const,
+      phase: "target_activated" as const,
+      epoch: 15,
+      cut: canonicalLedgerCut(migRepoId, null),
+    };
+    await endpoint.change(null, activatedRecord, true);
+    const persisted = (
+      await fixture.adminPool.query<{
+        writer_epoch: string;
+        continuity_floor_epoch: string | null;
+        writer_holder_id: string | null;
+      }>("SELECT writer_epoch, continuity_floor_epoch, writer_holder_id FROM ha_repo_writer_epochs WHERE repo_id=$1", [
+        migRepoId,
+      ])
+    ).rows[0]!;
+    assert.equal(Number(persisted.writer_epoch), 15);
+    assert.equal(Number(persisted.continuity_floor_epoch), 15);
+    assert.equal(persisted.writer_holder_id, "migration:run-switchover-1");
+    const postMig = await epochs.execute({ operation: "acquire", repoId: migRepoId, holderId: "new-center", now });
+    assert.ok(postMig && typeof postMig === "object");
+    assert.equal(postMig.epoch, 16);
+    assert.equal(postMig.continuityFloorEpoch, 16);
+  } finally {
+    await epochs.close();
+    await pool.end();
+    await fixture.pool.end();
+    await fixture.close();
+  }
+});

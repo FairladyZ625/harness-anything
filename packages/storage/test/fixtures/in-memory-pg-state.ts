@@ -90,6 +90,7 @@ export interface InMemoryPgState {
       writer_epoch: number;
       writer_holder_id: string | null;
       writer_issued_at: string | null;
+      continuity_floor_epoch: number | null;
       migration_control: unknown;
     }
   >;

@@ -410,14 +410,30 @@ export function requireCurrentExecutionScope(input: {
     !input.hostSettlement &&
     p.writerEpoch !== undefined &&
     p.writerEpoch !== null &&
-    activeWriterEpoch !== undefined &&
-    activeWriterEpoch !== p.writerEpoch
+    activeWriterEpoch !== undefined
   ) {
-    throw executionCredentialRejected("fence-mismatch", {
-      dispatchId: p.dispatchId,
-      role: p.role,
-      detail: `Capability token writerEpoch ${p.writerEpoch} does not match active writer epoch ${String(activeWriterEpoch)}.`,
-    });
+    const fence = input.currentWriterEpoch === undefined ? input.binding.writerEpochFence : undefined;
+    const continuityFloorEpoch = fence?.continuityFloorEpoch;
+    const writerEpochAccepted =
+      continuityFloorEpoch !== undefined
+        ? activeWriterEpoch !== null &&
+          Number.isSafeInteger(continuityFloorEpoch) &&
+          continuityFloorEpoch >= 1 &&
+          continuityFloorEpoch <= activeWriterEpoch &&
+          continuityFloorEpoch <= fence!.epoch &&
+          p.writerEpoch >= continuityFloorEpoch &&
+          p.writerEpoch <= activeWriterEpoch
+        : activeWriterEpoch === p.writerEpoch;
+    if (!writerEpochAccepted) {
+      throw executionCredentialRejected("fence-mismatch", {
+        dispatchId: p.dispatchId,
+        role: p.role,
+        detail:
+          continuityFloorEpoch !== undefined
+            ? `Capability token writerEpoch ${p.writerEpoch} is outside active writer epoch continuity range [${continuityFloorEpoch}, ${String(activeWriterEpoch)}].`
+            : `Capability token writerEpoch ${p.writerEpoch} does not match active writer epoch ${String(activeWriterEpoch)}.`,
+      });
+    }
   }
   // A read-only dispatch holds no task lease, so lease-coupled checks cannot apply; the writer
   // turn re-decides the same allowlist rule the request entry used — command-run rechecks

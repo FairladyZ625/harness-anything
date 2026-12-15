@@ -84,7 +84,7 @@
         "explain": "Persistent writer-fence descriptor codec validates wire schema, state-root/repository/holder identity and safe epoch; no current authority lookup.",
         "sources": [
           {
-            "candidateId": "judgment:packages/storage:packages/storage/src/writer-epoch.ts#validateWriterEpochFenceDescriptor:da0ab0ca6e28162f6c7e407c4ddf92b5",
+            "candidateId": "judgment:packages/storage:packages/storage/src/writer-epoch.ts#validateWriterEpochFenceDescriptor:9e149bdf48cce90837e0088146a0a012",
             "route": "packages/storage/src/writer-epoch.ts#validateWriterEpochFenceDescriptor"
           }
         ],

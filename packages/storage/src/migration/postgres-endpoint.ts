@@ -771,7 +771,7 @@ export async function openPgMigrationEndpoint(input: {
         }
         if (capabilities.supportsExtendedJsonb) {
           await client.query(
-            "UPDATE ha_repo_writer_epochs SET migration_control=$2::jsonb,writer_epoch=$3,writer_holder_id=$4,activation_markers=CASE WHEN $5 THEN activation_markers || jsonb_build_object($6::text,$2::jsonb) ELSE activation_markers END WHERE repo_id=$1",
+            "UPDATE ha_repo_writer_epochs SET migration_control=$2::jsonb,writer_epoch=$3,writer_holder_id=$4,writer_issued_at=NULL,continuity_floor_epoch=$3,activation_markers=CASE WHEN $5 THEN activation_markers || jsonb_build_object($6::text,$2::jsonb) ELSE activation_markers END WHERE repo_id=$1",
             [repoId, JSON.stringify(next), next.epoch, `migration:${next.runId}`, !!activate, next.runId],
           );
         } else {
@@ -779,7 +779,7 @@ export async function openPgMigrationEndpoint(input: {
             ? { ...(control.activation_markers ?? {}), [next.runId]: next }
             : (control.activation_markers ?? {});
           await client.query(
-            "UPDATE ha_repo_writer_epochs SET migration_control=$2::jsonb,writer_epoch=$3,writer_holder_id=$4,activation_markers=$5::jsonb WHERE repo_id=$1",
+            "UPDATE ha_repo_writer_epochs SET migration_control=$2::jsonb,writer_epoch=$3,writer_holder_id=$4,writer_issued_at=NULL,continuity_floor_epoch=$3,activation_markers=$5::jsonb WHERE repo_id=$1",
             [repoId, JSON.stringify(next), next.epoch, `migration:${next.runId}`, JSON.stringify(nextMarkers)],
           );
         }

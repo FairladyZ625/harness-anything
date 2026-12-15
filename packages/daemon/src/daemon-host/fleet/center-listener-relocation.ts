@@ -252,6 +252,9 @@ export function createCenterNodePrincipals(input: {
           repoId: node.repoId,
           epoch: acquired.epoch,
           holderId: acquired.holderId,
+          ...(acquired.continuityFloorEpoch === undefined
+            ? {}
+            : { continuityFloorEpoch: acquired.continuityFloorEpoch }),
         },
       };
     },

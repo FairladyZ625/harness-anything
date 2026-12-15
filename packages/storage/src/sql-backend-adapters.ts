@@ -17,6 +17,7 @@ export type ExternalWriterEpochOpener = (options: {
   readonly storage: PostgresStorageBackendConfig;
   readonly holderId?: string;
   readonly now?: () => string;
+  readonly initialEpochFloor?: number;
 }) => PersistentWriterEpoch;
 
 export type ExternalTaskProjectionFactory = (options: PostgresTaskProjectionFactoryOptions) => TaskProjectionPort;
