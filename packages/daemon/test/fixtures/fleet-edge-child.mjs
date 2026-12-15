@@ -9,7 +9,11 @@ if (!spawnSync("git", ["--version"]).error) throw new Error("edge test PATH unex
 if (config.startDelayMs) await delay(config.startDelayMs);
 const body = readFileSync(config.bodyFile);
 let attempts = 0,
-  released = !config.writeBarrier;
+  released = !config.writeBarrier,
+  caughtUpBeforeWrite = false,
+  committedWrite = null,
+  baseLedgerSha = config.baseLedgerSha ?? null,
+  startedAt = null;
 async function waitForWriteRelease() {
   process.stdout.write(`${JSON.stringify({ event: "write-ready", label: config.label })}\n`);
   await new Promise((resolve, reject) => {
@@ -50,35 +54,48 @@ for (;;) {
         readAccessToken: async () => `device-token-${config.nodeId}`,
       },
       diskQuotaBytes = config.diskQuotaBytes ?? 64 * 1024 * 1024;
-    await catchUpReplica({ ...peer, diskQuotaBytes });
-    if (!released) await waitForWriteRelease();
-    const startedAt = Date.now();
-    const onFrame = (frame) => {
-      if (config.killOnSchema === frame.schema) {
-        if (config.markerFile) writeFileSync(config.markerFile, frame.schema);
-        process.exit(73);
+    if (!committedWrite) {
+      if (!released) {
+        await catchUpReplica({ ...peer, diskQuotaBytes });
+        caughtUpBeforeWrite = true;
+        await waitForWriteRelease();
+      } else if (!caughtUpBeforeWrite) {
+        await catchUpReplica({ ...peer, diskQuotaBytes });
+        caughtUpBeforeWrite = true;
       }
-      if (
-        config.killAfterPartialUpload &&
-        frame.schema === "fleet.upload.ready/v1" &&
-        frame.resumeOffset > 0 &&
-        frame.resumeOffset < body.byteLength
-      ) {
-        if (config.markerFile) writeFileSync(config.markerFile, String(frame.resumeOffset));
-        process.exit(74);
-      }
-    };
-    const write = await runFleetWriteClient({
-      ...peer,
-      channel: "replica",
-      changes: [{ path: config.path, body, baseBlobSha256: config.baseBlobSha256 }],
-      onFrame,
-    });
-    if (write.center.outcome !== "applied")
-      throw new Error(`center write ${write.center.outcome}:${write.center.code ?? "retry"}`);
+      startedAt ??= Date.now();
+      const onFrame = (frame) => {
+        if (config.killOnSchema === frame.schema) {
+          if (config.markerFile) writeFileSync(config.markerFile, frame.schema);
+          process.exit(73);
+        }
+        if (
+          config.killAfterPartialUpload &&
+          frame.schema === "fleet.upload.ready/v1" &&
+          frame.resumeOffset > 0 &&
+          frame.resumeOffset < body.byteLength
+        ) {
+          if (config.markerFile) writeFileSync(config.markerFile, String(frame.resumeOffset));
+          process.exit(74);
+        }
+      };
+      const write = await runFleetWriteClient({
+        ...peer,
+        channel: "replica",
+        ...(baseLedgerSha ? { baseLedgerSha } : {}),
+        onAssigned: (assigned) => {
+          baseLedgerSha ??= assigned.baseLedgerSha;
+        },
+        changes: [{ path: config.path, body, baseBlobSha256: config.baseBlobSha256 }],
+        onFrame,
+      });
+      if (write.center.outcome !== "applied")
+        throw new Error(`center write ${write.center.outcome}:${write.center.code ?? "retry"}`);
+      committedWrite = write;
+    }
     const pulled = await catchUpReplica({ ...peer, diskQuotaBytes });
     process.stdout.write(
-      `${JSON.stringify({ ok: true, label: config.label, repoId: config.repoId, attempts: attempts + 1, gitAbsent: true, startedAt, endedAt: Date.now(), center: write.center, replica: pulled.replica })}\n`,
+      `${JSON.stringify({ ok: true, label: config.label, repoId: config.repoId, attempts: attempts + 1, gitAbsent: true, startedAt, endedAt: Date.now(), center: committedWrite.center, replica: pulled.replica })}\n`,
     );
     break;
   } catch (error) {

@@ -2,15 +2,24 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { connect, createServer, type TLSSocket } from "node:tls";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
+import {
+  activateEmptyCanonicalGeneration,
+  makeTaskProjection,
+  openSqliteEventStore,
+  startBaseBackup,
+} from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { serve, type ReplicationOwnerEntry } from "../src/daemon-host/fleet/center-transport.ts";
 import type { FleetCenterOptions } from "../src/daemon-host/fleet/center-types.ts";
+import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
+import { runFleetReplicaSync } from "../src/daemon-host/fleet/replica-sync.ts";
+import { installReplicaGeneration, readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import {
   currentFleetProtocolVersion,
   FLEET_FRAME_BYTES,
@@ -21,6 +30,7 @@ import {
 import {
   BASEBACKUP_V4_CAPABILITY,
   REPLICATION_OBJECT_MANIFEST_BATCH,
+  REPLICA_TOKEN_REFRESH_CAPABILITY,
   ReplicationDecoder,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
@@ -35,6 +45,7 @@ interface TransportHarness {
   readonly failures: Array<{ readonly nodeId: string; readonly code: string; readonly message: string }>;
   readonly receivedFrames: ReplicationFrame[];
   readonly receivedPeer: Promise<ReplicationPeer>;
+  readonly replicationOwners: Map<string, ReplicationOwnerEntry>;
 }
 
 function derNode(tag: number, content: Buffer): Buffer {
@@ -179,6 +190,7 @@ async function openTransportHarness(
     failures,
     receivedFrames,
     receivedPeer: peerReady.promise,
+    replicationOwners,
   };
 }
 
@@ -399,5 +411,210 @@ test(
       ),
       `expected replication-mode invalid_frame capacity failure, got ${JSON.stringify(replHarness.failures)}`,
     );
+  },
+);
+
+async function installEmptyGenerationForTest(root: string, repoId: string, nodeId: string) {
+  const centerRoot = path.join(root, "center-repo");
+  const viewRoot = path.join(root, "view-root");
+  const viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
+  mkdirSync(centerRoot, { recursive: true });
+  activateEmptyCanonicalGeneration({ repoId, rootInput: centerRoot });
+  const ledger = openSqliteEventStore({ repoId, rootInput: centerRoot });
+  const projection = makeTaskProjection({
+    rootDir: centerRoot,
+    eventStore: {
+      readHead: () => null,
+      readBatch: () => ({ sourceRevision: 0, events: [], cursor: null, done: true, accessedItems: 0 }),
+      readContentBlob: () => null,
+    },
+  });
+  try {
+    projection.catchUp();
+    const position = ledger.replicationPosition();
+    const transfer = await startBaseBackup({
+      ledgerPath: ledger.databasePath,
+      projectionPath: projection.path,
+      directory: path.join(root, "backup-tmp"),
+    });
+    const archive = await transfer.complete;
+    await installReplicaGeneration({
+      root: viewDir,
+      archive: archive.file,
+      metadata: archive.metadata,
+      sha256: archive.sha256,
+      size: archive.size,
+      quotaBytes: 64 * 1024 * 1024,
+    });
+    return { viewRoot, viewDir, position };
+  } finally {
+    projection.close();
+    ledger.close();
+  }
+}
+
+function makeExpiringJwtForTest(expiresAtSeconds: number): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ sub: "test", exp: expiresAtSeconds })).toString("base64url");
+  return `${header}.${payload}.`;
+}
+
+test(
+  "runFleetReplicaStream delivers node_retired from socket.end retirement notice before close shadows it",
+  { timeout: 30_000 },
+  async (t) => {
+    const repoId = "repo-retire-race";
+    const nodeId = "edge-retire";
+    // 1. Stress immediate sendRetirementNotice right after replica.accept while client awaits receive().
+    for (let round = 0; round < 5; round++) {
+      const roundRoot = mkdtempSync(path.join(tmpdir(), "ha-retire-waiter-"));
+      t.after(() => removeTempRepository(roundRoot));
+      const viewRoot = path.join(roundRoot, "view-root");
+      const viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
+      const retired = Promise.withResolvers<void>();
+      let harness!: TransportHarness;
+      harness = await openTransportHarness(t, async (peer, signal) => {
+        const start = await peer.receive(signal);
+        assert.equal(start.type, "replica.start");
+        await peer.send({
+          type: "replica.accept",
+          centerBuildCommit: null,
+          taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+          capabilities: [BASEBACKUP_V4_CAPABILITY, SNAPSHOT_OBJECT_PACK_CAPABILITY, SNAPSHOT_BINARY_WIRE_CAPABILITY],
+        });
+        for (const owner of harness.replicationOwners.values()) owner.sendRetirementNotice();
+        await retired.promise;
+      });
+      let revokedCount = 0;
+      const stream = runFleetReplicaStream({
+        nodeId,
+        credential: "secret",
+        repoId,
+        viewRoot,
+        port: harness.port,
+        ca: harness.cert,
+        diskQuotaBytes: 64 * 1024 * 1024,
+        onRevoked: () => {
+          revokedCount += 1;
+        },
+      });
+      await assert.rejects(stream, { code: "node_retired" });
+      retired.resolve();
+      assert.equal(revokedCount, 1);
+      assert.equal(readReplicaGeneration(viewDir), null);
+    }
+  },
+);
+
+test(
+  "runFleetReplicaStream surfaces queued node_retired when peer.send(replica.ack) runs after socket close",
+  { timeout: 30_000 },
+  async (t) => {
+    const repoId = "repo-retire-ack-race";
+    const nodeId = "edge-retire-ack";
+    const ackRoot = mkdtempSync(path.join(tmpdir(), "ha-retire-ack-"));
+    t.after(() => removeTempRepository(ackRoot));
+    const { viewRoot, viewDir, position } = await installEmptyGenerationForTest(ackRoot, repoId, nodeId);
+    const closedOnServer = Promise.withResolvers<void>();
+    const refreshEntered = Promise.withResolvers<void>();
+    const refreshRelease = Promise.withResolvers<void>();
+    let harness!: TransportHarness;
+    harness = await openTransportHarness(t, async (peer, signal) => {
+      const start = await peer.receive(signal);
+      assert.equal(start.type, "replica.start");
+      await peer.send({
+        type: "replica.accept",
+        centerBuildCommit: null,
+        taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+        capabilities: [
+          BASEBACKUP_V4_CAPABILITY,
+          SNAPSHOT_OBJECT_PACK_CAPABILITY,
+          SNAPSHOT_BINARY_WIRE_CAPABILITY,
+          REPLICA_TOKEN_REFRESH_CAPABILITY,
+        ],
+      });
+      await peer.send({ type: "replica.progress", head: position });
+      await refreshEntered.promise;
+      for (const owner of harness.replicationOwners.values()) {
+        owner.socket.once("close", () => closedOnServer.resolve());
+        owner.sendRetirementNotice();
+      }
+      await closedOnServer.promise;
+      refreshRelease.resolve();
+    });
+    let tokenCalls = 0;
+    let revokedCount = 0;
+    const expiringToken = makeExpiringJwtForTest(Math.floor(Date.now() / 1000) + 1);
+    const stream = runFleetReplicaStream({
+      nodeId,
+      credential: "secret",
+      repoId,
+      viewRoot,
+      port: harness.port,
+      ca: harness.cert,
+      diskQuotaBytes: 64 * 1024 * 1024,
+      readAccessToken: async () => {
+        tokenCalls += 1;
+        if (tokenCalls === 1) return expiringToken;
+        refreshEntered.resolve();
+        await refreshRelease.promise;
+        return expiringToken;
+      },
+      onRevoked: () => {
+        revokedCount += 1;
+      },
+    });
+    await assert.rejects(stream, { code: "node_retired" });
+    assert.equal(revokedCount, 1);
+    assert.equal(readReplicaGeneration(viewDir), null);
+  },
+);
+
+test(
+  "runFleetReplicaSync suppresses spurious AbortError when signal aborts as onConfirmed resolves",
+  { timeout: 30_000 },
+  async (t) => {
+    const repoId = "repo-confirm-abort";
+    const nodeId = "edge-confirm";
+    const root = mkdtempSync(path.join(tmpdir(), "ha-confirm-abort-"));
+    t.after(() => removeTempRepository(root));
+    const { viewRoot, position } = await installEmptyGenerationForTest(root, repoId, nodeId);
+    const harness = await openTransportHarness(t, async (peer, signal) => {
+      const start = await peer.receive(signal);
+      assert.equal(start.type, "replica.start");
+      await peer.send({
+        type: "replica.accept",
+        centerBuildCommit: null,
+        taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+        capabilities: [BASEBACKUP_V4_CAPABILITY, SNAPSHOT_OBJECT_PACK_CAPABILITY, SNAPSHOT_BINARY_WIRE_CAPABILITY],
+      });
+      await peer.send({ type: "replica.progress", head: position });
+      while (!signal.aborted) {
+        const frame = await peer.receive(signal).catch(() => null);
+        if (!frame) break;
+      }
+    });
+    const controller = new AbortController();
+    const confirmedFailures: unknown[] = [];
+    const running = runFleetReplicaSync({
+      nodeId,
+      credential: "secret",
+      repoId,
+      viewRoot,
+      port: harness.port,
+      ca: harness.cert,
+      diskQuotaBytes: 64 * 1024 * 1024,
+      signal: controller.signal,
+      onConfirmed: async () => {
+        await Promise.resolve();
+        // Abort on the microtask between `inCallback = false` and `raceLifetime` settling.
+        queueMicrotask(() => queueMicrotask(() => controller.abort()));
+      },
+      onConfirmedFailure: (error) => {
+        confirmedFailures.push(error);
+      },
+    });
+    await running;
+    assert.deepEqual(confirmedFailures, []);
   },
 );
