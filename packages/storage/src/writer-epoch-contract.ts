@@ -4,6 +4,7 @@ export interface WriterEpochLease {
   readonly epoch: number;
   readonly version: number;
   readonly issuedAt: string;
+  readonly continuityFloorEpoch?: number;
 }
 export interface WriterEpochFenceDescriptor {
   readonly schema: "harness-writer-epoch-fence/v1";
@@ -11,6 +12,7 @@ export interface WriterEpochFenceDescriptor {
   readonly repoId: string;
   readonly epoch: number;
   readonly holderId: string;
+  readonly continuityFloorEpoch?: number;
 }
 export interface PersistentWriterEpoch {
   readonly acquire: (repoId: string, observedLedgerEpoch?: number) => WriterEpochLease;

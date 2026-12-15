@@ -75,6 +75,7 @@ export function openDaemonWriterEpochs(input: {
         repoId,
         epoch: lease.epoch,
         holderId: lease.holderId,
+        ...(lease.continuityFloorEpoch === undefined ? {} : { continuityFloorEpoch: lease.continuityFloorEpoch }),
       };
     },
     writerEpochHighWatermark = (repoId: string): number => epoch(repoId).highWatermark(repoId),

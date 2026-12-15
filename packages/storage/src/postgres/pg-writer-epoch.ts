@@ -11,6 +11,7 @@ export function openPgWriterEpoch(options: {
   readonly storage: PostgresStorageBackendConfig;
   readonly holderId?: string;
   readonly now?: () => string;
+  readonly initialEpochFloor?: number;
 }): PersistentWriterEpoch {
   if (!options.storage.authorityConnectionString)
     throw new WriterEpochError("writer_epoch_invalid", "PostgreSQL writer epoch requires an authority connection");
@@ -83,12 +84,14 @@ export function openPgWriterEpoch(options: {
   return {
     acquire: (repoId, floor = 0) => {
       configureWriterEpochStorage({ stateRoot: options.stateRoot, repoId }, options.storage);
-      return execute("acquire", repoId, undefined, holderId, floor) as WriterEpochLease;
+      const effectiveFloor =
+        options.initialEpochFloor !== undefined ? Math.max(floor, options.initialEpochFloor) : floor;
+      return execute("acquire", repoId, undefined, holderId, effectiveFloor) as WriterEpochLease;
     },
     current: (repoId) => execute("current", repoId) as WriterEpochLease | null,
     highWatermark: (repoId) => execute("floor", repoId) as number,
     retireCurrent: (repoId) => {
-      execute("retire", repoId);
+      execute("retire", repoId, undefined, holderId, options.initialEpochFloor);
     },
     assert: (repoId, epoch, holder = holderId) => appendFence(repoId, epoch, holder, () => undefined),
     withAppendFence: appendFence,

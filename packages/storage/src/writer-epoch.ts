@@ -26,6 +26,8 @@ type EpochRow = {
   readonly epoch: number;
   readonly version: number;
   readonly issued_at: string;
+  readonly continuity_floor_epoch: number | null;
+  readonly continuity_epoch: number | null;
 };
 
 const repoIdPattern = /^[a-z][a-z0-9-]{0,62}$/u;
@@ -53,9 +55,47 @@ function openEpochDatabase(databasePath: string): DatabaseSync {
       holder_id TEXT NOT NULL CHECK(length(holder_id) > 0),
       epoch INTEGER NOT NULL CHECK(epoch > 0),
       version INTEGER NOT NULL CHECK(version > 0),
-      issued_at TEXT NOT NULL
+      issued_at TEXT NOT NULL,
+      continuity_floor_epoch INTEGER CHECK(continuity_floor_epoch IS NULL OR continuity_floor_epoch > 0),
+      continuity_epoch INTEGER CHECK(continuity_epoch IS NULL OR continuity_epoch > 0)
     ) STRICT;
   `);
+  const existingColumns = (): Set<string> =>
+    new Set(
+      /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database
+        .prepare("PRAGMA table_info(writer_epochs)")
+        .all()
+        .map((column) => String(column.name)),
+    );
+  const initialColumns = existingColumns();
+  if (!initialColumns.has("continuity_floor_epoch") || !initialColumns.has("continuity_epoch")) {
+    /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.exec(
+      "BEGIN IMMEDIATE",
+    );
+    try {
+      const currentColumns = existingColumns();
+      if (!currentColumns.has("continuity_floor_epoch")) {
+        /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.exec(
+          "ALTER TABLE writer_epochs ADD COLUMN continuity_floor_epoch INTEGER CHECK(continuity_floor_epoch IS NULL OR continuity_floor_epoch > 0)",
+        );
+      }
+      if (!currentColumns.has("continuity_epoch")) {
+        /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.exec(
+          "ALTER TABLE writer_epochs ADD COLUMN continuity_epoch INTEGER CHECK(continuity_epoch IS NULL OR continuity_epoch > 0)",
+        );
+      }
+      /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.exec(
+        "COMMIT",
+      );
+    } catch (error) {
+      if (database.isTransaction) {
+        /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.exec(
+          "ROLLBACK",
+        );
+      }
+      throw error;
+    }
+  }
   return database;
 }
 
@@ -74,7 +114,7 @@ function openRepoEpochAuthority(options: {
   const database = openEpochDatabase(options.databasePath);
   const selectCurrent =
       /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.prepare(
-        "SELECT repo_id, holder_id, epoch, version, issued_at FROM writer_epochs WHERE repo_id=?",
+        "SELECT repo_id, holder_id, epoch, version, issued_at, continuity_floor_epoch, continuity_epoch FROM writer_epochs WHERE repo_id=?",
       ),
     selectFloor =
       /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.prepare(
@@ -90,9 +130,10 @@ function openRepoEpochAuthority(options: {
       ),
     upsertCurrent =
       /* @gate-identity state-store/execution.source.storage.src.writer-epoch.sqlite-database */ database.prepare(
-        "INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at) VALUES (?, ?, ?, ?, ?) " +
+        "INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at, continuity_floor_epoch, continuity_epoch) VALUES (?, ?, ?, ?, ?, ?, ?) " +
           "ON CONFLICT(repo_id) DO UPDATE SET holder_id=excluded.holder_id, epoch=excluded.epoch, " +
-          "version=excluded.version, issued_at=excluded.issued_at",
+          "version=excluded.version, issued_at=excluded.issued_at, continuity_floor_epoch=excluded.continuity_floor_epoch, " +
+          "continuity_epoch=excluded.continuity_epoch",
       );
   let closed = false;
   let followerDatabase: DatabaseSync | undefined;
@@ -196,12 +237,15 @@ function openRepoEpochAuthority(options: {
           const previous = readCurrent(repoId),
             floor = Number((selectFloor.get(repoId) as { readonly floor: number | null }).floor ?? 0),
             epoch = Math.max(previous?.epoch ?? 0, floor, observedLedgerEpoch) + 1,
+            sameCenterRestart = previous !== null && observedLedgerEpoch <= previous.epoch && floor <= previous.epoch,
+            continuityFloorEpoch = sameCenterRestart ? (previous.continuityFloorEpoch ?? previous.epoch) : epoch,
             lease: WriterEpochLease = {
               repoId,
               holderId: options.holderId,
               epoch,
               version: Math.max(previous?.version ?? 0, floor) + 1,
               issuedAt: options.now(),
+              continuityFloorEpoch,
             } satisfies WriterEpochLease;
           if (!Number.isSafeInteger(epoch))
             throw new WriterEpochError(
@@ -209,7 +253,15 @@ function openRepoEpochAuthority(options: {
               `writer epoch for ${repoId} exceeds the safe integer range`,
             );
           insertHistory.run(repoId, lease.epoch);
-          upsertCurrent.run(repoId, lease.holderId, lease.epoch, lease.version, lease.issuedAt);
+          upsertCurrent.run(
+            repoId,
+            lease.holderId,
+            lease.epoch,
+            lease.version,
+            lease.issuedAt,
+            continuityFloorEpoch,
+            lease.epoch,
+          );
           return lease;
         }),
       );
@@ -736,12 +788,20 @@ export function closeWriterEpochFenceDescriptorsUnder(rootDir: string): void {
 }
 
 function leaseFromRow(row: EpochRow): WriterEpochLease {
+  const certifiedContinuityFloor =
+    row.continuity_epoch === row.epoch &&
+    row.continuity_floor_epoch != null &&
+    row.continuity_floor_epoch >= 1 &&
+    row.continuity_floor_epoch <= row.epoch
+      ? row.continuity_floor_epoch
+      : undefined;
   return {
     repoId: row.repo_id,
     holderId: row.holder_id,
     epoch: row.epoch,
     version: row.version,
     issuedAt: row.issued_at,
+    ...(certifiedContinuityFloor !== undefined ? { continuityFloorEpoch: certifiedContinuityFloor } : {}),
   };
 }
 
@@ -752,7 +812,11 @@ function validateWriterEpochFenceDescriptor(descriptor: WriterEpochFenceDescript
     !descriptor.repoId ||
     !descriptor.holderId ||
     !Number.isSafeInteger(descriptor.epoch) ||
-    descriptor.epoch < 1
+    descriptor.epoch < 1 ||
+    (descriptor.continuityFloorEpoch !== undefined &&
+      (!Number.isSafeInteger(descriptor.continuityFloorEpoch) ||
+        descriptor.continuityFloorEpoch < 1 ||
+        descriptor.continuityFloorEpoch > descriptor.epoch))
   )
     throw new WriterEpochError("writer_epoch_invalid", "writer epoch fence descriptor is invalid");
 }
@@ -773,6 +837,7 @@ export function advancePersistentWriterEpochFloor(input: {
       stateRoot: input.stateRoot,
       storage: input.storage,
       now: input.now,
+      initialEpochFloor: input.minimumEpoch,
     });
     try {
       authority.retireCurrent(input.repoId);

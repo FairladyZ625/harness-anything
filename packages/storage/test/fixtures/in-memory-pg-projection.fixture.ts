@@ -170,6 +170,8 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
           writer_epoch: 0,
           writer_holder_id: null,
           writer_issued_at: null,
+          continuity_floor_epoch: null,
+          continuity_epoch: null,
           migration_control: null,
         });
       }
@@ -177,7 +179,19 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
     }
     if (sql.includes("FROM ha_repo_writer_epochs WHERE repo_id=$1")) {
       const row = st.writerEpochs.get(String(params[0]));
-      return { rows: row ? [{ ...row, writer_epoch: String(row.writer_epoch) }] : [], rowCount: row ? 1 : 0 };
+      return {
+        rows: row
+          ? [
+              {
+                ...row,
+                writer_epoch: String(row.writer_epoch),
+                continuity_floor_epoch: row.continuity_floor_epoch == null ? null : String(row.continuity_floor_epoch),
+                continuity_epoch: row.continuity_epoch == null ? null : String(row.continuity_epoch),
+              },
+            ]
+          : [],
+        rowCount: row ? 1 : 0,
+      };
     }
     if (sql.startsWith("SELECT MAX(writer_epoch) AS floor FROM ha_repo_heads")) {
       const repoId = String(params[0]);
@@ -187,13 +201,33 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
       }
       return { rows: [{ floor: maxEpoch > 0 ? String(maxEpoch) : null }], rowCount: 1 };
     }
+    if (sql.startsWith("UPDATE ha_repo_writer_epochs SET writer_epoch=$2,writer_holder_id=NULL")) {
+      const [repoId, epoch] = params as [string, number];
+      const existing = st.writerEpochs.get(repoId);
+      if (existing) {
+        existing.writer_epoch = epoch;
+        existing.writer_holder_id = null;
+        existing.writer_issued_at = null;
+        existing.continuity_floor_epoch = null;
+        existing.continuity_epoch = null;
+      }
+      return { rows: [], rowCount: existing ? 1 : 0 };
+    }
     if (sql.startsWith("UPDATE ha_repo_writer_epochs SET writer_epoch=$2")) {
-      const [repoId, epoch, holderId, now] = params as [string, number, string, string];
+      const [repoId, epoch, holderId, now, continuityFloorEpoch] = params as [
+        string,
+        number,
+        string,
+        string,
+        number | null | undefined,
+      ];
       const existing = st.writerEpochs.get(repoId);
       if (existing) {
         existing.writer_epoch = epoch;
         existing.writer_holder_id = holderId;
         existing.writer_issued_at = now;
+        existing.continuity_floor_epoch = continuityFloorEpoch ?? null;
+        existing.continuity_epoch = sql.includes("continuity_epoch=$2") ? epoch : existing.continuity_epoch;
       }
       return { rows: [], rowCount: existing ? 1 : 0 };
     }
@@ -203,6 +237,8 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
       if (existing && existing.writer_holder_id === holderId) {
         existing.writer_holder_id = null;
         existing.writer_issued_at = null;
+        existing.continuity_floor_epoch = null;
+        existing.continuity_epoch = null;
       }
       return { rows: [], rowCount: 1 };
     }
