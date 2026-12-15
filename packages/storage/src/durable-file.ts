@@ -248,6 +248,14 @@ export async function writeFileDurablyStream(
   }
 }
 
+const DURABLE_TEMP_FILE_PATTERN =
+  /(?:^|[/\\])[^/\\]+(?:\.\d+)?\.[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.tmp$/u;
+
+/** Match atomic staging files written by this module (`<file>.<uuid>.tmp` and `<file>.<pid>.<uuid>.tmp`). */
+export function isDurableTempFilePath(filePath: string): boolean {
+  return DURABLE_TEMP_FILE_PATTERN.test(filePath);
+}
+
 /**
  * Async sibling of {@link writeFileDurably}. The body is flushed with `FileHandle.sync`
  * before the rename, so a hello or chunk path does not call `fsyncSync` on the main thread.

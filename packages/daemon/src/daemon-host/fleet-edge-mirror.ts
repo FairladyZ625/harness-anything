@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import {
   applyCanonicalTree,
+  isDurableTempFilePath,
   revokeCanonicalTree,
   makeTaskProjectionReader,
   openSqliteEventStore,
@@ -567,7 +568,9 @@ export function scanFleetMirrorWorktree(
     if (wanted && !wanted.has(logical)) continue;
     const file = path.join(root, ...logical.split("/")),
       base = view.entries.get(logical),
-      fileSize = lstatSync(file).size,
+      stat = lstatSync(file, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    const fileSize = stat.size,
       inspection = inspectDocCandidate(
         documentPath(logical),
         fileSize,
@@ -1058,7 +1061,8 @@ function materializedPaths(root: string): string[] {
       if (depth === 0 && skipped.has(entry.name)) continue;
       const target = path.join(dir, entry.name);
       if (entry.isDirectory()) visit(target, depth + 1);
-      else if (entry.isFile()) found.push(path.relative(root, target).split(path.sep).join("/"));
+      else if (entry.isFile() && !isDurableTempFilePath(entry.name))
+        found.push(path.relative(root, target).split(path.sep).join("/"));
     }
   };
   visit(root, 0);

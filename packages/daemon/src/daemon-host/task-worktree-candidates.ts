@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { isDurableTempFilePath } from "@harness-anything/storage";
 import {
   documentPath,
   isDocEvent,
@@ -136,9 +137,11 @@ function collectTaskPackageCandidates(
   const directoryStat = lstatSync(directory, { throwIfNoEntry: false });
   if (!directoryStat || !directoryStat.isDirectory() || directoryStat.isSymbolicLink()) return;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (isDurableTempFilePath(entry.name)) continue;
     const absolute = path.join(directory, entry.name),
       logical = `${logicalDirectory}/${entry.name}`,
-      stat = lstatSync(absolute);
+      stat = lstatSync(absolute, { throwIfNoEntry: false });
+    if (!stat) continue;
     if (stat.isDirectory()) {
       collectTaskPackageCandidates(absolute, logical, rows);
       continue;

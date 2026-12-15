@@ -5,7 +5,11 @@ import {
 } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { findCanonicalLedgerGitLayout, localGitWorktreeSettlement } from "@harness-anything/storage";
+import {
+  findCanonicalLedgerGitLayout,
+  isDurableTempFilePath,
+  localGitWorktreeSettlement,
+} from "@harness-anything/storage";
 import {
   artifactSubtreePath,
   decideDocWriteCriteria,
@@ -215,7 +219,8 @@ export function scanDocCandidates(input: {
       target = path.join(layout.authoredRoot, ...logical.split("/")),
       conflicts = inventoried?.conflicts ?? conflictsByPath.get(logical) ?? [],
       safe = inventoried?.safe ?? directFile(layout.authoredRoot, logical),
-      fileSize = inventoried ? inventoried.size : safe && existsSync(target) ? lstatSync(target).size : null,
+      targetStat = !inventoried && safe ? lstatSync(target, { throwIfNoEntry: false }) : undefined,
+      fileSize = inventoried ? inventoried.size : targetStat?.isFile() ? targetStat.size : null,
       activeProjected = input.projection.readDocument(document),
       projected =
         activeProjected.document !== null || fileSize === null || !document.startsWith("decisions/decision-")
@@ -237,7 +242,7 @@ export function scanDocCandidates(input: {
         fileSize,
         projected.document?.policyId ?? null,
         projected.document !== null,
-        () => (inventoried ? inventoried.bytes : safe && existsSync(target) ? readCandidate(logical) : null),
+        () => (inventoried ? inventoried.bytes : targetStat?.isFile() ? readCandidate(logical) : null),
       ),
       route = inspection.route,
       rawBytes = inspection.bytes,
@@ -669,6 +674,12 @@ export function resolveDocExecutionBinding(
   return { id: lease?.executionId ?? null, candidates: [], lease, runtimeDelegatedTaskId: null };
 }
 
+function isIgnoredCandidatePath(value: string): boolean {
+  return (
+    value.includes(".conflict-") || /\/\.ha-(?:visible|settle)-/u.test(`/${value}`) || isDurableTempFilePath(value)
+  );
+}
+
 function dirtyPaths(repoRoot: string, authoredPrefix: string, logicalScope = ""): string[] {
   const scopePath = [authoredPrefix, logicalScope.replace(/\/$/u, "")].filter(Boolean).join("/"),
     scope = scopePath || ".",
@@ -677,12 +688,7 @@ function dirtyPaths(repoRoot: string, authoredPrefix: string, logicalScope = "")
   return [
     ...new Set(
       changed
-        .filter(
-          (value) =>
-            (!prefix || value.startsWith(prefix)) &&
-            !value.includes(".conflict-") &&
-            !/\/\.ha-(?:visible|settle)-/u.test(`/${value}`),
-        )
+        .filter((value) => (!prefix || value.startsWith(prefix)) && !isIgnoredCandidatePath(value))
         .map((value) => value.slice(prefix.length)),
     ),
   ];
@@ -690,8 +696,12 @@ function dirtyPaths(repoRoot: string, authoredPrefix: string, logicalScope = "")
 
 function authoredTreePaths(layout: ReturnType<typeof resolveHarnessLayout>, prefix: string): string[] {
   const root = path.join(layout.authoredRoot, prefix);
-  if (!existsSync(root)) return [];
-  if (!lstatSync(root).isDirectory()) return [prefix.replace(/\/$/u, "")];
+  const rootStat = lstatSync(root, { throwIfNoEntry: false });
+  if (rootStat === undefined) return [];
+  if (!rootStat.isDirectory()) {
+    const single = prefix.replace(/\/$/u, "");
+    return isIgnoredCandidatePath(single) ? [] : [single];
+  }
   const paths: string[] = [];
   const visit = (directory: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -702,7 +712,7 @@ function authoredTreePaths(layout: ReturnType<typeof resolveHarnessLayout>, pref
     }
   };
   visit(root);
-  return paths.filter((value) => !value.includes(".conflict-") && !/\/\.ha-(?:visible|settle)-/u.test(`/${value}`));
+  return paths.filter((value) => !isIgnoredCandidatePath(value));
 }
 
 function gitStatusNames(repoRoot: string, scope: string): string[] {
