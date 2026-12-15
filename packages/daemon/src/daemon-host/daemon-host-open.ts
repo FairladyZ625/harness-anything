@@ -21,7 +21,7 @@ import {
   ledgerRepoMode,
   resolveFleetCursorSecret,
 } from "./fleet-center-config.ts";
-import { restoreSavedFleetCenter } from "./daemon-host-fleet-center-restore.ts";
+import { restoreSavedFleetCenter, startSavedFleetCenterRestoreRetry } from "./daemon-host-fleet-center-restore.ts";
 import { createStandbyCandidateAnnouncer } from "./fleet/center-switchover-transport.ts";
 import { executionCredentialRejected, runtimeExecutionActor } from "./runtime-execution-credential.ts";
 import {
@@ -676,6 +676,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   });
   let latestControl: DaemonControlReceipt | null = null,
     fleetCenterRestoreFailed = false,
+    fleetCenterRestoreRetry: Promise<void> | null = null,
     initialAttachments: Promise<void> | null = null,
     initialAttachmentsSettled = false,
     replicaSyncStartQueued = false,
@@ -1483,6 +1484,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           },
         ],
         ["managed-rbac.stop", () => managedRbac.stop()],
+        ["fleet-center-restore-retry.close", () => fleetCenterRestoreRetry ?? Promise.resolve()],
         ["lifecycle.close", () => lifecycle.close()],
         ["fleet-mirror-caches.close", async () => closeFleetMirrorCaches()],
         ["watermark-read-cache.clear", async () => watermarkReadCache.clear()],
@@ -1879,10 +1881,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     }
   };
   fleetHostRef.current = host;
-  const restoredCenter = await restoreSavedFleetCenter(hostContext, (repoId, rootDir) =>
-    standbyCandidateAnnouncer.announceIfReady(repoId, rootDir),
-  );
+  const announceStandbyIfReady = (repoId: string, rootDir: string) =>
+    standbyCandidateAnnouncer.announceIfReady(repoId, rootDir);
+  const restoredCenter = await restoreSavedFleetCenter(hostContext, announceStandbyIfReady);
   if (restoredCenter.restoreFailed) fleetCenterRestoreFailed = true;
+  if (restoredCenter.retryable) {
+    fleetCenterRestoreRetry = startSavedFleetCenterRestoreRetry({
+      hostContext,
+      announceStandbyIfReady,
+      signal: closeController.signal,
+    });
+  }
   if (input.runtimeAuthWarmup === true) void instanceStore.warmAuthReadiness(closeController.signal);
   return host;
   async function closeCell(repoId: string): Promise<void> {
