@@ -107,7 +107,7 @@ test("a parked sessions.await does not re-read settlement for provider activity 
         session_id: providerSessionId,
         message: { content: [{ type: "text", text: `activity-frame-${index}` }] },
       });
-      await new Promise((resolve) => setTimeout(resolve, 2));
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
     // Every frame has been consumed and its activity signal relayed before the count is taken.
     await waitForArrival(
@@ -118,7 +118,7 @@ test("a parked sessions.await does not re-read settlement for provider activity 
           : null,
       watchDirectoryArrival(parent),
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(settled, false, "activity frames must not settle a live session");
     assert.ok(
       settlementReads.count - readsWhenParked <= 1,

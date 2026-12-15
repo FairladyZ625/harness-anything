@@ -6,13 +6,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { publishExit } from "./runtime-spawn-settlement.fixtures.ts";
 import type { SubmissionV1, TaskProjection } from "@harness-anything/kernel";
 import { publishTaskWorkerBranch } from "../src/daemon-host/runtime-task-publication.ts";
+import { workerGitGoldenFixture as workerGitFixture } from "./fixtures/runtime-git.ts";
 import {
   deliveryProjection,
   workerSettlementRuntime,
   workerSettlementContext,
   fixtureTaskId,
   git,
-  workerGitFixture,
 } from "./runtime-spawn-settlement.fixtures.ts";
 
 const frozen = (commitSha: string): SubmissionV1 => ({

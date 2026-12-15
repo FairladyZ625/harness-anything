@@ -1,10 +1,11 @@
 // harness-test-tier: integration
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { waitForArrival } from "../../../tools/fixtures/event-arrival.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { revokeTestPolicyActions, signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -50,6 +51,7 @@ test("daemon ingress spawns interactive sign-in terminals on the isolated state 
     executablePath = writeProviderExecutable(path.join(parent, "codex-signin-stub"), stubBody),
     repoId = "runtime-auth-ingress",
     uid = process.getuid?.() ?? 0;
+  const frameWaiters = new Set<() => void>();
   const eventually = (check: () => boolean | Promise<boolean>): Promise<void> =>
     waitForArrival(
       async () => ((await check()) ? true : null),
@@ -89,6 +91,7 @@ test("daemon ingress spawns interactive sign-in terminals on the isolated state 
         : {}),
     },
   });
+  await host.attachmentsSettled();
   const stateRoot = path.join(userRoot, "runtime-instances", "codex-signin"),
     authFile = path.join(stateRoot, "home", ".codex", "auth.json");
   try {
@@ -178,7 +181,7 @@ test("daemon ingress spawns interactive sign-in terminals on the isolated state 
         assert.equal(concurrent.ok, false);
         assert.equal(concurrent.code, "runtime_auth_in_progress");
         const frames: Record<string, unknown>[] = [],
-          attached = await rpcTerminalAttach(host, auth, repoId, String(spawned.sessionId), frames);
+          attached = await rpcTerminalAttach(host, auth, repoId, String(spawned.sessionId), frames, frameWaiters);
         try {
           await eventually(async () => terminalOutput(frames).includes("Paste the operator sign-in token:"));
           const ack = await rpc(host, auth, "repo.terminal.input", {
@@ -251,7 +254,7 @@ test("daemon ingress spawns interactive sign-in terminals on the isolated state 
       });
       assert.equal(spawned.ok, true, JSON.stringify(spawned));
       const frames: Record<string, unknown>[] = [],
-        attached = await rpcTerminalAttach(host, auth, repoId, String(spawned.sessionId), frames);
+        attached = await rpcTerminalAttach(host, auth, repoId, String(spawned.sessionId), frames, frameWaiters);
       try {
         await eventually(async () => frames.some((frame) => frame.kind === "exit"));
       } finally {
@@ -312,6 +315,7 @@ test("denied runtime auth leaves no installation witness or instance state", asy
     }),
     installationsFile = path.join(userRoot, "runtime-installations.json"),
     stateRoot = path.join(userRoot, "runtime-instances", "codex-denied");
+  await host.attachmentsSettled();
   try {
     await host.runtimeInstance(
       "daemon.runtimeInstance.create",
@@ -351,10 +355,7 @@ test("denied runtime auth leaves no installation witness or instance state", asy
   }
 });
 function initIngressRepo(root: string, uid: number): void {
-  mkdirSync(path.join(root, "harness"), { recursive: true });
-  git(root, "init", "-q");
-  git(root, "config", "user.name", "Sign-in Test");
-  git(root, "config", "user.email", "signin@example.invalid");
+  cloneGoldenGitRepo(root, { variant: "ingress" });
   writeFileSync(
     path.join(root, "harness/harness.yaml"),
     "schema: harness-anything/v1\nname: runtime-auth-ingress\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
@@ -364,7 +365,7 @@ function initIngressRepo(root: string, uid: number): void {
     `${JSON.stringify({ schema: "harness-people/v1", people: [{ personId: "owner", displayName: "Owner", roles: ["owner"], credentials: [{ kind: "unix-socket-owner-boundary", issuer: `host:${hostname()}`, subject: String(uid) }] }], roles: [{ roleId: "owner", commandClasses: ["repo-read", "repo-write"] }] }, null, 2)}\n`,
   );
   git(root, "add", "harness");
-  git(root, "commit", "-qm", "fixture");
+  git(root, "commit", "-qm", "fixture people");
 }
 async function rpc(
   host: Awaited<ReturnType<typeof openDaemonHost>>,
@@ -392,14 +393,13 @@ async function rpc(
     server.close();
   }
 }
-const frameWaiters = new Set<() => void>();
-
 async function rpcTerminalAttach(
   host: Awaited<ReturnType<typeof openDaemonHost>>,
   auth: Parameters<Awaited<ReturnType<typeof openDaemonHost>>["run"]>[2],
   repoId: string,
   sessionId: string,
   frames: Record<string, unknown>[],
+  frameWaiters: Set<() => void>,
 ): Promise<{ readonly close: () => void; readonly daemonGeneration: number }> {
   const server = createJsonRpcProtocolServer({
     host,
