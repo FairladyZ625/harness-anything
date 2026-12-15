@@ -7,6 +7,19 @@ import { parentPort } from "node:worker_threads";
 parentPort!.ref();
 const session = new Session(),
   scriptUrls = new Map<string, string>();
+let finished = false;
+const finish = (status: string, stack: unknown[] = []): void => {
+  if (finished) return;
+  finished = true;
+  // Disconnect the cross-thread Inspector session before notifying the parent or closing the port
+  // so the diagnostics worker never tears down this isolate while MainThreadInterface is still bound.
+  session.disconnect();
+  parentPort!.postMessage({ status, stack });
+  parentPort!.close();
+};
+parentPort!.on("message", (message: { readonly type?: string }) => {
+  if (message?.type === "cancel") finish("unavailable_before_deadline");
+});
 session.on("Debugger.scriptParsed", ({ params }) => scriptUrls.set(params.scriptId, params.url));
 session.on("Debugger.paused", ({ params }) => {
   const stack = params.callFrames.slice(0, 32).map((frame) => ({
@@ -16,17 +29,16 @@ session.on("Debugger.paused", ({ params }) => {
     columnNumber: frame.location.columnNumber ?? 0,
   }));
   session.post("Debugger.resume", (error) => {
-    parentPort!.postMessage({ status: error ? `resume_failed: ${error.message}` : "captured", stack });
-    session.disconnect();
+    finish(error ? `resume_failed: ${error.message}` : "captured", stack);
   });
 });
 session.connectToMainThread();
 session.post("Debugger.enable", (error) => {
   if (error) {
-    parentPort!.postMessage({ status: `unavailable: ${error.message}`, stack: [] });
+    finish(`unavailable: ${error.message}`);
     return;
   }
   session.post("Debugger.pause", (pauseError) => {
-    if (pauseError) parentPort!.postMessage({ status: `unavailable: ${pauseError.message}`, stack: [] });
+    if (pauseError) finish(`unavailable: ${pauseError.message}`);
   });
 });

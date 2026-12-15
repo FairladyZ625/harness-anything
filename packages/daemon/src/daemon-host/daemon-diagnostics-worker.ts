@@ -18,7 +18,7 @@ import {
   TRACE_BUCKET_WINDOW_SECONDS,
 } from "./daemon-trace-buckets.ts";
 
-observeWorkerMemory();
+const memoryObserver = observeWorkerMemory();
 
 const SAMPLE_WINDOW_MS = 60_000,
   SAMPLES_PER_METHOD = 1_024,
@@ -61,7 +61,9 @@ let metrics: JsonObject | null = null,
   stallStartedMonotonic = 0,
   lastMetricsReceivedAt = 0,
   completedCount = 0,
-  errorCount = 0;
+  errorCount = 0,
+  closing = false;
+let activeCollectors: { readonly collector: Worker; readonly exited: Promise<void> }[] = [];
 const slowThresholdMs = 1_000;
 const recentStalls: Record<string, JsonValue>[] = [];
 const nowMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
@@ -109,10 +111,21 @@ const snapshot = (): JsonObject => {
 // Inspector commands may wait for a native main-thread call. Give the attempt its own worker so
 // neither session setup nor disconnection can hold the watchdog's diagnostic socket.
 function captureStack(stall: Record<string, JsonValue>): void {
+  if (closing) return;
   const collector = new Worker(new URL(`./daemon-stack-worker${path.extname(import.meta.filename)}`, import.meta.url), {
     name: "stack-collector",
   });
   labelWorkerMemory(collector, "stack-collector");
+  const entry = {
+    collector,
+    exited: new Promise<void>((resolve) => {
+      collector.once("exit", () => {
+        activeCollectors = activeCollectors.filter((item) => item !== entry);
+        resolve();
+      });
+    }),
+  };
+  activeCollectors.push(entry);
   let finished = false;
   const finish = (status: string, stack: JsonValue = []): void => {
     if (finished) return;
@@ -121,9 +134,13 @@ function captureStack(stall: Record<string, JsonValue>): void {
     stall.stackStatus = status;
     stall.stack = stack;
     record("stall_stack", { startedAt: stall.startedAt!, stackStatus: status, stack });
-    void collector.terminate();
+    if (status.startsWith("unavailable: ")) void collector.terminate();
   };
-  const deadline = setTimeout(() => finish("unavailable_before_deadline"), 1_000);
+  const deadline = setTimeout(() => {
+    finish("unavailable_before_deadline");
+    // Ask the collector to disconnect its Inspector session and close cleanly before resorting to terminate().
+    collector.postMessage({ type: "cancel" });
+  }, 1_000);
   collector.once("message", (result) => finish(result.status, result.stack));
   collector.once("error", (error) => finish(`unavailable: ${error.message}`));
   collector.once("exit", (code) => finish(`collector_exited: ${code}`));
@@ -335,9 +352,15 @@ const handleMessage = (message: DiagnosticsWorkerMessage): void => {
     // Persist each completed histogram window before a newer one can overwrite its peak.
     recordMetrics();
   } else if (message.type === "close") {
+    closing = true;
     clearInterval(timer);
     clearInterval(metricsTimer);
-    void transport.stop().then(() => parentPort!.close());
+    memoryObserver.close();
+    const pendingCollectors = activeCollectors.map((entry) => {
+      entry.collector.postMessage({ type: "cancel" });
+      return entry.exited;
+    });
+    void Promise.allSettled([transport.stop(), ...pendingCollectors]).then(() => parentPort!.close());
   }
 };
 parentPort!.on("message", (message: { type: string; messages?: unknown[] }) => {

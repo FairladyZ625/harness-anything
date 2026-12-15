@@ -52,8 +52,17 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
       "diagnostics",
     );
   let closed = false,
+    workerExited = false,
+    workerExitCode: number | null = null,
     heartbeatDelayMax = 0,
     pendingSample: ReturnType<typeof setImmediate> | null = null;
+  const workerExitPromise = new Promise<number>((resolve) => {
+    worker.once("exit", (code) => {
+      workerExited = true;
+      workerExitCode = code;
+      resolve(code);
+    });
+  });
   const stallWindows: EventLoopStallWindow[] = [];
   const send = (message: object): void => {
     if (!closed) worker.postMessage(message);
@@ -193,13 +202,14 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
     close: async () => {
       if (closed) return;
       dispose();
+      if (workerExited) {
+        if (workerExitCode !== 0) throw new Error(`Diagnostics worker exited ${workerExitCode}`);
+        return;
+      }
       worker.ref();
-      await new Promise<void>((resolve, reject) => {
-        worker.once("exit", (code) =>
-          code === 0 ? resolve() : reject(new Error(`Diagnostics worker exited ${code}`)),
-        );
-        worker.postMessage({ type: "close" });
-      });
+      worker.postMessage({ type: "close" });
+      const exitCode = await workerExitPromise;
+      if (exitCode !== 0) throw new Error(`Diagnostics worker exited ${exitCode}`);
     },
   };
 }

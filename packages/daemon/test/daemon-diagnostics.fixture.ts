@@ -83,7 +83,14 @@ if (mode === "drain") {
       void transport
         .stop()
         .then(() => diagnostics.close())
-        .then(() => process.disconnect());
+        .then(
+          () => process.disconnect(),
+          (error: unknown) => {
+            process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+            process.exitCode = 1;
+            process.disconnect();
+          },
+        );
   });
 }
 process.send!({ ready: true });
