@@ -42,6 +42,7 @@ export function attachTaskThreadControllerToSpawner(
     },
     commitInboxBundles: (bundles, binding) => Promise.resolve(input.commitRuntimeInboxBundles!(bundles, binding)),
     writeRuntime: (work, binding) => (input.writeRuntime ? input.writeRuntime(work, binding) : Promise.resolve(work())),
+    ...(input.detachBackground ? { detachBackground: input.detachBackground } : {}),
     wakeThreadFromInbox: async ({ record, binding }) => {
       const consumed = await consumeQueuedSteersAfterTurn(context, {
         taskId: record.taskId,

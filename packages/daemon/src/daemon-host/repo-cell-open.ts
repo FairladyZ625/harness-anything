@@ -90,6 +90,7 @@ import { repoCellLatchedMessage } from "./repo-cell-latched-message.ts";
 import { backupRepo, drillRepoBackup } from "./repo-all-purge.ts";
 import { makeRepoCellFleetBackup } from "./repo-cell-fleet-backup.ts";
 import { reviewerArtifactsFromCarriedReview } from "./reviewer-artifact-publication.ts";
+import { writePortExternalObservation } from "./write-port-external-observation.ts";
 
 export async function openRepoCell(input: RepoCellOpenInput): Promise<RepoCell> {
   const { openRepoCellProxy } = await import("./repo-cell-proxy.ts");
@@ -332,7 +333,9 @@ export async function openRepoWriterCell(
       return result;
     },
   );
-  writeQueue.exitRecovery = recoveryWork.queued;
+  writeQueue.exitRecovery = recoveryWork.enterWriteTurn;
+  const detachAsyncContext = <T>(work: () => T): T =>
+    recoveryWork.queued(() => writePortExternalObservation.exitWritePort(work));
   const schedule = (work: () => void | Promise<void>, binding?: RuntimeAttemptTerminal["binding"]): Promise<void> => {
     const releaseAuthorization = binding?.retainAuthorization?.();
     queueDepth += 1;
@@ -344,8 +347,7 @@ export async function openRepoWriterCell(
         // latched window: the durable SQLite ledger still accepts appends while Git publication and
         // projection recovery run behind them, and the writer-epoch fence rejects appends whose epoch
         // a replacement already superseded. Only a closed cell skips the work entirely.
-        if (state !== "closed")
-          await recoveryWork.queued(() => (binding ? withWriterEpochBinding(binding, work) : work()));
+        if (state !== "closed") await (binding ? withWriterEpochBinding(binding, work) : work());
       },
       {
         queue: writeQueue,
@@ -376,7 +378,7 @@ export async function openRepoWriterCell(
   const trackBackground = (work: () => Promise<unknown>): void => {
     if (state === "closed") return;
     const pending = Promise.resolve()
-      .then(() => recoveryWork.queued(work))
+      .then(() => detachAsyncContext(work))
       .then(
         () => undefined,
         (error: unknown) => {
@@ -525,6 +527,7 @@ export async function openRepoWriterCell(
     schedule,
     runSettlement,
     writeRuntime: recoveryWork.write,
+    detachBackground: detachAsyncContext,
     ...(input.identitySession
       ? {
           localRecoveryBinding: async () =>

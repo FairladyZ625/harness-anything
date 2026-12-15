@@ -40,7 +40,7 @@ export async function fleetNodeClaimFixture(
   > = {},
   seedRepository?: (rootDir: string) => Promise<void>,
   revokeDeviceSessions?: Parameters<typeof listenFleetTls>[0]["revokeDeviceSessions"],
-  replicaOptions: { readonly replicaAdmission?: boolean } = {},
+  replicaOptions: { readonly replicaAdmission?: boolean; readonly replicationSnapshotWarmEnabled?: boolean } = {},
 ) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-fleet-lease-"))),
     repo = path.join(root, "repo"),
@@ -71,7 +71,10 @@ export async function fleetNodeClaimFixture(
   const openCenter = async (
     host: DaemonHost,
     port?: number,
-    extra: Pick<Parameters<typeof listenFleetTls>[0], "edgeJoin" | "createMemberEdgeJoin"> = {},
+    extra: Pick<
+      Parameters<typeof listenFleetTls>[0],
+      "edgeJoin" | "createMemberEdgeJoin" | "replicationSnapshotWarmEnabled"
+    > = {},
   ): Promise<FleetTlsCenter> => {
     const center = await listenFleetTls({
       host,
@@ -81,6 +84,9 @@ export async function fleetNodeClaimFixture(
       cert,
       ...(port === undefined ? {} : { port }),
       replicaDiskQuotaBytes: replicaQuota,
+      ...(replicaOptions.replicationSnapshotWarmEnabled === undefined
+        ? {}
+        : { replicationSnapshotWarmEnabled: replicaOptions.replicationSnapshotWarmEnabled }),
       authenticate: (nodeId, credential) => credential === `secret-${nodeId}`,
       nodeOwner: owners.nodeOwner,
       verifyHuman: verifyHuman ?? owners.verifyHuman,

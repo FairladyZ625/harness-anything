@@ -25,6 +25,8 @@ import {
   settleResidentCeoCommanderReportTurn,
 } from "../src/daemon-host/resident-ceo-commander-report.ts";
 import { readTaskThreadRecord, saveTaskThreadRecord } from "../src/daemon-host/task-thread-store.ts";
+import { makeRuntimeRecoveryWork } from "../src/daemon-host/runtime-recovery-work.ts";
+import type { RuntimeBinding } from "../src/daemon-host/runtime-spawn-types.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import {
   createResidentCeoWorkRoot,
@@ -1625,5 +1627,183 @@ test(
       { runtimeSessionId: inflightSpawn.runtimeSessionId, reason: "test cleanup" },
       bobAuth,
     );
+  },
+);
+
+test(
+  "negative control: makeRuntimeRecoveryWork serializes background writes outside recoveryWork.run through enqueue",
+  { timeout: 30_000 },
+  async () => {
+    const gate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    let inFlight = 0;
+    let tail = Promise.resolve();
+    const enqueue = <T>(work: () => T | Promise<T>): Promise<T> => {
+      const next = tail.then(async () => {
+        inFlight += 1;
+        try {
+          return await work();
+        } finally {
+          inFlight -= 1;
+        }
+      });
+      tail = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
+    const recoveryWork = makeRuntimeRecoveryWork(enqueue);
+    const binding = {
+      actor: { principal: { personId: "person-owner" }, executor: null },
+      source: "local" as const,
+    } as unknown as RuntimeBinding;
+
+    const first = recoveryWork.run(() =>
+      recoveryWork.write(async () => {
+        started.push("first:start");
+        assert.equal(inFlight, 1, "first write must own the serialized queue");
+        await gate.promise;
+        started.push("first:end");
+      }, binding),
+    );
+    await Promise.resolve();
+    // Simulate a background watcher (e.g. MailboxWakePump) calling writeRuntime outside recoveryWork.run
+    // while the serialized write queue is already mid-turn across an await boundary.
+    const second = recoveryWork.write(async () => {
+      started.push(`second:inFlight=${String(inFlight)}`);
+      assert.equal(inFlight, 1, "background write must enter enqueue rather than bypassing the write queue");
+    }, binding);
+
+    await Promise.resolve();
+    await Promise.resolve();
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(started, ["first:start", "first:end", "second:inFlight=1"]);
+  },
+);
+
+test(
+  "concurrent MailboxWakePump wake and cell.steerRuntime/task-create serialize without TaskEventStoreError revision race",
+  { timeout: 120_000 },
+  async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-pr2-race-"));
+    const repoId = workspaceId("pr2-race");
+    const owner = withPolicyGroup(
+      { actor: { principal: { personId: "person-owner" }, executor: null }, source: "local" as const },
+      "admin",
+    );
+    const fake = createFakeRuntimeController();
+    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+    let workId = "";
+    let c2 = "";
+    const concurrentBurst: Promise<unknown>[] = [];
+    let burstTriggered = false;
+    try {
+      initGitRepo(root);
+      cell = await openRepoCell({
+        repoId,
+        rootDir: canonicalRoot(root),
+        ownerId: "pr2-race-owner",
+        runtimeDaemonRoute: {
+          userRoot: path.join(root, ".daemon-user-root"),
+          daemonId: "pr2-race",
+          endpoint: path.join(root, ".daemon.sock"),
+        },
+        runtimeInstances: () => [makeInstance("agy-main", "agy")],
+        prepareRuntimeLaunch: (instanceId, request) => ({
+          definition: makeDefinition(instanceId, "agy"),
+          installation: installationFor("agy"),
+          protocolFamily: "agy",
+          executablePath: process.execPath,
+          args: ["--output-format", "stream-json", "--model", "gemini-4-neon"],
+          env: {},
+          cwd: request.cwd,
+          prompt: request.prompt,
+        }),
+        runtimeLaunch: ((prepared, persistence) => {
+          const handle = fake.launcher(prepared, persistence);
+          if (!burstTriggered && fake.turns.length === 4 && cell && c2 && workId) {
+            burstTriggered = true;
+            concurrentBurst.push(
+              cell.steerRuntime(
+                { taskId: c2, mode: "queue", prompt: "Concurrent steer during Commander wake." },
+                owner,
+              ),
+              cell.run({ kind: "task-create", title: "Concurrent Write During Wake", parentTaskId: workId }, owner),
+            );
+          }
+          return handle;
+        }) as never,
+      });
+
+      await installAgent(cell, owner, "neon-commander", "commander", "agy-main");
+      await installAgent(cell, owner, "neon-worker", "worker", "agy-main");
+      const decisionRef = await acceptedWorkDecision(cell, owner, "PR2 Race Work");
+      workId = await createTask(cell, owner, owner, { title: "Work Race", taskClass: "work", decisionRef });
+      const parentTaskId = await createTask(cell, owner, owner, { title: "Commander Race", parentTaskId: workId });
+      assert.equal((await cell.run({ kind: "task-start", taskId: parentTaskId }, owner)).outcome, "applied");
+
+      assert.equal(
+        (
+          await cell.spawnRuntime(
+            {
+              agentId: "neon-commander",
+              taskId: parentTaskId,
+              prompt: "Dispatch C1 and C2.",
+              dispatchKey: "cmd-race-turn1",
+              thread: true,
+            },
+            owner,
+          )
+        ).ok,
+        true,
+      );
+      const cmdTurn1 = fake.turns[0]!;
+      const c1 = await createTask(cell, owner, owner, { title: "Fast C1", parentTaskId });
+      c2 = await createTask(cell, owner, owner, { title: "Slow C2", parentTaskId });
+      assert.equal((await cell.run({ kind: "task-start", taskId: c1 }, owner)).outcome, "applied");
+      assert.equal((await cell.run({ kind: "task-start", taskId: c2 }, owner)).outcome, "applied");
+      assert.equal(
+        (
+          await cell.spawnRuntime(
+            { agentId: "neon-worker", taskId: c1, prompt: "Run C1", dispatchKey: "c1-race" },
+            owner,
+          )
+        ).ok,
+        true,
+      );
+      assert.equal(
+        (
+          await cell.spawnRuntime(
+            { agentId: "neon-worker", taskId: c2, prompt: "Run C2", dispatchKey: "c2-race" },
+            owner,
+          )
+        ).ok,
+        true,
+      );
+      const c1Turn = fake.turns[1]!;
+      const c2Turn = fake.turns[2]!;
+
+      finishAgyTurn(cmdTurn1, "agy-race-cmd-1", "Entering thread_waiting.");
+      await waitForDurableCondition(async () => readTaskThreadRecord(root, parentTaskId)?.status === "thread_waiting");
+
+      finishAgyTurn(c1Turn, "agy-race-c1-1", "C1 finished.");
+      await waitForDurableCondition(async () => fake.turns.length >= 4);
+      assert.equal(burstTriggered, true);
+      const burstResults = await Promise.all(concurrentBurst);
+      assert.equal((burstResults[0] as { readonly outcome?: string }).outcome, "queued");
+      assert.equal((burstResults[1] as { readonly outcome?: string }).outcome, "applied");
+
+      finishAgyTurn(c2Turn, "agy-race-c2-1", "C2 Turn 1 done.");
+      await waitForDurableCondition(async () => fake.turns.length >= 5);
+      const c2Turn2 = fake.turns[4]!;
+      assert.match(c2Turn2.prompt, /Concurrent steer during Commander wake/u);
+      finishAgyTurn(c2Turn2, "agy-race-c2-2", "C2 Turn 2 done.");
+      finishAgyTurn(fake.turns[3]!, "agy-race-cmd-2", "Commander done.");
+    } finally {
+      await cell?.close();
+      removeTempRepository(root);
+    }
   },
 );

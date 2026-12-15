@@ -61,6 +61,7 @@ export interface TaskThreadControllerInput {
     binding: RuntimeBinding,
   ) => Promise<{ readonly revision: number }>;
   readonly writeRuntime: <T>(work: () => T | Promise<T>, binding: RuntimeBinding) => Promise<T>;
+  readonly detachBackground?: <T>(work: () => T) => T;
   readonly wakeThreadFromInbox: (trigger: TaskThreadWakeTrigger) => Promise<{ readonly woken: boolean }>;
   readonly wakeThreadForConvergence: (trigger: TaskThreadWakeTrigger) => Promise<{ readonly woken: boolean }>;
   readonly releaseParentTaskLease: (taskId: string, reason: string, binding: RuntimeBinding) => Promise<void>;
@@ -279,6 +280,11 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
     });
   };
 
+  const ensureDetachedThreadWatcher = (taskId: string): void => {
+    if (input.detachBackground) input.detachBackground(() => ensureThreadWatcher(taskId));
+    else ensureThreadWatcher(taskId);
+  };
+
   const registerThreadTurnStarted = (params: {
     readonly taskId: string;
     readonly agentId: string | null;
@@ -333,7 +339,7 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
             now: input.now(),
           });
     const saved = saveTaskThreadRecord(input.rootDir, next);
-    ensureThreadWatcher(params.taskId);
+    ensureDetachedThreadWatcher(params.taskId);
     return saved;
   };
 
@@ -426,7 +432,7 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
         failureReason: params.failureReason ?? null,
       }),
     );
-    ensureThreadWatcher(params.taskId);
+    ensureDetachedThreadWatcher(params.taskId);
     notifyRuntimeCollectWaiters(input.repoId, [params.taskId]);
     return waiting;
   };
@@ -504,7 +510,7 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
     }, params.binding);
 
     notifyRuntimeCollectWaiters(input.repoId, [params.parentTaskId, params.childTaskId]);
-    ensureThreadWatcher(params.parentTaskId);
+    ensureDetachedThreadWatcher(params.parentTaskId);
     return enqueued;
   };
 
@@ -512,7 +518,7 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
   const nudgeTask = (taskId: string): void => {
     const record = readTaskThreadRecord(input.rootDir, taskId);
     if (!record || record.status === "closed") return;
-    ensureThreadWatcher(taskId);
+    ensureDetachedThreadWatcher(taskId);
   };
 
   /** Reconcile persisted `thread_waiting` / `converging` threads on daemon startup/recovery. */
@@ -609,10 +615,10 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
             updatedAt: input.now(),
           });
         }
-        ensureThreadWatcher(record.taskId);
+        ensureDetachedThreadWatcher(record.taskId);
         continue;
       }
-      ensureThreadWatcher(record.taskId);
+      ensureDetachedThreadWatcher(record.taskId);
     }
     return reconciled;
   };

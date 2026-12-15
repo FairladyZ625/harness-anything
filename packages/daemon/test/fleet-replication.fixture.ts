@@ -89,6 +89,7 @@ export async function fleetReplicationFixture(
     readonly now?: () => string;
     readonly storage?: DaemonStorageConfig;
     readonly replicaAdmission?: boolean;
+    readonly replicationSnapshotWarmEnabled?: boolean;
   } = {},
 ) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-repl-")),
@@ -230,6 +231,9 @@ export async function fleetReplicationFixture(
         ...(options.replicationWriteTimeoutMs === undefined
           ? {}
           : { replicationWriteTimeoutMs: options.replicationWriteTimeoutMs }),
+        ...(options.replicationSnapshotWarmEnabled === undefined
+          ? {}
+          : { replicationSnapshotWarmEnabled: options.replicationSnapshotWarmEnabled }),
         ...(options.now ? { now: options.now } : {}),
         authenticate: (nodeId: string, credential: string) =>
           (replicationNodes as readonly string[]).includes(nodeId) && credential === `secret-${nodeId}`,

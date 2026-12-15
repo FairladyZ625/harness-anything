@@ -14,6 +14,9 @@ export const writePortExternalObservation = Object.freeze({
   runInWritePort<T>(work: () => T | PromiseLike<T>): T | PromiseLike<T> {
     return writePortDepth.run((writePortDepth.getStore() ?? 0) + 1, work);
   },
+  exitWritePort<T>(work: () => T): T {
+    return writePortDepth.exit(work);
+  },
   noteNetworkRoundTrip: (): void => {
     if ((writePortDepth.getStore() ?? 0) > 0) networkRoundTrips += 1;
   },

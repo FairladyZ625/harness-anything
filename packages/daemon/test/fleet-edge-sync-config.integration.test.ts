@@ -312,7 +312,7 @@ test(
       undefined,
       undefined,
       undefined,
-      { replicaAdmission: true },
+      { replicaAdmission: true, replicationSnapshotWarmEnabled: false },
     );
     const login = await listenFleetLoginProxy(t, { root: f.root, keycloak: f.owners.keycloak });
     publishedAuthority = {
@@ -486,7 +486,7 @@ test(
       undefined,
       undefined,
       undefined,
-      { replicaAdmission: true },
+      { replicaAdmission: true, replicationSnapshotWarmEnabled: false },
     );
     const oldLoginProxy = await listenFleetLoginProxy(t, { root: f.root, keycloak: f.owners.keycloak }),
       loginProxy = await listenFleetLoginProxy(t, { root: f.root, keycloak: f.owners.keycloak });
@@ -579,7 +579,7 @@ test(
       servername: "localhost",
       certificate: loginProxy.certificate,
     };
-    const replacement = await f.openCenter(relocatedHost),
+    const replacement = await f.openCenter(relocatedHost, undefined, { replicationSnapshotWarmEnabled: false }),
       repointPayload = {
         host: "127.0.0.1",
         port: replacement.port,
@@ -619,7 +619,7 @@ test(
       undefined,
       undefined,
       undefined,
-      { replicaAdmission: true },
+      { replicaAdmission: true, replicationSnapshotWarmEnabled: false },
     );
     await fork.command("center-node", { kind: "task-create", taskId: "forked-base", title: "Forked base" });
     const forkCA = path.join(fork.root, "tls.crt"),
