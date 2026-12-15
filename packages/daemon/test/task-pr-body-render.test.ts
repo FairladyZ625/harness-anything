@@ -72,7 +72,7 @@ function submission(commitSha: string): SubmissionV1 {
 }
 
 /** The minimal projection surface `readTaskTransitionDocument` needs for a closeout. */
-function projection(sha: string): TaskProjectionQueries {
+function projection(sha: string, closeoutBody: string = closeout): TaskProjectionQueries {
   const frozen = submission(sha),
     contractPath = `${packagePath}/task-contract.json`,
     closeoutPath = `${packagePath}/closeout.md`;
@@ -99,7 +99,7 @@ function projection(sha: string): TaskProjectionQueries {
               body: JSON.stringify({ documents: [{ slot: "task.closeout", path: "closeout.md" }] }),
             }
           : documentPath === closeoutPath
-            ? { path: closeoutPath, body: closeout }
+            ? { path: closeoutPath, body: closeoutBody }
             : null,
     }),
   } as never;
@@ -503,4 +503,43 @@ test("the daemon publishes a bounded body for a 2000-file frozen cut and keeps a
   assert.deepEqual(cut, before);
   const lint = checkPrBody(body, { prTemplate: template });
   assert.equal(lint.ok, true, lint.issues.join("\n"));
+});
+
+test("the daemon publishes a <= 65,000-char lint-green body for a 100KB closeout and cites harness closeout path", async (context) => {
+  const { fixture, frozen } = publication(context, "pr-body-render-100kb-closeout"),
+    hugeTable = Array.from(
+      { length: 2000 },
+      (_, index) => `| item-${String(index).padStart(4, "0")} | packages/daemon/src/case-${index}.ts | PASS |`,
+    ).join("\n"),
+    oversizedCloseout = closeout.replace(
+      "- Targeted test passed.",
+      `- Targeted test passed.\n\n| Item | Path | Status |\n| --- | --- | --- |\n${hugeTable}`,
+    ),
+    renderBody = await taskPrBodyRenderer({
+      rootDir: fixture.canonical,
+      projection: projection(frozen.commitSha!, oversizedCloseout),
+      taskId,
+      submission: frozen,
+    }),
+    posted: { body: string }[] = [];
+  assert.ok(oversizedCloseout.length > 100_000, `fixture closeout length=${oversizedCloseout.length}`);
+  assert.ok(renderBody);
+  captureCreate(context, posted);
+
+  const input = hostingInput(fixture, frozen);
+  await publishTaskWorkerBranch({ ...input, pullRequest: { ...input.pullRequest, renderBody } });
+  assert.equal(posted.length, 1);
+
+  const body = posted[0]!.body;
+  assert.ok(body.length <= 65_000, `posted body length ${body.length} exceeds 65,000`);
+  assert.match(body, new RegExp(`harness/${packagePath}/closeout\\.md`, "u"));
+  assert.match(body, /^## Governance Declaration$/mu);
+  assert.match(body, /Delivery commit: `[0-9a-f]{40}`/u);
+  assert.match(body, /从冻结 cut 生成。/u);
+  assert.match(body, /定向测试通过。/u);
+
+  const bodyLint = checkPrBody(body, { prTemplate: template });
+  assert.equal(bodyLint.ok, true, bodyLint.issues.join("\n"));
+  const govLint = checkPrGovernance({ body, changedFiles: frozen.changedFiles ?? [], manifest });
+  assert.equal(govLint.ok, true, govLint.issues.join("\n"));
 });
