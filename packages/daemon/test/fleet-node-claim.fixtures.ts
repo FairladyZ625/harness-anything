@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type TestContext } from "node:test";
 import {
+  cloneGoldenFleetGitRepo,
   fleetHostWriterOptions,
   fleetLedgerRevision,
   fleetNodeOwners,
   waitForFleetPublication,
+  writeCachedLocalhostTlsCert,
 } from "./fleet-store.fixture.ts";
 import { openDaemonHost, type DaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
@@ -47,46 +48,17 @@ export async function fleetNodeClaimFixture(
     stateRoot = path.join(root, "state"),
     keyFile = path.join(root, "tls.key"),
     certFile = path.join(root, "tls.crt");
-  mkdirSync(path.join(repo, "harness"), { recursive: true });
-  const git = (...args: readonly string[]): string =>
-    execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
-  git("init", "-q");
-  git("config", "user.name", "Lease Test");
-  git("config", "user.email", "lease@example.invalid");
-  git("commit", "--allow-empty", "-qm", "base");
-  writeFileSync(
-    path.join(repo, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nname: lease\nsettings: {}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
-  );
-  git("add", "harness");
-  git("commit", "-qm", "harness");
+  cloneGoldenFleetGitRepo(repo, {
+    harnessYaml:
+      "schema: harness-anything/v1\nname: lease\nsettings: {}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    userName: "Lease Test",
+    userEmail: "lease@example.invalid",
+  });
   const registration = { canonicalRoot: repo, repoId: "lease-repo", userRoot, createConvenienceLinks: false } as const;
   if (seedCenterSettings) await registerSettledBootstrappedDaemonRepo(registration);
   else registerDaemonRepo(registration);
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-      "-subj",
-      "/CN=localhost",
-      "-days",
-      "1",
-      "-addext",
-      "subjectAltName=DNS:localhost",
-    ],
-    { stdio: "ignore" },
-  );
+  const { key, cert } = writeCachedLocalhostTlsCert(keyFile, certFile);
   await seedRepository?.(repo);
-  const key = readFileSync(keyFile),
-    cert = readFileSync(certFile);
   const owners = await fleetNodeOwners({
     userRoot,
     owners: { "node-one": "person-one", "node-two": "person-one", "center-node": "person-center" },

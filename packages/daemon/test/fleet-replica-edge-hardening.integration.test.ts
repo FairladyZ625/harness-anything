@@ -34,268 +34,352 @@ import {
 } from "./fleet-replica-edge-hardening.fixture.ts";
 
 test(
-  "a confirmation that waits for a later replicated commit does not stall the stream that applies it",
-  { timeout: 120_000 },
-  async (t) => {
-    const fixture = await fleetReplicationFixture(t);
+  "resident edge hardening confirmation and lifecycle guards share one center",
+  { timeout: 240_000 },
+  async (suite) => {
+    const fixture = await fleetReplicationFixture(suite);
     await seedCenterData(fixture, seededTask);
-    await fixture.openCenter();
-    const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-"));
-    let calls = 0,
-      waitedForLaterCommit = false;
-    // The squad reconcile shape: a confirmation writes at the center, then waits for the edge to apply
-    // that write (write-then-read). Awaiting it inside the ACK path deadlocks the receiver.
-    const stream = startHardeningStream(t, fixture, viewRoot, {
-      onConfirmed: async () => {
-        if (calls++ > 0) return;
-        await pressure(fixture);
-        await waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture), AbortSignal.timeout(20_000));
-        waitedForLaterCommit = true;
+    const center = await fixture.openCenter();
+
+    await suite.test(
+      "a confirmation that waits for a later replicated commit does not stall the stream that applies it",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-"));
+        t.after(() => removeTempRepository(viewRoot));
+        let calls = 0,
+          waitedForLaterCommit = false;
+        // The squad reconcile shape: a confirmation writes at the center, then waits for the edge to apply
+        // that write (write-then-read). Awaiting it inside the ACK path deadlocks the receiver.
+        const stream = startHardeningStream(t, fixture, viewRoot, {
+          onConfirmed: async () => {
+            if (calls++ > 0) return;
+            await pressure(fixture);
+            await waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture), AbortSignal.timeout(20_000));
+            waitedForLaterCommit = true;
+          },
+        });
+        await waitForState(() => waitedForLaterCommit, "the confirmation's write-then-read to complete", 60_000);
+        assert.deepEqual(stream.failures, [], "the stream never failed while the confirmation waited");
       },
-    });
-    await waitForState(() => waitedForLaterCommit, "the confirmation's write-then-read to complete", 60_000);
-    assert.deepEqual(stream.failures, [], "the stream never failed while the confirmation waited");
-  },
-);
+    );
 
-test("stop joins the active confirmation and drops queued confirmations", { timeout: 120_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t);
-  await seedCenterData(fixture, seededTask);
-  await fixture.openCenter();
-  const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-stop-")),
-    entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  let calls = 0,
-    confirmed = false,
-    stopped = false;
-  const stream = startHardeningStream(t, fixture, viewRoot, {
-    onConfirmed: async () => {
-      calls += 1;
-      entered.resolve();
-      await release.promise;
-      confirmed = true;
-    },
-  });
-  try {
-    await entered.promise;
-    await pressure(fixture);
-    await waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture), AbortSignal.timeout(20_000));
-    const disconnected = assert.rejects(waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture) + 1), {
-      code: "replica_stream_down",
-    });
-    const stopping = stream.stop().then(() => {
-      stopped = true;
-    });
-    await disconnected;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(stopped, false, "the stream owner returned while its confirmation was still active");
-    release.resolve();
-    await stopping;
-    assert.equal(confirmed, true);
-    assert.equal(calls, 1, "an aborted stream never starts its queued confirmation");
-  } finally {
-    release.resolve();
-    await stream.stop();
-    removeTempRepository(viewRoot);
-  }
-});
+    await suite.test(
+      "stop joins the active confirmation and drops queued confirmations",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-stop-")),
+          entered = Promise.withResolvers<void>(),
+          release = Promise.withResolvers<void>();
+        let calls = 0,
+          confirmed = false,
+          stopped = false;
+        const stream = startHardeningStream(t, fixture, viewRoot, {
+          onConfirmed: async () => {
+            calls += 1;
+            entered.resolve();
+            await release.promise;
+            confirmed = true;
+          },
+        });
+        try {
+          await entered.promise;
+          await pressure(fixture);
+          await waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture), AbortSignal.timeout(20_000));
+          const disconnected = assert.rejects(
+            waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture) + 1),
+            {
+              code: "replica_stream_down",
+            },
+          );
+          const stopping = stream.stop().then(() => {
+            stopped = true;
+          });
+          await disconnected;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          assert.equal(stopped, false, "the stream owner returned while its confirmation was still active");
+          release.resolve();
+          await stopping;
+          assert.equal(confirmed, true);
+          assert.equal(calls, 1, "an aborted stream never starts its queued confirmation");
+        } finally {
+          release.resolve();
+          await stream.stop();
+          removeTempRepository(viewRoot);
+        }
+      },
+    );
 
-test(
-  "daemon shutdown cancels pending confirmation work without reporting a close failure",
-  { timeout: 120_000 },
-  async (t) => {
-    const fixture = await fleetReplicationFixture(t);
-    await seedCenterData(fixture, seededTask);
-    await fixture.openCenter();
-    const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-shutdown-confirm-")),
-      streamController = new AbortController(),
-      shutdownController = new AbortController(),
-      entered = Promise.withResolvers<void>();
-    t.after(() => removeTempRepository(viewRoot));
-    const running = runFleetReplicaSync({
-      hostname: "127.0.0.1",
-      port: fixture.centerPort(),
-      ca: fixture.cert,
-      servername: "localhost",
-      nodeId: "edge-one",
-      credential: "secret-edge-one",
-      readAccessToken: async () => "device-token-edge-one",
-      repoId: replicationRepoId,
-      viewRoot,
-      diskQuotaBytes: 64 * 1024 * 1024,
-      signal: streamController.signal,
-      shutdownSignal: shutdownController.signal,
-      confirmTimeoutMs: 60_000,
-      onConfirmed: async () => {
-        entered.resolve();
-        await new Promise<never>((_resolve, reject) =>
-          shutdownController.signal.addEventListener("abort", () => reject(new Error("daemon closed")), {
-            once: true,
-          }),
+    await suite.test(
+      "daemon shutdown cancels pending confirmation work without reporting a close failure",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-shutdown-confirm-")),
+          streamController = new AbortController(),
+          shutdownController = new AbortController(),
+          entered = Promise.withResolvers<void>();
+        t.after(() => removeTempRepository(viewRoot));
+        const running = runFleetReplicaSync({
+          hostname: "127.0.0.1",
+          port: fixture.centerPort(),
+          ca: fixture.cert,
+          servername: "localhost",
+          nodeId: "edge-one",
+          credential: "secret-edge-one",
+          readAccessToken: async () => "device-token-edge-one",
+          repoId: replicationRepoId,
+          viewRoot,
+          diskQuotaBytes: 64 * 1024 * 1024,
+          signal: streamController.signal,
+          shutdownSignal: shutdownController.signal,
+          confirmTimeoutMs: 60_000,
+          onConfirmed: async () => {
+            entered.resolve();
+            await new Promise<never>((_resolve, reject) =>
+              shutdownController.signal.addEventListener("abort", () => reject(new Error("daemon closed")), {
+                once: true,
+              }),
+            );
+          },
+          onConfirmedFailure: (error) => {
+            throw error;
+          },
+        });
+        t.after(async () => {
+          shutdownController.abort(new Error("daemon closed"));
+          streamController.abort();
+          await running;
+        });
+        await entered.promise;
+        shutdownController.abort(new Error("daemon closed"));
+        streamController.abort();
+        await running;
+      },
+    );
+
+    await suite.test(
+      "stop releases a confirmation waiting for a future replica sequence before joining it",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-stop-waiter-")),
+          entered = Promise.withResolvers<void>(),
+          failures: unknown[] = [];
+        const stream = startHardeningStream(t, fixture, viewRoot, {
+          onConfirmed: async () => {
+            const pending = waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture) + 1);
+            entered.resolve();
+            await pending;
+          },
+          onConfirmedFailure: (error) => failures.push(error),
+        });
+        try {
+          await entered.promise;
+          await stream.stop();
+          assert.equal(failures.length, 1);
+          assert.equal((failures[0] as { code?: string }).code, "replica_stream_down");
+          assert.deepEqual(stream.failures, [], "shutdown does not report a reconnect failure");
+        } finally {
+          await stream.stop();
+          removeTempRepository(viewRoot);
+        }
+      },
+    );
+
+    await suite.test(
+      "a failing confirmation is reported and never fails the replication stream",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
+          viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
+          confirmFailures: unknown[] = [],
+          confirmedPaths: (readonly string[] | undefined)[] = [];
+        t.after(() => removeTempRepository(viewRoot));
+        const stream = startHardeningStream(t, fixture, viewRoot, {
+          onConfirmed: (changedPaths) => {
+            confirmedPaths.push(changedPaths);
+            throw new Error("center rejected the reconcile");
+          },
+          onConfirmedFailure: (error) => confirmFailures.push(error),
+        });
+        await waitForState(
+          () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+          "initial convergence",
+          60_000,
+        );
+        // The receiver can reach the center position while confirmation is still retrying.
+        await waitForState(() => confirmFailures.length >= 1, "confirmation reports its failure after retries", 60_000);
+        await pressure(fixture, 3);
+        await waitForState(
+          () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+          "convergence across failing confirmations",
+          60_000,
+        );
+        assert.deepEqual(stream.failures, [], "confirmation failures are not stream failures");
+        assert.deepEqual(
+          confirmedPaths.filter((paths) => paths !== undefined),
+          [],
+          "a failed confirmation loses its path list, so every retry compares the whole cut",
         );
       },
-      onConfirmedFailure: (error) => {
-        throw error;
+    );
+
+    await suite.test(
+      "a stream confirms the whole cut first, then only the paths later commits changed",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
+          viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
+          confirmedPaths: (readonly string[] | undefined)[] = [];
+        t.after(() => removeTempRepository(viewRoot));
+        startHardeningStream(t, fixture, viewRoot, {
+          onConfirmed: (changedPaths) => {
+            confirmedPaths.push(changedPaths);
+          },
+        });
+        await waitForState(
+          () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+          "initial convergence",
+          60_000,
+        );
+        await waitForState(() => confirmedPaths.length > 0, "the first confirmation", 60_000);
+        assert.equal(confirmedPaths[0], undefined, "a new process and a base backup materialize the whole cut");
+        const before = confirmedPaths.length;
+        await pressure(fixture, 3);
+        await waitForState(
+          () => confirmedPaths.slice(before).some((paths) => (paths?.length ?? 0) > 0),
+          "a confirmation naming the changed paths",
+          60_000,
+        );
+        assert.ok(
+          confirmedPaths.slice(before).every((paths) => paths !== undefined),
+          "streamed commits carry their changed paths",
+        );
       },
-    });
-    t.after(async () => {
-      shutdownController.abort(new Error("daemon closed"));
-      streamController.abort();
-      await running;
-    });
-    await entered.promise;
-    shutdownController.abort(new Error("daemon closed"));
-    streamController.abort();
-    await running;
-  },
-);
+    );
 
-test(
-  "stop releases a confirmation waiting for a future replica sequence before joining it",
-  { timeout: 120_000 },
-  async (t) => {
-    const fixture = await fleetReplicationFixture(t);
-    await seedCenterData(fixture, seededTask);
-    await fixture.openCenter();
-    const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-stop-waiter-")),
-      entered = Promise.withResolvers<void>(),
-      failures: unknown[] = [];
-    const stream = startHardeningStream(t, fixture, viewRoot, {
-      onConfirmed: async () => {
-        const pending = waitForFleetReplicaSequence(viewKey(viewRoot), centerSequence(fixture) + 1);
-        entered.resolve();
-        await pending;
+    await suite.test(
+      "an edge upgraded over the retired cut/pull layout discards it and installs a generation",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
+          repoDir = path.join(viewRoot, "repos", replicationRepoId),
+          viewDir = path.join(repoDir, "views", "edge-one");
+        t.after(() => removeTempRepository(viewRoot));
+        // The retired replica used viewId = nodeId, so its pointer sits exactly where a generation pointer goes.
+        mkdirSync(path.join(viewDir, "cuts", "7-g1"), { recursive: true });
+        writeFileSync(path.join(viewDir, "cuts", "7-g1", "manifest.json"), "{}");
+        mkdirSync(path.join(viewDir, ".staging", "transfer"), { recursive: true });
+        writeFileSync(path.join(viewDir, "read-model.sqlite"), "");
+        mkdirSync(path.join(repoDir, "cas", "sha256", "ab"), { recursive: true });
+        writeFileSync(path.join(repoDir, "manifests.sqlite"), "");
+        writeFileSync(
+          path.join(viewDir, "current.json"),
+          JSON.stringify({
+            cut: { revision: 7, headDigest: `sha256:${"0".repeat(64)}` },
+            schemaGeneration: 1,
+            manifestDigest: `sha256:${"1".repeat(64)}`,
+            readerProfile: { personId: "edge-operator", nodeId: "edge-one" },
+            authorizationShapeDigest: `sha256:${"2".repeat(64)}`,
+          }),
+        );
+        assert.equal(readReplicaGeneration(viewDir), null, "the retired pointer names no generation");
+        const stream = startHardeningStream(t, fixture, viewRoot);
+        await waitForState(
+          () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+          "a fresh generation over the retired layout",
+          60_000,
+        );
+        for (const retired of [
+          path.join(viewDir, "cuts"),
+          path.join(viewDir, ".staging"),
+          path.join(viewDir, "read-model.sqlite"),
+          path.join(repoDir, "cas"),
+          path.join(repoDir, "manifests.sqlite"),
+        ])
+          assert.equal(existsSync(retired), false, `${retired} was discarded`);
+        assert.deepEqual(stream.failures, []);
       },
-      onConfirmedFailure: (error) => failures.push(error),
+    );
+
+    await suite.test("an idle connected edge costs the center no busy event loop", { timeout: 120_000 }, async (t) => {
+      const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
+        viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one");
+      t.after(() => removeTempRepository(viewRoot));
+      startHardeningStream(t, fixture, viewRoot);
+      await waitForState(
+        () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+        "initial convergence",
+        60_000,
+      );
+      // The center's sender and the edge's receiver both live in this process; idle, they must sleep.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const before = process.cpuUsage();
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      const used = process.cpuUsage(before),
+        cpuMs = (used.user + used.system) / 1000;
+      assertPerformanceBudget(cpuMs, 600, `idle replication used ${cpuMs.toFixed(0)} ms CPU in 2 s`);
     });
-    try {
-      await entered.promise;
-      await stream.stop();
-      assert.equal(failures.length, 1);
-      assert.equal((failures[0] as { code?: string }).code, "replica_stream_down");
-      assert.deepEqual(stream.failures, [], "shutdown does not report a reconnect failure");
-    } finally {
-      await stream.stop();
-      removeTempRepository(viewRoot);
-    }
-  },
-);
 
-test("a failing confirmation is reported and never fails the replication stream", { timeout: 120_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t);
-  await seedCenterData(fixture, seededTask);
-  await fixture.openCenter();
-  const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
-    viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
-    confirmFailures: unknown[] = [],
-    confirmedPaths: (readonly string[] | undefined)[] = [];
-  const stream = startHardeningStream(t, fixture, viewRoot, {
-    onConfirmed: (changedPaths) => {
-      confirmedPaths.push(changedPaths);
-      throw new Error("center rejected the reconcile");
-    },
-    onConfirmedFailure: (error) => confirmFailures.push(error),
-  });
-  await waitForState(
-    () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-    "initial convergence",
-    60_000,
-  );
-  // The receiver can reach the center position while confirmation is still retrying.
-  await waitForState(() => confirmFailures.length >= 1, "confirmation reports its failure after retries", 60_000);
-  await pressure(fixture, 3);
-  await waitForState(
-    () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-    "convergence across failing confirmations",
-    60_000,
-  );
-  assert.deepEqual(stream.failures, [], "confirmation failures are not stream failures");
-  assert.deepEqual(
-    confirmedPaths.filter((paths) => paths !== undefined),
-    [],
-    "a failed confirmation loses its path list, so every retry compares the whole cut",
-  );
-});
+    await suite.test(
+      "the center reports each slot's ACK against the head and the edge doctor ages its stream",
+      { timeout: 120_000 },
+      async (t) => {
+        const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
+          viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one");
+        t.after(() => removeTempRepository(viewRoot));
+        const stream = startHardeningStream(t, fixture, viewRoot);
+        await waitForState(
+          () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+          "initial convergence",
+          60_000,
+        );
+        await waitForState(
+          () =>
+            center
+              .status()
+              .replicas.some((row) => row.nodeId === "edge-one" && row.connected === true && row.lagCommits === 0),
+          "the slot ACK to reach the head",
+        );
+        const row = center.status().replicas.find((replica) => replica.nodeId === "edge-one")!;
+        assert.equal(row.repoId, replicationRepoId);
+        assert.equal(row.connected, true);
+        assert.equal(row.delivery, "current");
+        assert.equal(row.ackSequence, centerSequence(fixture));
+        assert.equal(row.centerSequence, centerSequence(fixture));
+        assert.equal(typeof row.ackedAt, "string");
 
-test(
-  "a stream confirms the whole cut first, then only the paths later commits changed",
-  { timeout: 120_000 },
-  async (t) => {
-    const fixture = await fleetReplicationFixture(t);
-    await seedCenterData(fixture, seededTask);
-    await fixture.openCenter();
-    const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
-      viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
-      confirmedPaths: (readonly string[] | undefined)[] = [];
-    startHardeningStream(t, fixture, viewRoot, {
-      onConfirmed: (changedPaths) => {
-        confirmedPaths.push(changedPaths);
+        // Edge doctor: a confirming stream is healthy; a stream silent past three keepalives is not.
+        const workspace = mkdtempSync(path.join(tmpdir(), "ha-harden-workspace-")),
+          doctorUserRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-user-"));
+        t.after(() => {
+          removeTempRepository(workspace);
+          removeTempRepository(doctorUserRoot);
+        });
+        writeFleetEdgeConfig(doctorUserRoot, replicationRepoId, {
+          repoId: replicationRepoId,
+          host: "127.0.0.1",
+          port: fixture.centerPort(),
+          caPath: "ca.pem",
+          nodeId: "edge-one",
+          credential: "secret-edge-one",
+          viewRoot,
+          quotaBytes: 64 * 1024 * 1024,
+        });
+        const fresh = edgeReplicaDoctor(workspace, replicationRepoId, undefined, doctorUserRoot);
+        assert.equal(fresh.failureCode, null, JSON.stringify(fresh));
+        assert.equal(fresh.lag, 0);
+        assert.equal(typeof fresh.lastSuccessAt, "string");
+        const silent = edgeReplicaDoctor(workspace, replicationRepoId, () => Date.now() + 10 * 60_000, doctorUserRoot);
+        assert.equal(silent.failureCode, "replica_stream_silent", JSON.stringify(silent));
+        assert.equal(silent.lag, null);
+
+        await stream.stop();
+        await waitForState(
+          () => center.status().replicas.find((replica) => replica.nodeId === "edge-one")?.connected === false,
+          "the center to see the replication session end",
+        );
       },
-    });
-    await waitForState(
-      () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-      "initial convergence",
-      60_000,
     );
-    await waitForState(() => confirmedPaths.length > 0, "the first confirmation", 60_000);
-    assert.equal(confirmedPaths[0], undefined, "a new process and a base backup materialize the whole cut");
-    const before = confirmedPaths.length;
-    await pressure(fixture, 3);
-    await waitForState(
-      () => confirmedPaths.slice(before).some((paths) => (paths?.length ?? 0) > 0),
-      "a confirmation naming the changed paths",
-      60_000,
-    );
-    assert.ok(
-      confirmedPaths.slice(before).every((paths) => paths !== undefined),
-      "streamed commits carry their changed paths",
-    );
-  },
-);
-
-test(
-  "an edge upgraded over the retired cut/pull layout discards it and installs a generation",
-  { timeout: 120_000 },
-  async (t) => {
-    const fixture = await fleetReplicationFixture(t);
-    await seedCenterData(fixture, seededTask);
-    await fixture.openCenter();
-    const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
-      repoDir = path.join(viewRoot, "repos", replicationRepoId),
-      viewDir = path.join(repoDir, "views", "edge-one");
-    // The retired replica used viewId = nodeId, so its pointer sits exactly where a generation pointer goes.
-    mkdirSync(path.join(viewDir, "cuts", "7-g1"), { recursive: true });
-    writeFileSync(path.join(viewDir, "cuts", "7-g1", "manifest.json"), "{}");
-    mkdirSync(path.join(viewDir, ".staging", "transfer"), { recursive: true });
-    writeFileSync(path.join(viewDir, "read-model.sqlite"), "");
-    mkdirSync(path.join(repoDir, "cas", "sha256", "ab"), { recursive: true });
-    writeFileSync(path.join(repoDir, "manifests.sqlite"), "");
-    writeFileSync(
-      path.join(viewDir, "current.json"),
-      JSON.stringify({
-        cut: { revision: 7, headDigest: `sha256:${"0".repeat(64)}` },
-        schemaGeneration: 1,
-        manifestDigest: `sha256:${"1".repeat(64)}`,
-        readerProfile: { personId: "edge-operator", nodeId: "edge-one" },
-        authorizationShapeDigest: `sha256:${"2".repeat(64)}`,
-      }),
-    );
-    assert.equal(readReplicaGeneration(viewDir), null, "the retired pointer names no generation");
-    const stream = startHardeningStream(t, fixture, viewRoot);
-    await waitForState(
-      () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-      "a fresh generation over the retired layout",
-      60_000,
-    );
-    for (const retired of [
-      path.join(viewDir, "cuts"),
-      path.join(viewDir, ".staging"),
-      path.join(viewDir, "read-model.sqlite"),
-      path.join(repoDir, "cas"),
-      path.join(repoDir, "manifests.sqlite"),
-    ])
-      assert.equal(existsSync(retired), false, `${retired} was discarded`);
-    assert.deepEqual(stream.failures, []);
   },
 );
 
@@ -385,27 +469,6 @@ test("a streamed content object whose bytes differ from its digest is rejected b
   assert.deepEqual(received.applied, []);
 });
 
-test("an idle connected edge costs the center no busy event loop", { timeout: 120_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t);
-  await seedCenterData(fixture, seededTask);
-  await fixture.openCenter();
-  const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
-    viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one");
-  startHardeningStream(t, fixture, viewRoot);
-  await waitForState(
-    () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-    "initial convergence",
-    60_000,
-  );
-  // The center's sender and the edge's receiver both live in this process; idle, they must sleep.
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  const before = process.cpuUsage();
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
-  const used = process.cpuUsage(before),
-    cpuMs = (used.user + used.system) / 1000;
-  assertPerformanceBudget(cpuMs, 600, `idle replication used ${cpuMs.toFixed(0)} ms CPU in 2 s`);
-});
-
 /** A TCP relay whose center-to-edge direction can go silent without closing: a half-open link. */
 async function silenceableRelay(t: TestContext, target: number) {
   const live = new Set<Socket>();
@@ -439,115 +502,61 @@ async function silenceableRelay(t: TestContext, target: number) {
   };
 }
 
-test("an idle stream is kept fresh by center keepalives", { timeout: 120_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t, { replicationKeepaliveMs: 200 });
+test("resident edge keepalive freshness and silence recovery share one center", { timeout: 180_000 }, async (suite) => {
+  const fixture = await fleetReplicationFixture(suite, { replicationKeepaliveMs: 200 });
   await seedCenterData(fixture, seededTask);
   await fixture.openCenter();
-  const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
-    viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one");
-  const stream = startHardeningStream(t, fixture, viewRoot, { idleTimeoutMs: 1_500 });
-  await waitForState(
-    () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-    "initial convergence",
-    60_000,
-  );
-  // Let the convergence round (its trailing progress and ACK) settle before observing idleness.
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
-  const confirmedAt = statSync(path.join(viewDir, "current.json")).mtimeMs;
-  // No commits: only keepalives arrive. They must refresh the read freshness and never trip the
-  // edge's idle timeout.
-  await new Promise((resolve) => setTimeout(resolve, 3_000));
-  assert.ok(
-    statSync(path.join(viewDir, "current.json")).mtimeMs > confirmedAt,
-    "keepalive progress refreshed the confirmed position",
-  );
-  assert.deepEqual(stream.failures, [], "keepalives kept the idle stream alive");
-});
 
-test("a silent center connection is detected and the stream reconnects", { timeout: 120_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t, { replicationKeepaliveMs: 200 });
-  await seedCenterData(fixture, seededTask);
-  await fixture.openCenter();
-  const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
-    viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
-    link = await silenceableRelay(t, fixture.centerPort());
-  const stream = startHardeningStream(t, fixture, viewRoot, { port: link.port, idleTimeoutMs: 1_500 });
-  await waitForState(
-    () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-    "initial convergence",
-    60_000,
-  );
-  link.silence(true);
-  await waitForState(
-    () => stream.failures.some((error) => (error as { code?: string }).code === "replica_keepalive_missed"),
-    "the edge to notice the silent connection",
-    30_000,
-  );
-  link.silence(false);
-  await pressure(fixture, 2);
-  await waitForState(
-    () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
-    "convergence after reconnecting",
-    60_000,
-  );
-});
-
-test(
-  "the center reports each slot's ACK against the head and the edge doctor ages its stream",
-  { timeout: 120_000 },
-  async (t) => {
-    const fixture = await fleetReplicationFixture(t);
-    await seedCenterData(fixture, seededTask);
-    const center = await fixture.openCenter();
+  await suite.test("an idle stream is kept fresh by center keepalives", { timeout: 120_000 }, async (t) => {
     const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
       viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one");
-    const stream = startHardeningStream(t, fixture, viewRoot);
+    t.after(() => removeTempRepository(viewRoot));
+    const stream = startHardeningStream(t, fixture, viewRoot, { idleTimeoutMs: 1_500 });
     await waitForState(
       () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
       "initial convergence",
       60_000,
     );
-    await waitForState(
-      () => center.status().replicas.some((row) => row.nodeId === "edge-one" && row.lagCommits === 0),
-      "the slot ACK to reach the head",
+    // Let the convergence round (its trailing progress and ACK) settle before observing idleness.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const confirmedAt = statSync(path.join(viewDir, "current.json")).mtimeMs;
+    // No commits: only keepalives arrive. They must refresh the read freshness and never trip the
+    // edge's idle timeout.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    assert.ok(
+      statSync(path.join(viewDir, "current.json")).mtimeMs > confirmedAt,
+      "keepalive progress refreshed the confirmed position",
     );
-    const row = center.status().replicas.find((replica) => replica.nodeId === "edge-one")!;
-    assert.equal(row.repoId, replicationRepoId);
-    assert.equal(row.connected, true);
-    assert.equal(row.delivery, "current");
-    assert.equal(row.ackSequence, centerSequence(fixture));
-    assert.equal(row.centerSequence, centerSequence(fixture));
-    assert.equal(typeof row.ackedAt, "string");
+    assert.deepEqual(stream.failures, [], "keepalives kept the idle stream alive");
+  });
 
-    // Edge doctor: a confirming stream is healthy; a stream silent past three keepalives is not.
-    const workspace = mkdtempSync(path.join(tmpdir(), "ha-harden-workspace-")),
-      doctorUserRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-user-"));
-    t.after(() => {
-      removeTempRepository(workspace);
-      removeTempRepository(doctorUserRoot);
-    });
-    writeFleetEdgeConfig(doctorUserRoot, replicationRepoId, {
-      repoId: replicationRepoId,
-      host: "127.0.0.1",
-      port: fixture.centerPort(),
-      caPath: "ca.pem",
-      nodeId: "edge-one",
-      credential: "secret-edge-one",
-      viewRoot,
-      quotaBytes: 64 * 1024 * 1024,
-    });
-    const fresh = edgeReplicaDoctor(workspace, replicationRepoId, undefined, doctorUserRoot);
-    assert.equal(fresh.failureCode, null, JSON.stringify(fresh));
-    assert.equal(fresh.lag, 0);
-    assert.equal(typeof fresh.lastSuccessAt, "string");
-    const silent = edgeReplicaDoctor(workspace, replicationRepoId, () => Date.now() + 10 * 60_000, doctorUserRoot);
-    assert.equal(silent.failureCode, "replica_stream_silent", JSON.stringify(silent));
-    assert.equal(silent.lag, null);
-
-    await stream.stop();
-    await waitForState(
-      () => center.status().replicas.find((replica) => replica.nodeId === "edge-one")?.connected === false,
-      "the center to see the replication session end",
-    );
-  },
-);
+  await suite.test(
+    "a silent center connection is detected and the stream reconnects",
+    { timeout: 120_000 },
+    async (t) => {
+      const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-harden-view-")),
+        viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
+        link = await silenceableRelay(t, fixture.centerPort());
+      t.after(() => removeTempRepository(viewRoot));
+      const stream = startHardeningStream(t, fixture, viewRoot, { port: link.port, idleTimeoutMs: 1_500 });
+      await waitForState(
+        () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+        "initial convergence",
+        60_000,
+      );
+      link.silence(true);
+      await waitForState(
+        () => stream.failures.some((error) => (error as { code?: string }).code === "replica_keepalive_missed"),
+        "the edge to notice the silent connection",
+        30_000,
+      );
+      link.silence(false);
+      await pressure(fixture, 2);
+      await waitForState(
+        () => readReplicaGeneration(viewDir)?.metadata.position.sequence === centerSequence(fixture),
+        "convergence after reconnecting",
+        60_000,
+      );
+    },
+  );
+});

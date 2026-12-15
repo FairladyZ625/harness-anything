@@ -1,7 +1,6 @@
 // harness-test-tier: integration
 import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -46,6 +45,7 @@ import { installCostProbe, resetCostProbe, snapshotCostProbe } from "./fixtures/
 import { eventuallyValue } from "./fixtures/runtime-ingress.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
+import { cloneGoldenFleetGitRepo } from "./fleet-store.fixture.ts";
 import { localAuthFixture } from "./fleet-tls-session.fixture.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 import { openBootstrappedRepoCell, registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
@@ -203,7 +203,7 @@ test(
 );
 
 test(
-  "edge task list waits locally for this edge's write cut and times out without returning an older answer",
+  "edge write-cut read barrier and pending-cut rejection share one center and edge",
   { timeout: 180_000 },
   async (t) => {
     const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
@@ -214,13 +214,45 @@ test(
       viewRoot: e.viewRoot,
       diskQuotaBytes: quota,
     });
-    const written = await e.command({ kind: "task-create", taskId: "independent-write", title: "Independent write" });
-    assert.equal(written.outcome, "applied", JSON.stringify(written));
-    assert.ok(written.cut);
-    const read = await e.command({ kind: "task-list" });
-    assert.equal(read.ok, true, JSON.stringify(read));
-    assert.ok((read.cut as { revision: number }).revision >= (written.cut as { revision: number }).revision);
-    assert.ok((read.rows as { taskId: string }[]).some((row) => row.taskId === "independent-write"));
+
+    await t.test(
+      "edge task list waits locally for this edge's write cut and times out without returning an older answer",
+      async () => {
+        const written = await e.command({
+          kind: "task-create",
+          taskId: "independent-write",
+          title: "Independent write",
+        });
+        assert.equal(written.outcome, "applied", JSON.stringify(written));
+        assert.ok(written.cut);
+        const read = await e.command({ kind: "task-list" });
+        assert.equal(read.ok, true, JSON.stringify(read));
+        assert.ok((read.cut as { revision: number }).revision >= (written.cut as { revision: number }).revision);
+        assert.ok((read.rows as { taskId: string }[]).some((row) => row.taskId === "independent-write"));
+      },
+    );
+
+    await t.test("an edge read that cannot reach its own write cut in time says so without reading", async () => {
+      const view = locateFleetMirrorView(e.viewRoot, "lease-repo", "node-one")!;
+      const answer = await readEdgeRepository(
+        {
+          viewRoot: e.viewRoot,
+          nodeId: "node-one",
+          repoId: "lease-repo",
+          minCut: { revision: view.revision + 1, headDigest: `sha256:${"f".repeat(64)}` },
+          writeReadWaitMs: 5,
+          action: { kind: "task-show", taskId: "show-1" },
+        },
+        async () => {
+          throw new Error("the minCut wait must not request the center");
+        },
+        async () => {
+          throw new Error("a pending write must not be answered from an older cut");
+        },
+      );
+      assert.equal(answer.code, "write_committed_read_pending");
+      assert.equal(answer.outcome, "pending");
+    });
   },
 );
 
@@ -509,31 +541,6 @@ test(
   },
 );
 
-test("an edge read that cannot reach its own write cut in time says so without reading", async (t) => {
-  const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
-  const e = await fleetEdgeHostFixture(t, f);
-  await catchUpReplica({ ...f.peer("node-one"), viewRoot: e.viewRoot, diskQuotaBytes: quota });
-  const view = locateFleetMirrorView(e.viewRoot, "lease-repo", "node-one")!;
-  const answer = await readEdgeRepository(
-    {
-      viewRoot: e.viewRoot,
-      nodeId: "node-one",
-      repoId: "lease-repo",
-      minCut: { revision: view.revision + 1, headDigest: `sha256:${"f".repeat(64)}` },
-      writeReadWaitMs: 5,
-      action: { kind: "task-show", taskId: "show-1" },
-    },
-    async () => {
-      throw new Error("the minCut wait must not request the center");
-    },
-    async () => {
-      throw new Error("a pending write must not be answered from an older cut");
-    },
-  );
-  assert.equal(answer.code, "write_committed_read_pending");
-  assert.equal(answer.outcome, "pending");
-});
-
 test(
   "remote-edge startup IPC reads contain center refusal before and after attachment",
   { timeout: 180_000 },
@@ -705,103 +712,102 @@ test(
   },
 );
 
-test("a readable edge generation stays attached when the center sync token fails", { timeout: 180_000 }, async (t) => {
+test("remote-edge mount ledger generation invariants share one center", { timeout: 180_000 }, async (t) => {
   const fixture = await fleetNodeClaimFixture(t);
-  const edge = await fleetEdgeHostFixture(t, fixture, {
-    beforeOpen: async (edgeRoot, edgeUser) => {
-      // Preserve a previously readable replica while making the local writer fail to attach.
-      // This is the path used by a remote edge whose local ledger is unavailable after restart.
-      await materializeCellReplica(fixture.repo, "lease-repo", "person-one", edgeUser);
-      const config = readFleetEdgeConfig(edgeUser, "lease-repo")!,
-        viewRoot = config.viewRoot,
-        viewDir = path.join(viewRoot, "repos", "lease-repo", "views", "test-edge");
-      writeFleetEdgeConfig(edgeUser, "lease-repo", {
-        ...config,
-        host: "127.0.0.1",
-        port: fixture.center.port,
-        caPath: path.join(fixture.root, "tls.crt"),
-      });
-      writeFileSync(
-        path.join(viewDir, "replica-health.json"),
-        JSON.stringify({
-          rebuildCount: 0,
-          lastHeartbeatAt: null,
-          syncFailure: { code: "authentication_required", message: "fetch failed" },
-          modelFailure: null,
-        }),
-      );
-      const generationTwo = openSqliteEventStore({ repoId: "lease-repo", rootInput: edgeRoot, generation: 2 });
-      generationTwo.close();
-      mkdirSync(path.dirname(sqliteLedgerPath(edgeRoot, 3)), { recursive: true });
-      writeFileSync(`${sqliteLedgerPath(edgeRoot, 3)}.activation.json`, "{}\n");
-    },
-  });
-  const status = edge.host.status().repos.find((repo) => repo.repoId === "lease-repo");
-  t.diagnostic(
-    JSON.stringify({
-      state: status?.state,
-      lastError: status?.lastError,
-      health: JSON.parse(
-        readFileSync(
-          path.join(
-            readFleetEdgeConfig(edge.edgeUser, "lease-repo")!.viewRoot,
-            "repos",
-            "lease-repo",
-            "views",
-            "test-edge",
-            "replica-health.json",
-          ),
-          "utf8",
-        ),
-      ),
-    }),
-  );
-  assert.equal(status?.mode, "remote-edge");
-  assert.equal(status?.state, "attached");
-  assert.equal(status?.lastError, null);
-});
 
-test(
-  "remote-edge mount ignores a stale generation-two ledger from the center mirror",
-  { timeout: 180_000 },
-  async (t) => {
-    const fixture = await fleetNodeClaimFixture(t);
-    const edge = await fleetEdgeHostFixture(t, fixture, {
+  await t.test("a readable edge generation stays attached when the center sync token fails", async (st) => {
+    const edge = await fleetEdgeHostFixture(st, fixture, {
+      name: "edge-sync-token-fail",
+      beforeOpen: async (edgeRoot, edgeUser) => {
+        // Preserve a previously readable replica while making the local writer fail to attach.
+        // This is the path used by a remote edge whose local ledger is unavailable after restart.
+        await materializeCellReplica(fixture.repo, "lease-repo", "person-one", edgeUser);
+        const config = readFleetEdgeConfig(edgeUser, "lease-repo")!,
+          viewRoot = config.viewRoot,
+          viewDir = path.join(viewRoot, "repos", "lease-repo", "views", "test-edge");
+        writeFleetEdgeConfig(edgeUser, "lease-repo", {
+          ...config,
+          host: "127.0.0.1",
+          port: fixture.center.port,
+          caPath: path.join(fixture.root, "tls.crt"),
+        });
+        writeFileSync(
+          path.join(viewDir, "replica-health.json"),
+          JSON.stringify({
+            rebuildCount: 0,
+            lastHeartbeatAt: null,
+            syncFailure: { code: "authentication_required", message: "fetch failed" },
+            modelFailure: null,
+          }),
+        );
+        const generationTwo = openSqliteEventStore({ repoId: "lease-repo", rootInput: edgeRoot, generation: 2 });
+        generationTwo.close();
+        mkdirSync(path.dirname(sqliteLedgerPath(edgeRoot, 3)), { recursive: true });
+        writeFileSync(`${sqliteLedgerPath(edgeRoot, 3)}.activation.json`, "{}\n");
+      },
+    });
+    const status = edge.host.status().repos.find((repo) => repo.repoId === "lease-repo");
+    st.diagnostic(
+      JSON.stringify({
+        state: status?.state,
+        lastError: status?.lastError,
+        health: JSON.parse(
+          readFileSync(
+            path.join(
+              readFleetEdgeConfig(edge.edgeUser, "lease-repo")!.viewRoot,
+              "repos",
+              "lease-repo",
+              "views",
+              "test-edge",
+              "replica-health.json",
+            ),
+            "utf8",
+          ),
+        ),
+      }),
+    );
+    assert.equal(status?.mode, "remote-edge");
+    assert.equal(status?.state, "attached");
+    assert.equal(status?.lastError, null);
+  });
+
+  await t.test("remote-edge mount ignores a stale generation-two ledger from the center mirror", async (st) => {
+    const edge = await fleetEdgeHostFixture(st, fixture, {
+      name: "edge-stale-gen2",
       beforeOpen: (edgeRoot) => {
         const oldLedger = openSqliteEventStore({ repoId: "lease-repo", rootInput: edgeRoot, generation: 2 });
         oldLedger.close();
       },
     });
     const status = edge.host.status().repos.find((repo) => repo.repoId === "lease-repo");
-    t.diagnostic(JSON.stringify({ state: status?.state, lastError: status?.lastError, mode: status?.mode }));
+    st.diagnostic(JSON.stringify({ state: status?.state, lastError: status?.lastError, mode: status?.mode }));
     assert.equal(status?.mode, "remote-edge");
     assert.equal(status?.state, "attached");
     assert.equal(status?.lastError, null);
     assert.equal(existsSync(sqliteLedgerPath(edge.edgeRoot, 2)), false);
     assert.equal(existsSync(`${sqliteLedgerPath(edge.edgeRoot, 3)}.activation.json`), true);
-  },
-);
+  });
 
-test(
-  "remote-edge mount preserves generation-two data when generation-three activation is corrupt",
-  { timeout: 180_000 },
-  async (t) => {
-    const fixture = await fleetNodeClaimFixture(t);
-    const edge = await fleetEdgeHostFixture(t, fixture, {
-      beforeOpen: (edgeRoot) => {
-        const oldLedger = openSqliteEventStore({ repoId: "lease-repo", rootInput: edgeRoot, generation: 2 });
-        oldLedger.close();
-        const activationPath = `${sqliteLedgerPath(edgeRoot, 3)}.activation.json`;
-        mkdirSync(path.dirname(activationPath), { recursive: true });
-        writeFileSync(activationPath, "{}\n");
-      },
-    });
-    const status = edge.host.status().repos.find((repo) => repo.repoId === "lease-repo");
-    assert.equal(status?.mode, "remote-edge");
-    assert.equal(status?.state, "unavailable");
-    assert.equal(existsSync(sqliteLedgerPath(edge.edgeRoot, 2)), true);
-  },
-);
+  await t.test(
+    "remote-edge mount preserves generation-two data when generation-three activation is corrupt",
+    async (st) => {
+      const edge = await fleetEdgeHostFixture(st, fixture, {
+        name: "edge-corrupt-gen3",
+        beforeOpen: (edgeRoot) => {
+          const oldLedger = openSqliteEventStore({ repoId: "lease-repo", rootInput: edgeRoot, generation: 2 });
+          oldLedger.close();
+          const activationPath = `${sqliteLedgerPath(edgeRoot, 3)}.activation.json`;
+          mkdirSync(path.dirname(activationPath), { recursive: true });
+          writeFileSync(activationPath, "{}\n");
+        },
+      });
+      const status = edge.host.status().repos.find((repo) => repo.repoId === "lease-repo");
+      assert.equal(status?.mode, "remote-edge");
+      assert.equal(status?.state, "unavailable");
+      assert.equal(existsSync(sqliteLedgerPath(edge.edgeRoot, 2)), true);
+    },
+  );
+});
 
 interface ScaleFixture {
   readonly root: string;
@@ -818,18 +824,11 @@ async function makeScaleFixture(documentCount: number, packageLookup = false): P
     nodeId = "scale-node",
     viewRoot = path.join(root, "edge"),
     viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
-  mkdirSync(path.join(repo, "harness"), { recursive: true });
-  writeFileSync(
-    path.join(repo, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nname: scale\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
-  );
-  execFileSync("git", ["-C", repo, "init", "-q"]);
-  execFileSync("git", ["-C", repo, "config", "user.name", "Scale Test"]);
-  execFileSync("git", ["-C", repo, "config", "user.email", "scale@example.invalid"]);
-  execFileSync("git", ["-C", repo, "config", "gc.auto", "0"]);
-  execFileSync("git", ["-C", repo, "config", "maintenance.auto", "false"]);
-  execFileSync("git", ["-C", repo, "add", "harness"]);
-  execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
+  cloneGoldenFleetGitRepo(repo, {
+    harnessYaml: "schema: harness-anything/v1\nname: scale\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    userName: "Scale Test",
+    userEmail: "scale@example.invalid",
+  });
   activateEmptyCanonicalGeneration({ repoId, rootInput: repo });
   const ledger = openSqliteEventStore({ repoId, rootInput: repo });
   ledger.close();
@@ -1046,18 +1045,12 @@ test(
     mkdirSync(userRoot, { recursive: true });
     for (const repoId of repositoryIds) {
       const repositoryRoot = path.join(root, repoId);
-      mkdirSync(path.join(repositoryRoot, "harness"), { recursive: true });
-      writeFileSync(
-        path.join(repositoryRoot, "harness/harness.yaml"),
-        `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,
-      );
-      execFileSync("git", ["-C", repositoryRoot, "init", "-q"]);
-      execFileSync("git", ["-C", repositoryRoot, "config", "user.name", "Control latency test"]);
-      execFileSync("git", ["-C", repositoryRoot, "config", "user.email", "control-latency@example.invalid"]);
-      execFileSync("git", ["-C", repositoryRoot, "config", "gc.auto", "0"]);
-      execFileSync("git", ["-C", repositoryRoot, "config", "maintenance.auto", "false"]);
-      execFileSync("git", ["-C", repositoryRoot, "add", "harness"]);
-      execFileSync("git", ["-C", repositoryRoot, "commit", "-qm", "fixture repository"]);
+      cloneGoldenFleetGitRepo(repositoryRoot, {
+        harnessYaml: `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,
+        userName: "Control latency test",
+        userEmail: "control-latency@example.invalid",
+        harnessCommitMessage: "fixture repository",
+      });
       registerBootstrappedDaemonRepo({
         canonicalRoot: repositoryRoot,
         repoId,

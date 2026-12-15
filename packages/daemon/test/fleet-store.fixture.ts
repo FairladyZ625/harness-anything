@@ -1,5 +1,19 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { binding as deriveBinding } from "../src/daemon-host/daemon-host-binding.ts";
 import { openSqliteEventStore, readDaemonStorageConfig } from "@harness-anything/storage";
 import type { DaemonHost } from "../src/daemon-host/daemon-host.ts";
@@ -7,6 +21,145 @@ import { openPersistentWriterEpoch } from "@harness-anything/storage";
 import { serveKeycloak, signInAt, IdentitySessionPort } from "./keycloak.fixtures.ts";
 import { actionDeclarations, deriveBasePolicyGroups, effectivePolicyGroupScopes } from "@harness-anything/kernel";
 import { authenticateRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-credential.ts";
+
+const cachedLocalhostCerts = new Map<string, { readonly key: Buffer; readonly cert: Buffer }>();
+let fleetGitTemplateBaseDir: string | null = null;
+const fleetGitTemplates = new Map<string, string>();
+let fleetTemplateExitHookRegistered = false;
+
+function cleanupFleetGitTemplates(): void {
+  if (fleetGitTemplateBaseDir === null) return;
+  const dir = fleetGitTemplateBaseDir;
+  fleetGitTemplateBaseDir = null;
+  fleetGitTemplates.clear();
+  try {
+    removeTempRepository(dir);
+  } catch {
+    // Best-effort process exit cleanup; runner testTemporaryRoot reclaims tmpdir.
+  }
+}
+
+function ensureFleetGitTemplateBaseDir(): string {
+  if (fleetGitTemplateBaseDir !== null && existsSync(fleetGitTemplateBaseDir)) return fleetGitTemplateBaseDir;
+  fleetGitTemplateBaseDir = mkdtempSync(path.join(tmpdir(), "ha-fleet-git-tpl-"));
+  if (!fleetTemplateExitHookRegistered) {
+    fleetTemplateExitHookRegistered = true;
+    process.once("exit", cleanupFleetGitTemplates);
+  }
+  return fleetGitTemplateBaseDir;
+}
+
+function copyFileCow(src: string, dst: string): void {
+  try {
+    copyFileSync(src, dst, constants.COPYFILE_FICLONE);
+  } catch {
+    copyFileSync(src, dst);
+  }
+}
+
+function copyTreeCow(srcDir: string, dstDir: string): void {
+  mkdirSync(dstDir, { recursive: true });
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    const src = path.join(srcDir, entry.name);
+    const dst = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyTreeCow(src, dst);
+    } else if (entry.isFile()) {
+      copyFileCow(src, dst);
+    }
+  }
+}
+
+/**
+ * Generates and caches a self-signed localhost TLS keypair once per test process, then writes
+ * the cached key and cert to `keyFile` and `certFile`. Eliminates per-test `openssl` RSA-2048
+ * keygen CPU overhead across multi-test fleet integration files.
+ */
+export function writeCachedLocalhostTlsCert(
+  keyFile: string,
+  certFile: string,
+  options: { readonly includeIpSan?: boolean } = {},
+): { readonly key: Buffer; readonly cert: Buffer } {
+  const san = options.includeIpSan ? "DNS:localhost,IP:127.0.0.1" : "DNS:localhost";
+  let cached = cachedLocalhostCerts.get(san);
+  if (!cached) {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "ha-fleet-tls-cache-"));
+    try {
+      const tmpKey = path.join(tempDir, "tls.key"),
+        tmpCert = path.join(tempDir, "tls.crt");
+      execFileSync(
+        "openssl",
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-keyout",
+          tmpKey,
+          "-out",
+          tmpCert,
+          "-subj",
+          "/CN=localhost",
+          "-days",
+          "1",
+          "-addext",
+          `subjectAltName=${san}`,
+        ],
+        { stdio: "ignore" },
+      );
+      cached = { key: readFileSync(tmpKey), cert: readFileSync(tmpCert) };
+      cachedLocalhostCerts.set(san, cached);
+    } finally {
+      removeTempRepository(tempDir);
+    }
+  }
+  mkdirSync(path.dirname(keyFile), { recursive: true });
+  mkdirSync(path.dirname(certFile), { recursive: true });
+  writeFileSync(keyFile, cached.key);
+  writeFileSync(certFile, cached.cert);
+  return cached;
+}
+
+/**
+ * Clones a pre-committed Fleet Git repository containing `harness/harness.yaml` into `targetDir`
+ * via CoW file copy built on `tools/fixtures/golden-ledger.ts`, eliminating per-test `git init`
+ * and `git commit` child-process spawns.
+ */
+export function cloneGoldenFleetGitRepo(
+  targetDir: string,
+  options: {
+    readonly harnessYaml: string;
+    readonly userName: string;
+    readonly userEmail: string;
+    readonly branch?: string;
+    readonly harnessCommitMessage?: string;
+  },
+): void {
+  const commitMessage = options.harnessCommitMessage ?? "harness";
+  const cacheKey = `${options.branch ?? ""}\0${options.userName}\0${options.userEmail}\0${commitMessage}\0${options.harnessYaml}`;
+  let tplDir = fleetGitTemplates.get(cacheKey);
+  if (tplDir === undefined || !existsSync(tplDir)) {
+    const base = ensureFleetGitTemplateBaseDir();
+    tplDir = path.join(base, `repo-${fleetGitTemplates.size}`);
+    cloneGoldenGitRepo(tplDir, { variant: "ingress" });
+    const runGit = (...args: readonly string[]) =>
+      execFileSync("git", ["-C", tplDir!, ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    if (options.branch) runGit("branch", "-M", options.branch);
+    runGit("config", "user.name", options.userName);
+    runGit("config", "user.email", options.userEmail);
+    mkdirSync(path.join(tplDir, "harness"), { recursive: true });
+    writeFileSync(path.join(tplDir, "harness/harness.yaml"), options.harnessYaml, "utf8");
+    runGit("add", "harness");
+    runGit("commit", "--amend", "--reset-author", "--allow-empty", "-qm", commitMessage);
+    fleetGitTemplates.set(cacheKey, tplDir);
+  }
+  copyTreeCow(tplDir, targetDir);
+}
 
 export function fleetHostWriterOptions(userRoot: string, repoIds: readonly string[]) {
   const writerEpochStateRoot = path.join(userRoot, "fleet"),

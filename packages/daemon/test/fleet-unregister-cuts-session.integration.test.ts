@@ -1,18 +1,29 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { connect, type TLSSocket } from "node:tls";
 import { sha256Bytes } from "@harness-anything/kernel";
+import { makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
+import { projectDispatchLifecycleEvent } from "../../storage/src/projection/dispatch-lifecycle-projection.ts";
+import { withTempStoreAsync } from "../../storage/test/store/helpers.ts";
+import { initRepo } from "../../storage/test/store/task-event-store.fixtures.ts";
 import type { FleetTlsCenter } from "../src/daemon-host/fleet/center.ts";
 import { parseFleetFrame, serializeFleetFrame, type FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
+import { openPeer, readFleetLoginAuthorityClient, runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
 import { managedRbacReceiptJournal } from "../src/daemon-host/access-admin-state.ts";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { signInAt } from "./keycloak.fixtures.ts";
 import { createNodeRetirement } from "../src/daemon-host/fleet/node-retirement.ts";
 import { AccessAdminService } from "../src/daemon-host/access-admin-service.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { AUTHORITY_CLIENT_ID_FIELD, createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { readEdgeRepository, withEdgeReadModel } from "../src/daemon-host/fleet-edge-task-read.ts";
+import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
-import { fleetFixture, rawPeer } from "./fleet-tls-session.fixture.ts";
+import { lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
+import { fleetFixture, rawPeer, replicaQuota } from "./fleet-tls-session.fixture.ts";
+import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 
 // A settled unregistration is the center cutting the node's live sessions, not a per-frame question.
 // These cases cover repository metadata and the upload/ack family, plus a handshake still awaiting
@@ -358,3 +369,193 @@ for (const operation of ["node-unregister", "device-remove"] as const) {
     await peer.closed;
   });
 }
+
+// dec_F01770FD0DCF72683B7C4C7A47: the same TLS connection rechecks a user's device session.
+test("Fleet reader frames require an active owner session on every request", { timeout: 60_000 }, async (t) => {
+  const fixture = await fleetFixture(t),
+    center = await fixture.center();
+  let token: string | undefined = undefined;
+  const peer = await openPeer({
+    port: center.port,
+    ca: fixture.cert,
+    servername: "localhost",
+    nodeId: fixture.subject.nodeId,
+    credential: "machine-secret",
+    readAccessToken: async () => token,
+  });
+  t.after(peer.close);
+  const read = () =>
+    peer.request({
+      schema: "fleet.repo.metadata.get/v1",
+      messageId: peer.messageId(),
+      repoId: fixture.subject.repoId,
+    });
+  await assert.rejects(read(), { code: "authentication_required" });
+  token = await fixture.owners.readAccessToken(fixture.subject.nodeId)();
+  const admitted = await read();
+  assert.equal(admitted.schema, "fleet.repo.metadata.result/v1");
+  assert.equal("personId" in admitted && admitted.personId, "person-owner");
+  fixture.owners.keycloak.endInteractiveSession(token);
+  await assert.rejects(read(), { code: "human_confirmation_required" });
+  fixture.owners.keycloak.interactiveSession("person-owner", fixture.peerSubject.nodeId, fixture.owners.url, token);
+  await assert.rejects(read(), { code: "human_confirmation_required" });
+  fixture.owners.keycloak.account("person-other");
+  // An account claim which does not match its native user remains rejected.
+  fixture.owners.keycloak.interactiveSession("person-other", fixture.subject.nodeId, fixture.owners.url, token);
+  [...fixture.owners.keycloak.users.values()].find(
+    (user) => user.username === "person-other",
+  )!.attributes.harness_person_id = ["person-owner"];
+  await assert.rejects(read(), { code: "human_confirmation_required" });
+  fixture.owners.keycloak.interactiveSession("person-owner", fixture.subject.nodeId, fixture.owners.url, token);
+  assert.equal((await read()).schema, "fleet.repo.metadata.result/v1");
+});
+
+test("device session failures preserve the admitted replica while repository revocation withholds it", async (t) => {
+  const fixture = await fleetFixture(t),
+    center = await fixture.center(),
+    { repoId, nodeId, taskId } = fixture.subject,
+    viewRoot = path.join(fixture.root, "view"),
+    viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
+  const deviceToken = await fixture.owners.readAccessToken(nodeId)();
+  let token: string | undefined = deviceToken;
+  const stream = {
+    port: center.port,
+    ca: fixture.cert,
+    servername: "localhost",
+    nodeId,
+    credential: "machine-secret",
+    repoId,
+    viewRoot,
+    diskQuotaBytes: replicaQuota,
+    readAccessToken: async () => token,
+  };
+  const pull = () => catchUpReplica(stream);
+  const local = (principalId = "person-owner") =>
+    withEdgeReadModel({ viewRoot, repoId, nodeId, principalId }, (projection) => {
+      assert.ok(projection.read(taskId).snapshot.task);
+      return { outcome: "applied" };
+    });
+  await pull();
+  const original = readReplicaGeneration(viewDir);
+  assert.ok(original);
+  token = undefined;
+  await assert.rejects(pull(), { code: "authentication_required" });
+  assert.equal(readReplicaGeneration(viewDir)?.id, original.id);
+  token = deviceToken;
+  fixture.owners.keycloak.endInteractiveSession(deviceToken);
+  await assert.rejects(pull(), { code: "human_confirmation_required" });
+  assert.equal(readReplicaGeneration(viewDir)?.id, original.id);
+  assert.throws(() => local("person-other"), { code: "authorization_denied" });
+  fixture.owners.keycloak.interactiveSession("person-owner", nodeId, fixture.owners.url, deviceToken);
+  // Restored device approval can read its admitted cut without a network round trip.
+  const offlineRead = () =>
+    readEdgeRepository(
+      { viewRoot, repoId, nodeId, action: { kind: "task-show", taskId } },
+      async () => {
+        // Offline reads have no center connection.
+        return undefined;
+      },
+      async () => local(),
+    );
+  assert.equal((await offlineRead()).outcome, "applied");
+  fixture.owners.keycloak.revoke("person-owner", repoId, ["repository-read"]);
+  await assert.rejects(runFleetReplicaStream(stream), { code: "authorization_denied" });
+  assert.throws(() => readReplicaGeneration(viewDir), { code: "authorization_denied" });
+  await assert.rejects(offlineRead(), { code: "authorization_denied" });
+  fixture.owners.keycloak.permit("person-owner", repoId, ["repository-read"]);
+  await assert.rejects(offlineRead(), { code: "authorization_denied" });
+  await pull();
+  assert.equal(readReplicaGeneration(viewDir)?.id, original.id);
+  assert.equal((await offlineRead()).outcome, "applied");
+});
+
+// Starting approval replaces only this device's native consent; no old user token is needed.
+test("fresh device approval revokes its prior consent before returning login authority", async (t) => {
+  const fixture = await fleetFixture(t),
+    center = await fixture.center();
+  let accessToken = `device-token-${fixture.subject.nodeId}`;
+  const connectPeer = (nodeId: string) => ({
+    port: center.port,
+    ca: fixture.cert,
+    servername: "localhost",
+    nodeId,
+    credential: "machine-secret",
+  });
+  let a = await openPeer({
+    ...connectPeer(fixture.subject.nodeId),
+    readAccessToken: async () => accessToken,
+  });
+  const b = await openPeer({
+    ...connectPeer(fixture.peerSubject.nodeId),
+    readAccessToken: fixture.owners.readAccessToken(fixture.peerSubject.nodeId),
+  });
+  t.after(a.close);
+  t.after(b.close);
+  const read = (peer: typeof a) =>
+    peer.request({ schema: "fleet.repo.metadata.get/v1", messageId: peer.messageId(), repoId: fixture.subject.repoId });
+  assert.equal((await read(a)).schema, "fleet.repo.metadata.result/v1");
+  const authority = await readFleetLoginAuthorityClient({
+    ...connectPeer(fixture.subject.nodeId),
+    resetSession: true,
+    authorityClientField: AUTHORITY_CLIENT_ID_FIELD,
+  });
+  assert.equal(authority.clientId, `harness-node-${fixture.subject.nodeId}`);
+  await assert.rejects(read(a), { code: "human_confirmation_required" });
+  assert.equal((await read(b)).schema, "fleet.repo.metadata.result/v1");
+  accessToken = `fresh-device-token-${fixture.subject.nodeId}`;
+  fixture.owners.keycloak.interactiveSession("person-owner", fixture.subject.nodeId, fixture.owners.url, accessToken);
+  a.close();
+  a = await openPeer({
+    ...connectPeer(fixture.subject.nodeId),
+    readAccessToken: async () => accessToken,
+  });
+  t.after(a.close);
+  assert.equal((await read(a)).schema, "fleet.repo.metadata.result/v1");
+});
+
+const settledCount = 2_000;
+const foreignUnsettledCount = 300;
+
+test("node retirement reports only that node's held lifecycle reservations in a large history", async () => {
+  await withTempStoreAsync(async (rootDir) => {
+    initRepo(rootDir);
+    const store = makeTaskEventStore({ repoId: "node-retirement-bounded", rootDir }),
+      projection = makeTaskProjection({ rootDir, eventStore: store });
+    projection.catchUp();
+    const projectionPath = projection.path;
+    projection.close();
+
+    // Fold the canonical reducer into the real projection: 2,000 closed groups, 300 foreign
+    // active groups, two held slots for this node, and one stop-proven slot awaiting outcome.
+    const db = new DatabaseSync(projectionPath);
+    const add = (runtimeSessionId: string, nodeId: string, terminal?: "X" | "O") => {
+      const options = { source: { kind: "node" as const, nodeId }, instanceId: "deepseek-worker" };
+      projectDispatchLifecycleEvent(db, lifecycleEvent("R", runtimeSessionId, options));
+      projectDispatchLifecycleEvent(db, lifecycleEvent("S", runtimeSessionId, options));
+      if (terminal) projectDispatchLifecycleEvent(db, lifecycleEvent(terminal, runtimeSessionId, options));
+    };
+    db.exec("BEGIN");
+    for (let index = 0; index < settledCount; index += 1)
+      add(`runtime-settled-${String(index).padStart(5, "0")}`, "node-a", "O");
+    for (let index = 0; index < foreignUnsettledCount; index += 1)
+      add(`runtime-foreign-${String(index).padStart(5, "0")}`, "node-b");
+    for (const runtimeSessionId of ["runtime-open-node-a-1", "runtime-open-node-a-2"]) add(runtimeSessionId, "node-a");
+    add("runtime-exited-open-node-a", "node-a", "X");
+    db.exec("COMMIT");
+    db.close();
+
+    const retirement = createNodeRetirement({
+        stateRoot: rootDir,
+        repositories: () => [{ repoId: "node-retirement-bounded", rootDir, state: "attached" }],
+      }),
+      snapshot = retirement.inspect("node-a");
+
+    assert.deepEqual(
+      snapshot.executions.map(({ runtimeSessionId }) => runtimeSessionId),
+      ["runtime-open-node-a-1", "runtime-open-node-a-2"],
+      "the report is sized by node-a's unsettled sessions, not its 2,000 settled sessions or node-b's 300",
+    );
+    assert.deepEqual(snapshot.leases, []);
+    await store.drain();
+  });
+});

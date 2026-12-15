@@ -180,15 +180,46 @@ export function readRuntimeControlEvents(repoRoot: string, targetRepoId: string,
     );
 }
 
+const readCenterSession = (
+  host: Awaited<ReturnType<typeof fleetNodeClaimFixture>>["host"],
+  runtimeSessionId: string,
+  auth: ReturnType<typeof localAuthFixture>,
+  readPayload: Readonly<Record<string, unknown>> = {},
+) => host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId, ...readPayload } as never, auth);
+
+export async function waitForCenterSessionCondition(
+  host: Awaited<ReturnType<typeof fleetNodeClaimFixture>>["host"],
+  runtimeSessionId: string,
+  auth: ReturnType<typeof localAuthFixture>,
+  predicate: (read: Awaited<ReturnType<typeof readCenterSession>>) => boolean,
+  readPayload: Readonly<Record<string, unknown>> = {},
+): Promise<number> {
+  for (;;) {
+    const read = await readCenterSession(host, runtimeSessionId, auth, readPayload);
+    if (predicate(read)) return read.watermark;
+    await host.read(repoId, "repo.events.read", { afterRevision: read.watermark, limit: 1, waitMs: 2_000 }, auth);
+  }
+}
+
 export async function waitForProviderBound(
   host: Awaited<ReturnType<typeof fleetNodeClaimFixture>>["host"],
   runtimeSessionId: string,
   auth: ReturnType<typeof localAuthFixture>,
-): Promise<void> {
-  await waitForDurableCondition(async () => {
-    const read = await host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, auth);
-    return Boolean(read.session?.providerSessionId);
-  });
+): Promise<number> {
+  let boundWatermark = 0;
+  try {
+    return await waitForCenterSessionCondition(host, runtimeSessionId, auth, (read) =>
+      Boolean(read.session?.providerSessionId),
+    );
+  } catch {
+    await waitForDurableCondition(async () => {
+      const read = await host.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, auth);
+      if (!read.session?.providerSessionId) return false;
+      boundWatermark = read.watermark;
+      return true;
+    });
+    return boundWatermark;
+  }
 }
 
 const allowedEdgeInstanceIds = ["node-one-codex", "node-one-zcode", "node-two-codex", "node-two-zcode"] as const;

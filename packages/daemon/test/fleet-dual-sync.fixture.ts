@@ -5,10 +5,15 @@
 // single-round control plus the mirror materializer.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fleetNodeOwners, waitForFleetPublication } from "./fleet-store.fixture.ts";
+import {
+  cloneGoldenFleetGitRepo,
+  fleetNodeOwners,
+  waitForFleetPublication,
+  writeCachedLocalhostTlsCert,
+} from "./fleet-store.fixture.ts";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { openPersistentWriterEpoch } from "@harness-anything/storage";
@@ -47,20 +52,15 @@ export async function dualSyncFixture(
     stateRoot = path.join(root, "state"),
     keyFile = path.join(root, "tls.key"),
     certFile = path.join(root, "tls.crt");
-  mkdirSync(path.join(repo, "harness"), { recursive: true });
   const git = (...args: readonly string[]): string =>
     execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main");
-  git("config", "user.name", "Dual Sync Test");
-  git("config", "user.email", "dual@example.invalid");
-  git("commit", "--allow-empty", "-qm", "base");
-  writeFileSync(
-    path.join(repo, "harness/harness.yaml"),
-    "schema: harness-anything/v1\nname: dual\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
-  );
+  cloneGoldenFleetGitRepo(repo, {
+    harnessYaml: "schema: harness-anything/v1\nname: dual\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    userName: "Dual Sync Test",
+    userEmail: "dual@example.invalid",
+    branch: "main",
+  });
   const ownerUid = process.getuid?.() ?? 0;
-  git("add", "harness");
-  git("commit", "-qm", "harness");
   registerDaemonRepo({
     canonicalRoot: repo,
     repoId: "dual-repo",
@@ -68,29 +68,7 @@ export async function dualSyncFixture(
     createConvenienceLinks: false,
     runtimeInstances,
   });
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-      "-subj",
-      "/CN=localhost",
-      "-days",
-      "1",
-      "-addext",
-      "subjectAltName=DNS:localhost",
-    ],
-    { stdio: "ignore" },
-  );
-  const key = readFileSync(keyFile),
-    cert = readFileSync(certFile),
+  const { key, cert } = writeCachedLocalhostTlsCert(keyFile, certFile),
     owners = await fleetNodeOwners({
       userRoot,
       owners: Object.fromEntries(nodes.map((nodeId) => [nodeId, `person-${nodeId}`])),

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +12,7 @@ import { managedRbacSessionStore } from "@harness-anything/authorization/keycloa
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { commandDescriptorForAction } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
+import { cloneGoldenFleetGitRepo } from "./fleet-store.fixture.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-principal-store.ts";
@@ -52,6 +52,7 @@ export async function fleetEdgeHostFixture(
     readonly credential?: string;
     readonly repoId?: string;
     readonly now?: () => string;
+    readonly waitTimeoutMs?: number;
     /** false leaves fleet-edge.json for the first `daemon.fleet.edge.sync` to write. */
     readonly writeEdgeConfig?: boolean;
     readonly beforeOpen?: (edgeRoot: string, edgeUser: string) => void | Promise<void>;
@@ -68,23 +69,12 @@ export async function fleetEdgeHostFixture(
     path.join(edgeUser, "rbac", "config.json"),
     JSON.stringify({ schema: "harness-managed-rbac/v1", mode: "external" }),
   );
-  mkdirSync(path.join(edgeRoot, "harness"), { recursive: true });
-  writeFileSync(path.join(edgeRoot, "harness/harness.yaml"), readFileSync(path.join(f.repo, "harness/harness.yaml")));
-  execFileSync("git", ["init", "-q", edgeRoot]);
-  execFileSync("git", ["-C", edgeRoot, "add", "harness"]);
-  execFileSync("git", [
-    "-C",
-    edgeRoot,
-    "-c",
-    "user.name=Edge Test",
-    "-c",
-    "user.email=edge@example.invalid",
-    "commit",
-    "-qm",
-    "edge config",
-  ]);
-  execFileSync("git", ["-C", edgeRoot, "config", "user.name", "Edge Test"]);
-  execFileSync("git", ["-C", edgeRoot, "config", "user.email", "edge@example.invalid"]);
+  cloneGoldenFleetGitRepo(edgeRoot, {
+    harnessYaml: readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"),
+    userName: "Edge Test",
+    userEmail: "edge@example.invalid",
+    harnessCommitMessage: "edge config",
+  });
   if (options.registerBeforeOpen !== false)
     registerBootstrappedDaemonRepo({
       repoId: options.repoId ?? "lease-repo",
@@ -155,7 +145,9 @@ export async function fleetEdgeHostFixture(
     credential: options.credential ?? `secret-${options.nodeId ?? "node-one"}`,
     viewRoot,
     quotaBytes: 64 * 1024 * 1024,
-    waitTimeoutMs: process.platform === "win32" ? 15_000 : 2000,
+    // Production default is 60_000ms (daemonProtocolFleetPolicy.taskWaitTimeoutMs); 2000ms caused
+    // spurious replica_lag_timeout flakes on 2-vCPU CI runners under concurrent integration shards.
+    waitTimeoutMs: options.waitTimeoutMs ?? 15_000,
   };
   if (options.writeEdgeConfig !== false) writeFleetEdgeConfig(edgeUser, config.repoId, config);
   await options.beforeOpen?.(edgeRoot, edgeUser);

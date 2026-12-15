@@ -299,475 +299,6 @@ test("an edge scan keeps a persisted textual row's policy instead of re-judging 
   });
 });
 
-test(
-  "an edge submit of a persisted NUL-bearing .txt keeps its opaque policy through the center",
-  { timeout: 90_000 },
-  async (t) => {
-    const fixture = await dualSyncFixture();
-    t.after(() => fixture.close());
-    const created = await fixture.createTask("node-one", "task-edge-policy", "Edge persisted policy"),
-      logical = `${created.packagePath}/artifacts/notes/report.txt`,
-      source = path.join(fixture.repo, "edge-policy-source.txt");
-    // The persisted row is real: the center accepted this path under the opaque textual policy while
-    // it still held decodable text. The edge now edits it to bytes that carry a NUL, which today's
-    // byte judgment calls non-textual.
-    writeFileSync(source, "report line one\ntail\n");
-    const seeded = await fixture.centerRun({
-      kind: "task-artifact-add",
-      taskId: created.taskId,
-      source: "edge-policy-source.txt",
-      destination: "notes/report.txt",
-    });
-    assert.equal(seeded.outcome, "applied", JSON.stringify(seeded).slice(0, 600));
-    await fixture.waitPublished(String(seeded.opId));
-    assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
-    const target = fixture.worktree("node-one", logical);
-    assert.deepEqual(readFileSync(target), Buffer.from("report line one\ntail\n"));
-    writeFileSync(target, persistedBody);
-    assert.equal(sha256Bytes(readFileSync(target)), sha256Bytes(persistedBody), "local edit is the NUL-bearing row");
-
-    // A non-plan task-package document cannot ride the bare edge `doc-submit` channel
-    // (`task_docs_require_task_command`); it rides the canonical task command's carried docChanges,
-    // which is the edge path that recomputed the policy from bytes before this fix.
-    const carried = await fixture.edgeTask("node-one", {
-      kind: "task-start",
-      taskId: created.taskId,
-      executionId: "exe-edge-policy",
-    });
-    assert.equal(carried.ok, true, JSON.stringify(carried).slice(0, 800));
-    assert.equal(
-      sha256Bytes(readFileSync(target)),
-      sha256Bytes(persistedBody),
-      "the carried edit is still the NUL-bearing row after the task command",
-    );
-    await fixture.waitPublished(String(carried.opId));
-    // The carried edit lands in the task event's carriedDocumentClaims, not a separate doc event:
-    // one serial command, lifecycle and documents in the same canonical commit.
-    const submittedEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
-        .read()
-        .events.filter((event) => JSON.stringify(event.payload).includes(`"path":"${logical}"`))
-        .at(-1),
-      payload = submittedEvent?.payload as
-        | { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] }
-        | undefined,
-      submittedChange = payload?.carriedDocumentClaims?.find((claim) => claim.path === logical) as
-        | { readonly policyId?: string; readonly candidate?: { readonly sha256?: string; readonly mediaType?: string } }
-        | undefined;
-    assert.deepEqual(
-      [submittedChange?.policyId, submittedChange?.candidate?.mediaType, submittedChange?.candidate?.sha256],
-      [OPAQUE_TEXTUAL_POLICY_ID, "text/plain", sha256Bytes(persistedBody)],
-      JSON.stringify(carried).slice(0, 800),
-    );
-    assert.equal(
-      (submittedEvent?.payload as { readonly carriedDocumentClaims?: unknown }).carriedDocumentClaims !== undefined,
-      true,
-    );
-  },
-);
-
-test(
-  "an edge task command carries a persisted opaque .log row edited to decodable text",
-  { timeout: 90_000 },
-  async (t) => {
-    // The reviewer's real row: `.../artifacts/production-dryrun-resolved-20260901.log`, persisted under
-    // `opaque-textual-whole-file/v1` with `text/x-harness-opaque`. Its name is neither `.md`/`.txt` nor
-    // a binary-table name, so a byte-decided membership test reads the plain-text edit as opaque-textual
-    // and drops it: the command then reports `no_changes` + ok while the local edit never lands. The
-    // same document carrying a NUL byte submits, so the row's status would flip on the edit's bytes.
-    const fixture = await dualSyncFixture();
-    t.after(() => fixture.close());
-    const created = await fixture.createTask("node-one", "task-edge-log-policy", "Edge opaque log policy"),
-      logical = `${created.packagePath}/artifacts/production-dryrun-resolved.log`,
-      source = path.join(fixture.repo, "edge-policy-log-source.log"),
-      decodableEdit = "report line one\ntail\ntrailing note\n";
-    writeFileSync(source, "report line one\ntail\n");
-    const seeded = await fixture.centerRun({
-      kind: "task-artifact-add",
-      taskId: created.taskId,
-      source: "edge-policy-log-source.log",
-      destination: "production-dryrun-resolved.log",
-    });
-    assert.equal(seeded.outcome, "applied", JSON.stringify(seeded).slice(0, 600));
-    await fixture.waitPublished(String(seeded.opId));
-    assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
-    const target = fixture.worktree("node-one", logical);
-    // The center wrote the row under the opaque policy although its bytes decode as text.
-    assert.equal(readFileSync(target, "utf8"), "report line one\ntail\n");
-    writeFileSync(target, decodableEdit);
-
-    const carried = await fixture.edgeTask("node-one", {
-      kind: "task-start",
-      taskId: created.taskId,
-      executionId: "exe-edge-log-policy",
-    });
-    assert.equal(carried.ok, true, JSON.stringify(carried).slice(0, 800));
-    await fixture.waitPublished(String(carried.opId));
-    const submittedEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
-        .read()
-        .events.filter((event) => JSON.stringify(event.payload).includes(`"path":"${logical}"`))
-        .at(-1),
-      payload = submittedEvent?.payload as
-        | { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] }
-        | undefined,
-      submittedChange = payload?.carriedDocumentClaims?.find((claim) => claim.path === logical) as
-        | { readonly policyId?: string; readonly candidate?: { readonly sha256?: string; readonly mediaType?: string } }
-        | undefined;
-    // The decodable edit is carried under the policy the center wrote the row with, not dropped and not
-    // reclassified as a raw artifact.
-    assert.deepEqual(
-      [submittedChange?.policyId, submittedChange?.candidate?.mediaType, submittedChange?.candidate?.sha256],
-      [OPAQUE_TEXTUAL_POLICY_ID, "text/x-harness-opaque", sha256Bytes(Buffer.from(decodableEdit))],
-      JSON.stringify(carried).slice(0, 800),
-    );
-  },
-);
-
-test("an edge task-start carries a persisted raw .log row edited to decodable text", { timeout: 90_000 }, async (t) => {
-  const fixture = await dualSyncFixture();
-  t.after(() => fixture.close());
-  const created = await fixture.createTask("node-one", "task-edge-raw-policy", "Edge raw policy"),
-    logical = `${created.packagePath}/artifacts/production-dryrun-resolved.log`,
-    source = path.join(fixture.repo, "edge-raw-policy-source.log"),
-    rawBytes = Buffer.from([0x80]),
-    decodableEdit = Buffer.from("report line one\ntail\ntrailing note\n");
-  writeFileSync(source, rawBytes);
-  const seeded = await fixture.centerRun({
-    kind: "task-artifact-add",
-    taskId: created.taskId,
-    source: "edge-raw-policy-source.log",
-    destination: "production-dryrun-resolved.log",
-  });
-  assert.equal(seeded.outcome, "applied", JSON.stringify(seeded).slice(0, 600));
-  await fixture.waitPublished(String(seeded.opId));
-  const seededEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo }).readEvent(
-      String(seeded.opId),
-    ),
-    seededPayload = seededEvent?.payload as { readonly changes?: readonly Record<string, unknown>[] } | undefined;
-  assert.equal(seededPayload?.changes?.[0]?.policyId, RAW_ARTIFACT_POLICY_ID);
-  assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
-  const target = fixture.worktree("node-one", logical);
-  assert.equal(
-    locateFleetMirrorView(path.join(fixture.root, "node-one-edge"), "dual-repo", "node-one")?.entries.get(logical)
-      ?.policyId,
-    RAW_ARTIFACT_POLICY_ID,
-    "the replica row retains the raw policy used for membership",
-  );
-  assert.deepEqual(readFileSync(target), rawBytes);
-  writeFileSync(target, decodableEdit);
-
-  const started = await fixture.edgeTask("node-one", {
-    kind: "task-start",
-    taskId: created.taskId,
-    executionId: "exe-edge-raw-policy",
-  });
-  assert.equal(started.ok, true, JSON.stringify(started).slice(0, 800));
-  await fixture.waitPublished(String(started.opId));
-  const submittedEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
-      .read()
-      .events.filter((event) => JSON.stringify(event.payload).includes(`"path":"${logical}"`))
-      .at(-1),
-    payload = submittedEvent?.payload as
-      | { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] }
-      | undefined,
-    submittedChange = payload?.carriedDocumentClaims?.find((claim) => claim.path === logical) as
-      | { readonly policyId?: string; readonly candidate?: { readonly sha256?: string; readonly mediaType?: string } }
-      | undefined;
-  assert.deepEqual(
-    [submittedChange?.policyId, submittedChange?.candidate?.mediaType, submittedChange?.candidate?.sha256],
-    [OPAQUE_TEXTUAL_POLICY_ID, "text/x-harness-opaque", sha256Bytes(decodableEdit)],
-    JSON.stringify(started).slice(0, 800),
-  );
-  // The reviewer's probe, as a regression: a task package gains new evidence during the work —
-  // `.log`, `.json`, `.csv` under `artifacts/`, none with a persisted row yet. The center classifies
-  // all three as candidates; before the shared membership rule the edge blocked them and every task
-  // command failed until the center had created a row first, which is the extra round-trip this task
-  // deletes. The same command must now carry them and their bytes must land.
-  const fresh = [
-    `${created.packagePath}/artifacts/evidence/probe-run.log`,
-    `${created.packagePath}/artifacts/reports/dispatch_probe.json`,
-    `${created.packagePath}/artifacts/evidence/rows.csv`,
-  ];
-  for (const logical of fresh) fixture.writeWorktree("node-one", logical, '{"probe":true}\n');
-  const carriedFresh = await fixture.edgeTask("node-one", {
-    kind: "task-progress-append",
-    taskId: created.taskId,
-    text: "fresh evidence",
-  });
-  assert.equal(carriedFresh.ok, true, JSON.stringify(carriedFresh).slice(0, 800));
-  await fixture.waitPublished(String(carriedFresh.opId));
-  const progressEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo }).readEvent(
-      String(carriedFresh.opId),
-    ),
-    carriedChanges = (
-      progressEvent?.payload as { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] } | undefined
-    )?.carriedDocumentClaims;
-  for (const logical of fresh) {
-    const change = carriedChanges?.find((claim) => claim.path === logical) as
-      | { readonly policyId?: string; readonly candidate?: { readonly sha256?: string } }
-      | undefined;
-    assert.deepEqual(
-      [change?.policyId, change?.candidate?.sha256],
-      [OPAQUE_TEXTUAL_POLICY_ID, sha256Bytes(Buffer.from('{"probe":true}\n'))],
-      `${logical}: ${JSON.stringify(carriedFresh).slice(0, 800)}`,
-    );
-  }
-});
-
-test(
-  "an edge task-start carries text while leaving raw image bytes outside lifecycle claims",
-  { timeout: 90_000 },
-  async (t) => {
-    const fixture = await dualSyncFixture();
-    t.after(() => fixture.close());
-    const created = await fixture.createTask("node-one", "task-edge-image-policy", "Edge image policy"),
-      imagePath = `${created.packagePath}/artifacts/screenshots/shot.png`,
-      webpPath = `${created.packagePath}/artifacts/screenshots/shot.webp`,
-      logPath = `${created.packagePath}/artifacts/evidence/startup.log`,
-      imageBytes = Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        Buffer.alloc(32, 0xab),
-      ]),
-      webpBytes = Buffer.from("RIFF0000WEBPVP8 "),
-      logBytes = Buffer.from("startup completed\n");
-    for (const [logical, bytes] of [
-      [imagePath, imageBytes],
-      [webpPath, webpBytes],
-      [logPath, logBytes],
-    ] as const) {
-      const target = fixture.worktree("node-one", logical);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, bytes);
-    }
-
-    const started = await fixture.edgeTask("node-one", {
-      kind: "task-start",
-      taskId: created.taskId,
-      executionId: "exe-edge-image-policy",
-    });
-    assert.equal(started.ok, true, JSON.stringify(started).slice(0, 800));
-    await fixture.waitPublished(String(started.opId));
-
-    const event = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo }).readEvent(String(started.opId)),
-      carried = (
-        event?.payload as { readonly carriedDocumentClaims?: readonly { readonly path: string }[] } | undefined
-      )?.carriedDocumentClaims;
-    assert.ok(
-      carried?.some((claim) => claim.path === logPath),
-      "text candidates remain atomic with task-start",
-    );
-    assert.equal(carried?.some((claim) => claim.path === imagePath) ?? false, false);
-    assert.equal(carried?.some((claim) => claim.path === webpPath) ?? false, false);
-    assert.deepEqual(readFileSync(fixture.worktree("node-one", imagePath)), imageBytes);
-    assert.deepEqual(readFileSync(fixture.worktree("node-one", webpPath)), webpBytes);
-    assert.equal(fixture.view("node-one")?.entries.has(imagePath) ?? true, false);
-  },
-);
-
-test(
-  "a stray binary outside artifacts/ does not refuse the package's task commands",
-  { timeout: 90_000 },
-  async (t) => {
-    // F7 review finding, end to end on the real dual-node fixture. A file inside the task package but
-    // outside `artifacts/` — the shape of a screenshot saved next to the plan, a `.DS_Store`, a
-    // NUL-bearing note — has no persisted row and bytes the shared classifier does not recognize. The
-    // center answers `inapplicable` and proceeds; the edge used to answer `blocked`, and both task
-    // command gates refuse on any non-route-owned block, so one such file wedged `task-start`,
-    // `task-progress-append` and `doc-submit` for the whole package. This test proves the two nodes
-    // now agree by running the commands with the stray file present and comparing the center's answer
-    // for the same path.
-    const fixture = await dualSyncFixture();
-    t.after(() => fixture.close());
-    const created = await fixture.createTask("node-one", "task-edge-stray", "Edge stray binary"),
-      stray = `${created.packagePath}/evidence/shot.png`,
-      strayBytes = Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        Buffer.alloc(32, 0xab),
-      ]),
-      dsStore = `${created.packagePath}/.DS_Store`,
-      routeOwnedStray = `${created.packagePath}/reviews/.DS_Store`,
-      oversizeEvidence = `${created.packagePath}/evidence/dump.json`,
-      oversizeBytes = Buffer.alloc(256 * 1024 + 1, 0x61);
-    // Write the bytes, not a string: the point is undecodable content at a name the classifier does
-    // not resolve inside the package's non-artifacts subtree.
-    for (const [logical, bytes] of [
-      [stray, strayBytes],
-      [dsStore, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31, 0x00, 0x00, 0x10, 0x00])],
-      [routeOwnedStray, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31, 0x00, 0x00, 0x10, 0x00])],
-      [oversizeEvidence, oversizeBytes],
-    ] as const) {
-      const target = fixture.worktree("node-one", logical),
-        parent = path.dirname(target);
-      mkdirSync(parent, { recursive: true });
-      writeFileSync(target, bytes);
-    }
-    // The center's own answer for the same path and bytes: `inapplicable`, not blocked. This is the
-    // comparison that makes the edge's old `blocked` a divergence rather than a preference.
-    const centerStatus = await fixture.centerRun({ kind: "doc-status", paths: [stray] }),
-      centerRows = JSON.parse(String(centerStatus.evidence).slice("doc-scan:".length)) as {
-        readonly rows: readonly { readonly path: string; readonly state: string }[];
-      },
-      centerRow = centerRows.rows.find((row) => row.path === stray);
-    assert.deepEqual(
-      [centerRow?.state, centerRow?.reason ?? null],
-      ["inapplicable", "path is not a supported textual document"],
-      JSON.stringify(centerStatus).slice(0, 800),
-    );
-    const oversizeStatus = await fixture.centerRun({ kind: "doc-status", paths: [oversizeEvidence] }),
-      oversizeRows = JSON.parse(String(oversizeStatus.evidence).slice("doc-scan:".length)) as {
-        readonly rows: readonly { readonly path: string; readonly state: string; readonly reason: string | null }[];
-      },
-      oversizeRow = oversizeRows.rows.find((row) => row.path === oversizeEvidence);
-    assert.deepEqual(
-      [oversizeRow?.state, oversizeRow?.reason ?? null],
-      ["inapplicable", "path is not a supported textual document"],
-      JSON.stringify(oversizeStatus).slice(0, 800),
-    );
-    const routeOwnedStatus = await fixture.centerRun({ kind: "doc-status", paths: [routeOwnedStray] }),
-      routeOwnedRows = JSON.parse(String(routeOwnedStatus.evidence).slice("doc-scan:".length)) as {
-        readonly rows: readonly { readonly path: string; readonly state: string; readonly reason: string | null }[];
-      },
-      routeOwnedRow = routeOwnedRows.rows.find((row) => row.path === routeOwnedStray);
-    assert.deepEqual(
-      [routeOwnedRow?.state, routeOwnedRow?.reason ?? null],
-      ["blocked", "path is owned by task-review-execution"],
-      JSON.stringify(routeOwnedStatus).slice(0, 800),
-    );
-
-    // With the stray files present, the package's commands must still work. `task-start` carries the
-    // ordinary document set; before the fix it threw `preview_blocked` naming the stray png.
-    const started = await fixture.edgeTask("node-one", {
-      kind: "task-start",
-      taskId: created.taskId,
-      executionId: "exe-edge-stray",
-    });
-    assert.equal(started.ok, true, JSON.stringify(started).slice(0, 800));
-    await fixture.waitPublished(String(started.opId));
-    const progressed = await fixture.edgeTask("node-one", {
-      kind: "task-progress-append",
-      taskId: created.taskId,
-      text: "stray binary present",
-    });
-    assert.equal(progressed.ok, true, JSON.stringify(progressed).slice(0, 800));
-    await fixture.waitPublished(String(progressed.opId));
-    // The stray bytes were never published: they are not this channel's business, which is exactly the
-    // center's `inapplicable` answer. The worktree keeps the local file untouched.
-    assert.deepEqual(readFileSync(fixture.worktree("node-one", stray)), strayBytes);
-    const view = fixture.view("node-one");
-    assert.equal(view?.entries.has(stray) ?? true, false, "an inapplicable path is never carried to the center");
-    assert.equal(view?.entries.has(dsStore) ?? true, false, "an inapplicable .DS_Store is never carried");
-    assert.equal(view?.entries.has(routeOwnedStray) ?? true, false, "a route-owned path stays outside this channel");
-    assert.equal(view?.entries.has(oversizeEvidence) ?? true, false, "an oversize path is not read into this channel");
-  },
-);
-
-test(
-  "edge lifecycle commands leave unsupported, oversized, and deleted docs to the center's existing paths",
-  { timeout: 180_000 },
-  async (t) => {
-    const fixture = await dualSyncFixture();
-    t.after(() => fixture.close());
-    const cases = [
-      {
-        name: "NUL-bearing .log",
-        relativePath: "evidence/binary.log",
-        initial: Buffer.from("seed log\n"),
-        changed: Buffer.from([0x80, 0x00]),
-      },
-      {
-        name: "300 KiB .log",
-        relativePath: "evidence/large.log",
-        initial: Buffer.from("seed log\n"),
-        changed: Buffer.alloc(300 * 1024, 0x61),
-      },
-      {
-        name: ">256 KiB design.md",
-        relativePath: "notes/design.md",
-        initial: Buffer.from("# Design\n"),
-        changed: Buffer.alloc(256 * 1024 + 1, 0x61),
-      },
-      {
-        name: "deleted design.md",
-        relativePath: "notes/deleted-design.md",
-        initial: Buffer.from("# Design\n"),
-        changed: null,
-      },
-    ] as const;
-
-    const outcomes: { readonly name: string; readonly center: string; readonly edge: string }[] = [];
-    for (const [index, row] of cases.entries()) {
-      const edgeTask = await fixture.createTask(
-          "node-one",
-          `task-edge-prescan-${index}`,
-          `Edge pre-scan case ${index}`,
-        ),
-        centerTask = await fixture.createTask(
-          "node-two",
-          `task-center-prescan-${index}`,
-          `Center pre-scan case ${index}`,
-        ),
-        edgePath = `${edgeTask.packagePath}/${row.relativePath}`,
-        centerPath = `${centerTask.packagePath}/${row.relativePath}`;
-      for (const logical of [edgePath, centerPath]) {
-        const canonical = path.join(fixture.repo, "harness", ...logical.split("/"));
-        mkdirSync(path.dirname(canonical), { recursive: true });
-        writeFileSync(canonical, row.initial);
-      }
-      const seeded = await fixture.centerRun({ kind: "doc-submit", paths: [edgePath, centerPath] });
-      assert.equal(seeded.outcome, "applied", `${row.name}: seed ${JSON.stringify(seeded).slice(0, 800)}`);
-      await fixture.waitPublished(String(seeded.opId));
-      assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
-      for (const logical of [edgePath, centerPath]) {
-        const canonical = path.join(fixture.repo, "harness", ...logical.split("/")),
-          edge = fixture.worktree("node-one", logical);
-        if (row.changed === null) rmSync(canonical);
-        else writeFileSync(canonical, row.changed);
-        if (logical === edgePath) {
-          if (row.changed === null) rmSync(edge);
-          else writeFileSync(edge, row.changed);
-        }
-      }
-
-      const edgeReceipt = await fixture
-          .edgeTask("node-one", {
-            kind: "task-start",
-            taskId: edgeTask.taskId,
-            executionId: `exe-edge-prescan-${index}`,
-          })
-          .then((receipt) => ({
-            outcome: String(receipt.outcome ?? (receipt.ok ? "applied" : "rejected")),
-            opId: typeof receipt.opId === "string" ? receipt.opId : null,
-            detail: String(receipt.code ?? receipt.rejectionExplanation ?? ""),
-          }))
-          .catch((error: unknown) => ({
-            outcome: `threw:${typeof error === "object" && error !== null && "code" in error ? String(error.code) : String(error)}`,
-            opId: null,
-            detail: error instanceof Error ? error.message : String(error),
-          })),
-        centerResult = await fixture.centerRun({
-          kind: "task-start",
-          taskId: centerTask.taskId,
-          executionId: `exe-center-prescan-${index}`,
-        });
-      assert.equal(
-        centerResult.outcome,
-        "applied",
-        `${row.name}: center ${JSON.stringify(centerResult).slice(0, 800)}`,
-      );
-      outcomes.push({
-        name: row.name,
-        center: String(centerResult.outcome),
-        edge: `${edgeReceipt.outcome}${edgeReceipt.detail ? `:${edgeReceipt.detail}` : ""}`,
-      });
-      if (edgeReceipt.outcome === "applied" && edgeReceipt.opId !== null) await fixture.waitPublished(edgeReceipt.opId);
-      await fixture.edgeDocSync("node-one");
-    }
-    assert.deepEqual(
-      outcomes,
-      cases.map((row) => ({ name: row.name, center: "applied", edge: "applied" })),
-    );
-  },
-);
-
 test("an edge doc-status reports a stray non-member as inapplicable, like the center, instead of hiding it", () => {
   // The scan now separates `inapplicable` from `blocked`; the edge's read surface must carry that
   // distinction too, or a file that no longer wedges commands would silently disappear from
@@ -819,223 +350,703 @@ test("an edge doc-status reports a stray non-member as inapplicable, like the ce
   }
 });
 
-test(
-  "remote-edge doc-submit succeeds for first-time and unmaterialized-baseline docs while preserving base_blob_changed conflicts",
-  { timeout: 90_000 },
-  async (t) => {
-    const fixture = await dualSyncFixture();
-    t.after(() => fixture.close());
-
-    await fixture.edgeDocSync("node-one");
-    await fixture.edgeDocSync("node-two");
-
-    // 1. Genuine first-time center write (`base === undefined` -> `baseBlobSha256: null`).
-    const firstBody = "# Brand-new edge skill\n\nAuthored on remote-edge before existing on center.\n";
-    fixture.writeWorktree("node-one", "skills/first-time/SKILL.md", firstBody);
-    const firstSubmit = await fixture.edgeTask("node-one", {
-      kind: "doc-submit",
-      paths: ["harness/skills/first-time/SKILL.md"],
-      pathCoordinate: "workspace",
-    });
-    assert.equal(firstSubmit.outcome, "applied", JSON.stringify(firstSubmit));
-    await fixture.waitPublished(String(firstSubmit.opId));
-    const shownFirst = await fixture.centerRun({ kind: "doc-show", path: "skills/first-time/SKILL.md" });
-    assert.equal(shownFirst.outcome, "applied", JSON.stringify(shownFirst));
-    assert.equal(shownFirst.evidence, firstBody);
-
-    // 2. Unmaterialized baseline (`skills/gui-acceptance/SKILL.md` shape): center holds v1,
-    // while node-one had pre-existing local edits so applyCanonicalTree omitted the path from
-    // `.harness/fleet-materialized.json` `entries`.
-    const centerGuiV1 = "# GUI acceptance v1 on center\n";
-    const localGuiEdited = "# GUI acceptance edited locally before edge materialization\n";
-    fixture.writeWorktree("node-one", "skills/gui-acceptance/SKILL.md", localGuiEdited);
-    const centerGuiPath = path.join(fixture.repo, "harness/skills/gui-acceptance/SKILL.md");
-    mkdirSync(path.dirname(centerGuiPath), { recursive: true });
-    writeFileSync(centerGuiPath, centerGuiV1);
-    const seededCenterGui = await fixture.centerRun({
-      kind: "doc-submit",
-      paths: ["skills/gui-acceptance/SKILL.md"],
-    });
-    assert.equal(seededCenterGui.outcome, "applied", JSON.stringify(seededCenterGui));
-    await fixture.waitPublished(String(seededCenterGui.opId));
-
-    await fixture.edgeDocSync("node-one");
-    const nodeOneChannel = fixture.channel("node-one");
-    const marker = JSON.parse(
-      readFileSync(path.join(nodeOneChannel.workspaceRoot, ".harness/fleet-materialized.json"), "utf8"),
-    ) as { readonly entries?: Record<string, string> };
-    assert.equal(
-      Object.hasOwn(marker.entries ?? {}, "skills/gui-acceptance/SKILL.md"),
-      false,
-      "dirty pre-existing file must be omitted from fleet-materialized.json entries",
-    );
-
-    // Agent-attributed remote-edge reads (`action.executor` present without execution credential)
-    // must bind & strip `executor` and report center's sha256 as baseBlobSha256.
-    const readRuntime = makeRepoReadRuntime({
-      repoId: "dual-repo",
-      rootDir: nodeOneChannel.workspaceRoot,
-      mode: "remote-edge",
-      edgeConfig: () => ({
-        schema: "fleet-edge-config/v1",
-        repoId: "dual-repo",
-        host: nodeOneChannel.host,
-        port: nodeOneChannel.port,
-        caPath: nodeOneChannel.caPath,
-        servername: nodeOneChannel.servername,
-        nodeId: "node-one",
-        credential: nodeOneChannel.credential,
-        viewRoot: nodeOneChannel.viewRoot,
-        quotaBytes: nodeOneChannel.quotaBytes,
-      }),
-    });
-    try {
-      const edgeBinding = {
-        actor: { principal: { personId: nodeOneChannel.principalId }, executor: null },
-        source: "local" as const,
-        sessionEnvironment: { HARNESS_ACTOR: "agent:carbon-high" },
-      };
-      const edgeShow = (await readRuntime.run(
-        {
-          kind: "doc-show",
-          path: "skills/gui-acceptance/SKILL.md",
-          executor: { kind: "agent", id: "runtime-session:runtime_probe" },
-        } as never,
-        edgeBinding,
-      )) as Record<string, unknown>;
-      assert.equal(edgeShow.outcome, "applied", JSON.stringify(edgeShow));
-      assert.equal(edgeShow.evidence, centerGuiV1);
-
-      const edgeStatus = (await readRuntime.run(
-        {
-          kind: "doc-status",
-          paths: ["skills/gui-acceptance/SKILL.md"],
-          executor: { kind: "agent", id: "carbon-high" },
-        } as never,
-        edgeBinding,
-      )) as { readonly outcome?: string; readonly rows?: readonly Record<string, unknown>[] };
-      assert.equal(edgeStatus.outcome, "applied", JSON.stringify(edgeStatus));
-      assert.equal(edgeStatus.rows?.[0]?.baseBlobSha256, sha256Text(centerGuiV1));
-    } finally {
-      await readRuntime.close();
-    }
-
-    const unmaterializedSubmit = await fixture.edgeTask("node-one", {
-      kind: "doc-submit",
-      paths: ["harness/skills/gui-acceptance/SKILL.md"],
-      pathCoordinate: "workspace",
-    });
-    assert.equal(unmaterializedSubmit.outcome, "applied", JSON.stringify(unmaterializedSubmit));
-    await fixture.waitPublished(String(unmaterializedSubmit.opId));
-    const shownAfterEdgeSubmit = await fixture.centerRun({
-      kind: "doc-show",
-      path: "skills/gui-acceptance/SKILL.md",
-    });
-    assert.equal(shownAfterEdgeSubmit.evidence, localGuiEdited);
-
-    // 3. Negative control: when `.harness/fleet-materialized.json` records a prior base sha
-    // while center advances concurrently, `marker.entries[logical]` wins over `view.entries`
-    // and center rejects with `base_blob_changed`.
-    await fixture.edgeDocSync("node-two");
-    const centerGuiV3 = "# GUI acceptance v3 written concurrently on center\n";
-    writeFileSync(centerGuiPath, centerGuiV3);
-    const centerAdvance = await fixture.centerRun({
-      kind: "doc-submit",
-      paths: ["skills/gui-acceptance/SKILL.md"],
-    });
-    assert.equal(centerAdvance.outcome, "applied", JSON.stringify(centerAdvance));
-    await fixture.waitPublished(String(centerAdvance.opId));
-
-    await fixture.stopResidentSync("node-two");
-    const nodeTwoChannel = fixture.channel("node-two");
-    await catchUpReplica({
-      hostname: nodeTwoChannel.host,
-      port: nodeTwoChannel.port,
-      ca: readFileSync(nodeTwoChannel.caPath),
-      servername: nodeTwoChannel.servername,
-      nodeId: "node-two",
-      credential: nodeTwoChannel.credential,
-      readAccessToken: nodeTwoChannel.readAccessToken,
-      repoId: "dual-repo",
-      viewRoot: nodeTwoChannel.viewRoot,
-      diskQuotaBytes: nodeTwoChannel.quotaBytes,
-    });
-    fixture.writeWorktree("node-two", "skills/gui-acceptance/SKILL.md", "# Stale concurrent edit from node-two\n");
-    const staleSubmit = await fixture.edgeTask("node-two", {
-      kind: "doc-submit",
-      paths: ["harness/skills/gui-acceptance/SKILL.md"],
-      pathCoordinate: "workspace",
-    });
-    assert.equal(staleSubmit.outcome, "op_rejected", JSON.stringify(staleSubmit));
-    assert.equal(staleSubmit.code, "base_blob_changed", JSON.stringify(staleSubmit));
-  },
-);
-
-test("edge doc sync gives the artifact add command for a new file in a slugged task package", async (t) => {
+test("edge doc policy and carry rules share one dual-sync cluster", { timeout: 180_000 }, async (suite) => {
   const fixture = await dualSyncFixture();
-  t.after(() => fixture.close());
-  const { taskId, packagePath } = await fixture.createTask("node-one", "task-rework", "CEO notes"),
-    other = await fixture.createTask("node-one", "task-other", "Other package"),
-    otherExisting = `${other.packagePath}/artifacts/notes/already-added.md`,
-    otherExistingSource = path.join(fixture.repo, "already-added.md");
-  writeFileSync(otherExistingSource, "# Existing attachment\n");
-  const existingAdded = await fixture.centerRun({
-    kind: "task-artifact-add",
-    taskId: other.taskId,
-    source: "already-added.md",
-    destination: "notes/already-added.md",
-  });
-  assert.equal(existingAdded.outcome, "applied", JSON.stringify(existingAdded));
-  await fixture.waitPublished(String(existingAdded.opId));
-  assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+  suite.after(() => fixture.close());
 
-  const started = await fixture.edgeTask("node-one", { kind: "task-start", taskId, executionId: "exec-rework" });
-  assert.equal(started.outcome, "applied", JSON.stringify(started));
-  await fixture.waitPublished(String(started.opId));
+  await suite.test(
+    "an edge submit of a persisted NUL-bearing .txt keeps its opaque policy through the center",
+    { timeout: 90_000 },
+    async () => {
+      const created = await fixture.createTask("node-one", "task-edge-policy", "Edge persisted policy"),
+        logical = `${created.packagePath}/artifacts/notes/report.txt`,
+        source = path.join(fixture.repo, "edge-policy-source.txt");
+      // The persisted row is real: the center accepted this path under the opaque textual policy while
+      // it still held decodable text. The edge now edits it to bytes that carry a NUL, which today's
+      // byte judgment calls non-textual.
+      writeFileSync(source, "report line one\ntail\n");
+      const seeded = await fixture.centerRun({
+        kind: "task-artifact-add",
+        taskId: created.taskId,
+        source: "edge-policy-source.txt",
+        destination: "notes/report.txt",
+      });
+      assert.equal(seeded.outcome, "applied", JSON.stringify(seeded).slice(0, 600));
+      await fixture.waitPublished(String(seeded.opId));
+      assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+      const target = fixture.worktree("node-one", logical);
+      assert.deepEqual(readFileSync(target), Buffer.from("report line one\ntail\n"));
+      writeFileSync(target, persistedBody);
+      assert.equal(sha256Bytes(readFileSync(target)), sha256Bytes(persistedBody), "local edit is the NUL-bearing row");
 
-  const destination = "artifacts/notes/rework request.md",
-    logical = `${packagePath}/${destination}`,
-    source = `harness/${logical}`;
-  fixture.writeWorktree("node-one", logical, "# Rework\n");
-  const otherPath = `${other.packagePath}/artifacts/other.md`;
-  fixture.writeWorktree("node-one", otherPath, "# Other\n");
-  const command = `ha task artifact add ${taskId} --source '${source}' --destination '${destination}'`;
-  const refused = await fixture.edgeTask("node-one", {
-    kind: "doc-submit",
-    paths: [source, `harness/${otherPath}`, `harness/${otherExisting}`],
-    pathCoordinate: "workspace",
-  });
-  assert.equal(refused.code, "task_docs_require_task_command", JSON.stringify(refused));
-  const rendered = renderCliReceipt(refused).text;
-  assert.ok(rendered.includes(command), `${JSON.stringify(refused)}\n${rendered}`);
-  assert.ok(
-    rendered.includes(
-      `ha task artifact add ${other.taskId} --source harness/${otherPath} --destination artifacts/other.md`,
-    ),
-    rendered,
+      // A non-plan task-package document cannot ride the bare edge `doc-submit` channel
+      // (`task_docs_require_task_command`); it rides the canonical task command's carried docChanges,
+      // which is the edge path that recomputed the policy from bytes before this fix.
+      const carried = await fixture.edgeTask("node-one", {
+        kind: "task-start",
+        taskId: created.taskId,
+        executionId: "exe-edge-policy",
+      });
+      assert.equal(carried.ok, true, JSON.stringify(carried).slice(0, 800));
+      assert.equal(
+        sha256Bytes(readFileSync(target)),
+        sha256Bytes(persistedBody),
+        "the carried edit is still the NUL-bearing row after the task command",
+      );
+      await fixture.waitPublished(String(carried.opId));
+      // The carried edit lands in the task event's carriedDocumentClaims, not a separate doc event:
+      // one serial command, lifecycle and documents in the same canonical commit.
+      const submittedEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
+          .read()
+          .events.filter((event) => JSON.stringify(event.payload).includes(`"path":"${logical}"`))
+          .at(-1),
+        payload = submittedEvent?.payload as
+          | { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] }
+          | undefined,
+        submittedChange = payload?.carriedDocumentClaims?.find((claim) => claim.path === logical) as
+          | {
+              readonly policyId?: string;
+              readonly candidate?: { readonly sha256?: string; readonly mediaType?: string };
+            }
+          | undefined;
+      assert.deepEqual(
+        [submittedChange?.policyId, submittedChange?.candidate?.mediaType, submittedChange?.candidate?.sha256],
+        [OPAQUE_TEXTUAL_POLICY_ID, "text/plain", sha256Bytes(persistedBody)],
+        JSON.stringify(carried).slice(0, 800),
+      );
+      assert.equal(
+        (submittedEvent?.payload as { readonly carriedDocumentClaims?: unknown }).carriedDocumentClaims !== undefined,
+        true,
+      );
+    },
   );
-  assert.equal(
-    rendered.includes(
-      `ha task artifact add ${other.taskId} --source harness/${otherExisting} --destination artifacts/notes/already-added.md`,
-    ),
-    false,
-    rendered,
-  );
-  assert.match(rendered, /write lease/u);
 
-  const parsed = parseThinCommand(
-    ["task", "artifact", "add", taskId, "--source", source, "--destination", destination],
-    fixture.channel("node-one").workspaceRoot,
+  await suite.test(
+    "an edge task command carries a persisted opaque .log row edited to decodable text",
+    { timeout: 90_000 },
+    async () => {
+      // The reviewer's real row: `.../artifacts/production-dryrun-resolved-20260901.log`, persisted under
+      // `opaque-textual-whole-file/v1` with `text/x-harness-opaque`. Its name is neither `.md`/`.txt` nor
+      // a binary-table name, so a byte-decided membership test reads the plain-text edit as opaque-textual
+      // and drops it: the command then reports `no_changes` + ok while the local edit never lands. The
+      // same document carrying a NUL byte submits, so the row's status would flip on the edit's bytes.
+      const created = await fixture.createTask("node-one", "task-edge-log-policy", "Edge opaque log policy"),
+        logical = `${created.packagePath}/artifacts/production-dryrun-resolved.log`,
+        source = path.join(fixture.repo, "edge-policy-log-source.log"),
+        decodableEdit = "report line one\ntail\ntrailing note\n";
+      writeFileSync(source, "report line one\ntail\n");
+      const seeded = await fixture.centerRun({
+        kind: "task-artifact-add",
+        taskId: created.taskId,
+        source: "edge-policy-log-source.log",
+        destination: "production-dryrun-resolved.log",
+      });
+      assert.equal(seeded.outcome, "applied", JSON.stringify(seeded).slice(0, 600));
+      await fixture.waitPublished(String(seeded.opId));
+      assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+      const target = fixture.worktree("node-one", logical);
+      // The center wrote the row under the opaque policy although its bytes decode as text.
+      assert.equal(readFileSync(target, "utf8"), "report line one\ntail\n");
+      writeFileSync(target, decodableEdit);
+
+      const carried = await fixture.edgeTask("node-one", {
+        kind: "task-start",
+        taskId: created.taskId,
+        executionId: "exe-edge-log-policy",
+      });
+      assert.equal(carried.ok, true, JSON.stringify(carried).slice(0, 800));
+      await fixture.waitPublished(String(carried.opId));
+      const submittedEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
+          .read()
+          .events.filter((event) => JSON.stringify(event.payload).includes(`"path":"${logical}"`))
+          .at(-1),
+        payload = submittedEvent?.payload as
+          | { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] }
+          | undefined,
+        submittedChange = payload?.carriedDocumentClaims?.find((claim) => claim.path === logical) as
+          | {
+              readonly policyId?: string;
+              readonly candidate?: { readonly sha256?: string; readonly mediaType?: string };
+            }
+          | undefined;
+      // The decodable edit is carried under the policy the center wrote the row with, not dropped and not
+      // reclassified as a raw artifact.
+      assert.deepEqual(
+        [submittedChange?.policyId, submittedChange?.candidate?.mediaType, submittedChange?.candidate?.sha256],
+        [OPAQUE_TEXTUAL_POLICY_ID, "text/x-harness-opaque", sha256Bytes(Buffer.from(decodableEdit))],
+        JSON.stringify(carried).slice(0, 800),
+      );
+    },
   );
-  assert.ok(parsed.ok);
-  const added = await fixture.edgeTask("node-one", {
-    ...parsed.command.action,
-    pathCoordinate: parsed.command.pathCoordinate,
-  });
-  assert.equal(added.outcome, "applied", JSON.stringify(added));
-  await fixture.waitPublished(String(added.opId));
-  const shown = await fixture.centerRun({ kind: "doc-show", path: logical });
-  assert.equal(shown.evidence, "# Rework\n");
+
+  await suite.test(
+    "an edge task-start carries a persisted raw .log row edited to decodable text",
+    { timeout: 90_000 },
+    async () => {
+      const created = await fixture.createTask("node-one", "task-edge-raw-policy", "Edge raw policy"),
+        logical = `${created.packagePath}/artifacts/production-dryrun-resolved.log`,
+        source = path.join(fixture.repo, "edge-raw-policy-source.log"),
+        rawBytes = Buffer.from([0x80]),
+        decodableEdit = Buffer.from("report line one\ntail\ntrailing note\n");
+      writeFileSync(source, rawBytes);
+      const seeded = await fixture.centerRun({
+        kind: "task-artifact-add",
+        taskId: created.taskId,
+        source: "edge-raw-policy-source.log",
+        destination: "production-dryrun-resolved.log",
+      });
+      assert.equal(seeded.outcome, "applied", JSON.stringify(seeded).slice(0, 600));
+      await fixture.waitPublished(String(seeded.opId));
+      const seededEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo }).readEvent(
+          String(seeded.opId),
+        ),
+        seededPayload = seededEvent?.payload as { readonly changes?: readonly Record<string, unknown>[] } | undefined;
+      assert.equal(seededPayload?.changes?.[0]?.policyId, RAW_ARTIFACT_POLICY_ID);
+      assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+      const target = fixture.worktree("node-one", logical);
+      assert.equal(
+        locateFleetMirrorView(path.join(fixture.root, "node-one-edge"), "dual-repo", "node-one")?.entries.get(logical)
+          ?.policyId,
+        RAW_ARTIFACT_POLICY_ID,
+        "the replica row retains the raw policy used for membership",
+      );
+      assert.deepEqual(readFileSync(target), rawBytes);
+      writeFileSync(target, decodableEdit);
+
+      const started = await fixture.edgeTask("node-one", {
+        kind: "task-start",
+        taskId: created.taskId,
+        executionId: "exe-edge-raw-policy",
+      });
+      assert.equal(started.ok, true, JSON.stringify(started).slice(0, 800));
+      await fixture.waitPublished(String(started.opId));
+      const submittedEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
+          .read()
+          .events.filter((event) => JSON.stringify(event.payload).includes(`"path":"${logical}"`))
+          .at(-1),
+        payload = submittedEvent?.payload as
+          | { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] }
+          | undefined,
+        submittedChange = payload?.carriedDocumentClaims?.find((claim) => claim.path === logical) as
+          | {
+              readonly policyId?: string;
+              readonly candidate?: { readonly sha256?: string; readonly mediaType?: string };
+            }
+          | undefined;
+      assert.deepEqual(
+        [submittedChange?.policyId, submittedChange?.candidate?.mediaType, submittedChange?.candidate?.sha256],
+        [OPAQUE_TEXTUAL_POLICY_ID, "text/x-harness-opaque", sha256Bytes(decodableEdit)],
+        JSON.stringify(started).slice(0, 800),
+      );
+      // The reviewer's probe, as a regression: a task package gains new evidence during the work —
+      // `.log`, `.json`, `.csv` under `artifacts/`, none with a persisted row yet. The center classifies
+      // all three as candidates; before the shared membership rule the edge blocked them and every task
+      // command failed until the center had created a row first, which is the extra round-trip this task
+      // deletes. The same command must now carry them and their bytes must land.
+      const fresh = [
+        `${created.packagePath}/artifacts/evidence/probe-run.log`,
+        `${created.packagePath}/artifacts/reports/dispatch_probe.json`,
+        `${created.packagePath}/artifacts/evidence/rows.csv`,
+      ];
+      for (const logical of fresh) fixture.writeWorktree("node-one", logical, '{"probe":true}\n');
+      const carriedFresh = await fixture.edgeTask("node-one", {
+        kind: "task-progress-append",
+        taskId: created.taskId,
+        text: "fresh evidence",
+      });
+      assert.equal(carriedFresh.ok, true, JSON.stringify(carriedFresh).slice(0, 800));
+      await fixture.waitPublished(String(carriedFresh.opId));
+      const progressEvent = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo }).readEvent(
+          String(carriedFresh.opId),
+        ),
+        carriedChanges = (
+          progressEvent?.payload as { readonly carriedDocumentClaims?: readonly Record<string, unknown>[] } | undefined
+        )?.carriedDocumentClaims;
+      for (const logical of fresh) {
+        const change = carriedChanges?.find((claim) => claim.path === logical) as
+          | { readonly policyId?: string; readonly candidate?: { readonly sha256?: string } }
+          | undefined;
+        assert.deepEqual(
+          [change?.policyId, change?.candidate?.sha256],
+          [OPAQUE_TEXTUAL_POLICY_ID, sha256Bytes(Buffer.from('{"probe":true}\n'))],
+          `${logical}: ${JSON.stringify(carriedFresh).slice(0, 800)}`,
+        );
+      }
+    },
+  );
+
+  await suite.test(
+    "an edge task-start carries text while leaving raw image bytes outside lifecycle claims",
+    { timeout: 90_000 },
+    async () => {
+      const created = await fixture.createTask("node-one", "task-edge-image-policy", "Edge image policy"),
+        imagePath = `${created.packagePath}/artifacts/screenshots/shot.png`,
+        webpPath = `${created.packagePath}/artifacts/screenshots/shot.webp`,
+        logPath = `${created.packagePath}/artifacts/evidence/startup.log`,
+        imageBytes = Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          Buffer.alloc(32, 0xab),
+        ]),
+        webpBytes = Buffer.from("RIFF0000WEBPVP8 "),
+        logBytes = Buffer.from("startup completed\n");
+      for (const [logical, bytes] of [
+        [imagePath, imageBytes],
+        [webpPath, webpBytes],
+        [logPath, logBytes],
+      ] as const) {
+        const target = fixture.worktree("node-one", logical);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, bytes);
+      }
+
+      const started = await fixture.edgeTask("node-one", {
+        kind: "task-start",
+        taskId: created.taskId,
+        executionId: "exe-edge-image-policy",
+      });
+      assert.equal(started.ok, true, JSON.stringify(started).slice(0, 800));
+      await fixture.waitPublished(String(started.opId));
+
+      const event = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo }).readEvent(String(started.opId)),
+        carried = (
+          event?.payload as { readonly carriedDocumentClaims?: readonly { readonly path: string }[] } | undefined
+        )?.carriedDocumentClaims;
+      assert.ok(
+        carried?.some((claim) => claim.path === logPath),
+        "text candidates remain atomic with task-start",
+      );
+      assert.equal(carried?.some((claim) => claim.path === imagePath) ?? false, false);
+      assert.equal(carried?.some((claim) => claim.path === webpPath) ?? false, false);
+      assert.deepEqual(readFileSync(fixture.worktree("node-one", imagePath)), imageBytes);
+      assert.deepEqual(readFileSync(fixture.worktree("node-one", webpPath)), webpBytes);
+      assert.equal(fixture.view("node-one")?.entries.has(imagePath) ?? true, false);
+    },
+  );
+
+  await suite.test(
+    "a stray binary outside artifacts/ does not refuse the package's task commands",
+    { timeout: 90_000 },
+    async () => {
+      // F7 review finding, end to end on the real dual-node fixture. A file inside the task package but
+      // outside `artifacts/` — the shape of a screenshot saved next to the plan, a `.DS_Store`, a
+      // NUL-bearing note — has no persisted row and bytes the shared classifier does not recognize. The
+      // center answers `inapplicable` and proceeds; the edge used to answer `blocked`, and both task
+      // command gates refuse on any non-route-owned block, so one such file wedged `task-start`,
+      // `task-progress-append` and `doc-submit` for the whole package. This test proves the two nodes
+      // now agree by running the commands with the stray file present and comparing the center's answer
+      // for the same path.
+      const created = await fixture.createTask("node-one", "task-edge-stray", "Edge stray binary"),
+        stray = `${created.packagePath}/evidence/shot.png`,
+        strayBytes = Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          Buffer.alloc(32, 0xab),
+        ]),
+        dsStore = `${created.packagePath}/.DS_Store`,
+        routeOwnedStray = `${created.packagePath}/reviews/.DS_Store`,
+        oversizeEvidence = `${created.packagePath}/evidence/dump.json`,
+        oversizeBytes = Buffer.alloc(256 * 1024 + 1, 0x61);
+      // Write the bytes, not a string: the point is undecodable content at a name the classifier does
+      // not resolve inside the package's non-artifacts subtree.
+      for (const [logical, bytes] of [
+        [stray, strayBytes],
+        [dsStore, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31, 0x00, 0x00, 0x10, 0x00])],
+        [routeOwnedStray, Buffer.from([0x00, 0x00, 0x00, 0x01, 0x42, 0x75, 0x64, 0x31, 0x00, 0x00, 0x10, 0x00])],
+        [oversizeEvidence, oversizeBytes],
+      ] as const) {
+        const target = fixture.worktree("node-one", logical),
+          parent = path.dirname(target);
+        mkdirSync(parent, { recursive: true });
+        writeFileSync(target, bytes);
+      }
+      // The center's own answer for the same path and bytes: `inapplicable`, not blocked. This is the
+      // comparison that makes the edge's old `blocked` a divergence rather than a preference.
+      const centerStatus = await fixture.centerRun({ kind: "doc-status", paths: [stray] }),
+        centerRows = JSON.parse(String(centerStatus.evidence).slice("doc-scan:".length)) as {
+          readonly rows: readonly { readonly path: string; readonly state: string }[];
+        },
+        centerRow = centerRows.rows.find((row) => row.path === stray);
+      assert.deepEqual(
+        [centerRow?.state, centerRow?.reason ?? null],
+        ["inapplicable", "path is not a supported textual document"],
+        JSON.stringify(centerStatus).slice(0, 800),
+      );
+      const oversizeStatus = await fixture.centerRun({ kind: "doc-status", paths: [oversizeEvidence] }),
+        oversizeRows = JSON.parse(String(oversizeStatus.evidence).slice("doc-scan:".length)) as {
+          readonly rows: readonly { readonly path: string; readonly state: string; readonly reason: string | null }[];
+        },
+        oversizeRow = oversizeRows.rows.find((row) => row.path === oversizeEvidence);
+      assert.deepEqual(
+        [oversizeRow?.state, oversizeRow?.reason ?? null],
+        ["inapplicable", "path is not a supported textual document"],
+        JSON.stringify(oversizeStatus).slice(0, 800),
+      );
+      const routeOwnedStatus = await fixture.centerRun({ kind: "doc-status", paths: [routeOwnedStray] }),
+        routeOwnedRows = JSON.parse(String(routeOwnedStatus.evidence).slice("doc-scan:".length)) as {
+          readonly rows: readonly { readonly path: string; readonly state: string; readonly reason: string | null }[];
+        },
+        routeOwnedRow = routeOwnedRows.rows.find((row) => row.path === routeOwnedStray);
+      assert.deepEqual(
+        [routeOwnedRow?.state, routeOwnedRow?.reason ?? null],
+        ["blocked", "path is owned by task-review-execution"],
+        JSON.stringify(routeOwnedStatus).slice(0, 800),
+      );
+
+      // With the stray files present, the package's commands must still work. `task-start` carries the
+      // ordinary document set; before the fix it threw `preview_blocked` naming the stray png.
+      const started = await fixture.edgeTask("node-one", {
+        kind: "task-start",
+        taskId: created.taskId,
+        executionId: "exe-edge-stray",
+      });
+      assert.equal(started.ok, true, JSON.stringify(started).slice(0, 800));
+      await fixture.waitPublished(String(started.opId));
+      const progressed = await fixture.edgeTask("node-one", {
+        kind: "task-progress-append",
+        taskId: created.taskId,
+        text: "stray binary present",
+      });
+      assert.equal(progressed.ok, true, JSON.stringify(progressed).slice(0, 800));
+      await fixture.waitPublished(String(progressed.opId));
+      // The stray bytes were never published: they are not this channel's business, which is exactly the
+      // center's `inapplicable` answer. The worktree keeps the local file untouched.
+      assert.deepEqual(readFileSync(fixture.worktree("node-one", stray)), strayBytes);
+      const view = fixture.view("node-one");
+      assert.equal(view?.entries.has(stray) ?? true, false, "an inapplicable path is never carried to the center");
+      assert.equal(view?.entries.has(dsStore) ?? true, false, "an inapplicable .DS_Store is never carried");
+      assert.equal(view?.entries.has(routeOwnedStray) ?? true, false, "a route-owned path stays outside this channel");
+      assert.equal(
+        view?.entries.has(oversizeEvidence) ?? true,
+        false,
+        "an oversize path is not read into this channel",
+      );
+    },
+  );
+
+  await suite.test(
+    "edge lifecycle commands leave unsupported, oversized, and deleted docs to the center's existing paths",
+    { timeout: 180_000 },
+    async () => {
+      const cases = [
+        {
+          name: "NUL-bearing .log",
+          relativePath: "evidence/binary.log",
+          initial: Buffer.from("seed log\n"),
+          changed: Buffer.from([0x80, 0x00]),
+        },
+        {
+          name: "300 KiB .log",
+          relativePath: "evidence/large.log",
+          initial: Buffer.from("seed log\n"),
+          changed: Buffer.alloc(300 * 1024, 0x61),
+        },
+        {
+          name: ">256 KiB design.md",
+          relativePath: "notes/design.md",
+          initial: Buffer.from("# Design\n"),
+          changed: Buffer.alloc(256 * 1024 + 1, 0x61),
+        },
+        {
+          name: "deleted design.md",
+          relativePath: "notes/deleted-design.md",
+          initial: Buffer.from("# Design\n"),
+          changed: null,
+        },
+      ] as const;
+
+      const outcomes: { readonly name: string; readonly center: string; readonly edge: string }[] = [];
+      for (const [index, row] of cases.entries()) {
+        const edgeTask = await fixture.createTask(
+            "node-one",
+            `task-edge-prescan-${index}`,
+            `Edge pre-scan case ${index}`,
+          ),
+          centerTask = await fixture.createTask(
+            "node-two",
+            `task-center-prescan-${index}`,
+            `Center pre-scan case ${index}`,
+          ),
+          edgePath = `${edgeTask.packagePath}/${row.relativePath}`,
+          centerPath = `${centerTask.packagePath}/${row.relativePath}`;
+        for (const logical of [edgePath, centerPath]) {
+          const canonical = path.join(fixture.repo, "harness", ...logical.split("/"));
+          mkdirSync(path.dirname(canonical), { recursive: true });
+          writeFileSync(canonical, row.initial);
+        }
+        const seeded = await fixture.centerRun({ kind: "doc-submit", paths: [edgePath, centerPath] });
+        assert.equal(seeded.outcome, "applied", `${row.name}: seed ${JSON.stringify(seeded).slice(0, 800)}`);
+        await fixture.waitPublished(String(seeded.opId));
+        assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+        for (const logical of [edgePath, centerPath]) {
+          const canonical = path.join(fixture.repo, "harness", ...logical.split("/")),
+            edge = fixture.worktree("node-one", logical);
+          if (row.changed === null) rmSync(canonical);
+          else writeFileSync(canonical, row.changed);
+          if (logical === edgePath) {
+            if (row.changed === null) rmSync(edge);
+            else writeFileSync(edge, row.changed);
+          }
+        }
+
+        const edgeReceipt = await fixture
+            .edgeTask("node-one", {
+              kind: "task-start",
+              taskId: edgeTask.taskId,
+              executionId: `exe-edge-prescan-${index}`,
+            })
+            .then((receipt) => ({
+              outcome: String(receipt.outcome ?? (receipt.ok ? "applied" : "rejected")),
+              opId: typeof receipt.opId === "string" ? receipt.opId : null,
+              detail: String(receipt.code ?? receipt.rejectionExplanation ?? ""),
+            }))
+            .catch((error: unknown) => ({
+              outcome: `threw:${typeof error === "object" && error !== null && "code" in error ? String(error.code) : String(error)}`,
+              opId: null,
+              detail: error instanceof Error ? error.message : String(error),
+            })),
+          centerResult = await fixture.centerRun({
+            kind: "task-start",
+            taskId: centerTask.taskId,
+            executionId: `exe-center-prescan-${index}`,
+          });
+        assert.equal(
+          centerResult.outcome,
+          "applied",
+          `${row.name}: center ${JSON.stringify(centerResult).slice(0, 800)}`,
+        );
+        outcomes.push({
+          name: row.name,
+          center: String(centerResult.outcome),
+          edge: `${edgeReceipt.outcome}${edgeReceipt.detail ? `:${edgeReceipt.detail}` : ""}`,
+        });
+        if (edgeReceipt.outcome === "applied" && edgeReceipt.opId !== null)
+          await fixture.waitPublished(edgeReceipt.opId);
+        await fixture.edgeDocSync("node-one");
+      }
+      assert.deepEqual(
+        outcomes,
+        cases.map((row) => ({ name: row.name, center: "applied", edge: "applied" })),
+      );
+    },
+  );
+
+  // Run before the stopResidentSync("node-two") test below so both nodes remain synced during task creation.
+  await suite.test(
+    "edge doc sync gives the artifact add command for a new file in a slugged task package",
+    { timeout: 90_000 },
+    async () => {
+      const { taskId, packagePath } = await fixture.createTask("node-one", "task-rework", "CEO notes"),
+        other = await fixture.createTask("node-one", "task-other", "Other package"),
+        otherExisting = `${other.packagePath}/artifacts/notes/already-added.md`,
+        otherExistingSource = path.join(fixture.repo, "already-added.md");
+      writeFileSync(otherExistingSource, "# Existing attachment\n");
+      const existingAdded = await fixture.centerRun({
+        kind: "task-artifact-add",
+        taskId: other.taskId,
+        source: "already-added.md",
+        destination: "notes/already-added.md",
+      });
+      assert.equal(existingAdded.outcome, "applied", JSON.stringify(existingAdded));
+      await fixture.waitPublished(String(existingAdded.opId));
+      assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+
+      const started = await fixture.edgeTask("node-one", { kind: "task-start", taskId, executionId: "exec-rework" });
+      assert.equal(started.outcome, "applied", JSON.stringify(started));
+      await fixture.waitPublished(String(started.opId));
+
+      const destination = "artifacts/notes/rework request.md",
+        logical = `${packagePath}/${destination}`,
+        source = `harness/${logical}`;
+      fixture.writeWorktree("node-one", logical, "# Rework\n");
+      const otherPath = `${other.packagePath}/artifacts/other.md`;
+      fixture.writeWorktree("node-one", otherPath, "# Other\n");
+      const command = `ha task artifact add ${taskId} --source '${source}' --destination '${destination}'`;
+      const refused = await fixture.edgeTask("node-one", {
+        kind: "doc-submit",
+        paths: [source, `harness/${otherPath}`, `harness/${otherExisting}`],
+        pathCoordinate: "workspace",
+      });
+      assert.equal(refused.code, "task_docs_require_task_command", JSON.stringify(refused));
+      const rendered = renderCliReceipt(refused).text;
+      assert.ok(rendered.includes(command), `${JSON.stringify(refused)}\n${rendered}`);
+      assert.ok(
+        rendered.includes(
+          `ha task artifact add ${other.taskId} --source harness/${otherPath} --destination artifacts/other.md`,
+        ),
+        rendered,
+      );
+      assert.equal(
+        rendered.includes(
+          `ha task artifact add ${other.taskId} --source harness/${otherExisting} --destination artifacts/notes/already-added.md`,
+        ),
+        false,
+        rendered,
+      );
+      assert.match(rendered, /write lease/u);
+
+      const parsed = parseThinCommand(
+        ["task", "artifact", "add", taskId, "--source", source, "--destination", destination],
+        fixture.channel("node-one").workspaceRoot,
+      );
+      assert.ok(parsed.ok);
+      const added = await fixture.edgeTask("node-one", {
+        ...parsed.command.action,
+        pathCoordinate: parsed.command.pathCoordinate,
+      });
+      assert.equal(added.outcome, "applied", JSON.stringify(added));
+      await fixture.waitPublished(String(added.opId));
+      const shown = await fixture.centerRun({ kind: "doc-show", path: logical });
+      assert.equal(shown.evidence, "# Rework\n");
+    },
+  );
+
+  await suite.test(
+    "remote-edge doc-submit succeeds for first-time and unmaterialized-baseline docs while preserving base_blob_changed conflicts",
+    { timeout: 90_000 },
+    async () => {
+      await fixture.edgeDocSync("node-one");
+      await fixture.edgeDocSync("node-two");
+
+      // 1. Genuine first-time center write (`base === undefined` -> `baseBlobSha256: null`).
+      const firstBody = "# Brand-new edge skill\n\nAuthored on remote-edge before existing on center.\n";
+      fixture.writeWorktree("node-one", "skills/first-time/SKILL.md", firstBody);
+      const firstSubmit = await fixture.edgeTask("node-one", {
+        kind: "doc-submit",
+        paths: ["harness/skills/first-time/SKILL.md"],
+        pathCoordinate: "workspace",
+      });
+      assert.equal(firstSubmit.outcome, "applied", JSON.stringify(firstSubmit));
+      await fixture.waitPublished(String(firstSubmit.opId));
+      const shownFirst = await fixture.centerRun({ kind: "doc-show", path: "skills/first-time/SKILL.md" });
+      assert.equal(shownFirst.outcome, "applied", JSON.stringify(shownFirst));
+      assert.equal(shownFirst.evidence, firstBody);
+
+      // 2. Unmaterialized baseline (`skills/gui-acceptance/SKILL.md` shape): center holds v1,
+      // while node-one had pre-existing local edits so applyCanonicalTree omitted the path from
+      // `.harness/fleet-materialized.json` `entries`.
+      const centerGuiV1 = "# GUI acceptance v1 on center\n";
+      const localGuiEdited = "# GUI acceptance edited locally before edge materialization\n";
+      fixture.writeWorktree("node-one", "skills/gui-acceptance/SKILL.md", localGuiEdited);
+      const centerGuiPath = path.join(fixture.repo, "harness/skills/gui-acceptance/SKILL.md");
+      mkdirSync(path.dirname(centerGuiPath), { recursive: true });
+      writeFileSync(centerGuiPath, centerGuiV1);
+      const seededCenterGui = await fixture.centerRun({
+        kind: "doc-submit",
+        paths: ["skills/gui-acceptance/SKILL.md"],
+      });
+      assert.equal(seededCenterGui.outcome, "applied", JSON.stringify(seededCenterGui));
+      await fixture.waitPublished(String(seededCenterGui.opId));
+
+      await fixture.edgeDocSync("node-one");
+      const nodeOneChannel = fixture.channel("node-one");
+      const marker = JSON.parse(
+        readFileSync(path.join(nodeOneChannel.workspaceRoot, ".harness/fleet-materialized.json"), "utf8"),
+      ) as { readonly entries?: Record<string, string> };
+      assert.equal(
+        Object.hasOwn(marker.entries ?? {}, "skills/gui-acceptance/SKILL.md"),
+        false,
+        "dirty pre-existing file must be omitted from fleet-materialized.json entries",
+      );
+
+      // Agent-attributed remote-edge reads (`action.executor` present without execution credential)
+      // must bind & strip `executor` and report center's sha256 as baseBlobSha256.
+      const readRuntime = makeRepoReadRuntime({
+        repoId: "dual-repo",
+        rootDir: nodeOneChannel.workspaceRoot,
+        mode: "remote-edge",
+        edgeConfig: () => ({
+          schema: "fleet-edge-config/v1",
+          repoId: "dual-repo",
+          host: nodeOneChannel.host,
+          port: nodeOneChannel.port,
+          caPath: nodeOneChannel.caPath,
+          servername: nodeOneChannel.servername,
+          nodeId: "node-one",
+          credential: nodeOneChannel.credential,
+          viewRoot: nodeOneChannel.viewRoot,
+          quotaBytes: nodeOneChannel.quotaBytes,
+        }),
+      });
+      try {
+        const edgeBinding = {
+          actor: { principal: { personId: nodeOneChannel.principalId }, executor: null },
+          source: "local" as const,
+          sessionEnvironment: { HARNESS_ACTOR: "agent:carbon-high" },
+        };
+        const edgeShow = (await readRuntime.run(
+          {
+            kind: "doc-show",
+            path: "skills/gui-acceptance/SKILL.md",
+            executor: { kind: "agent", id: "runtime-session:runtime_probe" },
+          } as never,
+          edgeBinding,
+        )) as Record<string, unknown>;
+        assert.equal(edgeShow.outcome, "applied", JSON.stringify(edgeShow));
+        assert.equal(edgeShow.evidence, centerGuiV1);
+
+        const edgeStatus = (await readRuntime.run(
+          {
+            kind: "doc-status",
+            paths: ["skills/gui-acceptance/SKILL.md"],
+            executor: { kind: "agent", id: "carbon-high" },
+          } as never,
+          edgeBinding,
+        )) as { readonly outcome?: string; readonly rows?: readonly Record<string, unknown>[] };
+        assert.equal(edgeStatus.outcome, "applied", JSON.stringify(edgeStatus));
+        assert.equal(edgeStatus.rows?.[0]?.baseBlobSha256, sha256Text(centerGuiV1));
+      } finally {
+        await readRuntime.close();
+      }
+
+      const unmaterializedSubmit = await fixture.edgeTask("node-one", {
+        kind: "doc-submit",
+        paths: ["harness/skills/gui-acceptance/SKILL.md"],
+        pathCoordinate: "workspace",
+      });
+      assert.equal(unmaterializedSubmit.outcome, "applied", JSON.stringify(unmaterializedSubmit));
+      await fixture.waitPublished(String(unmaterializedSubmit.opId));
+      const shownAfterEdgeSubmit = await fixture.centerRun({
+        kind: "doc-show",
+        path: "skills/gui-acceptance/SKILL.md",
+      });
+      assert.equal(shownAfterEdgeSubmit.evidence, localGuiEdited);
+
+      // 3. Negative control: when `.harness/fleet-materialized.json` records a prior base sha
+      // while center advances concurrently, `marker.entries[logical]` wins over `view.entries`
+      // and center rejects with `base_blob_changed`.
+      await fixture.edgeDocSync("node-two");
+      const centerGuiV3 = "# GUI acceptance v3 written concurrently on center\n";
+      writeFileSync(centerGuiPath, centerGuiV3);
+      const centerAdvance = await fixture.centerRun({
+        kind: "doc-submit",
+        paths: ["skills/gui-acceptance/SKILL.md"],
+      });
+      assert.equal(centerAdvance.outcome, "applied", JSON.stringify(centerAdvance));
+      await fixture.waitPublished(String(centerAdvance.opId));
+
+      await fixture.stopResidentSync("node-two");
+      const nodeTwoChannel = fixture.channel("node-two");
+      await catchUpReplica({
+        hostname: nodeTwoChannel.host,
+        port: nodeTwoChannel.port,
+        ca: readFileSync(nodeTwoChannel.caPath),
+        servername: nodeTwoChannel.servername,
+        nodeId: "node-two",
+        credential: nodeTwoChannel.credential,
+        readAccessToken: nodeTwoChannel.readAccessToken,
+        repoId: "dual-repo",
+        viewRoot: nodeTwoChannel.viewRoot,
+        diskQuotaBytes: nodeTwoChannel.quotaBytes,
+      });
+      fixture.writeWorktree("node-two", "skills/gui-acceptance/SKILL.md", "# Stale concurrent edit from node-two\n");
+      const staleSubmit = await fixture.edgeTask("node-two", {
+        kind: "doc-submit",
+        paths: ["harness/skills/gui-acceptance/SKILL.md"],
+        pathCoordinate: "workspace",
+      });
+      assert.equal(staleSubmit.outcome, "op_rejected", JSON.stringify(staleSubmit));
+      assert.equal(staleSubmit.code, "base_blob_changed", JSON.stringify(staleSubmit));
+    },
+  );
 });
 
 test(
@@ -1328,27 +1339,88 @@ test(
   },
 );
 
-test("failed-spawn release is fenced against a replacement lease on either node", { timeout: 60_000 }, async (t) => {
-  const fixture = await fleetNodeClaimFixture(t),
-    taskId = "task-release-fence";
-  assert.equal(
-    (await fixture.command("node-one", { kind: "task-create", taskId, title: "Lease fence" })).outcome,
-    "applied",
+test("failed-spawn lease fencing shares one fleet center", { timeout: 90_000 }, async (suite) => {
+  const fixture = await fleetNodeClaimFixture(suite);
+
+  await suite.test("failed-spawn release is fenced against a replacement lease on either node", async () => {
+    const taskId = "task-release-fence";
+    assert.equal(
+      (await fixture.command("node-one", { kind: "task-create", taskId, title: "Lease fence" })).outcome,
+      "applied",
+    );
+    const started = await fixture.command("node-one", { kind: "task-start", taskId });
+    assert.equal(started.outcome, "applied");
+    const context = () =>
+      fixture.host.read("lease-repo", "repo.tasks.runtimeContext.read", { taskId }, localAuthFixture());
+    assert.equal((await context()).snapshot.lease?.phase, "held");
+    const release = { kind: "task-release", taskId, claimOpId: started.receipt?.opId };
+    assert.equal((await fixture.command("node-one", release)).outcome, "applied");
+    for (const nodeId of ["node-one", "node-two"]) {
+      assert.equal((await fixture.command(nodeId, { kind: "task-start", taskId })).outcome, "applied");
+      const current = (await context()).snapshot.lease!;
+      assert.equal((await fixture.command("node-one", release)).code, "runtime_terminal_superseded");
+      assert.deepEqual((await context()).snapshot.lease, current, "late cleanup must leave the successor lease held");
+      assert.equal((await fixture.command(nodeId, { kind: "task-release", taskId })).outcome, "applied");
+    }
+  });
+
+  await suite.test(
+    "a production edge releases its failed spawn claim and preserves a caller's existing lease",
+    async (t) => {
+      const taskId = "task-spawn-failure";
+      assert.equal(
+        (
+          await fixture.command("node-one", {
+            kind: "task-create",
+            taskId,
+            title: "Failed spawn",
+            surfaces: ["artifacts"],
+            planAppendix:
+              "The test deliberately selects an installation that does not exist, verifies the center releases only the attempted claim, then keeps a later caller's lease unchanged.",
+          })
+        ).outcome,
+        "applied",
+      );
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+      const remote = path.join(fixture.root, "origin.git");
+      git(fixture.root, "clone", "--bare", "-q", fixture.repo, remote);
+      git(fixture.repo, "remote", "add", "origin", remote);
+      git(fixture.repo, "fetch", "-q", "origin");
+      const branch = git(fixture.repo, "branch", "--show-current");
+      const edge = await fleetEdgeHostFixture(t, fixture, {
+        beforeOpen: (root) => {
+          git(root, "remote", "add", "origin", remote);
+          git(root, "fetch", "-q", "origin");
+          git(root, "branch", "--set-upstream-to", `origin/${branch}`);
+          git(root, "reset", "--hard", `origin/${branch}`);
+        },
+      });
+      const sync = () =>
+        catchUpReplica({
+          ...fixture.peer("node-one"),
+          ca: readFileSync(path.join(fixture.root, "tls.crt")),
+          viewRoot: edge.viewRoot,
+          diskQuotaBytes: 64 * 1024 * 1024,
+        });
+      await sync();
+      const context = () =>
+        fixture.host.read("lease-repo", "repo.tasks.runtimeContext.read", { taskId }, localAuthFixture());
+      const spawn = (dispatchKey: string) =>
+        edge.host.spawnRuntime(
+          "lease-repo",
+          { taskId, runtimeInstanceId: "missing-instance", dispatchKey },
+          localAuthFixture(),
+        );
+      await assert.rejects(spawn("failed-new-claim"), { code: "runtime_instance_not_found" });
+      assert.equal((await context()).snapshot.lease, null);
+      assert.equal((await fixture.command("node-one", { kind: "task-start", taskId })).outcome, "applied");
+      await sync();
+      const held = (await context()).snapshot.lease;
+      await assert.rejects(spawn("failed-existing-claim"), { code: "runtime_instance_not_found" });
+      assert.deepEqual((await context()).snapshot.lease, held);
+    },
   );
-  const started = await fixture.command("node-one", { kind: "task-start", taskId });
-  assert.equal(started.outcome, "applied");
-  const context = () =>
-    fixture.host.read("lease-repo", "repo.tasks.runtimeContext.read", { taskId }, localAuthFixture());
-  assert.equal((await context()).snapshot.lease?.phase, "held");
-  const release = { kind: "task-release", taskId, claimOpId: started.receipt?.opId };
-  assert.equal((await fixture.command("node-one", release)).outcome, "applied");
-  for (const nodeId of ["node-one", "node-two"]) {
-    assert.equal((await fixture.command(nodeId, { kind: "task-start", taskId })).outcome, "applied");
-    const current = (await context()).snapshot.lease!;
-    assert.equal((await fixture.command("node-one", release)).code, "runtime_terminal_superseded");
-    assert.deepEqual((await context()).snapshot.lease, current, "late cleanup must leave the successor lease held");
-    assert.equal((await fixture.command(nodeId, { kind: "task-release", taskId })).outcome, "applied");
-  }
 });
 
 test(
@@ -1463,65 +1535,5 @@ test(
       runtimeSessionId: started.runtimeSessionId,
     });
     assert.notEqual((terminal.session as { activity: { outcome: unknown } }).activity.outcome, null);
-  },
-);
-
-test(
-  "a production edge releases its failed spawn claim and preserves a caller's existing lease",
-  { timeout: 60_000 },
-  async (t) => {
-    const fixture = await fleetNodeClaimFixture(t),
-      taskId = "task-spawn-failure";
-    assert.equal(
-      (
-        await fixture.command("node-one", {
-          kind: "task-create",
-          taskId,
-          title: "Failed spawn",
-          surfaces: ["artifacts"],
-          planAppendix:
-            "The test deliberately selects an installation that does not exist, verifies the center releases only the attempted claim, then keeps a later caller's lease unchanged.",
-        })
-      ).outcome,
-      "applied",
-    );
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
-    const remote = path.join(fixture.root, "origin.git");
-    git(fixture.root, "clone", "--bare", "-q", fixture.repo, remote);
-    git(fixture.repo, "remote", "add", "origin", remote);
-    git(fixture.repo, "fetch", "-q", "origin");
-    const branch = git(fixture.repo, "branch", "--show-current");
-    const edge = await fleetEdgeHostFixture(t, fixture, {
-      beforeOpen: (root) => {
-        git(root, "remote", "add", "origin", remote);
-        git(root, "fetch", "-q", "origin");
-        git(root, "branch", "--set-upstream-to", `origin/${branch}`);
-        git(root, "reset", "--hard", `origin/${branch}`);
-      },
-    });
-    const sync = () =>
-      catchUpReplica({
-        ...fixture.peer("node-one"),
-        ca: readFileSync(path.join(fixture.root, "tls.crt")),
-        viewRoot: edge.viewRoot,
-        diskQuotaBytes: 64 * 1024 * 1024,
-      });
-    await sync();
-    const context = () =>
-      fixture.host.read("lease-repo", "repo.tasks.runtimeContext.read", { taskId }, localAuthFixture());
-    const spawn = (dispatchKey: string) =>
-      edge.host.spawnRuntime(
-        "lease-repo",
-        { taskId, runtimeInstanceId: "missing-instance", dispatchKey },
-        localAuthFixture(),
-      );
-    await assert.rejects(spawn("failed-new-claim"), { code: "runtime_instance_not_found" });
-    assert.equal((await context()).snapshot.lease, null);
-    assert.equal((await fixture.command("node-one", { kind: "task-start", taskId })).outcome, "applied");
-    await sync();
-    const held = (await context()).snapshot.lease;
-    await assert.rejects(spawn("failed-existing-claim"), { code: "runtime_instance_not_found" });
-    assert.deepEqual((await context()).snapshot.lease, held);
   },
 );
