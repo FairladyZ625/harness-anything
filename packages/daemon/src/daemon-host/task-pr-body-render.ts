@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   describeDependencyChange,
+  documentWorkspacePath,
   hasDependencyChange,
   deriveProtectedSurfaceRules,
   governanceDecisionAuthority,
@@ -42,6 +43,8 @@ export async function taskPrBodyRenderer(input: {
       taskId: input.taskId,
       slot: "task.closeout",
     }),
+    rawCloseoutPath = documentWorkspacePath(input.rootDir, closeout.path),
+    closeoutPath = rawCloseoutPath.startsWith("..") ? closeout.path : rawCloseoutPath,
     snapshot = input.projection.read(input.taskId).snapshot,
     dependencyDescription = await dependencyDescriptionFor(input.rootDir, input.submission),
     protectedSurfaceRules = deriveProtectedSurfaceRules(manifest),
@@ -57,6 +60,7 @@ export async function taskPrBodyRenderer(input: {
       template,
       body,
       closeout: closeout.body,
+      closeoutPath,
       protectedSurfaceRules,
       dependencyDescription,
     });

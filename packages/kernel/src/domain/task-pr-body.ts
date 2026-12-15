@@ -28,17 +28,31 @@ import {
 const START = SUBMISSION_FACTS_START,
   END = SUBMISSION_FACTS_END;
 
+// GitHub REST API rejects pull request bodies longer than 65,536 characters with HTTP 422.
+const MAX_PR_BODY_LENGTH = 65_000;
+
 const CHINESE_HEADING = /^#\s+中文\s*$/mu;
 
 const MACHINE_READABLE_DECLARATIONS = "Machine-Readable Declarations";
 
 const DEFAULT_RESIDUAL_RISK = "Accepted residual risks are recorded in the Verification section.";
 
+const TRIMMABLE_ENGLISH_TITLES: readonly string[] = Object.freeze([
+  ...englishPrCloseoutSections.map(({ title }) => title),
+  "Legacy Authored Body (preserved)",
+]);
+
 function pathCode(value: string): string {
   const encoded = JSON.stringify(value),
     longestTickRun = Math.max(0, ...(encoded.match(/`+/gu) ?? []).map((run) => run.length)),
     delimiter = "`".repeat(longestTickRun + 1);
   return `${delimiter}${encoded}${delimiter}`;
+}
+
+function inlinePathCode(value: string): string {
+  const longestTickRun = Math.max(0, ...(value.match(/`+/gu) ?? []).map((run) => run.length)),
+    delimiter = "`".repeat(longestTickRun + 1);
+  return `${delimiter}${value}${delimiter}`;
 }
 
 /** The governing decision recorded on the task, if any; otherwise the caller cites the task itself. */
@@ -148,8 +162,13 @@ function chineseContent(content: string): string {
     .trim();
 }
 
+type ChineseSectionBlock = { readonly title: string; readonly content: string };
+
 /** Same closeout, second language block; no second template and no translated hand copy. */
-function chineseSection(closeout: string, chinese: Readonly<Record<string, string | undefined>>): string {
+function chineseSectionBlocks(
+  closeout: string,
+  chinese: Readonly<Record<string, string | undefined>>,
+): readonly ChineseSectionBlock[] {
   // The kernel owns the judgment; the renderer only renders its verdict.
   const missing = missingPublicPrCloseoutSections(closeout).chinese.map((title) => `## ${title}`);
   if (missing.length > 0)
@@ -157,11 +176,10 @@ function chineseSection(closeout: string, chinese: Readonly<Record<string, strin
       `closeout must include ${missing.join(" and ")} so the PR body carries Chinese summary and verification; ` +
         "English prose is never published under Chinese headings",
     );
-  const blocks = chineseCloseoutSections.flatMap(({ title, source }) => {
+  return chineseCloseoutSections.flatMap(({ title, source }) => {
     const content = chineseContent(chinese[source] ?? "");
-    return content.length > 0 ? [`## ${title}\n\n${content}`] : [];
+    return content.length > 0 ? [{ title, content }] : [];
   });
-  return `# 中文\n\n${blocks.join("\n\n")}`;
 }
 
 /** Collapse generated text onto the one machine-readable line G31 parses. */
@@ -218,6 +236,181 @@ function declareProtectedSurfaces(
   return `${stripped.slice(0, verification.index)}${section}${stripped.slice(verification.index)}`;
 }
 
+type TrimmableSlot =
+  | { readonly kind: "english"; readonly start: number; readonly end: number; readonly text: string }
+  | { readonly kind: "chinese"; readonly index: number; readonly text: string };
+
+function safeSliceEnd(text: string, maxLength: number): number {
+  if (maxLength <= 0) return 0;
+  if (maxLength >= text.length) return text.length;
+  const prev = text.charCodeAt(maxLength - 1);
+  return prev >= 0xd800 && prev <= 0xdbff ? maxLength - 1 : maxLength;
+}
+
+function lineAwareCut(content: string, maxLength: number): number {
+  const cut = safeSliceEnd(content, maxLength);
+  if (cut < content.length && content[cut] !== "\n") {
+    const newline = content.lastIndexOf("\n", cut - 1);
+    if (newline >= Math.floor(cut * 0.5)) return newline;
+  }
+  return cut;
+}
+
+function inspectOpenMarkdown(text: string): {
+  readonly openFence: { readonly marker: string; readonly length: number } | null;
+  readonly openCommentIndex: number;
+} {
+  let fence: { marker: string; length: number } | null = null,
+    openCommentIndex = -1,
+    offset = 0;
+  for (const rawLine of text.split(/(?<=\n)/u)) {
+    const line = rawLine.replace(/\r?\n$/u, "");
+    if (fence !== null) {
+      if (new RegExp(`^ {0,3}${fence.marker}{${fence.length},}[ \\t]*$`, "u").test(line)) fence = null;
+      offset += rawLine.length;
+      continue;
+    }
+    let withoutComments = "";
+    for (let cursor = 0; cursor < line.length; ) {
+      if (openCommentIndex >= 0) {
+        const end = line.indexOf("-->", cursor);
+        if (end < 0) break;
+        openCommentIndex = -1;
+        cursor = end + 3;
+      } else if (line.startsWith("<!--", cursor)) {
+        openCommentIndex = offset + cursor;
+        cursor += 4;
+      } else {
+        withoutComments += line[cursor];
+        cursor += 1;
+      }
+    }
+    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(withoutComments);
+    if (opening) fence = { marker: opening[1]![0]!, length: opening[1]!.length };
+    offset += rawLine.length;
+  }
+  return { openFence: fence, openCommentIndex };
+}
+
+function truncationNotices(
+  language: "en" | "zh",
+  closeoutPath: string | undefined,
+): { readonly full: string; readonly compact: string } {
+  const cited = closeoutPath?.trim() ? inlinePathCode(closeoutPath.trim()) : "`closeout.md`";
+  return language === "zh"
+    ? {
+        full: `> *（为符合 GitHub PR 正文 65,536 字符上限已裁剪本节，完整内容见 ${cited}。）*`,
+        compact: "> *（已裁剪，完整内容见 closeout.md。）*",
+      }
+    : {
+        full: `> *(Section truncated to stay within GitHub's 65,536-character PR body limit. Full content: ${cited}.)*`,
+        compact: "> *(Truncated; see closeout.md.)*",
+      };
+}
+
+function truncateSectionContent(
+  content: string,
+  maxLength: number,
+  language: "en" | "zh",
+  closeoutPath: string | undefined,
+): string {
+  if (content.length <= maxLength) return content;
+  const { full, compact } = truncationNotices(language, closeoutPath),
+    notice = full.length <= maxLength ? full : compact.length <= maxLength ? compact : null;
+  if (notice === null) return compact.slice(0, safeSliceEnd(compact, maxLength));
+  const prefixChars = maxLength - notice.length - 2;
+  if (prefixChars <= 0) return notice;
+
+  let cut = lineAwareCut(content, prefixChars),
+    prefix = content.slice(0, cut).trimEnd(),
+    state = inspectOpenMarkdown(prefix);
+  const midLineCut = cut < content.length && content[cut] !== "\n";
+
+  if (state.openCommentIndex >= 0) {
+    prefix = prefix.slice(0, state.openCommentIndex).trimEnd();
+    state = inspectOpenMarkdown(prefix);
+  }
+  if (state.openFence !== null) {
+    const closing = `\n${state.openFence.marker.repeat(state.openFence.length)}`;
+    if (prefix.length + closing.length > prefixChars) {
+      cut = lineAwareCut(content, Math.max(0, prefixChars - closing.length));
+      prefix = content.slice(0, cut).trimEnd();
+      state = inspectOpenMarkdown(prefix);
+      if (state.openCommentIndex >= 0) {
+        prefix = prefix.slice(0, state.openCommentIndex).trimEnd();
+        state = inspectOpenMarkdown(prefix);
+      }
+    }
+    if (state.openFence !== null) {
+      const closingFence = `\n${state.openFence.marker.repeat(state.openFence.length)}`;
+      prefix = prefix.length + closingFence.length <= prefixChars ? `${prefix}${closingFence}` : "";
+    }
+  } else if (midLineCut) {
+    const lastLineStart = prefix.lastIndexOf("\n") + 1,
+      lastLine = prefix.slice(lastLineStart);
+    if (((lastLine.match(/`/gu) ?? []).length & 1) === 1) {
+      const lastTick = lastLine.lastIndexOf("`");
+      prefix = prefix.slice(0, lastLineStart + lastTick).trimEnd();
+    }
+  }
+  return prefix.length > 0 ? `${prefix}\n\n${notice}` : notice;
+}
+
+/** Fairly distribute the remaining character space so short sections stay verbatim and long ones share space. */
+function allocateFairCaps(lengths: readonly number[], totalChars: number): readonly number[] {
+  let remaining = Math.max(0, totalChars),
+    pending = lengths.map((_, index) => index);
+  const caps = new Array<number>(lengths.length).fill(0);
+  while (pending.length > 0) {
+    const share = Math.floor(remaining / pending.length),
+      nextPending: number[] = [];
+    for (const index of pending) {
+      const length = lengths[index]!;
+      if (length <= share) {
+        caps[index] = length;
+        remaining -= length;
+      } else {
+        nextPending.push(index);
+      }
+    }
+    if (nextPending.length === pending.length) {
+      let extra = remaining - share * pending.length;
+      for (const index of pending) {
+        const bonus = extra > 0 ? 1 : 0;
+        caps[index] = share + bonus;
+        extra -= bonus;
+      }
+      break;
+    }
+    pending = nextPending;
+  }
+  return caps;
+}
+
+function englishTrimmableSlots(rendered: string): readonly Extract<TrimmableSlot, { kind: "english" }>[] {
+  const slots: Extract<TrimmableSlot, { kind: "english" }>[] = [];
+  for (const title of TRIMMABLE_ENGLISH_TITLES) {
+    if (!new RegExp(`^##[ \\t]+${escapeRegExp(title)}[ \\t]*$`, "mu").test(rendered)) continue;
+    const { start, end } = sectionBounds(rendered, title),
+      raw = rendered.slice(start, end),
+      markerStart = raw.indexOf(START),
+      proseRegion = markerStart >= 0 ? raw.slice(0, markerStart) : raw,
+      trimmed = proseRegion.trim();
+    if (trimmed.length === 0) continue;
+    const leadingWs = proseRegion.length - proseRegion.trimStart().length,
+      spanStart = start + leadingWs;
+    slots.push({ kind: "english", start: spanStart, end: spanStart + trimmed.length, text: trimmed });
+  }
+  return slots;
+}
+
+function assemblePrBody(rendered: string, delivery: string, chineseBlocks: readonly ChineseSectionBlock[]): string {
+  const { start, end } = markerPair(rendered, "PR template"),
+    published = `${rendered.slice(0, start + START.length)}\n${delivery}\n${rendered.slice(end)}`,
+    chinese = `# 中文\n\n${chineseBlocks.map(({ title, content }) => `## ${title}\n\n${content}`).join("\n\n")}`;
+  return `${published.replace(/\s+$/u, "")}\n\n${chinese}\n`;
+}
+
 type TaskPrBodyRenderInput = {
   readonly taskId: string;
   readonly submission: SubmissionV1;
@@ -227,6 +420,8 @@ type TaskPrBodyRenderInput = {
   readonly template: string;
   readonly body?: string | undefined;
   readonly closeout: string;
+  /** Optional workspace or ledger-relative path to `closeout.md` cited when long prose is truncated. */
+  readonly closeoutPath?: string | undefined;
   /** Manifest-derived rules; empty means this repository publishes no protected surfaces. */
   readonly protectedSurfaceRules?: readonly ProtectedSurfaceRule[] | undefined;
   /** The `Dependency-Change:` value for this cut; defaults to the template's `none` sentinel. */
@@ -264,7 +459,35 @@ export function renderTaskPrBody(input: TaskPrBodyRenderInput): string {
     input.protectedSurfaceRules ?? [],
     input.decisionAuthority,
   );
-  const { start, end } = markerPair(rendered, "PR template"),
-    published = `${rendered.slice(0, start + START.length)}\n${delivery}\n${rendered.slice(end)}`;
-  return `${published.replace(/\s+$/u, "")}\n\n${chineseSection(authored, chinese)}\n`;
+  const chineseBlocks = chineseSectionBlocks(authored, chinese),
+    full = assemblePrBody(rendered, delivery, chineseBlocks);
+  if (full.length <= MAX_PR_BODY_LENGTH) return full;
+
+  const slots: TrimmableSlot[] = [
+      ...englishTrimmableSlots(rendered),
+      ...chineseBlocks.map(({ content }, index) => ({ kind: "chinese" as const, index, text: content })),
+    ],
+    trimmableTotal = slots.reduce((sum, slot) => sum + slot.text.length, 0),
+    caps = allocateFairCaps(
+      slots.map((slot) => slot.text.length),
+      MAX_PR_BODY_LENGTH - (full.length - trimmableTotal),
+    ),
+    englishReplacements: { readonly start: number; readonly end: number; readonly text: string }[] = [],
+    boundedChinese = chineseBlocks.map((block) => ({ ...block }));
+
+  for (let index = 0; index < slots.length; index += 1) {
+    const slot = slots[index]!,
+      cap = caps[index]!;
+    if (slot.text.length <= cap) continue;
+    const truncated = truncateSectionContent(slot.text, cap, slot.kind === "chinese" ? "zh" : "en", input.closeoutPath);
+    if (slot.kind === "english") englishReplacements.push({ start: slot.start, end: slot.end, text: truncated });
+    else boundedChinese[slot.index] = { title: boundedChinese[slot.index]!.title, content: truncated };
+  }
+
+  let boundedRendered = rendered;
+  for (const replacement of englishReplacements.sort((left, right) => right.start - left.start)) {
+    boundedRendered =
+      boundedRendered.slice(0, replacement.start) + replacement.text + boundedRendered.slice(replacement.end);
+  }
+  return assemblePrBody(boundedRendered, delivery, boundedChinese);
 }

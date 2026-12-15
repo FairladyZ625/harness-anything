@@ -1,7 +1,11 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { checkPrBody } from "../../../../tools/check-pr-body.mjs";
+import { checkPrGovernance } from "../../../../tools/check-pr-governance.mjs";
 import type { SubmissionV1 } from "../../src/domain/execution.ts";
+import { deriveProtectedSurfaceRules } from "../../src/domain/protected-surface-governance.ts";
 import {
   CLOSEOUT_FACTS_END,
   CLOSEOUT_FACTS_START,
@@ -276,4 +280,306 @@ test("closeout submission facts upsert is idempotent, replaces stale cuts, and p
     () => upsertCloseoutSubmissionFacts(`${authored}\n${CLOSEOUT_FACTS_START}\n`, cutA),
     /at most one ordered closeout-facts marker pair/u,
   );
+});
+
+const livePrTemplate = readFileSync(new URL("../../../../.github/pull_request_template.md", import.meta.url), "utf8"),
+  protectedSurfaceManifest = {
+    gates: [
+      {
+        id: "example-gate",
+        changeControl: { requiresGovernanceEvidence: true, protectedSurfaces: ["tools/gate-allowlists/**"] },
+      },
+    ],
+  },
+  protectedSurfaceRules = deriveProtectedSurfaceRules(protectedSurfaceManifest),
+  protectedCut: SubmissionV1 = {
+    ...base,
+    commitSha: "c".repeat(40),
+    changedFiles: ["packages/kernel/src/domain/task-pr-body.ts", "tools/gate-allowlists/example.json"],
+    productionDelta: {
+      baseSha: "d".repeat(40),
+      added: 42,
+      deleted: 3,
+      changed: [],
+      unclassified: [],
+    },
+  };
+
+function assertNoLoneSurrogates(text: string): void {
+  assert.equal(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text),
+    false,
+    "truncated PR body must not split UTF-16 surrogate pairs",
+  );
+}
+
+test("renderTaskPrBody keeps short bodies byte-identical and preserves exact 65,000-char boundary", () => {
+  const shortCloseout = [
+    "# Closeout",
+    "",
+    "## Summary",
+    "",
+    "Short summary line.",
+    "",
+    "## What Changed",
+    "",
+    "- Tightened PR body rendering.",
+    "",
+    "## Verification",
+    "",
+    "- Fast unit suite passed.",
+    "",
+    "## Residual Risk",
+    "",
+    "- None beyond CI.",
+    "",
+    "## 摘要",
+    "",
+    "简短中文摘要。",
+    "",
+    "## 验证",
+    "",
+    "- 快速单测通过。",
+    "",
+  ].join("\n");
+
+  const withoutPath = renderTaskPrBody({
+      taskId: "task_0123456789abcdef0123456789",
+      submission: protectedCut,
+      profileId: "baseline",
+      decisionAuthority: null,
+      template: livePrTemplate,
+      closeout: shortCloseout,
+      protectedSurfaceRules,
+    }),
+    withPath = renderTaskPrBody({
+      taskId: "task_0123456789abcdef0123456789",
+      submission: protectedCut,
+      profileId: "baseline",
+      decisionAuthority: null,
+      template: livePrTemplate,
+      closeout: shortCloseout,
+      closeoutPath: "harness/tasks/task_0123456789abcdef0123456789-short/closeout.md",
+      protectedSurfaceRules,
+    });
+
+  assert.equal(withPath, withoutPath, "closeoutPath must not alter short PR bodies");
+  assert.doesNotMatch(withPath, /truncated|已裁剪/iu);
+  assert.equal(checkPrBody(withPath, { prTemplate: livePrTemplate }).ok, true);
+  assert.equal(
+    checkPrGovernance({
+      body: withPath,
+      changedFiles: protectedCut.changedFiles ?? [],
+      manifest: protectedSurfaceManifest,
+    }).ok,
+    true,
+  );
+
+  // Pad Verification to hit exact 65,000 chars: must remain untouched with zero truncation notice.
+  const padExact = 65_000 - withPath.length,
+    exactCloseout = shortCloseout.replace(
+      "- Fast unit suite passed.",
+      `- Fast unit suite passed.${"x".repeat(padExact)}`,
+    ),
+    exactBody = renderTaskPrBody({
+      taskId: "task_0123456789abcdef0123456789",
+      submission: protectedCut,
+      profileId: "baseline",
+      decisionAuthority: null,
+      template: livePrTemplate,
+      closeout: exactCloseout,
+      closeoutPath: "harness/tasks/task_0123456789abcdef0123456789-exact/closeout.md",
+      protectedSurfaceRules,
+    });
+  assert.equal(exactBody.length, 65_000);
+  assert.doesNotMatch(exactBody, /truncated|已裁剪/iu);
+
+  // 1 character over 65,000 triggers structure-preserving truncation back to <= 65,000.
+  const overByOneCloseout = shortCloseout.replace(
+      "- Fast unit suite passed.",
+      `- Fast unit suite passed.${"x".repeat(padExact + 1)}`,
+    ),
+    overByOneBody = renderTaskPrBody({
+      taskId: "task_0123456789abcdef0123456789",
+      submission: protectedCut,
+      profileId: "baseline",
+      decisionAuthority: null,
+      template: livePrTemplate,
+      closeout: overByOneCloseout,
+      closeoutPath: "harness/tasks/task_0123456789abcdef0123456789-exact/closeout.md",
+      protectedSurfaceRules,
+    });
+  assert.ok(overByOneBody.length <= 65_000, `expected <= 65,000, got ${overByOneBody.length}`);
+  assert.match(overByOneBody, /harness\/tasks\/task_0123456789abcdef0123456789-exact\/closeout\.md/u);
+});
+
+test("renderTaskPrBody truncates a 100KB single-section closeout to <= 65,000 chars while passing pr-body-lint and governance", () => {
+  const tableRows = Array.from(
+      { length: 1200 },
+      (_, index) =>
+        `| row-${String(index).padStart(4, "0")} | packages/kernel/src/domain/case-${index}.ts | verified pass 100% |`,
+    ).join("\n"),
+    hugeVerification = [
+      "Reconciliation table across 1,200 cases:",
+      "",
+      "| Case | Path | Result |",
+      "| --- | --- | --- |",
+      tableRows,
+      "",
+      "```text",
+      "raw runner output line ".repeat(600),
+      "```",
+    ].join("\n"),
+    closeout100Kb = [
+      "# Closeout",
+      "",
+      "## Summary",
+      "",
+      "Short summary stays completely verbatim.",
+      "",
+      "## What Changed",
+      "",
+      "- Added bounded truncation in renderTaskPrBody.",
+      "",
+      "## Verification",
+      "",
+      hugeVerification,
+      "",
+      "## Residual Risk",
+      "",
+      "- Accepted risk stays verbatim.",
+      "",
+      "## 摘要",
+      "",
+      "短中文摘要必须完整保留。",
+      "",
+      "## 验证",
+      "",
+      "- 短中文验证必须完整保留。",
+      "",
+    ].join("\n");
+
+  assert.ok(closeout100Kb.length > 100_000, `fixture closeout should exceed 100KB, got ${closeout100Kb.length}`);
+  const closeoutPath = "harness/tasks/task_0123456789abcdef0123456789-large/closeout.md",
+    rendered = renderTaskPrBody({
+      taskId: "task_0123456789abcdef0123456789",
+      submission: protectedCut,
+      profileId: "baseline",
+      decisionAuthority: "dec_TEST_AUTH_001",
+      template: livePrTemplate,
+      closeout: closeout100Kb,
+      closeoutPath,
+      protectedSurfaceRules,
+    });
+
+  assert.ok(rendered.length <= 65_000, `rendered body length ${rendered.length} exceeds 65,000`);
+  assertNoLoneSurrogates(rendered);
+
+  // Short sections stay untouched; only the oversized Verification section is truncated.
+  assert.match(rendered, /^## Summary\n\nShort summary stays completely verbatim\.$/mu);
+  assert.match(rendered, /^## What Changed\n\n- Added bounded truncation in renderTaskPrBody\.$/mu);
+  assert.match(rendered, /^## Residual Risk\n\n- Accepted risk stays verbatim\.$/mu);
+  assert.match(rendered, /^## 摘要\n\n短中文摘要必须完整保留。$/mu);
+  assert.match(rendered, /^## 验证\n\n- 短中文验证必须完整保留。$/mu);
+
+  // Machine-owned governance, declarations, and submission facts remain intact.
+  assert.match(rendered, /^## Machine-Readable Declarations$/mu);
+  assert.match(rendered, /^Dependency-Change: none$/mu);
+  assert.match(rendered, /^## Governance Declaration$/mu);
+  assert.match(rendered, /- Authority: dec_TEST_AUTH_001$/mu);
+  assert.match(
+    rendered,
+    /<!-- harness:submission-facts:start -->[\s\S]*## Delivery Facts[\s\S]*<!-- harness:submission-facts:end -->/u,
+  );
+  assert.match(rendered, new RegExp(closeoutPath.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"));
+
+  const bodyLint = checkPrBody(rendered, { prTemplate: livePrTemplate });
+  assert.equal(bodyLint.ok, true, bodyLint.issues.join("\n"));
+  const govLint = checkPrGovernance({
+    body: rendered,
+    changedFiles: protectedCut.changedFiles ?? [],
+    manifest: protectedSurfaceManifest,
+  });
+  assert.equal(govLint.ok, true, govLint.issues.join("\n"));
+});
+
+test("renderTaskPrBody fairly bounds a 140KB multi-section closeout with fences, comments, inline code, and surrogate pairs", () => {
+  const fencedBlock = `Intro line.\n\n\`\`\`log\n${"passed check line\n".repeat(1600)}\`\`\`\n`,
+    commentAndInline = `Lead prose with \`no / yes\` and <!-- <owner> ${"c".repeat(25_000)} --> tail.\n`,
+    emojiBlob = `Emoji verification: ${"😀".repeat(12_000)}`,
+    chineseLog = `中文详细核销记录：\n\n\`\`\`text\n${"通过用例记录\n".repeat(4000)}\`\`\`\n`,
+    closeout140Kb = [
+      "# Closeout",
+      "",
+      "## Summary",
+      "",
+      commentAndInline,
+      "",
+      "## What Changed",
+      "",
+      emojiBlob,
+      "",
+      "## Verification",
+      "",
+      fencedBlock,
+      "",
+      "## Residual Risk",
+      "",
+      `Residual notes:\n${"- item detail line\n".repeat(1200)}`,
+      "",
+      "## 摘要",
+      "",
+      `中文概要：${"甲乙丙丁".repeat(5000)}`,
+      "",
+      "## 验证",
+      "",
+      chineseLog,
+      "",
+    ].join("\n");
+
+  assert.ok(closeout140Kb.length > 140_000, `fixture closeout should exceed 140KB, got ${closeout140Kb.length}`);
+  const rendered = renderTaskPrBody({
+    taskId: "task_0123456789abcdef0123456789",
+    submission: protectedCut,
+    profileId: "baseline",
+    decisionAuthority: null,
+    template: livePrTemplate,
+    closeout: closeout140Kb,
+    protectedSurfaceRules,
+  });
+
+  assert.ok(rendered.length <= 65_000, `rendered body length ${rendered.length} exceeds 65,000`);
+  assertNoLoneSurrogates(rendered);
+
+  // Every required bilingual heading and governance / delivery facts block survives.
+  for (const heading of [
+    "## Summary",
+    "## What Changed",
+    "## Machine-Readable Declarations",
+    "## Governance Declaration",
+    "## Verification",
+    "## Residual Risk",
+    "# 中文",
+    "## 摘要",
+    "## 验证",
+  ]) {
+    assert.ok(rendered.includes(heading), `missing required heading ${heading}`);
+  }
+  assert.match(
+    rendered,
+    /<!-- harness:submission-facts:start -->[\s\S]*## Delivery Facts[\s\S]*<!-- harness:submission-facts:end -->/u,
+  );
+  assert.match(rendered, /Lead prose/u);
+  assert.match(rendered, /Emoji verification:/u);
+  assert.match(rendered, /中文概要：/u);
+  assert.match(rendered, /中文详细核销记录：/u);
+
+  const bodyLint = checkPrBody(rendered, { prTemplate: livePrTemplate });
+  assert.equal(bodyLint.ok, true, bodyLint.issues.join("\n"));
+  const govLint = checkPrGovernance({
+    body: rendered,
+    changedFiles: protectedCut.changedFiles ?? [],
+    manifest: protectedSurfaceManifest,
+  });
+  assert.equal(govLint.ok, true, govLint.issues.join("\n"));
 });
