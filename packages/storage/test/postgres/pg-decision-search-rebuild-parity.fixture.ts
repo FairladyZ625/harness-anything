@@ -313,8 +313,10 @@ async function snapshotDecisionTables(
   return result;
 }
 
-export async function assertPgDecisionSearchRebuildBitForBitParity(): Promise<void> {
-  const fixture = await pgRuntimeFixture(),
+export async function assertPgDecisionSearchRebuildBitForBitParity(
+  acquireFixture: () => Promise<Awaited<ReturnType<typeof pgRuntimeFixture>>> = pgRuntimeFixture,
+): Promise<void> {
+  const fixture = await acquireFixture(),
     specs = buildDecisionSpecs(),
     incScope = { tenantId: "ds-parity-inc", projectId: "ds-parity", policyEpoch: 1 },
     bulkPgScope = { tenantId: "ds-parity-pg", projectId: "ds-parity", policyEpoch: 1 },
@@ -446,8 +448,10 @@ export async function assertPgDecisionSearchRebuildBitForBitParity(): Promise<vo
   }
 }
 
-export async function assertPgDecisionDocumentSearchTriggerPathFilter(): Promise<void> {
-  const fixture = await pgRuntimeFixture(),
+export async function assertPgDecisionDocumentSearchTriggerPathFilter(
+  acquireFixture: () => Promise<Awaited<ReturnType<typeof pgRuntimeFixture>>> = pgRuntimeFixture,
+): Promise<void> {
+  const fixture = await acquireFixture(),
     scope = { tenantId: "ds-trigger-filter", projectId: "ds-trigger-filter", policyEpoch: 1 },
     keys = [scope.tenantId, scope.projectId, scope.policyEpoch];
   try {
@@ -561,8 +565,10 @@ export async function assertPgDecisionDocumentSearchTriggerPathFilter(): Promise
   }
 }
 
-export async function assertPgAuditSkipsUnusedEventReadIndexesAndSummaries(): Promise<void> {
-  const fixture = await pgRuntimeFixture(),
+export async function assertPgAuditSkipsUnusedEventReadIndexesAndSummaries(
+  acquireFixture: () => Promise<Awaited<ReturnType<typeof pgRuntimeFixture>>> = pgRuntimeFixture,
+): Promise<void> {
+  const fixture = await acquireFixture(),
     scope = { tenantId: "ds-audit-opt", projectId: "ds-audit-opt", policyEpoch: 1, readers: [] as readonly string[] },
     repoId = "audit-opt-repo";
   try {

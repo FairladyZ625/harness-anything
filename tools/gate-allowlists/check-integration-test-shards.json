@@ -2020,6 +2020,191 @@
         "value": "packages/preset/test/preset-scripts.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/preset/test/preset-bootstrap.test.ts (all 3 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-native-async-session.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/postgres-foundation.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-query-multiplex.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/postgres-foundation.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-reader-failure.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/postgres-foundation.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-opengauss-dialect.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/postgres-foundation.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-daemon-ports.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-epoch-transaction.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-runtime-ddl-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-epoch-transaction.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-document-index.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-event-ledger.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-entity-index.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-event-ledger.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-entity-origin.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-event-ledger.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-event-shape-warm-projection.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-event-ledger.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-value-index.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-event-ledger.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-default-summary-upgrade.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-read-index-upgrade.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-fleet-summary-upgrade.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-read-index-upgrade.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-document-metadata-upgrade.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-read-index-upgrade.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-event-ref-upgrade.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-read-index-upgrade.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-query-edge-parity.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-projection.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-trace-index-parity.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-projection.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-rebuild-track-b.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-algebraic-shadow-parity.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-projection-rebuild-read-cost.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-algebraic-shadow-parity.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-freshness-visibility.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/terminal-materialization.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-sync-visibility.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/terminal-materialization.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-worker-sync-cut.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/terminal-materialization.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-relation-cycle-skew.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-relation-cycle-audit.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-relation-source-owner.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-relation-cycle-audit.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-decision-search-edges.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-decision-management.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-dispatch-lifecycle.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-decision-management.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-artifact-timeline.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-decision-management.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-kb-document.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-inbox.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-peer-request.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-inbox.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-runtime-provider-bytes.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-inbox.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-runtime-session-scale.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-inbox.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-runtime-unsettled-rls.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-inbox.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-task-status-cost.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-typed-core-read-budget.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-attach-migration-watermarks.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-basebackup-sqlite.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-content-blob-range.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-basebackup-sqlite-incremental.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/migrate-pg-content-blobs.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-basebackup-sqlite-incremental.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/postgres/pg-migration-content-compatibility.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/postgres/pg-basebackup-sqlite-incremental.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
       }
     ],
     "overBudgetFiles": []

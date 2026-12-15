@@ -1,6 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import { Client } from "pg";
 import { DatabaseSync } from "node:sqlite";
 import { createPgTaskProjectionSource } from "../../src/pg/pg-task-source.ts";
@@ -18,13 +18,18 @@ import {
   readTaskDependencyClosureRows,
   readTaskRelationNeighborhoodWindow,
 } from "../../src/projection/task-query-projection.ts";
-import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
+import { createSharedPgRuntimeCluster } from "./shared-pg-cluster.fixture.ts";
 import { tracedPgReads, explainNodes } from "./pg-explain.fixture.ts";
 
 const scope = { tenantId: "bounded", projectId: "relation", policyEpoch: 1, readers: ["one", "two"] };
 const ids = (rows) => rows.map(({ relationId }) => relationId);
+const sharedCluster = createSharedPgRuntimeCluster();
+after(async () => {
+  await sharedCluster.close();
+});
+
 async function fixture() {
-  const native = await pgRuntimeFixture();
+  const native = await sharedCluster.acquire();
   return {
     ...native,
     close: async () => {

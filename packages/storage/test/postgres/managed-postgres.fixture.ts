@@ -24,7 +24,14 @@ export interface ManagedPostgresFixture {
   close(): Promise<void>;
 }
 
-export async function startManagedPostgresFixture(): Promise<ManagedPostgresFixture> {
+export interface ManagedPostgresFixtureOptions {
+  readonly shutdownMode?: "fast" | "immediate";
+}
+
+export async function startManagedPostgresFixture(
+  options: ManagedPostgresFixtureOptions = {},
+): Promise<ManagedPostgresFixture> {
+  const shutdownMode = options.shutdownMode ?? "fast";
   const root = mkdtempSync(path.join(tmpdir(), "ha-pg-test-")),
     dataDirectory = path.join(root, "data"),
     logFile = path.join(root, "postgres.log");
@@ -55,7 +62,7 @@ export async function startManagedPostgresFixture(): Promise<ManagedPostgresFixt
           cleanupErrors.push(error);
         }
         try {
-          execFileSync(pgCtl!, ["-D", dataDirectory, "-m", "fast", "-w", "-t", "10", "stop"], {
+          execFileSync(pgCtl!, ["-D", dataDirectory, "-m", shutdownMode, "-w", "-t", "10", "stop"], {
             encoding: "utf8",
             windowsHide: true,
           });
