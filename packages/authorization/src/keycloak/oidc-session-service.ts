@@ -26,7 +26,7 @@ import {
 } from "./oidc-session-helpers.ts";
 import { withSessionStoreLock } from "./oidc-session-store-lock.ts";
 import type { IdentityAuthenticationContext } from "@harness-anything/kernel";
-import type { KeycloakSessionHost } from "./session-host.ts";
+import type { KeycloakEdgeLogin, KeycloakSessionHost } from "./session-host.ts";
 import { keycloakConsoleUrl, managedRbacListenerUrl, managedRbacSessionStore } from "./managed-rbac-service.ts";
 import { readRegularListenerCertificateIfPresent } from "./managed-rbac-listener-certificate.ts";
 import { KeycloakPolicyAdapter } from "./keycloak-policy-adapter.ts";
@@ -1315,11 +1315,7 @@ export class OidcSessionService {
         credential: edge.credential,
       });
       return {
-        ...authority,
-        ...(edge.loginUrl ? { url: edge.loginUrl } : {}),
-        ...(edge.loginServername ? { servername: edge.loginServername } : {}),
-        ...(edge.loginBrowserUrl ? { browserUrl: edge.loginBrowserUrl } : {}),
-        ...(edge.loginCertificate ? { certificate: edge.loginCertificate } : {}),
+        ...applyEdgeLoginOverlay(authority, edge),
         clientSecret: edge.credential,
       };
     }
@@ -1386,13 +1382,21 @@ export class OidcSessionService {
       const parsed = authority.realm
         ? { url: authority.url, realm: authority.realm, clientId: authority.clientId ?? "harness-center" }
         : authorityForIssuer(authority.url);
-      return {
+      const resolved: OidcLoginAuthority = {
         ...parsed,
         ...(authority.clientId ? { clientId: authority.clientId } : {}),
         ...(authority.clientSecret ? { clientSecret: authority.clientSecret } : {}),
         ...(authority.certificate ? { certificate: authority.certificate } : {}),
         ...(authority.servername ? { servername: authority.servername } : {}),
       };
+      const edge = session.loginTarget ? this.#host.readFleetEdgeConfig(session.loginTarget) : null;
+      const edgeLoginUrl = edge?.loginUrl ? URL.parse(edge.loginUrl) : null;
+      if (edge && edgeLoginUrl && (edgeLoginUrl.protocol === "http:" || edgeLoginUrl.protocol === "https:")) {
+        const issuerHost = URL.parse(session.issuer)?.hostname.toLowerCase();
+        const edgeHost = (edge.loginServername ?? edgeLoginUrl.hostname).toLowerCase();
+        if (issuerHost && edgeHost && issuerHost === edgeHost) return applyEdgeLoginOverlay(resolved, edge);
+      }
+      return resolved;
     }
     return this.#loginAuthority(session.loginTarget);
   }
@@ -1700,6 +1704,16 @@ export class OidcSessionService {
     );
     this.#scheduleBackgroundRenewal();
   }
+}
+
+function applyEdgeLoginOverlay(authority: OidcLoginAuthority, edge: KeycloakEdgeLogin): OidcLoginAuthority {
+  return {
+    ...authority,
+    ...(edge.loginUrl ? { url: edge.loginUrl.replace(/\/$/u, "") } : {}),
+    ...(edge.loginServername ? { servername: edge.loginServername } : {}),
+    ...(edge.loginBrowserUrl ? { browserUrl: edge.loginBrowserUrl } : {}),
+    ...(edge.loginCertificate ? { certificate: edge.loginCertificate } : {}),
+  };
 }
 
 function deviceVerificationUri(authority: OidcLoginAuthority, fallback: string, userCode: string): string {
