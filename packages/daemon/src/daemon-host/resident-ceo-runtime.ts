@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { consumeKnownError, readDaemonRegistry } from "@harness-anything/kernel";
-import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import {
   assertResidentCeoPrincipal,
   assertResidentCeoWakeActive,
@@ -839,7 +838,6 @@ export function createResidentCeoRuntimeController(input: {
 
   const watchResidentCeoInbox = (repoId: string, principalPersonId: string): void => {
     const watcherKey = residentCeoWatcherKey(repoId, principalPersonId);
-    const eventLimit = storageReadPolicy.defaultValue.pageSizes.one;
     mailboxPump.stopWatcher(watcherKey);
     if (context.closeSignal.aborted || context.closing) return;
 
@@ -938,12 +936,7 @@ export function createResidentCeoRuntimeController(input: {
             ).profile,
         });
         if (afterRevision === undefined) {
-          const page = await context.host.read(
-            repoId,
-            "repo.events.read",
-            { afterRevision: 0, limit: eventLimit },
-            boundAuth,
-          );
+          const page = await context.host.read(repoId, "repo.events.read", { afterRevision: 0, limit: 1 }, boundAuth);
           afterRevision = page.headRevision;
         }
         const receipt = await context.host.run(repoId, { kind: "peer-inbox", state: "OPEN", limit: 20 }, boundAuth);
@@ -1077,7 +1070,7 @@ export function createResidentCeoRuntimeController(input: {
           ctx.registerEventAbort(wake);
           const waitAuth = withResidentCeoSignal(auth, AbortSignal.any([signal, wake.signal]));
           const [pageSettled] = await Promise.allSettled([
-            context.host.read(repoId, "repo.events.read", { afterRevision, limit: eventLimit, waitMs }, waitAuth),
+            context.host.read(repoId, "repo.events.read", { afterRevision, limit: 1, waitMs }, waitAuth),
           ]);
           ctx.registerEventAbort(null);
           if (pageSettled.status === "rejected") {
