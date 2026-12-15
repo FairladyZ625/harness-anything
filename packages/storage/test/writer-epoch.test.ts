@@ -140,11 +140,12 @@ test("SQLite writer epochs preserve continuityFloorEpoch across pre-upgrade and 
     preUpgrade.close();
   }
 
-  // First same-center restart after upgrade: 96 -> 97, continuityFloorEpoch = 1 (in-flight epoch 96 survives).
+  // First same-center restart after upgrade: 96 -> 97, continuityFloorEpoch = 96
+  // (in-flight pre-upgrade N-1 epoch 96 survives while earlier epochs <= 95 remain fenced).
   const first = openPersistentWriterEpoch({ stateRoot, holderId: "center-97" });
   const lease97 = first.acquire(repoId, 96);
   assert.equal(lease97.epoch, 97);
-  assert.equal(lease97.continuityFloorEpoch, 1);
+  assert.equal(lease97.continuityFloorEpoch, 96);
   assert.deepEqual(first.current(repoId), lease97);
 
   // Descriptor validation accepts valid continuityFloorEpoch and rejects <=0, non-integer, or > epoch.
@@ -155,7 +156,7 @@ test("SQLite writer epochs preserve continuityFloorEpoch across pre-upgrade and 
       repoId,
       epoch: lease97.epoch,
       holderId: lease97.holderId,
-      continuityFloorEpoch: 1,
+      continuityFloorEpoch: 96,
     }),
   );
   assert.doesNotThrow(() =>
@@ -184,11 +185,11 @@ test("SQLite writer epochs preserve continuityFloorEpoch across pre-upgrade and 
   }
   first.close();
 
-  // Second same-center restart: 97 -> 98, continuityFloorEpoch remains 1.
+  // Second same-center restart: 97 -> 98, continuityFloorEpoch remains 96.
   const second = openPersistentWriterEpoch({ stateRoot, holderId: "center-98" });
   const lease98 = second.acquire(repoId, 97);
   assert.equal(lease98.epoch, 98);
-  assert.equal(lease98.continuityFloorEpoch, 1);
+  assert.equal(lease98.continuityFloorEpoch, 96);
 
   // After retireCurrent (demotion/purge), next acquire advances continuityFloorEpoch to new epoch (99).
   second.retireCurrent(repoId);
@@ -217,4 +218,71 @@ test("SQLite writer epochs preserve continuityFloorEpoch across pre-upgrade and 
   assert.equal(lease121.epoch, 121);
   assert.equal(lease121.continuityFloorEpoch, 121);
   fourth.close();
+});
+
+test("SQLite mixed-version N <-> N-1 boundaries (higher observed epoch or retire -> acquire) cannot leak pre-boundary epochs after upgrading back to N", (t) => {
+  const stateRoot = mkdtempSync(path.join(tmpdir(), "ha-epoch-mixed-version-")),
+    repoId = "mixed-sqlite-probe",
+    dbPath = path.join(stateRoot, "writer-epochs", `${repoId}.sqlite`);
+  t.after(() => {
+    closeWriterEpochFenceDescriptor({ stateRoot, repoId });
+    removeTempRepository(stateRoot);
+  });
+
+  // 1. Version N acquires epoch 1 and hot-restarts to epoch 2 (continuityFloorEpoch = 1).
+  const nBefore = openPersistentWriterEpoch({ stateRoot, holderId: "n-center-1" });
+  const lease1 = nBefore.acquire(repoId, 0);
+  assert.equal(lease1.epoch, 1);
+  assert.equal(lease1.continuityFloorEpoch, 1);
+  const lease2 = nBefore.acquire(repoId, 1);
+  assert.equal(lease2.epoch, 2);
+  assert.equal(lease2.continuityFloorEpoch, 1);
+  nBefore.close();
+
+  // 2. Roll back to N-1: N-1 acquires with higher observedLedgerEpoch = 50 -> epoch 51 using exact N-1 upsert SQL
+  //    (leaves continuity_floor_epoch untouched at 1).
+  const legacyDb = new DatabaseSync(dbPath);
+  try {
+    legacyDb.prepare("INSERT INTO writer_epoch_history(repo_id, epoch) VALUES (?, ?)").run(repoId, 51);
+    legacyDb
+      .prepare(
+        "INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(repo_id) DO UPDATE SET holder_id=excluded.holder_id, epoch=excluded.epoch, " +
+          "version=excluded.version, issued_at=excluded.issued_at",
+      )
+      .run(repoId, "n-minus-1-after-import", 51, 3, "2026-12-15T11:00:00.000Z");
+  } finally {
+    legacyDb.close();
+  }
+
+  // 3. Upgrade back to N: current() must NOT expose stale floor 1, and acquire() sets floor = 51
+  //    (fencing pre-import epochs 1, 2, 50 while preserving post-import N-1 epoch 51).
+  const nAfterImport = openPersistentWriterEpoch({ stateRoot, holderId: "n-center-52" });
+  assert.equal(nAfterImport.current(repoId)?.continuityFloorEpoch, undefined);
+  const lease52 = nAfterImport.acquire(repoId, 51);
+  assert.equal(lease52.epoch, 52);
+  assert.equal(lease52.continuityFloorEpoch, 51);
+  nAfterImport.close();
+
+  // 4. Roll back to N-1 again: N-1 retireCurrent (DELETE) + N-1 acquire (INSERT without continuity columns) -> epoch 53.
+  const legacyDb2 = new DatabaseSync(dbPath);
+  try {
+    legacyDb2.prepare("DELETE FROM writer_epochs WHERE repo_id=?").run(repoId);
+    legacyDb2.prepare("INSERT INTO writer_epoch_history(repo_id, epoch) VALUES (?, ?)").run(repoId, 53);
+    legacyDb2
+      .prepare("INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at) VALUES (?, ?, ?, ?, ?)")
+      .run(repoId, "n-minus-1-after-retire", 53, 53, "2026-12-15T11:05:00.000Z");
+  } finally {
+    legacyDb2.close();
+  }
+
+  // 5. Upgrade back to N: acquire() sets floor = 53 (fencing pre-retire epoch 52), and next N restart preserves 53.
+  const nAfterRetire = openPersistentWriterEpoch({ stateRoot, holderId: "n-center-54" });
+  const lease54 = nAfterRetire.acquire(repoId, 53);
+  assert.equal(lease54.epoch, 54);
+  assert.equal(lease54.continuityFloorEpoch, 53);
+  const lease55 = nAfterRetire.acquire(repoId, 54);
+  assert.equal(lease55.epoch, 55);
+  assert.equal(lease55.continuityFloorEpoch, 53);
+  nAfterRetire.close();
 });

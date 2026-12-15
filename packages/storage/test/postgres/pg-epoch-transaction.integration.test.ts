@@ -213,18 +213,18 @@ test("PG writer epoch preserves continuityFloorEpoch across pre-upgrade and same
       [repoId, now],
     );
 
-    // First same-center restart: 96 -> 97, continuityFloorEpoch = 1.
+    // First same-center restart: 96 -> 97, continuityFloorEpoch = 96 (in-flight 96 survives, <= 95 stays fenced).
     const lease97 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-97", now });
     assert.ok(lease97 && typeof lease97 === "object");
     assert.equal(lease97.epoch, 97);
-    assert.equal(lease97.continuityFloorEpoch, 1);
+    assert.equal(lease97.continuityFloorEpoch, 96);
     assert.deepEqual(await epochs.execute({ operation: "current", repoId, holderId: "center-97", now }), lease97);
 
-    // Second same-center restart: 97 -> 98, continuityFloorEpoch remains 1.
+    // Second same-center restart: 97 -> 98, continuityFloorEpoch remains 96.
     const lease98 = await epochs.execute({ operation: "acquire", repoId, holderId: "center-98", now });
     assert.ok(lease98 && typeof lease98 === "object");
     assert.equal(lease98.epoch, 98);
-    assert.equal(lease98.continuityFloorEpoch, 1);
+    assert.equal(lease98.continuityFloorEpoch, 96);
 
     // Retire clears holder & floor; next acquire advances continuityFloorEpoch to 99.
     await epochs.execute({ operation: "retire", repoId, holderId: "center-98", now });
@@ -277,18 +277,120 @@ test("PG writer epoch preserves continuityFloorEpoch across pre-upgrade and same
       await fixture.adminPool.query<{
         writer_epoch: string;
         continuity_floor_epoch: string | null;
+        continuity_epoch: string | null;
         writer_holder_id: string | null;
-      }>("SELECT writer_epoch, continuity_floor_epoch, writer_holder_id FROM ha_repo_writer_epochs WHERE repo_id=$1", [
-        migRepoId,
-      ])
+      }>(
+        "SELECT writer_epoch, continuity_floor_epoch, continuity_epoch, writer_holder_id FROM ha_repo_writer_epochs WHERE repo_id=$1",
+        [migRepoId],
+      )
     ).rows[0]!;
     assert.equal(Number(persisted.writer_epoch), 15);
     assert.equal(Number(persisted.continuity_floor_epoch), 15);
+    assert.equal(Number(persisted.continuity_epoch), 15);
     assert.equal(persisted.writer_holder_id, "migration:run-switchover-1");
     const postMig = await epochs.execute({ operation: "acquire", repoId: migRepoId, holderId: "new-center", now });
     assert.ok(postMig && typeof postMig === "object");
     assert.equal(postMig.epoch, 16);
     assert.equal(postMig.continuityFloorEpoch, 16);
+
+    // Mixed-version N <-> N-1 regression (F1):
+    // 1) N establishes continuityFloorEpoch = 1 across epochs 1 -> 2.
+    const mixedRepoId = "pg-mixed-version-probe";
+    const n1 = await epochs.execute({ operation: "acquire", repoId: mixedRepoId, holderId: "n-holder-1", now });
+    assert.ok(n1 && typeof n1 === "object");
+    assert.equal(n1.epoch, 1);
+    assert.equal(n1.continuityFloorEpoch, 1);
+    const n2 = await epochs.execute({ operation: "acquire", repoId: mixedRepoId, holderId: "n-holder-2", now });
+    assert.ok(n2 && typeof n2 === "object");
+    assert.equal(n2.epoch, 2);
+    assert.equal(n2.continuityFloorEpoch, 1);
+
+    // 2) Roll back to N-1: N-1 writes a source_resumed migration boundary at epoch 10 (exact N-1 SQL, does not touch
+    //    continuity columns), then N-1 reacquires writer at epoch 11 (exact N-1 SQL, overwrites migration holder).
+    const resumedRecord = {
+      runId: "run-n-minus-1-abort",
+      source: "postgres:src",
+      target: "postgres:dst",
+      role: "source",
+      phase: "source_resumed",
+      epoch: 10,
+      cut: canonicalLedgerCut(mixedRepoId, null),
+    };
+    await fixture.adminPool.query(
+      "UPDATE ha_repo_writer_epochs SET migration_control=$2::jsonb,writer_epoch=$3,writer_holder_id=$4 WHERE repo_id=$1",
+      [mixedRepoId, JSON.stringify(resumedRecord), 10, "migration:run-n-minus-1-abort"],
+    );
+    await fixture.adminPool.query(
+      "UPDATE ha_repo_writer_epochs SET writer_epoch=$2,writer_holder_id=$3,writer_issued_at=$4 WHERE repo_id=$1",
+      [mixedRepoId, 11, "n-minus-1-resumed-holder", now],
+    );
+
+    // 3) Upgrade back to N: current() does not expose stale floor 1, and acquire() sets continuityFloorEpoch = 11
+    //    so pre-migration epochs (1, 2, 10) are permanently fenced while post-migration N-1 epoch 11 survives.
+    const staleCurrent = await epochs.execute({
+      operation: "current",
+      repoId: mixedRepoId,
+      holderId: "n-holder-12",
+      now,
+    });
+    assert.ok(staleCurrent && typeof staleCurrent === "object");
+    assert.equal(staleCurrent.continuityFloorEpoch, undefined);
+    const nAfterMig = await epochs.execute({
+      operation: "acquire",
+      repoId: mixedRepoId,
+      holderId: "n-holder-12",
+      now,
+    });
+    assert.ok(nAfterMig && typeof nAfterMig === "object");
+    assert.equal(nAfterMig.epoch, 12);
+    assert.equal(nAfterMig.continuityFloorEpoch, 11);
+
+    // 4) Roll back to N-1 again: exact N-1 retire (keeps continuity columns stale) -> exact N-1 acquire (epoch 13).
+    await fixture.adminPool.query(
+      "UPDATE ha_repo_writer_epochs SET writer_holder_id=NULL,writer_issued_at=NULL WHERE repo_id=$1 AND writer_holder_id=$2",
+      [mixedRepoId, "n-holder-12"],
+    );
+    await fixture.adminPool.query(
+      "UPDATE ha_repo_writer_epochs SET writer_epoch=$2,writer_holder_id=$3,writer_issued_at=$4 WHERE repo_id=$1",
+      [mixedRepoId, 13, "n-minus-1-after-retire", now],
+    );
+
+    // 5) Upgrade back to N: acquire() sets continuityFloorEpoch = 13 (fencing pre-retire epoch 12), and next N restart keeps 13.
+    const nAfterRetire = await epochs.execute({
+      operation: "acquire",
+      repoId: mixedRepoId,
+      holderId: "n-holder-14",
+      now,
+    });
+    assert.ok(nAfterRetire && typeof nAfterRetire === "object");
+    assert.equal(nAfterRetire.epoch, 14);
+    assert.equal(nAfterRetire.continuityFloorEpoch, 13);
+    const nNext = await epochs.execute({
+      operation: "acquire",
+      repoId: mixedRepoId,
+      holderId: "n-holder-15",
+      now,
+    });
+    assert.ok(nNext && typeof nNext === "object");
+    assert.equal(nNext.epoch, 15);
+    assert.equal(nNext.continuityFloorEpoch, 13);
+
+    // 6) First-ever upgrade from an N-1 row that previously ran source_resumed (epoch 20) + N-1 acquire (epoch 21)
+    //    with NULL continuity columns: N sets continuityFloorEpoch = 21 (fencing pre-migration <= 20, keeping 21).
+    const preMigRepoId = "pg-pre-upgrade-source-resumed";
+    await fixture.adminPool.query(
+      "INSERT INTO ha_repo_writer_epochs(repo_id,writer_epoch,writer_holder_id,writer_issued_at,migration_control) VALUES($1,21,'n-minus-1-resumed',$2,$3::jsonb)",
+      [preMigRepoId, now, JSON.stringify({ ...resumedRecord, epoch: 20 })],
+    );
+    const firstAfterPreMig = await epochs.execute({
+      operation: "acquire",
+      repoId: preMigRepoId,
+      holderId: "n-holder-22",
+      now,
+    });
+    assert.ok(firstAfterPreMig && typeof firstAfterPreMig === "object");
+    assert.equal(firstAfterPreMig.epoch, 22);
+    assert.equal(firstAfterPreMig.continuityFloorEpoch, 21);
   } finally {
     await epochs.close();
     await pool.end();

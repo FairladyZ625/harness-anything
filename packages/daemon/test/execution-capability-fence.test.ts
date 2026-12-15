@@ -1,8 +1,9 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { submissionDigest } from "@harness-anything/kernel";
 import { advancePersistentWriterEpochFloor } from "@harness-anything/storage";
@@ -493,5 +494,150 @@ test("local daemon and Fleet TLS writerAuth propagate continuityFloorEpoch for i
     );
   } finally {
     await switchedEpochs.drainAndCloseWriterEpochs();
+  }
+});
+
+test("mixed-version N <-> N-1 boundaries reject pre-boundary credentials with fence-mismatch while preserving first-upgrade active epoch continuity", (t) => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-continuity-mixed-scope-")),
+    dbDir = path.join(userRoot, "fleet", "writer-epochs"),
+    repoId = "repo-mixed-scope",
+    dbPath = path.join(dbDir, `${repoId}.sqlite`);
+  t.after(() => removeTempRepository(userRoot));
+
+  const actor = {
+    principal: { personId: "person-worker" },
+    executor: { kind: "agent" as const, id: "runtime-session:runtime-worker" },
+  };
+  const boundFence = activeTaskClaimFence({ phase: "held", executionId: "execution-worker", actor })!;
+  const projection = {
+    readDispatchLifecycle(query: Parameters<typeof executionLifecycle>[1]) {
+      return executionLifecycle(this, query);
+    },
+    readRuntimeSession: () => ({
+      liveness: "live",
+      outcome: null,
+      taskBindings: [{ taskId: "task-1", executionId: "execution-worker" }],
+    }),
+    readRuntimeDispatch: () => ({ actor, source: "local", payload: { dispatchId: "dispatch-1" } }),
+    currentLease: () => ({ phase: "held", actor, executionId: "execution-worker", source: "local" }),
+  } as never;
+  const now = new Date().toISOString();
+  const checkEpoch = (
+    fence: ReturnType<ReturnType<typeof openDaemonWriterEpochs>["writerEpochFence"]>,
+    epoch: number,
+  ) =>
+    requireCurrentExecutionScope({
+      action: { kind: "task-progress-append", taskId: "task-1" },
+      binding: {
+        executionPrincipal: {
+          ...principal(),
+          taskId: "task-1",
+          executionId: "execution-worker",
+          dispatchId: "dispatch-1",
+          claimFence: boundFence,
+          writerEpoch: epoch,
+          policyEpoch: 3,
+        },
+        actor,
+        source: "local" as const,
+        writerEpoch: fence.epoch,
+        writerEpochFence: fence,
+      },
+      projection,
+      now,
+      currentPolicyEpoch: 3,
+    });
+  const assertFenceMismatch = (run: () => void) =>
+    assert.throws(run, (error: unknown) => {
+      const err = error as Error & { code?: string; executionRejectionReason?: string };
+      assert.equal(err.code, "execution_credential_rejected");
+      assert.equal(err.executionRejectionReason, "fence-mismatch");
+      return true;
+    });
+
+  // 1. Pre-upgrade N-1 SQLite DB at epoch 96 (no continuity columns): first N upgrade 96 -> 97.
+  mkdirSync(dbDir, { recursive: true });
+  const preUpgrade = new DatabaseSync(dbPath);
+  try {
+    preUpgrade.exec(`
+      CREATE TABLE writer_epoch_history (
+        repo_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL CHECK(epoch > 0),
+        PRIMARY KEY(repo_id, epoch)
+      ) STRICT;
+      CREATE TABLE writer_epochs (
+        repo_id TEXT PRIMARY KEY,
+        holder_id TEXT NOT NULL CHECK(length(holder_id) > 0),
+        epoch INTEGER NOT NULL CHECK(epoch > 0),
+        version INTEGER NOT NULL CHECK(version > 0),
+        issued_at TEXT NOT NULL
+      ) STRICT;
+      INSERT INTO writer_epoch_history(repo_id, epoch) VALUES ('repo-mixed-scope', 96);
+      INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at)
+        VALUES ('repo-mixed-scope', 'n-minus-1-96', 96, 96, '2026-12-15T10:00:00.000Z');
+    `);
+  } finally {
+    preUpgrade.close();
+  }
+
+  const firstN = openDaemonWriterEpochs({ userRoot, daemonId: "default", now: () => now });
+  const fence97 = firstN.writerEpochFence(repoId);
+  assert.equal(fence97.epoch, 97);
+  assert.equal(fence97.continuityFloorEpoch, 96);
+  assert.doesNotThrow(() => checkEpoch(fence97, 96));
+  assertFenceMismatch(() => checkEpoch(fence97, 95));
+  firstN.closeDaemonWriterEpoch();
+
+  // 2. Roll back to N-1: N-1 acquires higher observed epoch (120 -> 121) without updating continuity columns.
+  const legacyDb = new DatabaseSync(dbPath);
+  try {
+    legacyDb.prepare("INSERT INTO writer_epoch_history(repo_id, epoch) VALUES (?, ?)").run(repoId, 121);
+    legacyDb
+      .prepare(
+        "INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(repo_id) DO UPDATE SET holder_id=excluded.holder_id, epoch=excluded.epoch, " +
+          "version=excluded.version, issued_at=excluded.issued_at",
+      )
+      .run(repoId, "n-minus-1-121", 121, 98, "2026-12-15T11:00:00.000Z");
+  } finally {
+    legacyDb.close();
+  }
+
+  // 3. Upgrade back to N (121 -> 122): pre-boundary epochs (96, 97, 120) MUST get fence-mismatch; 121 passes.
+  const secondN = openDaemonWriterEpochs({ userRoot, daemonId: "default", now: () => now });
+  try {
+    const fence122 = secondN.writerEpochFence(repoId);
+    assert.equal(fence122.epoch, 122);
+    assert.equal(fence122.continuityFloorEpoch, 121);
+    assertFenceMismatch(() => checkEpoch(fence122, 96));
+    assertFenceMismatch(() => checkEpoch(fence122, 97));
+    assertFenceMismatch(() => checkEpoch(fence122, 120));
+    assert.doesNotThrow(() => checkEpoch(fence122, 121));
+  } finally {
+    secondN.closeDaemonWriterEpoch();
+  }
+
+  // 4. Roll back to N-1: N-1 retireCurrent (DELETE) + N-1 acquire (INSERT without continuity columns) -> epoch 123.
+  const legacyDb2 = new DatabaseSync(dbPath);
+  try {
+    legacyDb2.prepare("DELETE FROM writer_epochs WHERE repo_id=?").run(repoId);
+    legacyDb2.prepare("INSERT INTO writer_epoch_history(repo_id, epoch) VALUES (?, ?)").run(repoId, 123);
+    legacyDb2
+      .prepare("INSERT INTO writer_epochs(repo_id, holder_id, epoch, version, issued_at) VALUES (?, ?, ?, ?, ?)")
+      .run(repoId, "n-minus-1-123", 123, 123, "2026-12-15T11:05:00.000Z");
+  } finally {
+    legacyDb2.close();
+  }
+
+  // 5. Upgrade back to N (123 -> 124): pre-retire epoch 122 gets fence-mismatch; post-retire 123 passes.
+  const thirdN = openDaemonWriterEpochs({ userRoot, daemonId: "default", now: () => now });
+  try {
+    const fence124 = thirdN.writerEpochFence(repoId);
+    assert.equal(fence124.epoch, 124);
+    assert.equal(fence124.continuityFloorEpoch, 123);
+    assertFenceMismatch(() => checkEpoch(fence124, 122));
+    assert.doesNotThrow(() => checkEpoch(fence124, 123));
+  } finally {
+    thirdN.closeDaemonWriterEpoch();
   }
 });

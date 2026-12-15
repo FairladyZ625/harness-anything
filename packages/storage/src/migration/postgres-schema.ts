@@ -26,11 +26,13 @@ export function postgresStorageMigrationSchema(
       writer_holder_id text,
       writer_issued_at text,
       continuity_floor_epoch bigint CHECK (continuity_floor_epoch IS NULL OR continuity_floor_epoch > 0),
+      continuity_epoch bigint CHECK (continuity_epoch IS NULL OR continuity_epoch > 0),
       migration_control jsonb,
       activation_markers jsonb NOT NULL DEFAULT '{}'::jsonb
     )`,
     dialectAddColumnIfNotExistsSql(capabilities, "ha_repo_writer_epochs", "writer_issued_at", "text"),
     dialectAddColumnIfNotExistsSql(capabilities, "ha_repo_writer_epochs", "continuity_floor_epoch", "bigint"),
+    dialectAddColumnIfNotExistsSql(capabilities, "ha_repo_writer_epochs", "continuity_epoch", "bigint"),
     "REVOKE ALL ON ha_repo_writer_epochs FROM PUBLIC",
     // All append/rejection transactions first INSERT ... ON CONFLICT / ON DUPLICATE KEY on their scoped head.
     // A trigger runs even on conflict, before that head's row lock. Its shared repository lock lasts until commit;

@@ -171,6 +171,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
           writer_holder_id: null,
           writer_issued_at: null,
           continuity_floor_epoch: null,
+          continuity_epoch: null,
           migration_control: null,
         });
       }
@@ -185,6 +186,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
                 ...row,
                 writer_epoch: String(row.writer_epoch),
                 continuity_floor_epoch: row.continuity_floor_epoch == null ? null : String(row.continuity_floor_epoch),
+                continuity_epoch: row.continuity_epoch == null ? null : String(row.continuity_epoch),
               },
             ]
           : [],
@@ -207,6 +209,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         existing.writer_holder_id = null;
         existing.writer_issued_at = null;
         existing.continuity_floor_epoch = null;
+        existing.continuity_epoch = null;
       }
       return { rows: [], rowCount: existing ? 1 : 0 };
     }
@@ -224,6 +227,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         existing.writer_holder_id = holderId;
         existing.writer_issued_at = now;
         existing.continuity_floor_epoch = continuityFloorEpoch ?? null;
+        existing.continuity_epoch = sql.includes("continuity_epoch=$2") ? epoch : existing.continuity_epoch;
       }
       return { rows: [], rowCount: existing ? 1 : 0 };
     }
@@ -234,6 +238,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         existing.writer_holder_id = null;
         existing.writer_issued_at = null;
         existing.continuity_floor_epoch = null;
+        existing.continuity_epoch = null;
       }
       return { rows: [], rowCount: 1 };
     }
