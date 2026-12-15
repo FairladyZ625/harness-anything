@@ -103,7 +103,7 @@ import {
   requiredRuntimeStore,
 } from "./runtime-spawn-process.ts";
 import { isStructuredSuccessResult, parseProviderFrame } from "./runtime-spawn-provider-frames.ts";
-import { publishRuntimeEvent as publishRuntimeEventImpl } from "./runtime-spawn-provider-stream.ts";
+import { publishRuntimeEvent as publishRuntimeEventImpl, writeRuntime } from "./runtime-spawn-provider-stream.ts";
 import {
   releaseFailedTaskClaim,
   runtimeProcessTreeStopped,
@@ -266,13 +266,18 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       const preparedWorktree =
         options?.preparedWorktree ??
         (!input.remote ? await prepareDispatchWorktree(input, payload, projectedWorktreeBinding(input)) : null);
-      return spawnAttempt(payload, binding, {
-        preparedWorktree,
-        recoveryRequested: options?.recoveryRequested === true,
-        ...(options?.handoffFromRuntimeSessionId
-          ? { handoffFromRuntimeSessionId: options.handoffFromRuntimeSessionId }
-          : {}),
-      });
+      return writeRuntime(
+        extracted,
+        () =>
+          spawnAttempt(payload, binding, {
+            preparedWorktree,
+            recoveryRequested: options?.recoveryRequested === true,
+            ...(options?.handoffFromRuntimeSessionId
+              ? { handoffFromRuntimeSessionId: options.handoffFromRuntimeSessionId }
+              : {}),
+          }),
+        binding,
+      );
     },
     runtimeResultText: (active, code, outcome) =>
       runtimeSpawnerDelegates.runtimeResultText(extracted, active, code, outcome),

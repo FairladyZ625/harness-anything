@@ -504,15 +504,22 @@ export function chainRepoCellWrite<T>(
   const context = writeSlotContext.getStore();
   context?.queued?.();
   const writeSlot: RepoCellWriteSlot = context?.slot ?? (async (work) => await work());
+  let turnActive = true;
   return turn
     .then(() => {
       options?.onDequeued?.();
       if (entry !== null && options !== undefined) entry.startedAtMs = options.queue.nowMs();
       const execute = (): T | PromiseLike<T> =>
-        options?.queue.exitRecovery ? options.queue.exitRecovery(() => writeSlot(work)) : writeSlot(work);
+        options?.queue.exitRecovery
+          ? options.queue.exitRecovery(
+              () => writeSlot(work),
+              () => turnActive,
+            )
+          : writeSlot(work);
       return writePortExternalObservation.runInWritePort(execute);
     })
     .finally(() => {
+      turnActive = false;
       // Slot acquisition can reject an aborted request without ever invoking work().
       if (entry !== null && options !== undefined) remove(entry, options.queue);
     });

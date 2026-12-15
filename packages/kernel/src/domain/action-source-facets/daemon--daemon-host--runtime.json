@@ -267,6 +267,13 @@
         "order": 759
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-recovery-work.ts#makeRuntimeRecoveryWork.enterWriteTurn:52a5d47679cb6df8e0d366d6da6bf772",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 760
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-recovery-work.ts#makeRuntimeRecoveryWork.run:f9bd33ed21c91059c593e794b0c1af6f",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -274,7 +281,7 @@
         "order": 760
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-recovery-work.ts#makeRuntimeRecoveryWork.write:3d881b8a4832e87f63ab0af5c5b16515",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-recovery-work.ts#makeRuntimeRecoveryWork.write:f4d98b23c0135a0bce2f65e01e45c176",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/runtime-recovery-work.ts#makeRuntimeRecoveryWork.enqueue",

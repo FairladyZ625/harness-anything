@@ -550,6 +550,8 @@ export interface RuntimeSpawnerInput {
   ) => Promise<{ readonly revision: number }> | { readonly revision: number };
   /** Serialize prepared recovery mutations; external observation and authorization run before this port. */
   readonly writeRuntime?: <T>(work: () => T | Promise<T>, binding: RuntimeBinding) => Promise<T>;
+  /** Clears outer write-turn/recovery AsyncLocalStorage context before starting independent background loops. */
+  readonly detachBackground?: <T>(work: () => T) => T;
   /** Cell-default local binding (writer fence + current operator session) for writes the cell owns
    *  but no request carries, such as first-discovery settlement of a migration-imported session. */
   readonly localRecoveryBinding?: () => Promise<RepoCellBinding>;

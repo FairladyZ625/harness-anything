@@ -380,7 +380,7 @@ test(
   "repository-read denial locks the replica and a re-grant resumes its WAL without base backup",
   { timeout: 120_000 },
   async (t) => {
-    const fixture = await fleetReplicationFixture(t);
+    const fixture = await fleetReplicationFixture(t, { replicationSnapshotWarmEnabled: false });
     await seedCenterData(fixture, seededTask);
     await fixture.openCenter();
     const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-denied-view-")),

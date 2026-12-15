@@ -452,7 +452,7 @@ test("a machine token fails the human-only replica admission control", { timeout
 });
 
 test("two edges starting together share one first base backup", { timeout: 60_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t);
+  const fixture = await fleetReplicationFixture(t, { replicationSnapshotWarmEnabled: false });
   await fixture.openCenter();
   const viewRoots = ["edge-one", "edge-two"].map((nodeId) =>
       mkdtempSync(path.join(tmpdir(), `ha-replica-${nodeId}-shared-backup-`)),
