@@ -2,13 +2,18 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Pool } from "pg";
+import { type Pool } from "pg";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 import { POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS, POSTGRES_EVENT_LEDGER_TABLES } from "../../src/postgres/index.ts";
 import { POSTGRES_SCOPE_SCHEMA_CONTRACT } from "../../src/postgres/scope-schema.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { ensurePgProjectionSchema, grantPgProjectionRuntimeAccess } from "../../src/pg/index.ts";
-import { startManagedPostgresFixture, type ManagedPostgresFixture } from "./managed-postgres.fixture.ts";
+import {
+  createTrackedPgPool,
+  startManagedPostgresFixture,
+  type ManagedPostgresFixture,
+  type TrackedPgPool,
+} from "./managed-postgres.fixture.ts";
 
 export interface SharedPgRuntimeLease {
   readonly adminPool: Pool;
@@ -47,11 +52,6 @@ interface InitializedCluster {
 }
 
 const TEMPLATE_DATABASE = "ha_rt_template";
-
-async function endPoolIdempotently(pool: Pool): Promise<void> {
-  if (pool.ended) return;
-  await pool.end();
-}
 
 async function resetSyncRepIfSet(rootAdminPool: Pool): Promise<void> {
   const res = await rootAdminPool.query<{ readonly synchronous_standby_names: string }>(
@@ -100,7 +100,7 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
         const migrationStarted = performance.now();
         const password = randomUUID().replaceAll("-", "");
         const { roles, roleAttributes } = POSTGRES_SCOPE_SCHEMA_CONTRACT;
-        let templatePool: Pool | undefined;
+        let templatePool: TrackedPgPool | undefined;
         try {
           await withPostgresTransaction(managed.adminPool, async (client) => {
             await client.query(`CREATE ROLE "${roles.schemaOwner}" ${roleAttributes.schemaOwner}`);
@@ -109,14 +109,14 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
             await client.query(`GRANT pg_read_all_stats TO "${roles.schemaOwner}" WITH INHERIT TRUE`);
           });
           await managed.adminPool.query(`CREATE DATABASE "${TEMPLATE_DATABASE}"`);
-          templatePool = new Pool({
+          templatePool = createTrackedPgPool({
             host: "127.0.0.1",
             port: managed.port,
             user: "postgres",
             database: TEMPLATE_DATABASE,
             max: 1,
           });
-          await withPostgresTransaction(templatePool, async (client) => {
+          await withPostgresTransaction(templatePool.pool, async (client) => {
             await client.query(`GRANT CREATE ON SCHEMA public TO "${roles.schemaOwner}"`);
             await client.query(`SET LOCAL ROLE "${roles.schemaOwner}"`);
             for (const statement of POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS) await client.query(statement);
@@ -127,13 +127,10 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
               await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON "${table}" TO "${roles.runtime}"`);
             }
           });
-          await templatePool.end();
+          // Wait until templatePool's client socket completes TCP FIN ('remove') so the PostgreSQL
+          // backend exits cleanly before CREATE DATABASE ... TEMPLATE without racing pg_terminate_backend.
+          await templatePool.close();
           templatePool = undefined;
-          // Ensure no lingering sessions remain attached to the template database before cloning.
-          await managed.adminPool.query(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
-            [TEMPLATE_DATABASE],
-          );
           const state: InitializedCluster = {
             managed,
             password,
@@ -144,7 +141,7 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
           initialized = state;
           return state;
         } catch (error) {
-          if (templatePool && !templatePool.ended) await templatePool.end().catch(() => undefined);
+          if (templatePool) await templatePool.close().catch(() => undefined);
           await managed.close().catch(() => undefined);
           initPromise = undefined;
           throw error;
@@ -167,18 +164,18 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
       const cloneMs = performance.now() - cloneStarted;
       const connectionString = `postgres://${roles.runtime}:${cluster.password}@127.0.0.1:${cluster.managed.port}/${database}`;
       const managementConnectionString = `postgres://postgres@127.0.0.1:${cluster.managed.port}/${database}`;
-      const adminPool = new Pool({
+      const trackedAdminPool = createTrackedPgPool({
         host: "127.0.0.1",
         port: cluster.managed.port,
         user: "postgres",
         database,
         max: 1,
       });
-      const pool = new Pool({ connectionString, max: 2 });
+      const trackedPool = createTrackedPgPool({ connectionString, max: 2 });
       const leaseRoot = mkdtempSync(path.join(tmpdir(), "ha-pg-lease-"));
       let leaseClosed = false;
       return {
-        adminPool,
+        adminPool: trackedAdminPool.pool,
         root: leaseRoot,
         port: cluster.managed.port,
         database,
@@ -186,18 +183,18 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
         migrationMs: dbCounter === 1 ? cluster.migrationMs + cloneMs : cloneMs,
         connectionString,
         managementConnectionString,
-        pool,
+        pool: trackedPool.pool,
         async close(): Promise<void> {
           if (leaseClosed) return;
           leaseClosed = true;
           const cleanupErrors: unknown[] = [];
           try {
-            await endPoolIdempotently(pool);
+            await trackedPool.close();
           } catch (error) {
             cleanupErrors.push(error);
           }
           try {
-            await endPoolIdempotently(adminPool);
+            await trackedAdminPool.close();
           } catch (error) {
             cleanupErrors.push(error);
           }
@@ -230,7 +227,7 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
         await cluster.managed.adminPool.query(`CREATE DATABASE "${database}"`);
       });
       const managementConnectionString = `postgres://postgres@127.0.0.1:${cluster.managed.port}/${database}`;
-      const adminPool = new Pool({
+      const trackedAdminPool = createTrackedPgPool({
         host: "127.0.0.1",
         port: cluster.managed.port,
         user: "postgres",
@@ -240,7 +237,7 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
       const leaseRoot = mkdtempSync(path.join(tmpdir(), "ha-pg-lease-"));
       let leaseClosed = false;
       return {
-        adminPool,
+        adminPool: trackedAdminPool.pool,
         root: leaseRoot,
         port: cluster.managed.port,
         database,
@@ -250,7 +247,7 @@ export function createSharedPgRuntimeCluster(): SharedPgRuntimeCluster {
           leaseClosed = true;
           const cleanupErrors: unknown[] = [];
           try {
-            await endPoolIdempotently(adminPool);
+            await trackedAdminPool.close();
           } catch (error) {
             cleanupErrors.push(error);
           }
