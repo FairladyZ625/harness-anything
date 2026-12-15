@@ -1,31 +1,58 @@
 // harness-test-tier: integration
-import { waitForArrival, watchDirectoryArrival, watchFileArrival } from "../../../tools/fixtures/event-arrival.ts";
-import { signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { makeTaskEventReader } from "@harness-anything/storage";
-import { consumeKnownError } from "@harness-anything/kernel";
+import test, { describe } from "node:test";
+import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
+import {
+  actionDeclarations,
+  type AgentRuntimeEventV1,
+  consumeKnownError,
+  runtimeDefinitionSnapshotArtifact,
+} from "@harness-anything/kernel";
+import { makeTaskEventReader, makeTaskEventStore } from "@harness-anything/storage";
+import { waitForArrival, watchDirectoryArrival, watchFileArrival } from "../../../tools/fixtures/event-arrival.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-target.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { appendRuntimeWorkerRecord, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import type { DaemonLifecycleEntry } from "../src/daemon-host/lifecycle-log.ts";
+import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
+import type { RepoCellBinding } from "../src/daemon-host/repo-cell.ts";
+import { makeRuntimeSpawner } from "../src/daemon-host/runtime-spawner.ts";
+import { runtimeDispatchIdentity } from "../src/daemon-host/task-dispatch-recovery.ts";
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
-import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
-import { fixtureRuntimeProcess } from "./fixtures/runtime-process.ts";
-import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import {
+  definition,
   initIngressRepo,
+  installation,
+  installationFixture,
   rpc,
   rpcAttach,
-  writeProviderStub,
-  installationFixture,
   spawnCli,
+  writeProviderStub,
 } from "./fixtures/runtime-ingress.ts";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { fixtureRuntimeProcess } from "./fixtures/runtime-process.ts";
+import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
+import { policyTestRealm, signInPolicyTestUser, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
+import { keycloakRealm, serveKeycloak } from "./keycloak.fixtures.ts";
+import {
+  openBootstrappedRepoCell,
+  openBootstrappedRepoCell as openRepoCell,
+  registerBootstrappedDaemonRepo as registerDaemonRepo,
+  waitForFixturePublication,
+} from "./repo-settings.fixture.ts";
+import { initRepo } from "./task-surface.fixtures.ts";
+
+function registerOwnerIngressRepo(root: string, userRoot: string, repoId: string, uid: number): void {
+  initIngressRepo(root, uid);
+  signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
+  registerDaemonRepo({ canonicalRoot: root, repoId, userRoot, createConvenienceLinks: false });
+}
 
 test(
   "daemon ingress persists scrubbed provider JSONL while returning canonical results for both runtime kinds",
@@ -36,14 +63,7 @@ test(
       userRoot = path.join(parent, "user"),
       repoId = "runtime-provider-events",
       uid = process.getuid?.() ?? 0;
-    initIngressRepo(root, uid);
-    signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
-    registerDaemonRepo({
-      canonicalRoot: root,
-      repoId,
-      userRoot,
-      createConvenienceLinks: false,
-    });
+    registerOwnerIngressRepo(root, userRoot, repoId, uid);
     const claudeReleaseFile = path.join(parent, "claude-release");
     const installations = (["claude", "codex"] as const).map((kindId) => {
         const executablePath =
@@ -478,14 +498,7 @@ test("daemon ingress resumes the same provider session for Claude and Codex", { 
     userRoot = path.join(parent, "user"),
     repoId = "runtime-resume",
     uid = process.getuid?.() ?? 0;
-  initIngressRepo(root, uid);
-  signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
-  registerDaemonRepo({
-    canonicalRoot: root,
-    repoId,
-    userRoot,
-    createConvenienceLinks: false,
-  });
+  registerOwnerIngressRepo(root, userRoot, repoId, uid);
   const launches: {
       readonly kindId: string;
       readonly args: readonly string[];
@@ -685,14 +698,7 @@ test(
       repoId = "runtime-cancel",
       uid = process.getuid?.() ?? 0,
       lifecycle: DaemonLifecycleEntry[] = [];
-    initIngressRepo(root, uid);
-    signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
-    registerDaemonRepo({
-      canonicalRoot: root,
-      repoId,
-      userRoot,
-      createConvenienceLinks: false,
-    });
+    registerOwnerIngressRepo(root, userRoot, repoId, uid);
     const installation = installationFixture("codex", writeProviderStub(executablePath, "codex"));
     const auth = {
         transportKind: "unix-socket",
@@ -832,14 +838,7 @@ test("agy consumes only its closed stream-json event protocol", { timeout: 300_0
     version: "1.1.15",
     observedAt: "2026-08-19T00:00:00.000Z",
   };
-  initIngressRepo(root, uid);
-  signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
-  registerDaemonRepo({
-    canonicalRoot: root,
-    repoId,
-    userRoot,
-    createConvenienceLinks: false,
-  });
+  registerOwnerIngressRepo(root, userRoot, repoId, uid);
   const agyStub = writeProviderExecutable(
     path.join(parent, "agy-stub"),
     'if (process.argv.includes("models")) console.log("gemini-3.1-pro-low\\tfixture");\nelse process.exit(0);\n',
@@ -1008,9 +1007,7 @@ test(
           source: "unix-socket-filesystem-owner-boundary",
         },
       } as const;
-    initIngressRepo(root, uid);
-    signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
-    registerDaemonRepo({ canonicalRoot: root, repoId, userRoot, createConvenienceLinks: false });
+    registerOwnerIngressRepo(root, userRoot, repoId, uid);
     const host = await openDaemonHost({
         daemonId: "runtime-claude-effort-ingress",
         userRoot,
@@ -1190,3 +1187,596 @@ async function recordedArgs(argsPath: string): Promise<readonly string[]> {
     }
   }, watchFileArrival(argsPath));
 }
+
+// Consolidated verbatim from packages/daemon/test/runtime-spawn-admission-failure.integration.test.ts
+describe("runtime-spawn-admission-failure", () => {
+  for (const taskBound of [false, true])
+    for (const fault of ["credential issuance", "lost receipt", "unavailable acceptance"] as const)
+      test(`an accepted ${taskBound ? "task" : "session"} launch handles ${fault} failure`, async (t) => {
+        const root = mkdtempSync(path.join(tmpdir(), "ha-admission-failure-")),
+          repoId = taskBound ? "admission-task-failure" : "admission-session-failure",
+          binding = withPolicyGroup(
+            {
+              actor: { principal: { personId: "person-admission" }, executor: null },
+              source: { kind: "node" as const, nodeId: "edge-admission" },
+            },
+            "admin",
+          );
+        policyTestRealm.keycloak.node("edge-admission", "person-admission");
+        let injected = false,
+          launches = 0,
+          claimReleases = 0;
+        const issueOriginal = KeycloakPolicyAdapter.prototype.issueExecutionCredential;
+        t.mock.method(
+          KeycloakPolicyAdapter.prototype,
+          "issueExecutionCredential",
+          async function (
+            this: KeycloakPolicyAdapter,
+            token: string,
+            principal: Parameters<KeycloakPolicyAdapter["issueExecutionCredential"]>[1],
+          ) {
+            if (fault === "credential issuance" && !injected) {
+              assert.ok(
+                makeTaskEventReader({ rootDir: root, repoId })
+                  .read()
+                  .events.some((e) => e.type === "runtime_dispatch_requested"),
+                "identity failure occurs after the center accepts admission",
+              );
+              injected = true;
+              throw Object.assign(new Error("injected_execution_issuance_failure"), {
+                code: "keycloak_admin_rejected",
+                status: 503,
+              });
+            }
+            return issueOriginal.call(this, token, principal);
+          },
+        );
+        initIngressRepo(root, 0);
+        const cell = await openBootstrappedRepoCell({
+          repoId: workspaceId(repoId),
+          rootDir: canonicalRoot(root),
+          ownerId: repoId,
+        });
+        const resources: { spawner?: ReturnType<typeof makeRuntimeSpawner> } = {};
+        t.after(async () => {
+          await resources.spawner?.close();
+          await cell.close();
+          removeTempRepository(root);
+        });
+        let task: { taskId: string; executionId: string; packageRoot: string; claimOpId: string } | null = null;
+        if (taskBound) {
+          const taskId = "task-admission",
+            created = await cell.run(
+              { kind: "task-create", taskId, title: "Admission failure", presetId: "docs-task" },
+              binding,
+            );
+          assert.equal(created.outcome, "applied", JSON.stringify(created));
+          await waitForFixturePublication(cell, created.opId, binding);
+          await realizeTaskPlanFixture(
+            root,
+            String(created.packagePath),
+            (planPath) => cell.run({ kind: "doc-submit", paths: [planPath] }, { ...binding, source: "local" }),
+            "Admission failure",
+          );
+          const started = await cell.run({ kind: "task-start", taskId }, binding);
+          assert.equal(started.outcome, "applied", JSON.stringify(started));
+          task = {
+            taskId,
+            executionId: String(started.executionId),
+            claimOpId: started.opId,
+            packageRoot: path.join(root, "harness", String(created.packagePath)),
+          };
+        }
+        const spawner = makeRuntimeSpawner({
+          repoId,
+          rootDir: root,
+          daemonGeneration: 1,
+          runtimeNode: { nodeId: "edge-admission" },
+          runtimeDaemonRoute: {
+            userRoot: path.join(root, ".daemon-user"),
+            daemonId: repoId,
+            endpoint: path.join(root, "daemon.sock"),
+          },
+          stream: { publish: () => undefined },
+          now: () => new Date().toISOString(),
+          readSettings: () => ({ runtime: { allowedInstances: [definition.instanceId] } }) as never,
+          runtimeInstances: () => [
+            {
+              schemaVersion: 2,
+              instanceId: definition.instanceId,
+              name: "Admission worker",
+              kindId: definition.kindId,
+              installationId: definition.installationId,
+              providerId: definition.providerId,
+              models: [definition.model],
+              defaultModel: definition.model,
+              enabled: true,
+              permissionMode: "workspace-write",
+              codex: {},
+              authMode: definition.authMode,
+              authState: "configured",
+              authReadiness: { status: "ready", code: null, hint: null },
+              isolationState: "enforced",
+            },
+          ],
+          prepareLaunch: async (_instance, request) => ({
+            definition,
+            installation,
+            executablePath: installation.executablePath,
+            args: [],
+            env: process.env,
+            cwd: request.cwd,
+            prompt: request.prompt,
+          }),
+          launch: () => {
+            launches++;
+            assert.fail("an unacknowledged launch must not start a provider");
+          },
+          schedule: () => assert.fail("launch cleanup settles in its current turn"),
+          remote: {
+            executionCredential: () => assert.fail("no credential was delivered"),
+            taskContext: async (_taskId, _mission, _review, onClaimed) => {
+              assert.ok(task);
+              onClaimed?.(async () => {
+                claimReleases++;
+                const released = await cell.run(
+                  {
+                    kind: "task-release",
+                    taskId: task!.taskId,
+                    claimOpId: task!.claimOpId,
+                    reason: "Release unadmitted test claim.",
+                  },
+                  binding,
+                );
+                assert.ok(["applied", "no_changes"].includes(released.outcome), JSON.stringify(released));
+              });
+              return {
+                ...task,
+                mission: () => "Handle admission failure.",
+                planBody: null,
+                riskTier: "low",
+                riskTierFlowVersion: null,
+                profileId: null,
+                taskClass: "standard",
+                causalContext: null,
+                ownerReturnBody: null,
+                continuationContext: null,
+                reviewerNote: null,
+                worktree: null,
+              };
+            },
+            readRuntimeSession: async () => null,
+            readRuntimeSessions: async () => [],
+            readRuntimeDispatch: async () => assert.fail("a stale edge replica cannot prove admission"),
+            readDispatchLifecycle: (query) => {
+              if (injected && fault === "unavailable acceptance") throw new Error("injected acceptance read failure");
+              return cell.readDispatchLifecycle(query);
+            },
+            publish: async (draft) => {
+              const receipt = await cell.runtimeIngress({ kind: "event", ...draft }, binding);
+              if (draft.type === "runtime_dispatch_requested" && fault !== "credential issuance") {
+                injected = true;
+                throw new Error("injected receipt loss after commit");
+              }
+              return { event: (receipt.event as unknown as AgentRuntimeEventV1) ?? null, receipt };
+            },
+            archive: async () => assert.fail("failed preparation is not an archive"),
+          },
+        });
+        resources.spawner = spawner;
+        await assert.rejects(
+          spawner.spawn(
+            {
+              runtimeInstanceId: definition.instanceId,
+              prompt: "Never launch",
+              dispatchKey: fault,
+              ...(task ? { taskId: task.taskId } : {}),
+              cwd: { scope: "repo-root" },
+            },
+            binding,
+          ),
+          (error) => {
+            assert.equal(injected, true, `failure reached the intended post-commit boundary: ${String(error)}`);
+            return true;
+          },
+        );
+        assert.equal(injected, true, "fault reached the post-commit boundary");
+        assert.equal(launches, 0);
+        const events = makeTaskEventReader({ rootDir: root, repoId }).read().events,
+          dispatches = events.filter((event) => event.type === "runtime_dispatch_requested"),
+          starts = events.filter((event) => event.type === "runtime_session_started"),
+          outcomes = events.filter((event) => event.type === "runtime_session_outcome_observed");
+        assert.equal(dispatches.length, 1, "cleanup must not invent another dispatch");
+        assert.equal(starts.length, 1, "the center already accepted its session");
+        if (fault === "unavailable acceptance") {
+          assert.equal(outcomes.length, 0, "an unavailable center read cannot invent a settlement");
+          assert.ok(
+            readDispatchStream(root, dispatches[0]!.payload.dispatchId),
+            "keep the accepted attempt recoverable",
+          );
+          assert.equal(claimReleases, 0, "an unknown acceptance cannot release an acquired claim");
+          if (task) {
+            const shown = await cell.run({ kind: "task-show", taskId: task.taskId }, binding);
+            assert.ok(JSON.parse(String(shown.evidence)).lease);
+          }
+          return;
+        }
+        assert.equal(outcomes.length, 1, "the admitted attempt must settle despite the missing reply");
+        assert.equal(claimReleases, 0, "canonical settlement owns accepted claim release");
+        if (task) {
+          const shown = await cell.run({ kind: "task-show", taskId: task.taskId }, binding);
+          assert.equal(JSON.parse(String(shown.evidence)).lease, null);
+        }
+        const lifecycle = await cell.readDispatchLifecycle({
+          by: "dispatch",
+          dispatchIds: [dispatches[0]!.payload.dispatchId],
+        });
+        assert.equal(lifecycle.status, "ready");
+        if (lifecycle.status === "ready") {
+          assert.equal(lifecycle.rows[0]!.attempt.stopProof, "proven_stopped");
+          assert.equal(lifecycle.rows[0]!.groupPhase, "closed");
+        }
+      });
+
+  for (const sameOperation of [true, false])
+    test(`failed issuance on reused admission keeps its provider (same op=${sameOperation})`, async (t) => {
+      const root = mkdtempSync(path.join(tmpdir(), "ha-reused-admission-")),
+        repoId = `reused-admission-${sameOperation}`,
+        binding = withPolicyGroup(
+          {
+            actor: { principal: { personId: "person-admission" }, executor: null },
+            source: { kind: "node" as const, nodeId: "edge-admission" },
+          },
+          "admin",
+        );
+      initIngressRepo(root, 0);
+      const cell = await openBootstrappedRepoCell({
+        repoId: workspaceId(repoId),
+        rootDir: canonicalRoot(root),
+        ownerId: repoId,
+      });
+      t.after(async () => {
+        await cell.close();
+        removeTempRepository(root);
+      });
+      const artifact = runtimeDefinitionSnapshotArtifact(definition),
+        identity = runtimeDispatchIdentity(repoId, "existing"),
+        ingress = (opId: string) =>
+          cell.runtimeIngress(
+            {
+              kind: "event",
+              type: "runtime_dispatch_requested",
+              opId,
+              payload: {
+                ...identity,
+                instanceId: definition.instanceId,
+                installationId: installation.installationId,
+                kindId: definition.kindId,
+                dispatchKey: "existing",
+                definitionSnapshot: definition,
+                definitionSnapshotRef: artifact.ref,
+              },
+              resultBody: artifact.body,
+              dispatchContext: { role: null, taskId: null, executionId: null, launchGeneration: 1 },
+            },
+            binding,
+          );
+      assert.equal((await ingress("first-admission")).outcome, "applied");
+      const bound = await cell.runtimeIngress(
+        {
+          kind: "event",
+          type: "runtime_session_provider_bound",
+          opId: "provider-bound",
+          payload: {
+            runtimeSessionId: identity.runtimeSessionId,
+            providerSessionId: "existing-provider",
+            transcriptRef: "provider:codex/existing-provider",
+          },
+        },
+        binding,
+      );
+      assert.equal(bound.outcome, "applied", JSON.stringify(bound));
+      let injected = false;
+      const issueOriginal = KeycloakPolicyAdapter.prototype.issueExecutionCredential;
+      t.mock.method(
+        KeycloakPolicyAdapter.prototype,
+        "issueExecutionCredential",
+        async function (
+          this: KeycloakPolicyAdapter,
+          token: string,
+          principal: Parameters<KeycloakPolicyAdapter["issueExecutionCredential"]>[1],
+        ) {
+          if (!injected) {
+            injected = true;
+            throw Object.assign(new Error("injected_execution_issuance_failure"), {
+              code: "keycloak_admin_rejected",
+              status: 503,
+            });
+          }
+          return issueOriginal.call(this, token, principal);
+        },
+      );
+      await assert.rejects(ingress(sameOperation ? "first-admission" : "another-admission"));
+      assert.equal(injected, true);
+      const events = makeTaskEventReader({ rootDir: root, repoId }).read().events;
+      assert.equal(events.filter((event) => event.type === "runtime_dispatch_requested").length, 1);
+      assert.equal(
+        events.filter(
+          (event) => event.type === "runtime_session_exited" || event.type === "runtime_session_outcome_observed",
+        ).length,
+        0,
+        "an existing provider must not be settled as an unlaunched process",
+      );
+      const read = await cell.read("repo.agentRuntime.sessions.read", { runtimeSessionId: identity.runtimeSessionId });
+      assert.equal(read.session.providerSessionId, "existing-provider");
+    });
+});
+
+// Consolidated verbatim from packages/daemon/test/runtime-session-action.integration.test.ts
+describe("runtime-session-action", () => {
+  test("runtime spawn production helpers cannot append canonical events outside the catalog commit", () => {
+    const source = new URL("../src/", import.meta.url),
+      offenders = readdirSync(source)
+        .filter((name) => name.startsWith("runtime-spawn-") && name.endsWith(".ts"))
+        .filter((name) => /store\.append/u.test(readFileSync(new URL(name, source), "utf8")));
+    assert.deepEqual(offenders, []);
+  });
+
+  test("the center queue admits one RuntimeSession adoption generation and rejects its concurrent sibling", async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-runtime-session-action-")),
+      repoId = workspaceId("runtime-session-action"),
+      key = "dual-edge-runtime-session",
+      hash = createHash("sha256").update(`${repoId}\0${key}`).digest("hex"),
+      dispatchId = `dispatch_${hash.slice(0, 24)}`,
+      runtimeSessionId = `runtime_${hash.slice(24, 48)}`,
+      dispatchOpId = `runtime-spawn-${hash.slice(0, 32)}`,
+      source = { kind: "node", nodeId: "edge-a" } as const,
+      // Both nodes act for one person who holds every action here, so only the assignment fence can
+      // tell the two starts apart.
+      served = await serveKeycloak(),
+      binding: RepoCellBinding = {
+        actor: { principal: { personId: "person-edge" }, executor: null },
+        source,
+        identityAuthorization: {
+          session: {
+            personId: "person-edge",
+            accessToken: served.keycloak.account("person-edge"),
+            url: served.url,
+            realm: keycloakRealm,
+            clientId: "harness-center",
+          },
+          center: async () => ({
+            url: served.url,
+            realm: keycloakRealm,
+            clientId: "harness-center",
+            accessToken: "center-token",
+          }),
+        },
+        writerEpoch: 7,
+      },
+      foreignBinding: RepoCellBinding = {
+        ...binding,
+        source: { kind: "node", nodeId: "edge-b" },
+      },
+      definition = {
+        schema: "agent-definition-snapshot/v1",
+        configVersion: 1,
+        instanceId: "runtime-instance-a",
+        installationId: "runtime-installation-a",
+        kindId: "codex",
+        providerId: "openai",
+        model: "gpt-5.6-sol",
+        reasoningEffort: "high",
+        endpointKind: "official",
+        baseUrlHash: null,
+        authMode: "subscription",
+      } as const;
+    served.keycloak.permit(
+      "person-edge",
+      repoId,
+      actionDeclarations.map(({ kind }) => kind),
+    );
+    initRepo(rootDir);
+    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined = await openRepoCell({
+      repoId,
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "runtime-session-action-test",
+      mode: "remote-center",
+      now: monotonicClock(),
+      authorizationCenter: binding.identityAuthorization!.center,
+    });
+    try {
+      const dispatch = (opId: string) =>
+        cell.runtimeIngress(
+          {
+            kind: "event",
+            type: "runtime_dispatch_requested",
+            opId,
+            // A remote dispatch declares the admission context the center judges it by; a worker
+            // dispatch names its task scope and no reviewer role.
+            dispatchContext: { role: null, taskId: null, executionId: null },
+            payload: {
+              dispatchId,
+              runtimeSessionId,
+              instanceId: definition.instanceId,
+              installationId: definition.installationId,
+              kindId: definition.kindId,
+              dispatchKey: key,
+              definitionSnapshotRef: "artifact:runtime-definition/action-a",
+              definitionSnapshot: definition,
+            },
+          },
+          binding,
+        );
+      const [dispatched, concurrentDispatch] = await Promise.all([
+        dispatch(dispatchOpId),
+        dispatch("concurrent-edge-request"),
+      ]);
+      assert.equal(dispatched.outcome, "applied", JSON.stringify(dispatched));
+      assert.equal(concurrentDispatch.outcome, "applied", JSON.stringify(concurrentDispatch));
+      assert.equal(concurrentDispatch.reused, true);
+      await assert.rejects(
+        cell.runtimeIngress(
+          {
+            kind: "event",
+            type: "runtime_dispatch_requested",
+            opId: "different-content-request",
+            dispatchContext: { role: null, taskId: null, executionId: null },
+            payload: {
+              dispatchId,
+              runtimeSessionId,
+              instanceId: definition.instanceId,
+              installationId: definition.installationId,
+              kindId: definition.kindId,
+              dispatchKey: key,
+              definitionSnapshotRef: "artifact:runtime-definition/action-changed",
+              definitionSnapshot: definition,
+            },
+          },
+          binding,
+        ),
+        { code: "dispatch_key_conflict" },
+      );
+      // Two concurrent admissions into one attempt group with different dispatch keys: the center
+      // writer folds the first into the lifecycle aggregate before judging the second, so exactly one
+      // is appended and the other caller receives the aggregate's refusal, not an applied receipt.
+      const groupDispatch = (raceKey: string) => {
+        const raceHash = createHash("sha256").update(`${repoId}\0${raceKey}`).digest("hex");
+        return cell!.runtimeIngress(
+          {
+            kind: "event",
+            type: "runtime_dispatch_requested",
+            opId: `race-${raceKey}`,
+            dispatchContext: { role: null, taskId: null, executionId: null },
+            payload: {
+              dispatchId: `dispatch_${raceHash.slice(0, 24)}`,
+              runtimeSessionId: `runtime_${raceHash.slice(24, 48)}`,
+              instanceId: definition.instanceId,
+              installationId: definition.installationId,
+              kindId: definition.kindId,
+              dispatchKey: raceKey,
+              definitionSnapshotRef: "artifact:runtime-definition/action-a",
+              definitionSnapshot: definition,
+              attemptGroupId: "group-race",
+              attemptIndex: 0,
+            },
+          },
+          binding,
+        );
+      };
+      const raced = await Promise.allSettled([groupDispatch("race-one"), groupDispatch("race-two")]);
+      assert.deepEqual(
+        raced.map((result) =>
+          result.status === "fulfilled"
+            ? String((result.value as { outcome?: unknown }).outcome)
+            : String((result.reason as { code?: unknown }).code),
+        ),
+        ["applied", "dispatch_group_busy"],
+      );
+      const start = (opId: string, caller: RepoCellBinding) =>
+          cell.runtimeIngress(
+            {
+              kind: "event",
+              type: "runtime_session_started",
+              opId,
+              payload: {
+                runtimeSessionId,
+                instanceId: definition.instanceId,
+                installationId: definition.installationId,
+                kindId: definition.kindId,
+                definitionSnapshotRef: "artifact:runtime-definition/action-a",
+                launchGeneration: 7,
+                attachable: true,
+              },
+            },
+            caller,
+          ),
+        attempts = await Promise.allSettled([
+          start("runtime-start-edge-a", binding),
+          start("runtime-start-edge-b", foreignBinding),
+        ]);
+      assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 2);
+      const receipts = attempts.flatMap((attempt) => (attempt.status === "fulfilled" ? [attempt.value] : [])),
+        rejected = receipts.find(({ outcome }) => outcome === "op_rejected");
+      assert.equal(receipts.filter(({ outcome }) => outcome === "applied").length, 1);
+      assert.equal(rejected?.code, "execution_scope_mismatch");
+      assert.deepEqual(rejected?.unmetCriteria, [
+        {
+          ref: "runtime-session/node-fence",
+          failureCode: "execution_scope_mismatch",
+          explain: "The authenticated node and owner own the canonical dispatch that created this RuntimeSession.",
+        },
+      ]);
+      const newOwnerToken = served.keycloak.account("person-new-owner");
+      served.keycloak.permit(
+        "person-new-owner",
+        repoId,
+        actionDeclarations.map(({ kind }) => kind),
+      );
+      const changedOwner = await start("runtime-start-new-owner", {
+        ...binding,
+        actor: { principal: { personId: "person-new-owner" }, executor: null },
+        identityAuthorization: {
+          session: {
+            ...binding.identityAuthorization!.session!,
+            personId: "person-new-owner",
+            accessToken: newOwnerToken,
+          },
+        },
+      });
+      assert.equal(changedOwner.code, "execution_scope_mismatch");
+      await assert.rejects(
+        start("runtime-start-no-device-session", {
+          ...binding,
+          identityAuthorization: { center: binding.identityAuthorization!.center },
+        }),
+        { code: "authorization_denied" },
+        "center authority cannot replace a device session",
+      );
+      const stale = await start("runtime-start-stale-generation", binding);
+      assert.equal(stale.outcome, "no_changes");
+      const exited = await cell.runtimeIngress(
+        {
+          kind: "event",
+          type: "runtime_session_exited",
+          opId: "runtime-exit-before-liveness",
+          payload: { runtimeSessionId },
+        },
+        binding,
+      );
+      assert.equal(exited.outcome, "applied", JSON.stringify(exited));
+      const lateLiveness = await cell.runtimeIngress(
+        {
+          kind: "event",
+          type: "runtime_session_liveness_changed",
+          opId: "runtime-liveness-after-exit",
+          payload: { runtimeSessionId, liveness: "stale" },
+        },
+        binding,
+      );
+      assert.equal(lateLiveness.outcome, "op_rejected", JSON.stringify(lateLiveness));
+      assert.equal(lateLiveness.code, "runtime_session_transition_invalid");
+      await cell.close();
+      cell = undefined;
+      const store = makeTaskEventStore({ repoId, rootDir });
+      assert.equal(
+        store
+          .read()
+          .events.filter(
+            (event) => event.type === "runtime_session_started" && event.payload.runtimeSessionId === runtimeSessionId,
+          ).length,
+        1,
+      );
+      await store.drain();
+    } finally {
+      await cell?.close();
+      await served.close();
+      removeTempRepository(rootDir);
+    }
+  });
+
+  function monotonicClock(): () => string {
+    let tick = 0;
+    return () => `2026-09-01T00:00:${String(tick++).padStart(2, "0")}.000Z`;
+  }
+});

@@ -2745,6 +2745,151 @@
         "value": "packages/daemon/test/writer-terminal-registry.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/writer-supervisor-memory.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/runtime-adoption-ready.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn-lifecycle-dispatch.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-auth-ingress.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-instance-credentials.integration.test.ts; all 2 top-level test() + 4 t.test() subtest case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-callback-relay.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-handoff.integration.test.ts; all 8 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-dispatch-evidence.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-missing-dispatch-ruling.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-dispatch-permission-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-node-load.integration.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-dispatch-snapshot-identity.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-execution-target.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-escalation-resolve.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-missing-dispatch-ruling.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-exit-proxy.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-execution-logout.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-explicit-stop-start-adoption.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-handoff.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-handoff-product.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-execution-target.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-instance-list-read-path.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-node-load.integration.test.ts; all 6 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-observation-fault.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-node-load.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-prelaunch-selection.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-handoff.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-recovery-isolation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-fallback-review-prompt.integration.test.ts; all 11 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-resume-rejected-retry.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-fallback-review-prompt.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-review-terminal-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-fallback-review-boundaries.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-same-session-fault-resume.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-fallback-review-boundaries.integration.test.ts; all 1 top-level test() + 4 t.test() subtest case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-session-action.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn-provider-ingress.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-sessions-await-wake.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn-ingress-execution.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-spawn-admission-failure.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn-provider-ingress.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-spawn-handoff.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-handoff.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-spawn-ingress-binding.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-execution-logout.integration.test.ts; all 1 top-level test() + 13 t.test() subtest case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-spawn-provider-ingress-acp.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-instance-credentials.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-spawn-windows-cmd.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn-lifecycle-settlement.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-subscription-quota-rework.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-instance-credentials.integration.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-unbound-cli.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-subscription-quota-probe.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-worker-detachment.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn-lifecycle-settlement.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-worker-github-credentials.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-spawn.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/daemon/test/runtime-workspace-burst.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-execution-target.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
       }
     ],
     "overBudgetFiles": []
