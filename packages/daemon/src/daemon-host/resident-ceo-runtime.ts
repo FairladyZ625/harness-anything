@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { consumeKnownError, readDaemonRegistry } from "@harness-anything/kernel";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import {
   assertResidentCeoPrincipal,
   assertResidentCeoWakeActive,
@@ -838,6 +839,7 @@ export function createResidentCeoRuntimeController(input: {
 
   const watchResidentCeoInbox = (repoId: string, principalPersonId: string): void => {
     const watcherKey = residentCeoWatcherKey(repoId, principalPersonId);
+    const eventLimit = storageReadPolicy.defaultValue.pageSizes.one;
     mailboxPump.stopWatcher(watcherKey);
     if (context.closeSignal.aborted || context.closing) return;
 
@@ -936,7 +938,12 @@ export function createResidentCeoRuntimeController(input: {
             ).profile,
         });
         if (afterRevision === undefined) {
-          const page = await context.host.read(repoId, "repo.events.read", { afterRevision: 0, limit: 1 }, boundAuth);
+          const page = await context.host.read(
+            repoId,
+            "repo.events.read",
+            { afterRevision: 0, limit: eventLimit },
+            boundAuth,
+          );
           afterRevision = page.headRevision;
         }
         const receipt = await context.host.run(repoId, { kind: "peer-inbox", state: "OPEN", limit: 20 }, boundAuth);
@@ -1039,9 +1046,9 @@ export function createResidentCeoRuntimeController(input: {
           }
           afterRevision = undefined;
           consecutiveLagRetries = 0;
-        } else {
-          consecutiveLagRetries = 0;
+          return "continue";
         }
+        consecutiveLagRetries = 0;
 
         if (heartbeatEnabled && nextHeartbeat !== null) {
           const nowMs = currentNowMs();
@@ -1059,13 +1066,18 @@ export function createResidentCeoRuntimeController(input: {
         }
 
         const waitForEvents = async (waitMs: number): Promise<boolean> => {
-          const cursor: number = afterRevision ?? 0;
+          if (!afterRevision) {
+            // An empty ledger has no positive cursor. Park locally before probing the head again.
+            await sleepInterruptible(waitMs);
+            afterRevision = undefined;
+            return true;
+          }
           const started = Date.now();
           const wake = new AbortController();
           ctx.registerEventAbort(wake);
           const waitAuth = withResidentCeoSignal(auth, AbortSignal.any([signal, wake.signal]));
           const [pageSettled] = await Promise.allSettled([
-            context.host.read(repoId, "repo.events.read", { afterRevision: cursor, limit: 200, waitMs }, waitAuth),
+            context.host.read(repoId, "repo.events.read", { afterRevision, limit: eventLimit, waitMs }, waitAuth),
           ]);
           ctx.registerEventAbort(null);
           if (pageSettled.status === "rejected") {
@@ -1074,7 +1086,8 @@ export function createResidentCeoRuntimeController(input: {
             throw pageSettled.reason;
           }
           const page = pageSettled.value;
-          afterRevision = page.nextAfterRevision;
+          // Events only wake this watcher. The next inbox read supplies the full current state.
+          afterRevision = Math.max(page.headRevision, page.nextAfterRevision);
           if (page.events.length > 0) return true;
           if (Date.now() - started < waitMs) {
             const slept = await sleepInterruptible(Math.max(1, waitMs - (Date.now() - started)));

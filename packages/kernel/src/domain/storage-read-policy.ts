@@ -6,11 +6,12 @@ export const storageReadPolicy = {
   ownerRef: "host",
   unit: "rows / milliseconds / revisions / runtimes / bytes / entries",
   bounds:
-    "Safe integer limits >=1 and revisions >=0; endpoint ceilings remain 64, 500 and 2048 rows; per-worker SQLite read-runtime LRU capacity is 8 repositories (32 total across 4 read workers); daemon pre-serialized watermark read-cache limits are 64 MiB total, 512 entries, and 4 MiB per entry; home overview per-repo bounded concurrency is 6 (dec_25C40712521008951E7EBDF56B/CH1).",
+    "Safe integer limits >=1 and revisions >=0; endpoint ceilings remain 64, 500 and 2048 rows; canonical event pages allow 4 MiB of UTF-8 JSON or one oversized event; per-worker SQLite read-runtime LRU capacity is 8 repositories (32 total across 4 read workers); daemon pre-serialized watermark read-cache limits are 64 MiB total, 512 entries, and 4 MiB per entry; home overview per-repo bounded concurrency is 6 (dec_25C40712521008951E7EBDF56B/CH1).",
   defaultValue: {
     minimumRows: 1,
     minimumRevision: 0,
     pageSizes: { standard: 500, summaries: 2048, sessions: 64, progress: 4096, one: 1 },
+    canonicalEventPageMaxBytes: 4 * 1024 * 1024,
     deadlines: {
       startup: 10_000,
       query: 30_000,

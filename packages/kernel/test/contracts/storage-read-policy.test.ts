@@ -24,6 +24,10 @@ test("storage read windows preserve endpoint ceilings and reject invalid rows an
   assert.equal(validateStorageReadWindow(Number.MAX_SAFE_INTEGER), true);
 });
 
+test("canonical event pages have a 4 MiB soft limit", () => {
+  assert.equal(storageReadPolicy.defaultValue.canonicalEventPageMaxBytes, 4 * 1024 * 1024);
+});
+
 test("storage read policy declares per-worker SQLite read-runtime LRU capacity (dec_25C40712521008951E7EBDF56B/CH1)", () => {
   assert.equal(storageReadPolicy.defaultValue.readRuntimeCache.sqliteMaxPerWorker, 8);
 });
