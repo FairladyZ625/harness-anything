@@ -9,6 +9,7 @@ import {
   cli,
   createRuntimeFixture,
   eventuallyFile,
+  eventuallyMaterializationSettled,
   installIdentities,
   published,
   run,
@@ -18,13 +19,13 @@ import {
 
 test("Runtime report is archived after the worker submits its execution", { timeout: 300_000 }, async (context) => {
   const fixture = await createRuntimeFixture(context);
-  installIdentities(fixture.parent, fixture.root, fixture.env);
+  await installIdentities(fixture.parent, fixture.root, fixture.env);
   const { root, env } = fixture;
   const taskId = "task-runtime-archive",
     executionId = "exec-runtime-archive";
   const submittedTaskId = `${taskId}-submitted`,
     submittedExecutionId = `${executionId}-submitted`,
-    submittedTask = run(root, env, [
+    submittedTask = await run(root, env, [
       "task",
       "create",
       "--id",
@@ -37,14 +38,14 @@ test("Runtime report is archived after the worker submits its execution", { time
     ]),
     submittedPackagePath = String(submittedTask.workspacePackagePath),
     submittedPlanPath = `${submittedPackagePath}/task_plan.md`;
-  published(root, env, submittedTask);
+  await published(root, env, submittedTask);
   writeFileSync(path.join(root, submittedPlanPath), realizedPlan("Submitted runtime archive"));
-  run(root, env, ["doc", "sync", "--submit", "--path", submittedPlanPath]);
-  const started = run(root, env, ["task", "start", submittedTaskId, "--execution-id", submittedExecutionId]);
+  await run(root, env, ["doc", "sync", "--submit", "--path", submittedPlanPath]);
+  const started = await run(root, env, ["task", "start", submittedTaskId, "--execution-id", submittedExecutionId]);
   // The delivery commits below write repo Git directly, so the daemon must finish publishing the
   // cuts of the writes above first; otherwise the two HEAD writers race and git dies with
   // `cannot lock ref 'HEAD'`.
-  published(root, env, started);
+  await published(root, env, started);
   // This standard task submits a public code cut bound to the runtime cwd.
   const deliveryGit = (args: string[]) => {
     const result = spawnSync("git", args, { cwd: root, env, encoding: "utf8" });
@@ -62,7 +63,7 @@ test("Runtime report is archived after the worker submits its execution", { time
   deliveryGit(["add", "README.md"]);
   deliveryGit(["commit", "-m", "test: record runtime delivery"]);
   const submittedCut = { commitSha: deliveryGit(["rev-parse", "HEAD"]) };
-  const submittedRuntime = run(root, env, [
+  const submittedRuntime = await run(root, env, [
       "agent",
       "run",
       "terra",
@@ -79,7 +80,7 @@ test("Runtime report is archived after the worker submits its execution", { time
   await eventuallyFile(path.join(root, submittedReportPath));
   assert.equal(existsSync(path.join(root, submittedReportPath)), true);
   const submittedDispatch = (
-    run(root, env, ["task", "dispatches", submittedTaskId]).dispatches as Array<Record<string, unknown>>
+    (await run(root, env, ["task", "dispatches", submittedTaskId])).dispatches as Array<Record<string, unknown>>
   ).find((row) => row.dispatchId === submittedDispatchId);
   assert.equal(submittedDispatch?.reportPath, submittedReportPath);
 });
@@ -91,14 +92,14 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
   await context.test(
     "CLI discovers instances, runs direct prompts, resumes and streams with status retrieval",
     { timeout: 300_000 },
-    () => {
-      const { artifactRoot } = seedTask(root, env, "direct");
-      const inventory = run(root, env, ["runtime", "instance", "list"]),
+    async () => {
+      const { artifactRoot } = await seedTask(root, env, "direct");
+      const inventory = await run(root, env, ["runtime", "instance", "list"]),
         installation = (inventory.installations as Array<Record<string, unknown>>).find(
           (row) => row.kindId === "codex" && row.version === `codex ${version}`,
         );
       assert.ok(installation, JSON.stringify(inventory));
-      const missingInstance = runMaybe(root, env, [
+      const missingInstance = await runMaybe(root, env, [
         "runtime",
         "run",
         "missing-instance",
@@ -109,7 +110,14 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       assert.equal(missingInstance.status, 1);
       assert.equal(missingInstance.receipt.code, "runtime_instance_not_found");
       assert.equal(missingInstance.receipt.dispatchId, undefined);
-      const directPrompt = run(root, env, ["runtime", "run", "cli-worker", "--prompt", "file prompt", "--no-stream"]);
+      const directPrompt = await run(root, env, [
+        "runtime",
+        "run",
+        "cli-worker",
+        "--prompt",
+        "file prompt",
+        "--no-stream",
+      ]);
       assert.equal((directPrompt.result as Record<string, unknown>).text, "final:file prompt");
       for (const directory of ["missions", "dispatches", "reports"])
         assert.equal(
@@ -117,7 +125,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
           false,
           `${directory} must not exist without --task`,
         );
-      const resumed = run(root, env, [
+      const resumed = await run(root, env, [
         "runtime",
         "run",
         "cli-worker",
@@ -136,13 +144,19 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       );
       assert.equal(streamed.status, 0, streamed.stderr);
       assert.equal(streamed.stdout.trim(), "final:stream prompt");
-      const listed = run(root, env, ["runtime", "status", "--limit", "10"]),
+      const listed = await run(root, env, ["runtime", "status", "--limit", "10"]),
         sessions = listed.sessions as Array<Record<string, unknown>>;
       assert.equal(sessions.length, 3);
       assert.match(streamed.stderr, /\[message\] live:stream prompt/u, JSON.stringify(sessions));
-      const detail = run(root, env, ["runtime", "status", String(resumed.runtimeSessionId)]);
+      const detail = await run(root, env, ["runtime", "status", String(resumed.runtimeSessionId)]);
       assert.equal((detail.result as Record<string, unknown>).text, "resumed:provider-cli-session:second turn");
-      const waited = run(root, env, ["runtime", "status", String(resumed.runtimeSessionId), "--wait", "--no-stream"]);
+      const waited = await run(root, env, [
+        "runtime",
+        "status",
+        String(resumed.runtimeSessionId),
+        "--wait",
+        "--no-stream",
+      ]);
       assert.equal(waited.command, "runtime-status");
       assert.equal(waited.summary, "resumed:provider-cli-session:second turn");
     },
@@ -152,15 +166,15 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
     "Provider failures preserve reasons, redact secrets and publish failed task archives",
     { timeout: 300_000 },
     async (context) => {
-      installIdentities(parent, root, env);
-      const { taskId, executionId, packagePath, artifactRoot } = seedTask(root, env, "failure");
+      await installIdentities(parent, root, env);
+      const { taskId, executionId, packagePath, artifactRoot } = await seedTask(root, env, "failure");
       // This file's subject is the terminal record a provider failure leaves behind: its reason,
       // redaction, archive and resume hint. The retry ladder is provider-fallback.integration.test.ts's
       // subject, so pin it to zero rounds here and keep each failure one attempt. Repository settings
       // are principal-owned, so this write runs as the fixture's person, not its runtime executor.
-      run(root, { ...env, HARNESS_ACTOR: "" }, ["settings", "update", "--runtime-provider-max-retries", "0"]);
-      run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-      const emptyFailure = runMaybe(root, env, [
+      await run(root, { ...env, HARNESS_ACTOR: "" }, ["settings", "update", "--runtime-provider-max-retries", "0"]);
+      await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+      const emptyFailure = await runMaybe(root, env, [
         "runtime",
         "run",
         "cli-worker",
@@ -173,7 +187,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       assert.match(String(emptyFailure.receipt.reason), /^Provider exited with code 1 and produced no output\./u);
       assert.match(String(emptyFailure.receipt.summary), /^Provider exited with code 1 and produced no output\./u);
       const secret = "sk-runtime-secret-1234567890",
-        secretFailure = runMaybe(root, env, [
+        secretFailure = await runMaybe(root, env, [
           "runtime",
           "run",
           "cli-worker",
@@ -188,7 +202,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
         readFileSync(path.join(root, ".harness", "requests", "requests.jsonl"), "utf8"),
         new RegExp(secret, "u"),
       );
-      const structuredFailure = runMaybe(root, env, [
+      const structuredFailure = await runMaybe(root, env, [
         "runtime",
         "run",
         "cli-worker",
@@ -199,7 +213,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       assert.equal(structuredFailure.status, 1);
       assert.match(String(structuredFailure.receipt.reason), /structured provider failure/u);
       assert.doesNotMatch(JSON.stringify(structuredFailure.receipt), new RegExp(secret, "u"));
-      const quotaFailure = runMaybe(root, env, [
+      const quotaFailure = await runMaybe(root, env, [
         "runtime",
         "run",
         "cli-worker",
@@ -229,13 +243,13 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
           dispatches: [{ instance: "cli-worker", prompt: "failure:empty" }],
         }),
       );
-      const failureBatch = runMaybe(root, env, ["runtime", "batch", "failure-batch.json"]);
+      const failureBatch = await runMaybe(root, env, ["runtime", "batch", "failure-batch.json"]);
       assert.equal(failureBatch.status, 1);
       const failureRow = (failureBatch.receipt.dispatches as Array<Record<string, unknown>>)[0]!;
       assert.equal(failureRow.code, "provider_exit");
       assert.match(String(failureRow.reason), /^Provider exited with code 1 and produced no output\./u);
-      run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-      const detachedFailure = run(root, env, [
+      await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+      const detachedFailure = await run(root, env, [
         "agent",
         "run",
         "terra",
@@ -247,7 +261,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
         taskId,
         "--detach",
       ]);
-      const failureWait = runMaybe(root, env, ["runtime", "status", "--task", taskId, "--wait", "--no-stream"]);
+      const failureWait = await runMaybe(root, env, ["runtime", "status", "--task", taskId, "--wait", "--no-stream"]);
       assert.equal(detachedFailure.outcome, "running");
       assert.equal(failureWait.status, 1, `${failureWait.stderr}\n${JSON.stringify(failureWait.receipt)}`);
       assert.equal(failureWait.receipt.outcome, "failed");
@@ -262,15 +276,13 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       assert.equal(failedRow?.dispatchPath, `${packagePath}/artifacts/dispatches/${detachedFailure.dispatchId}.json`);
       await eventuallyFile(path.join(artifactRoot, "reports", `${detachedFailure.dispatchId}.md`));
       const publishedFailureRow = (
-        runMaybe(root, env, ["task", "dispatches", taskId]).receipt.dispatches as Array<Record<string, unknown>>
+        (await runMaybe(root, env, ["task", "dispatches", taskId])).receipt.dispatches as Array<Record<string, unknown>>
       ).find((row) => row.dispatchId === detachedFailure.dispatchId);
       assert.equal(
         publishedFailureRow?.reportPath,
         `${packagePath}/artifacts/reports/${detachedFailure.dispatchId}.md`,
       );
-      const healthAfterRuntimeFailure = (
-        run(root, env, ["daemon", "status"]).repos as Array<Record<string, unknown>>
-      )[0]?.materialization as Record<string, unknown>;
+      const healthAfterRuntimeFailure = await eventuallyMaterializationSettled(root, env);
       assert.equal(healthAfterRuntimeFailure.state, "ok", JSON.stringify(healthAfterRuntimeFailure));
       context.diagnostic(
         `detach -> task wait failure: ${JSON.stringify({
@@ -289,7 +301,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
     async (context) => {
       const taskId = "task-runtime-automatic-lease";
       const automaticTaskId = `${taskId}-automatic`;
-      const automaticTask = run(root, env, [
+      const automaticTask = await run(root, env, [
         "task",
         "create",
         "--id",
@@ -301,7 +313,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       const automaticPackagePath = String(automaticTask.workspacePackagePath),
         automaticPlanPath = `${automaticPackagePath}/task_plan.md`,
         oneSectionMissing = realizedPlan("Automatic lease").replace(/\n\n## Constraints\n\n[^\n]+/u, "");
-      published(root, env, automaticTask);
+      await published(root, env, automaticTask);
       writeFileSync(path.join(root, automaticPlanPath), oneSectionMissing);
       const automaticArgs = [
           "agent",
@@ -315,7 +327,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
           automaticTaskId,
           "--detach",
         ],
-        placeholderLease = runMaybe(root, env, automaticArgs);
+        placeholderLease = await runMaybe(root, env, automaticArgs);
       assert.equal(placeholderLease.status, 1);
       assert.equal(placeholderLease.receipt.code, "plan_placeholder");
       assert.deepEqual(placeholderLease.receipt.diagnostic, {
@@ -325,8 +337,8 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
         missingSections: [{ section: "Constraints", reason: "empty" }],
       });
       writeFileSync(path.join(root, automaticPackagePath, "task_plan.md"), realizedPlan("Automatic lease"));
-      const automaticPlanSync = run(root, env, ["doc", "sync", "--submit", "--path", automaticPlanPath]);
-      const automaticLease = runMaybe(root, env, automaticArgs);
+      const automaticPlanSync = await run(root, env, ["doc", "sync", "--submit", "--path", automaticPlanPath]);
+      const automaticLease = await runMaybe(root, env, automaticArgs);
       assert.equal(automaticLease.status, 0, JSON.stringify(automaticLease));
       assert.equal(automaticLease.receipt.outcome, "running");
       assert.equal(typeof automaticLease.receipt.dispatchId, "string");
@@ -346,7 +358,7 @@ test("CLI runtime prompts and provider outcomes share a daemon", { timeout: 300_
       );
       // This case owns the detached session and settles it before its daemon is torn down. The stub
       // worker delivers nothing on the task, so the settled outcome is unknown and the wait exits 1.
-      runMaybe(root, env, [
+      await runMaybe(root, env, [
         "runtime",
         "status",
         String(automaticLease.receipt.runtimeSessionId),

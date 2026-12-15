@@ -15,7 +15,8 @@ import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
-import { ownDaemonFixture, waitForDaemonProcessExitSync } from "./daemon-cleanup.fixture.ts";
+import { ownDaemonFixture, waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -72,10 +73,10 @@ export function residentCliFixture() {
     daemonId: "default",
     env: { ...env, HOME: path.join(parent, ".home"), HARNESS_DAEMON_USER_ROOT: userRoot },
   });
-  const start = () => {
+  const start = async () => {
     if (pid === null) {
       // Keep the daemon's cwd/HOME alive after individual repository roots are removed.
-      assert.equal(run(parent, userRoot, ["daemon", "start", "--service"]).ok, true);
+      assert.equal((await run(parent, userRoot, ["daemon", "start", "--service"])).ok, true);
       pid = readDaemonPid(userRoot, "default");
       assert.ok(pid, "the resident fixture must publish its pid");
     }
@@ -86,21 +87,21 @@ export function residentCliFixture() {
       const fixture = await setup(t, userRoot),
         repoId = `resident-${++scenario}`;
       await authorize(userRoot, [repoId]);
-      start();
+      await start();
       return { ...fixture, repoId };
     },
     setupEmpty: async (t: TestContext, repoId = "fresh") => {
       const fixture = await setupEmpty(t, repoId, userRoot);
-      start();
+      await start();
       return fixture;
     },
-    release: (root: string) => {
+    release: async (root: string) => {
       const registry = readDaemonRegistry({ userRoot });
       for (const repo of [...registry.repos, ...registry.invalidRepos]) {
         if (repo.canonicalRoot === null || !isPathInside(root, repo.canonicalRoot)) continue;
         // The real unbind waits for closeCell before removing the registration. Its receipt
         // therefore precedes Windows directory removal, including reader-handle release.
-        assert.equal(run(repo.canonicalRoot, userRoot, ["repo", "unbind", repo.repoId]).ok, true);
+        assert.equal((await run(repo.canonicalRoot, userRoot, ["repo", "unbind", repo.repoId])).ok, true);
       }
       assert.equal(readDaemonPid(userRoot, "default"), pid, "unbinding a scenario must preserve the service");
     },
@@ -223,26 +224,33 @@ export async function register(root: string, userRoot: string, repoId: string, e
   await seeded?.drain();
 
   assert.equal(
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"], entry).ok,
+    (await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"], entry))
+      .ok,
     true,
   );
 }
-export function run(root: string, userRoot: string, args: readonly string[], entry = cli): Record<string, unknown> {
-  const result = runMaybe(root, userRoot, args, entry);
+export async function run(
+  root: string,
+  userRoot: string,
+  args: readonly string[],
+  entry = cli,
+): Promise<Record<string, unknown>> {
+  const result = await runMaybe(root, userRoot, args, entry);
   if (result.status !== 0) assert.fail(`${result.stderr}\n${JSON.stringify(result.receipt)}${daemonLogTail(userRoot)}`);
   return result.receipt;
 }
 // The human face of the same CLI: no --json, so the assertions read exactly what a person reads.
-export function runText(root: string, userRoot: string, args: readonly string[]): string {
+export async function runText(root: string, userRoot: string, args: readonly string[]): Promise<string> {
   const { HARNESS_ACTOR: _actor, ...baseEnv } = process.env;
-  const result = spawnSync(process.execPath, [cli, "--root", root, ...args], {
-    encoding: "utf8",
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", root, ...args],
     env: {
       ...baseEnv,
       HOME: path.join(root, ".home"),
       GIT_CONFIG_GLOBAL: "/dev/null",
       HARNESS_DAEMON_USER_ROOT: userRoot,
     },
+    replaceEnv: true,
   });
   assert.equal(result.status, 0, `${result.stderr}${daemonLogTail(userRoot)}`);
   return result.stdout;
@@ -254,12 +262,12 @@ function daemonLogTail(userRoot: string): string {
   return `\n${log} (last lines):\n${readFileSync(log, "utf8").trimEnd().split("\n").slice(-20).join("\n")}`;
 }
 // Writes return at durable acceptance; a test that reads Git or the worktree waits for both followers explicitly.
-export function settleFollower(
+export async function settleFollower(
   root: string,
   userRoot: string,
   receipt: Record<string, unknown>,
-): Record<string, unknown> {
-  const settled = run(root, userRoot, [
+): Promise<Record<string, unknown>> {
+  const settled = await run(root, userRoot, [
     "receipt",
     "show",
     String(receipt.opId),
@@ -273,21 +281,34 @@ export function settleFollower(
   assert.equal((settled.worktree as { state: string }).state, "verified");
   return settled;
 }
-export function runMaybe(
+export async function runMaybe(
   root: string,
   userRoot: string,
   args: readonly string[],
   entry = cli,
-): { status: number | null; receipt: Record<string, unknown>; stderr: string } {
+): Promise<{ status: number | null; receipt: Record<string, unknown>; stderr: string }> {
   const { HARNESS_ACTOR: _actor, ...baseEnv } = process.env;
+  const env = {
+    ...baseEnv,
+    HOME: path.join(root, ".home"),
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    HARNESS_DAEMON_USER_ROOT: userRoot,
+  };
+  if (entry === cli) {
+    const result = await runCliInProcessWithOptions({
+      argv: ["--root", root, "--json", ...args],
+      env,
+      replaceEnv: true,
+    });
+    return {
+      status: result.status,
+      receipt: JSON.parse(result.stdout) as Record<string, unknown>,
+      stderr: result.stderr,
+    };
+  }
   const result = spawnSync(process.execPath, [entry, "--root", root, "--json", ...args], {
     encoding: "utf8",
-    env: {
-      ...baseEnv,
-      HOME: path.join(root, ".home"),
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      HARNESS_DAEMON_USER_ROOT: userRoot,
-    },
+    env,
   });
   return {
     status: result.status,
@@ -322,12 +343,20 @@ export function trackLedgerReaders() {
   };
 }
 
-export function stop(root: string, userRoot: string, entry = cli): void {
+export async function stop(root: string, userRoot: string, entry = cli): Promise<void> {
   const pid = readDaemonPid(userRoot, "default");
   if (pid === null) return;
-  spawnSync(process.execPath, [entry, "--root", root, "--json", "daemon", "stop", "--daemon-id", "default"], {
-    encoding: "utf8",
-    env: { ...process.env, HARNESS_DAEMON_USER_ROOT: userRoot },
-  });
-  waitForDaemonProcessExitSync(pid);
+  if (entry === cli) {
+    await runCliInProcessWithOptions({
+      argv: ["--root", root, "--json", "daemon", "stop", "--daemon-id", "default"],
+      env: { ...process.env, HARNESS_DAEMON_USER_ROOT: userRoot },
+      replaceEnv: true,
+    });
+  } else {
+    spawnSync(process.execPath, [entry, "--root", root, "--json", "daemon", "stop", "--daemon-id", "default"], {
+      encoding: "utf8",
+      env: { ...process.env, HARNESS_DAEMON_USER_ROOT: userRoot },
+    });
+  }
+  await waitForDaemonProcessExit(pid);
 }

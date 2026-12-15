@@ -18,6 +18,7 @@ import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const cli = path.resolve("packages/cli/src/index.ts"),
   clientCount = 8,
@@ -500,7 +501,9 @@ function parseCliReceipt(result: RunResult, command: string): Record<string, unk
   try {
     return JSON.parse(result.stdout) as Record<string, unknown>;
   } catch {
-    throw new Error(`${command} produced no receipt (exit ${result.status ?? "signal"}): ${result.stderr}`);
+    throw new Error(
+      `${command} produced no receipt (exit ${result.status ?? "signal"}, stdout=${JSON.stringify(result.stdout.slice(0, 400))}): ${result.stderr}`,
+    );
   }
 }
 
@@ -557,18 +560,28 @@ async function expectNoop(
   return receipt;
 }
 
-function runResult(
+async function runResult(
   fixture: Fixture,
   args: readonly string[],
   environment: NodeJS.ProcessEnv,
   input?: string,
   timeoutMs = 120_000,
 ): Promise<RunResult> {
+  if (input === undefined) {
+    const result = await runCliInProcessWithOptions({
+      argv: ["--root", fixture.root, "--json", ...args],
+      env: environment,
+      replaceEnv: true,
+      cwd: fixture.root,
+      timeoutMs,
+    });
+    return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, "--root", fixture.root, "--json", ...args], {
       cwd: fixture.root,
       env: environment,
-      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "",
       stderr = "";
@@ -586,7 +599,7 @@ function runResult(
       clearTimeout(timer);
       resolve({ status, stdout: stdout.trim(), stderr: stderr.trim() });
     });
-    if (input !== undefined) child.stdin.end(input);
+    child.stdin.end(input);
   });
 }
 

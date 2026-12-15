@@ -68,6 +68,8 @@ import { WRITE_RECEIPT_SCHEMA } from "@harness-anything/kernel/internal/domain/r
 import { validateWriteReceipt } from "../../kernel/test/contracts/receipt-acceptance.fixtures.ts";
 
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -142,14 +144,10 @@ function setup(authenticated = true): { parent: string; root: string; userRoot: 
 
 function setupRepository(parent: string, name: string): string {
   const root = path.join(parent, name);
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
-  writeFileSync(path.join(root, "README.md"), "# Fixture\n", "utf8");
   writeFileSync(path.join(root, "harness/harness.yaml"), "layout:\n  authoredRoot: harness\n", "utf8");
-
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "Autostart Test");
-  git(root, "config", "user.email", "autostart@example.test");
-  git(root, "add", "README.md", "harness/harness.yaml");
+  git(root, "add", "harness/harness.yaml");
   git(root, "commit", "--quiet", "-m", "fixture");
   return root;
 }
@@ -175,6 +173,70 @@ function run(root: string, userRoot: string, args: readonly string[], actor?: st
   });
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+async function runMaybeInProcess(
+  root: string,
+  userRoot: string,
+  args: readonly string[],
+  options: { readonly actor?: string; readonly json?: boolean; readonly env?: NodeJS.ProcessEnv } = {},
+): Promise<{ readonly status: number; readonly stdout: string; readonly stderr: string }> {
+  const json = options.json ?? true;
+  return runCliInProcessWithOptions({
+    argv: ["--root", root, ...(json ? ["--json"] : []), ...args],
+    env: options.env ?? cliEnv(root, userRoot, options.actor),
+    replaceEnv: true,
+  });
+}
+
+async function runInProcess(
+  root: string,
+  userRoot: string,
+  args: readonly string[],
+  actor?: string,
+): Promise<Record<string, unknown>> {
+  const result = await runMaybeInProcess(root, userRoot, args, { actor, json: true });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+async function registerInProcess(root: string, userRoot: string, repoId: string): Promise<void> {
+  assert.equal(
+    (
+      await runInProcess(root, userRoot, [
+        "init",
+        "--repo-id",
+        repoId,
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+      ])
+    ).ok,
+    true,
+  );
+}
+
+async function publishedInProcess(
+  root: string,
+  userRoot: string,
+  receipt: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const wait = ["--wait", "git_verified,worktree_visible", "--timeout-ms", "5000"];
+  return runInProcess(root, userRoot, ["receipt", "show", String(receipt.opId), ...wait]);
+}
+
+async function statusOfInProcess(root: string, userRoot: string, taskId: string): Promise<string> {
+  const shown = await runInProcess(root, userRoot, ["task", "show", taskId]);
+  return (JSON.parse(String(shown.evidence)) as { task: { status: string } }).task.status;
+}
+
+async function stopInProcess(root: string, userRoot: string): Promise<void> {
+  const pid = readDaemonPid(userRoot, "default");
+  if (pid !== null) {
+    await runMaybeInProcess(root, userRoot, ["daemon", "stop", "--daemon-id", "default"]);
+    await waitForProcessExit(pid, 10_000).catch(() => undefined);
+  }
 }
 
 // Writes return at durable acceptance; a test that reads Git or the worktree waits for both followers explicitly.
@@ -490,9 +552,13 @@ export {
   setup,
   setupRepository,
   register,
+  registerInProcess,
   registerSeeded,
   run,
+  runInProcess,
+  runMaybeInProcess,
   published,
+  publishedInProcess,
   waitForDaemonDown,
   waitForFileContent,
   waitForProcessExit,
@@ -500,7 +566,9 @@ export {
   processAlive,
   coded,
   stop,
+  stopInProcess,
   statusOf,
+  statusOfInProcess,
   git,
   escapeRegExp,
   seedLegacyTask,

@@ -1,13 +1,12 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { spawnKeycloak, signInAt } from "../../daemon/test/keycloak.fixtures.ts";
-import { fileURLToPath } from "node:url";
 import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
 import { event } from "../../storage/test/store/task-event-store.fixtures.ts";
 import { taskLifecycleWritePlan } from "@harness-anything/kernel";
@@ -15,8 +14,10 @@ import { activateEmptyCanonicalGeneration, makeTaskEventStore } from "@harness-a
 import { registerDaemonRepo } from "@harness-anything/storage";
 import { openPersistentWriterEpoch, readLedgerWriterEpoch } from "@harness-anything/storage";
 import { readDaemonPid } from "@harness-anything/daemon/internal/daemon-singleton";
-import { waitForDaemonProcessExitSync } from "./daemon-cleanup.fixture.ts";
+import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -29,32 +30,32 @@ for (const resource of ["offline-spawn", "restore-fence", "retention", "content-
     actions: ["ledger-backup", "ledger-restore-drill"],
   });
 
-const cli = fileURLToPath(new URL("../src/index.ts", import.meta.url));
-
-function invokeCli(argv: readonly string[], userRoot?: string): Record<string, unknown> {
-  const result = invokeCliResult(argv, userRoot);
+async function invokeCli(argv: readonly string[], userRoot?: string): Promise<Record<string, unknown>> {
+  const result = await invokeCliResult(argv, userRoot);
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   return JSON.parse(result.stdout.trim()) as Record<string, unknown>;
 }
-function invokeCliResult(argv: readonly string[], userRoot?: string) {
-  return spawnSync(process.execPath, [cli, ...argv, "--json"], {
-    encoding: "utf8",
+async function invokeCliResult(argv: readonly string[], userRoot?: string) {
+  return runCliInProcessWithOptions({
+    argv: [...argv, "--json"],
     env: { ...process.env, ...(userRoot ? { HARNESS_DAEMON_USER_ROOT: userRoot } : {}) },
+    replaceEnv: true,
   });
 }
-function stopFixtureDaemon(userRoot: string): void {
+async function stopFixtureDaemon(userRoot: string): Promise<void> {
   const pid = readDaemonPid(userRoot, "default");
   if (pid === null) return;
-  const stopped = invokeCliResult(["daemon", "stop", "--user-root", userRoot, "--daemon-id", "default"], userRoot);
+  const stopped = await invokeCliResult(
+    ["daemon", "stop", "--user-root", userRoot, "--daemon-id", "default"],
+    userRoot,
+  );
   assert.equal(stopped.status, 0, `${stopped.stderr}\n${stopped.stdout}`);
-  waitForDaemonProcessExitSync(pid);
+  await waitForDaemonProcessExit(pid);
 }
 function register(userRoot: string, root: string, repoId: string): void {
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   writeFileSync(path.join(root, "harness", "harness.yaml"), "layout:\n  authoredRoot: harness\n");
-  execFileSync("git", ["init", "-q"], { cwd: root });
-  execFileSync("git", ["config", "user.name", "Offline Storage Test"], { cwd: root });
-  execFileSync("git", ["config", "user.email", "offline-storage@example.test"], { cwd: root });
   execFileSync("git", ["add", "harness/harness.yaml"], { cwd: root });
   execFileSync("git", ["commit", "-qm", "initialize harness"], { cwd: root });
   realm.bind(userRoot);
@@ -81,36 +82,36 @@ async function seedNativeLedger(root: string, repoId: string): Promise<void> {
   }
 }
 
-test("daemon offline storage reports malformed invocations through the CLI", () => {
-  const result = invokeCliResult(["restore"]),
+test("daemon offline storage reports malformed invocations through the CLI", async () => {
+  const result = await invokeCliResult(["restore"]),
     receipt = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
   assert.equal(result.status, 1);
   assert.equal(receipt.code, "offline_storage_failed");
 });
 
-test("restore help describes both the daemon drill and offline recovery forms", () => {
+test("restore help describes both the daemon drill and offline recovery forms", async () => {
   for (const argv of [
     ["restore", "--help"],
     ["restore", "--help", "--json"],
   ]) {
-    const result = invokeCliResult(argv);
+    const result = await invokeCliResult(argv);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /ha restore --drill <backup-directory>/u);
     assert.match(result.stdout, /ha restore <backup-directory> --to <absolute-directory>/u);
   }
-  const drill = invokeCliResult(["restore", "--drill", "--help"]);
+  const drill = await invokeCliResult(["restore", "--drill", "--help"]);
   assert.equal(drill.status, 0, drill.stderr || drill.stdout);
   assert.match(drill.stdout, /ha restore --drill <backup-directory>/u);
   assert.doesNotMatch(drill.stdout, /ha restore <backup-directory> --to <absolute-directory>/u);
 });
 
-test("daemon backup rejects an unavailable registered source through human rendering", () => {
+test("daemon backup rejects an unavailable registered source through human rendering", async () => {
   const missingRoot = path.join(os.tmpdir(), `ha-cli-missing-root-${process.pid}-${Date.now()}`),
     backupDir = path.join(os.tmpdir(), `ha-cli-missing-backup-${process.pid}-${Date.now()}`),
     userRoot = mkdtempSync(path.join(os.tmpdir(), "ha-cli-missing-user-"));
   register(userRoot, missingRoot, "missing");
   removeTempRepository(missingRoot);
-  const result = invokeCliResult(["backup", backupDir, "--root", missingRoot], userRoot),
+  const result = await invokeCliResult(["backup", backupDir, "--root", missingRoot], userRoot),
     receipt = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
   try {
     assert.equal(result.status, 1);
@@ -120,7 +121,7 @@ test("daemon backup rejects an unavailable registered source through human rende
     assert.equal(rendered.stream, "stderr");
     assert.match(rendered.text, /daemon_spawn_root_missing/u);
   } finally {
-    stopFixtureDaemon(userRoot);
+    await stopFixtureDaemon(userRoot);
     removeTempRepository(backupDir);
     removeTempRepository(userRoot);
   }
@@ -137,13 +138,13 @@ test("CLI delegates backup and restore drill to the daemon while event tail stay
     const authority = openPersistentWriterEpoch({ stateRoot: path.join(userRoot, "fleet"), holderId: "test" });
     assert.equal(authority.acquire("offline-spawn").epoch, 1);
     authority.close();
-    const backup = invokeCli(["backup", backupDir, "--root", root], userRoot),
-      restore = invokeCli(
+    const backup = await invokeCli(["backup", backupDir, "--root", root], userRoot),
+      restore = await invokeCli(
         ["restore", "--drill", backupDir, "--root", root, "--shadow-parent", path.join(root, "drills")],
         userRoot,
       ),
-      restored = invokeCli(["restore", backupDir, "--to", restoredRoot], userRoot),
-      events = invokeCli(["events", "tail", "--root", root, "--since", "0"], userRoot);
+      restored = await invokeCli(["restore", backupDir, "--to", restoredRoot], userRoot),
+      events = await invokeCli(["events", "tail", "--root", root, "--since", "0"], userRoot);
     assert.equal(backup.schema, "ledger-backup-receipt/v1");
     assert.equal(backup.manifest, undefined);
     const manifest = JSON.parse(readFileSync(String(backup.manifestPath), "utf8")) as {
@@ -186,11 +187,11 @@ test("CLI delegates backup and restore drill to the daemon while event tail stay
       (events.events as readonly { type: string }[]).map((item) => item.type),
       [event.type],
     );
-    const repeated = invokeCliResult(["restore", backupDir, "--to", restoredRoot], userRoot);
+    const repeated = await invokeCliResult(["restore", backupDir, "--to", restoredRoot], userRoot);
     assert.equal(repeated.status, 1);
     assert.match(String((JSON.parse(repeated.stdout) as { hint: string }).hint), /already exists/u);
   } finally {
-    stopFixtureDaemon(userRoot);
+    await stopFixtureDaemon(userRoot);
     removeTempRepository(root);
     removeTempRepository(backupDir);
     removeTempRepository(restoredRoot);
@@ -226,21 +227,21 @@ test("real CLI refuses a backup whose accepted content is absent or has the wron
     } finally {
       await store.drain();
     }
-    invokeCli(["backup", backupDir, "--root", root], userRoot);
-    invokeCli(["restore", backupDir, "--to", path.join(parent, "healthy")], userRoot);
+    await invokeCli(["backup", backupDir, "--root", root], userRoot);
+    await invokeCli(["restore", backupDir, "--to", path.join(parent, "healthy")], userRoot);
     rmSync(object);
     for (const state of ["missing", "size"]) {
       if (state === "size") writeFileSync(object, "short");
-      const result = invokeCliResult(["backup", path.join(parent, state), "--root", root], userRoot);
+      const result = await invokeCliResult(["backup", path.join(parent, state), "--root", root], userRoot);
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stdout, new RegExp(`content object ${sha256} (is missing|size differs)`, "u"));
       console.log(`CONTENT_BACKUP_${state}=${result.stdout.trim()}`);
     }
     // Healthy frozen payload restores independently of the damaged live source.
-    invokeCli(["restore", backupDir, "--to", path.join(parent, "frozen")], userRoot);
+    await invokeCli(["restore", backupDir, "--to", path.join(parent, "frozen")], userRoot);
     const payloadObject = path.join(backupDir, "payload", path.relative(root, object));
     rmSync(payloadObject);
-    const lost = invokeCliResult(["restore", backupDir, "--to", path.join(parent, "lost")], userRoot);
+    const lost = await invokeCliResult(["restore", backupDir, "--to", path.join(parent, "lost")], userRoot);
     assert.equal(lost.status, 1);
     assert.match(lost.stdout, /inventory differs/u);
     const manifestPath = path.join(backupDir, "manifest.json"),
@@ -250,7 +251,7 @@ test("real CLI refuses a backup whose accepted content is absent or has the wron
         entry.path !== path.relative(path.join(backupDir, "payload"), payloadObject).split(path.sep).join("/"),
     );
     writeFileSync(manifestPath, JSON.stringify(manifest));
-    const incomplete = invokeCliResult(["restore", backupDir, "--to", path.join(parent, "incomplete")], userRoot),
+    const incomplete = await invokeCliResult(["restore", backupDir, "--to", path.join(parent, "incomplete")], userRoot),
       receipt = JSON.parse(incomplete.stdout);
     assert.equal(incomplete.status, 1);
     assert.equal(receipt.code, "offline_storage_failed");
@@ -258,7 +259,7 @@ test("real CLI refuses a backup whose accepted content is absent or has the wron
     assert.match(receipt.hint, new RegExp(`content object ${sha256} is missing`, "u"));
     console.log(`CONTENT_RESTORE=${incomplete.stdout.trim()}`);
   } finally {
-    stopFixtureDaemon(userRoot);
+    await stopFixtureDaemon(userRoot);
     removeTempRepository(parent);
   }
 });
@@ -271,11 +272,11 @@ test("offline restore --to leaves the serving daemon's writer epoch lease intact
   try {
     register(userRoot, root, "restore-fence");
     await seedNativeLedger(root, "restore-fence");
-    invokeCli(["backup", backupDir, "--root", root], userRoot);
+    await invokeCli(["backup", backupDir, "--root", root], userRoot);
     const stateRoot = path.join(userRoot, "fleet"),
       live = openPersistentWriterEpoch({ stateRoot, holderId: "live-daemon" }),
       lease = live.acquire("restore-fence"),
-      restored = invokeCli(["restore", backupDir, "--to", restoredRoot], userRoot);
+      restored = await invokeCli(["restore", backupDir, "--to", restoredRoot], userRoot);
     assert.equal(restored.schema, "ledger-restore-receipt/v1");
     live.assert("restore-fence", lease.epoch, lease.holderId);
     const successor = openPersistentWriterEpoch({ stateRoot, holderId: "restored-daemon" }),
@@ -288,7 +289,7 @@ test("offline restore --to leaves the serving daemon's writer epoch lease intact
     successor.close();
     live.close();
   } finally {
-    stopFixtureDaemon(userRoot);
+    await stopFixtureDaemon(userRoot);
     removeTempRepository(root);
     removeTempRepository(backupDir);
     removeTempRepository(restoredRoot);
@@ -296,7 +297,7 @@ test("offline restore --to leaves the serving daemon's writer epoch lease intact
   }
 });
 
-test("CLI backup receipt stays below spawnSync's default buffer for a manifest above it", () => {
+test("CLI backup receipt stays below spawnSync's default buffer for a manifest above it", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "ha-cli-offline-large-")),
     backupDir = path.join(os.tmpdir(), `ha-cli-large-backup-${process.pid}-${Date.now()}`),
     userRoot = mkdtempSync(path.join(os.tmpdir(), "ha-cli-large-user-"));
@@ -307,7 +308,7 @@ test("CLI backup receipt stays below spawnSync's default buffer for a manifest a
     mkdirSync(entries);
     for (let index = 0; index < 10_000; index += 1)
       writeFileSync(path.join(entries, `entry-${String(index).padStart(5, "0")}-${"x".repeat(120)}.txt`), "x\n");
-    const backupResult = invokeCliResult(["backup", backupDir, "--root", root], userRoot);
+    const backupResult = await invokeCliResult(["backup", backupDir, "--root", root], userRoot);
     assert.equal(backupResult.status, 0, backupResult.stderr || backupResult.stdout);
     const receipt = JSON.parse(backupResult.stdout.trim()) as Record<string, unknown>,
       manifest = readFileSync(String(receipt.manifestPath));
@@ -318,7 +319,7 @@ test("CLI backup receipt stays below spawnSync's default buffer for a manifest a
       Buffer.byteLength(backupResult.stdout) < 1_024 * 1_024,
       `receipt=${Buffer.byteLength(backupResult.stdout)}`,
     );
-    const drill = invokeCliResult(
+    const drill = await invokeCliResult(
       ["restore", "--drill", backupDir, "--root", root, "--shadow-parent", path.join(root, "drills")],
       userRoot,
     );
@@ -329,7 +330,7 @@ test("CLI backup receipt stays below spawnSync's default buffer for a manifest a
         JSON.stringify({ manifestBytes: manifest.byteLength, receiptBytes: Buffer.byteLength(backupResult.stdout) }),
     );
   } finally {
-    stopFixtureDaemon(userRoot);
+    await stopFixtureDaemon(userRoot);
     removeTempRepository(root);
     removeTempRepository(backupDir);
     removeTempRepository(userRoot);
@@ -344,11 +345,11 @@ test("daemon restore drill reads retention from harness.yaml and defaults to thr
   try {
     register(userRoot, root, "retention");
     await seedNativeLedger(root, "retention");
-    invokeCli(["backup", backupDir, "--root", root], userRoot);
+    await invokeCli(["backup", backupDir, "--root", root], userRoot);
     writeFileSync(path.join(root, "harness", "harness.yaml"), "settings:\n  restoreDrillRetention: 1\n");
     for (let index = 0; index < 2; index += 1)
-      invokeCli(["restore", "--drill", backupDir, "--root", root, "--shadow-parent", shadowParent], userRoot);
-    const configured = invokeCli(
+      await invokeCli(["restore", "--drill", backupDir, "--root", root, "--shadow-parent", shadowParent], userRoot);
+    const configured = await invokeCli(
       ["restore", "--drill", backupDir, "--root", root, "--shadow-parent", shadowParent],
       userRoot,
     );
@@ -356,15 +357,15 @@ test("daemon restore drill reads retention from harness.yaml and defaults to thr
 
     writeFileSync(path.join(root, "harness", "harness.yaml"), "settings:\n");
     for (let index = 0; index < 4; index += 1)
-      invokeCli(["restore", "--drill", backupDir, "--root", root, "--shadow-parent", shadowParent], userRoot);
-    const defaulted = invokeCli(
+      await invokeCli(["restore", "--drill", backupDir, "--root", root, "--shadow-parent", shadowParent], userRoot);
+    const defaulted = await invokeCli(
       ["restore", "--drill", backupDir, "--root", root, "--shadow-parent", shadowParent],
       userRoot,
     );
     assert.equal((defaulted.removedShadowRoots as readonly string[]).length, 1);
     assert.equal(readdirSync(shadowParent).filter((entry) => entry.startsWith("restore-drill-")).length, 3);
   } finally {
-    stopFixtureDaemon(userRoot);
+    await stopFixtureDaemon(userRoot);
     removeTempRepository(root);
     removeTempRepository(backupDir);
     removeTempRepository(userRoot);

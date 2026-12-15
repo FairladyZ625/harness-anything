@@ -1,12 +1,10 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import path from "node:path";
 import test from "node:test";
-import { promisify } from "node:util";
 import { createJsonRpcProtocolServer, createUnixSocketTransportServer } from "@harness-anything/daemon";
 import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/client/local-daemon-target";
 import { openResidentCeoDaemonHarness } from "../../daemon/test/fixtures/daemon-pilot-harness.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 test(
   "CLI over the local daemon socket submits, retries, inspects and cancels a single delegation",
@@ -29,20 +27,19 @@ test(
     });
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("HARNESS_")));
     const invoke = async (...args: string[]) => {
-      const { stdout } = await promisify(execFile)(
-        process.execPath,
-        [path.resolve("packages/cli/src/index.ts"), "--root", h.rootDir, "--json", "ceo", ...args],
-        {
-          env: {
-            ...env,
-            HARNESS_DAEMON_USER_ROOT: h.userRoot,
-            HARNESS_DAEMON_ID: h.repoId,
-            HARNESS_DAEMON_ENDPOINT: socketPath,
-            HARNESS_DAEMON_REPO_ID: h.repoId,
-          },
-          timeout: 30000,
+      const { status, stdout, stderr } = await runCliInProcessWithOptions({
+        argv: ["--root", h.rootDir, "--json", "ceo", ...args],
+        env: {
+          ...env,
+          HARNESS_DAEMON_USER_ROOT: h.userRoot,
+          HARNESS_DAEMON_ID: h.repoId,
+          HARNESS_DAEMON_ENDPOINT: socketPath,
+          HARNESS_DAEMON_REPO_ID: h.repoId,
         },
-      );
+        replaceEnv: true,
+        timeoutMs: 30000,
+      });
+      assert.equal(status, 0, `${stderr}\n${stdout}`);
       const result = JSON.parse(stdout);
       assert.equal(result.ok, true, stdout);
       return result;

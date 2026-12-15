@@ -18,7 +18,7 @@ import { installIdentities, runAsync, runMaybe, seedTask } from "./runtime-cli.f
 test("ha work list presents a planned work as active once a subtask starts", async (context) => {
   const { root, env } = await createRuntimeFixture(context);
   gitRepository(root);
-  assert.equal(run(root, env, ["daemon", "stop"]).ok, true);
+  assert.equal((await run(root, env, ["daemon", "stop"])).ok, true);
   let decisionId: string;
   try {
     const cell = await openBootstrappedRepoCell({
@@ -39,31 +39,42 @@ test("ha work list presents a planned work as active once a subtask starts", asy
       await cell.close();
     }
   } finally {
-    assert.equal(run(root, env, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(root, env, ["daemon", "start", "--service"])).ok, true);
   }
-  const seed = (taskId: string, title: string, extra: readonly string[] = []) => {
-    const created = run(root, env, ["task", "create", "--id", taskId, "--admin", "--title", title, ...extra]),
+  const seed = async (taskId: string, title: string, extra: readonly string[] = []) => {
+    const created = await run(root, env, ["task", "create", "--id", taskId, "--admin", "--title", title, ...extra]),
       packagePath = String(created.workspacePackagePath);
-    published(root, env, created);
+    await published(root, env, created);
     writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedTaskPlan(title));
-    run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+    await run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
     return taskId;
   };
-  const work = seed("task-work-status-root", "工作状态派生验收", ["--task-class", "work", "--decision", decisionId]);
-  seed("task-work-status-slice", "切片一", ["--work", work]);
-  const statusOf = () => {
-    const listed = run(root, env, ["work", "list", "--all"]) as unknown as {
+  const work = await seed("task-work-status-root", "工作状态派生验收", [
+    "--task-class",
+    "work",
+    "--decision",
+    decisionId,
+  ]);
+  await seed("task-work-status-slice", "切片一", ["--work", work]);
+  const statusOf = async () => {
+    const listed = (await run(root, env, ["work", "list", "--all"])) as unknown as {
       readonly rows: readonly { readonly taskId: string; readonly status: string }[];
     };
     return listed.rows.find((row) => row.taskId === work)!.status;
   };
-  assert.equal(statusOf(), "planned", "a work whose members have not started stays planned");
-  const started = run(root, env, ["task", "start", "task-work-status-slice", "--execution-id", "exec-work-status"]);
+  assert.equal(await statusOf(), "planned", "a work whose members have not started stays planned");
+  const started = await run(root, env, [
+    "task",
+    "start",
+    "task-work-status-slice",
+    "--execution-id",
+    "exec-work-status",
+  ]);
   assert.equal(started.outcome, "applied", JSON.stringify(started));
-  assert.equal(statusOf(), "active", "a subtask start moves the presented work status to active");
+  assert.equal(await statusOf(), "active", "a subtask start moves the presented work status to active");
   // The presentation derives active, but the root itself never runs an execution: task show reports
   // no executions and points at the subtree for completion instead of a root-level lifecycle move.
-  const shown = run(root, env, ["task", "show", work]) as unknown as { readonly evidence: string };
+  const shown = (await run(root, env, ["task", "show", work])) as unknown as { readonly evidence: string };
   assert.match(String(shown.evidence), /"executions":\[\]/u, "the root runs no execution of its own");
   assert.match(
     String(shown.evidence),
@@ -93,10 +104,10 @@ test(
   { timeout: 300_000 },
   async (context) => {
     const fixture = await createRuntimeFixture(context);
-    installIdentities(fixture.parent, fixture.root, fixture.env);
+    await installIdentities(fixture.parent, fixture.root, fixture.env);
     const { root, env } = fixture;
-    const { taskId, executionId, packagePath } = seedTask(root, env, "progress");
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const { taskId, executionId, packagePath } = await seedTask(root, env, "progress");
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     const concurrentProjectionReads = await Promise.all([
         ...Array.from({ length: 6 }, (_, index) =>
           runAsync(root, env, [
@@ -137,7 +148,7 @@ test(
     );
     const progressRun = progressResult.receipt,
       progressDispatchId = String((progressRun.spawn as Record<string, unknown>).dispatchId),
-      shownProgress = JSON.parse(String(run(root, env, ["task", "show", taskId]).evidence)) as {
+      shownProgress = JSON.parse(String((await run(root, env, ["task", "show", taskId])).evidence)) as {
         progress: Array<{
           actor: { executor: unknown };
           payload: { text: string; evidence: unknown[]; runtimeSessionId?: string };
@@ -160,7 +171,7 @@ test(
       shownProgress.progress.map((event) => event.payload.runtimeSessionId),
       [progressRun.runtimeSessionId, progressRun.runtimeSessionId],
     );
-    const unrelatedProgress = runMaybe(root, { ...env, HARNESS_ACTOR: "agent:unrelated-runtime" }, [
+    const unrelatedProgress = await runMaybe(root, { ...env, HARNESS_ACTOR: "agent:unrelated-runtime" }, [
       "task",
       "progress",
       "append",
@@ -172,7 +183,7 @@ test(
     ]);
     assert.equal(unrelatedProgress.status, 1);
     assert.equal(unrelatedProgress.receipt.code, "progress_lease_required");
-    const taskWait = runMaybe(root, env, ["runtime", "status", "--task", taskId, "--wait", "--no-stream"]);
+    const taskWait = await runMaybe(root, env, ["runtime", "status", "--task", taskId, "--wait", "--no-stream"]);
     assert.equal(taskWait.status, 1, `${taskWait.stderr}\n${JSON.stringify(taskWait.receipt)}`);
     assert.equal(taskWait.receipt.outcome, "stopped");
     const waitedRow = (taskWait.receipt.dispatches as Array<Record<string, unknown>>).find(

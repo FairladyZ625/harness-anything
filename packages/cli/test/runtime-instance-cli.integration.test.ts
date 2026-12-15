@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
 import { writeProviderExecutable } from "../../daemon/test/fixtures/runtime-stub.ts";
@@ -19,12 +18,10 @@ import {
   seedTask,
 } from "./runtime-cli.fixtures.ts";
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
-import { waitForDaemonProcessExitSync } from "./daemon-cleanup.fixture.ts";
+import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
-const cli = path.resolve("packages/cli/src/index.ts");
-
-test("real CLI performs machine runtime instance CRUD through an isolated resident daemon", () => {
+test("real CLI performs machine runtime instance CRUD through an isolated resident daemon", async () => {
   // Runtime installations are witnessed by scanning PATH for `claude`/`codex`, so the
   // fixture puts its own on PATH: asserting that some runtime happens to be installed
   // would assert a property of the host, which is false on every clean machine.
@@ -50,8 +47,8 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
     HARNESS_DAEMON_ID: "runtime-instance-test",
   };
   try {
-    assert.equal(run(root, env, ["daemon", "start", "--service"]).ok, true);
-    const initial = run(root, env, ["runtime", "instance", "list"]),
+    assert.equal((await run(root, env, ["daemon", "start", "--service"])).ok, true);
+    const initial = await run(root, env, ["runtime", "instance", "list"]),
       installations = initial.installations as Array<{
         installationId: string;
         kindId: "claude" | "codex";
@@ -61,7 +58,7 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
       ({ kindId, version }) => kindId === "codex" && version === `codex ${fixtureVersion}`,
     );
     assert.ok(installation, JSON.stringify(initial));
-    const created = run(root, env, [
+    const created = await run(root, env, [
       "runtime",
       "instance",
       "create",
@@ -93,9 +90,9 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
       "keychain:harness/cli-isolated",
     ]);
     assert.equal((created.instance as Record<string, unknown>).isolationState, "enforced");
-    const shown = run(root, env, ["runtime", "instance", "show", "cli-isolated"]),
-      probed = run(root, env, ["runtime", "instance", "show", "cli-isolated", "--probe"]),
-      listed = run(root, env, ["runtime", "instance", "list"]);
+    const shown = await run(root, env, ["runtime", "instance", "show", "cli-isolated"]),
+      probed = await run(root, env, ["runtime", "instance", "show", "cli-isolated", "--probe"]),
+      listed = await run(root, env, ["runtime", "instance", "list"]);
     // Background auth warmup can settle a legacy `keychain:` lookup between `create` and `show`
     // (synchronously on non-macOS hosts), moving authReadiness from `runtime_auth_not_checked` to
     // `runtime_credential_unavailable`. Assert every other field matches verbatim and validate
@@ -110,9 +107,10 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
       JSON.stringify(readinessRecord),
     );
     assert.equal((shown.instance as Record<string, unknown>).tier, 2);
-    run(root, env, ["runtime", "instance", "update", "cli-isolated", "--tier", "1"]);
+    await run(root, env, ["runtime", "instance", "update", "cli-isolated", "--tier", "1"]);
     assert.equal(
-      (run(root, env, ["runtime", "instance", "show", "cli-isolated"]).instance as Record<string, unknown>).tier,
+      ((await run(root, env, ["runtime", "instance", "show", "cli-isolated"])).instance as Record<string, unknown>)
+        .tier,
       1,
     );
     assert.deepEqual((shown.instance as Record<string, unknown>).configuration, {
@@ -130,21 +128,23 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
     assert.equal((shown.instance as Record<string, unknown>).mcpPolicy, "disabled");
     assert.match(renderCliReceipt(shown).text, /permissionMode: bypass/u);
     assert.match(renderCliReceipt(shown).text, /mcpPolicy: disabled/u);
-    run(root, env, ["runtime", "instance", "update", "cli-isolated", "--mcp-policy", "inherit"]);
+    await run(root, env, ["runtime", "instance", "update", "cli-isolated", "--mcp-policy", "inherit"]);
     assert.equal(
-      (run(root, env, ["runtime", "instance", "show", "cli-isolated"]).instance as Record<string, unknown>).mcpPolicy,
+      ((await run(root, env, ["runtime", "instance", "show", "cli-isolated"])).instance as Record<string, unknown>)
+        .mcpPolicy,
       "inherit",
     );
-    run(root, env, ["runtime", "instance", "update", "cli-isolated", "--mcp-policy", "disabled"]);
+    await run(root, env, ["runtime", "instance", "update", "cli-isolated", "--mcp-policy", "disabled"]);
     assert.equal(
-      (run(root, env, ["runtime", "instance", "show", "cli-isolated"]).instance as Record<string, unknown>).mcpPolicy,
+      ((await run(root, env, ["runtime", "instance", "show", "cli-isolated"])).instance as Record<string, unknown>)
+        .mcpPolicy,
       "disabled",
     );
     for (const permissionMode of ["bypass", "read-only", "workspace-write"]) {
-      run(root, env, ["runtime", "instance", "update", "cli-isolated", "--permission-mode", permissionMode]);
-      const updatedShow = run(root, env, ["runtime", "instance", "show", "cli-isolated"]),
-        updatedProbe = run(root, env, ["runtime", "instance", "show", "cli-isolated", "--probe"]),
-        updatedList = run(root, env, ["runtime", "instance", "list"]);
+      await run(root, env, ["runtime", "instance", "update", "cli-isolated", "--permission-mode", permissionMode]);
+      const updatedShow = await run(root, env, ["runtime", "instance", "show", "cli-isolated"]),
+        updatedProbe = await run(root, env, ["runtime", "instance", "show", "cli-isolated", "--probe"]),
+        updatedList = await run(root, env, ["runtime", "instance", "list"]);
       for (const receipt of [updatedShow, updatedProbe]) {
         assert.equal((receipt.instance as Record<string, unknown>).permissionMode, permissionMode);
         assert.match(renderCliReceipt(receipt).text, new RegExp(`permissionMode: ${permissionMode}`, "u"));
@@ -183,7 +183,7 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
     assert.doesNotMatch(`${readFileSync(target, "utf8")}\n${persisted}`, /Bearer |instance-secret|OPENAI_API_KEY/u);
     // dec_DA1602487428A58E8B446ECE38 CH1 / F-5A49386A: persisted enforced
     // Codex ACP rows must not block the real `ha runtime instance list --all` path.
-    run(root, env, [
+    await run(root, env, [
       "runtime",
       "instance",
       "create",
@@ -202,26 +202,29 @@ test("real CLI performs machine runtime instance CRUD through an isolated reside
       "--isolation",
       "enforced",
     ]);
-    const withAcp = run(root, env, ["runtime", "instance", "list", "--all"]);
+    const withAcp = await run(root, env, ["runtime", "instance", "list", "--all"]);
     assert.equal(withAcp.ok, true);
     assert.equal(
       (withAcp.instances as Array<Record<string, unknown>>).find((row) => row.instanceId === "cli-codex-acp")
         ?.isolationState,
       "enforced",
     );
-    run(root, env, ["runtime", "instance", "delete", "cli-codex-acp"]);
-    assert.equal(run(root, env, ["runtime", "instance", "delete", "cli-isolated"]).deletedInstanceId, "cli-isolated");
+    await run(root, env, ["runtime", "instance", "delete", "cli-codex-acp"]);
+    assert.equal(
+      (await run(root, env, ["runtime", "instance", "delete", "cli-isolated"])).deletedInstanceId,
+      "cli-isolated",
+    );
     assert.equal(existsSync(stateRoot), false);
-    const missing = runMaybe(root, env, ["runtime", "instance", "show", "cli-isolated"]);
+    const missing = await runMaybe(root, env, ["runtime", "instance", "show", "cli-isolated"]);
     assert.notEqual(missing.status, 0);
     assert.equal((missing.receipt.error as Record<string, unknown>).code, "runtime_instance_not_found");
   } finally {
-    stopRuntimeInstanceDaemon(root, userRoot, "runtime-instance-test", env);
+    await stopRuntimeInstanceDaemon(root, userRoot, "runtime-instance-test", env);
     removeTempRepository(root);
   }
 });
 
-test("real CLI runtime instance list/show/--probe displays subscription quota windows and reset timestamps end-to-end", () => {
+test("real CLI runtime instance list/show/--probe displays subscription quota windows and reset timestamps end-to-end", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-runtime-instance-quota-cli-")),
     userRoot = path.join(root, "user"),
     binRoot = path.join(root, "bin"),
@@ -264,8 +267,8 @@ test("real CLI runtime instance list/show/--probe displays subscription quota wi
     HARNESS_DAEMON_ID: "runtime-instance-quota-test",
   };
   try {
-    assert.equal(run(root, env, ["daemon", "start", "--service"]).ok, true);
-    run(root, env, [
+    assert.equal((await run(root, env, ["daemon", "start", "--service"])).ok, true);
+    await run(root, env, [
       "runtime",
       "instance",
       "create",
@@ -282,19 +285,19 @@ test("real CLI runtime instance list/show/--probe displays subscription quota wi
       "--auth",
       "subscription",
     ]);
-    const probed = run(root, env, ["runtime", "instance", "show", "cli-agy-quota", "--probe"]);
+    const probed = await run(root, env, ["runtime", "instance", "show", "cli-agy-quota", "--probe"]);
     assert.match(
       renderCliReceipt(probed).text,
       /quota: \[Ultra\] Gemini · 5h 72% \(resets 2026-11-28T00:00:00\.000Z\)/u,
     );
 
     // Cached non-probe list and show render the persisted quota column and reset window.
-    const listed = run(root, env, ["runtime", "instance", "list"]);
+    const listed = await run(root, env, ["runtime", "instance", "list"]);
     const renderedList = renderCliReceipt(listed).text;
     assert.match(renderedList, /\tQUOTA\n/u);
     assert.match(renderedList, /\[Ultra\] Gemini · 5h 72% \(resets 2026-11-28T00:00:00\.000Z\)/u);
 
-    const shown = run(root, env, ["runtime", "instance", "show", "cli-agy-quota"]);
+    const shown = await run(root, env, ["runtime", "instance", "show", "cli-agy-quota"]);
     assert.match(
       renderCliReceipt(shown).text,
       /quota: \[Ultra\] Gemini · 5h 72% \(resets 2026-11-28T00:00:00\.000Z\)/u,
@@ -321,7 +324,7 @@ test("real CLI runtime instance list/show/--probe displays subscription quota wi
       }),
       { mode: 0o600 },
     );
-    const expiredList = renderCliReceipt(run(root, env, ["runtime", "instance", "list"])).text;
+    const expiredList = renderCliReceipt(await run(root, env, ["runtime", "instance", "list"])).text;
     assert.match(expiredList, /cli-agy-quota\tCLI AGY Quota\tagy\tgemini-4-hydrogen-low\tenabled\tready\t-\t-/u);
 
     writeFileSync(
@@ -342,73 +345,50 @@ test("real CLI runtime instance list/show/--probe displays subscription quota wi
       }),
       { mode: 0o600 },
     );
-    const activeBothList = renderCliReceipt(run(root, env, ["runtime", "instance", "list"])).text;
+    const activeBothList = renderCliReceipt(await run(root, env, ["runtime", "instance", "list"])).text;
     assert.match(
       activeBothList,
       /cli-agy-quota\tCLI AGY Quota\tagy\tgemini-4-hydrogen-low\tenabled\tcooldown\tHTTP 503\t2099-01-01T05:00:00\.000Z/u,
     );
   } finally {
-    stopRuntimeInstanceDaemon(root, userRoot, "runtime-instance-quota-test", env);
+    await stopRuntimeInstanceDaemon(root, userRoot, "runtime-instance-quota-test", env);
     removeTempRepository(root);
   }
 });
 
-function stopRuntimeInstanceDaemon(root: string, userRoot: string, daemonId: string, env: NodeJS.ProcessEnv): void {
+async function stopRuntimeInstanceDaemon(
+  root: string,
+  userRoot: string,
+  daemonId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
   const pid = readDaemonPid(userRoot, daemonId);
   if (pid === null) return;
-  const stopped = runMaybe(root, env, ["daemon", "stop", "--daemon-id", daemonId]);
+  const stopped = await runMaybe(root, env, ["daemon", "stop", "--daemon-id", daemonId]);
   assert.equal(stopped.status, 0, `${stopped.stderr}\n${JSON.stringify(stopped.receipt)}`);
-  waitForDaemonProcessExitSync(pid);
+  await waitForDaemonProcessExit(pid);
 }
 
 const DEFAULT_CLI_SYNC_TIMEOUT_MS = 60_000;
 
-function run(root: string, env: NodeJS.ProcessEnv, args: readonly string[]): Record<string, unknown> {
-  const result = runMaybe(root, env, args);
-  assert.equal(result.status, 0, `${result.stderr}\n${JSON.stringify(result.receipt)}`);
-  return result.receipt;
+async function run(root: string, env: NodeJS.ProcessEnv, args: readonly string[]): Promise<Record<string, unknown>> {
+  return runRuntimeCli(root, env, args, DEFAULT_CLI_SYNC_TIMEOUT_MS);
 }
-function runMaybe(
+async function runMaybe(
   root: string,
   env: NodeJS.ProcessEnv,
   args: readonly string[],
   timeoutMs = DEFAULT_CLI_SYNC_TIMEOUT_MS,
-): { readonly status: number | null; readonly receipt: Record<string, unknown>; readonly stderr: string } {
-  const result = spawnSync(process.execPath, [cli, "--root", root, "--json", ...args], {
-    encoding: "utf8",
-    env,
-    timeout: timeoutMs,
-  });
-  if (result.error) {
-    throw new Error(
-      `CLI command ${JSON.stringify(args)} failed before exit (timeoutMs=${timeoutMs}, status=${String(result.status)}, signal=${String(result.signal)}): ${result.error.message}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
-      { cause: result.error },
-    );
-  }
-  let receipt: Record<string, unknown> = {};
-  if (result.stdout.trim()) {
-    try {
-      receipt = JSON.parse(result.stdout) as Record<string, unknown>;
-    } catch (error) {
-      throw new Error(
-        `CLI command ${JSON.stringify(args)} returned invalid JSON (status=${String(result.status)}, signal=${String(result.signal)}): ${error instanceof Error ? error.message : String(error)}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
-        { cause: error },
-      );
-    }
-  }
-  return {
-    status: result.status,
-    receipt,
-    stderr: result.stderr,
-  };
+): Promise<{ readonly status: number | null; readonly receipt: Record<string, unknown>; readonly stderr: string }> {
+  return runRuntimeCliMaybe(root, env, args, timeoutMs);
 }
 
 test("Repository writes commit while an exit callback is still running", { timeout: 300_000 }, async (context) => {
   const fixture = await createRuntimeFixture(context);
-  installIdentities(fixture.parent, fixture.root, fixture.env);
+  await installIdentities(fixture.parent, fixture.root, fixture.env);
   const { parent, root, env } = fixture;
-  const { taskId, executionId } = seedTask(root, env, "notification-queue");
-  runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+  const { taskId, executionId } = await seedTask(root, env, "notification-queue");
+  await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
   const notificationStarted = path.join(root, ".notify-hold-started"),
     notificationRelease = path.join(root, ".notify-hold-release"),
     notificationFinished = path.join(root, ".notify-hold-finished");
@@ -419,7 +399,7 @@ test("Repository writes commit while an exit callback is still running", { timeo
       'watcher.close(); fs.writeFileSync(".notify-hold-finished", "finished\\n"); }); ' +
       'fs.writeFileSync(".notify-hold-started", "started\\n");\n',
   );
-  const queueNotification = runRuntimeCli(root, env, [
+  const queueNotification = await runRuntimeCli(root, env, [
     "agent",
     "run",
     "terra",
@@ -433,7 +413,7 @@ test("Repository writes commit while an exit callback is still running", { timeo
     "--on-exit",
     holdNotifier,
   ]);
-  const queueSettled = runRuntimeCliMaybe(root, env, [
+  const queueSettled = await runRuntimeCliMaybe(root, env, [
     "runtime",
     "status",
     String(queueNotification.runtimeSessionId),
@@ -442,9 +422,9 @@ test("Repository writes commit while an exit callback is still running", { timeo
   ]);
   assert.equal(queueSettled.status, 1, "the no-delivery worker settles stopped and its wait exits 1");
   await eventuallyFile(notificationStarted);
-  runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+  await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
   const revisionBefore = makeTaskEventReader({ repoId: "runtime-cli", rootDir: root }).readHead()?.revision ?? 0,
-    queueWrite = runRuntimeCli(root, env, [
+    queueWrite = await runRuntimeCli(root, env, [
       "task",
       "progress",
       "append",

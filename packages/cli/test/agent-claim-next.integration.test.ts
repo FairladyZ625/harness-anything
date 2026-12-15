@@ -7,6 +7,7 @@ import { fleetNodeClaimFixture } from "../../daemon/test/fleet-node-claim.fixtur
 import type { JsonObject } from "@harness-anything/daemon/internal/protocol/json-rpc-types";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 import {
   createRuntimeFixture,
   eventuallyFile,
@@ -87,19 +88,11 @@ test(
   "real CLI socket entry reads candidates, starts through TLS, and reaches runtime spawn",
   { timeout: 120_000 },
   async (t) => {
-    const { spawn } = await import("node:child_process"),
-      path = await import("node:path"),
-      { createJsonRpcProtocolServer } = await import("@harness-anything/daemon"),
+    const { createJsonRpcProtocolServer } = await import("@harness-anything/daemon"),
       { createUnixSocketTransportServer } = await import("@harness-anything/daemon"),
       { localUserDaemonEndpoint } = await import("@harness-anything/daemon/internal/client/local-daemon-target");
-    // node:test runs t.after() hooks FIFO: register teardown before fleetNodeClaimFixture(t) so live
-    // CLI child processes are killed first, then the socket transport stops, and fixtures close last.
-    const activeChildren = new Set<ReturnType<typeof spawn>>(),
-      teardown: { transport?: ReturnType<typeof createUnixSocketTransportServer> } = {};
+    const teardown: { transport?: ReturnType<typeof createUnixSocketTransportServer> } = {};
     t.after(async () => {
-      for (const child of activeChildren) {
-        if (child.exitCode === null && child.signalCode === null) child.kill();
-      }
       if (teardown.transport) await teardown.transport.stop();
     });
     const f = await fleetNodeClaimFixture(t);
@@ -178,41 +171,19 @@ test(
     await transport.start();
     const invoke = async () => {
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("HARNESS_")));
-      const child = spawn(
-        process.execPath,
-        [path.resolve("packages/cli/src/index.ts"), "--root", f.repo, "--json", "agent", "run", "sol", "--claim-next"],
-        {
-          env: {
-            ...env,
-            HARNESS_DAEMON_USER_ROOT: userRoot,
-            HARNESS_DAEMON_ID: "claim-cli",
-            HARNESS_DAEMON_ENDPOINT: socketPath,
-            HARNESS_DAEMON_REPO_ID: "lease-repo",
-          },
-          stdio: ["ignore", "pipe", "pipe"],
+      const result = await runCliInProcessWithOptions({
+        argv: ["--root", f.repo, "--json", "agent", "run", "sol", "--claim-next"],
+        env: {
+          ...env,
+          HARNESS_DAEMON_USER_ROOT: userRoot,
+          HARNESS_DAEMON_ID: "claim-cli",
+          HARNESS_DAEMON_ENDPOINT: socketPath,
+          HARNESS_DAEMON_REPO_ID: "lease-repo",
         },
-      );
-      activeChildren.add(child);
-      let stdout = "",
-        stderr = "";
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk;
+        replaceEnv: true,
       });
-      child.stderr.on("data", (chunk) => {
-        stderr += chunk;
-      });
-      const code = await new Promise<number | null>((resolve, reject) => {
-        child.once("error", (error) => {
-          activeChildren.delete(child);
-          reject(error);
-        });
-        child.once("close", (exitCode) => {
-          activeChildren.delete(child);
-          resolve(exitCode);
-        });
-      });
-      assert.equal(code, 0, stderr + stdout);
-      return JSON.parse(stdout);
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      return JSON.parse(result.stdout);
     };
     assert.equal((await invoke()).outcome, "running");
     assert.equal((await invoke()).outcome, "empty");
@@ -226,12 +197,18 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { parent, root, env } = fixture;
-    installIdentities(parent, root, env);
-    const { taskId, executionId, packagePath, artifactRoot } = seedTask(root, env, "batch");
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    await installIdentities(parent, root, env);
+    const { taskId, executionId, packagePath, artifactRoot } = await seedTask(root, env, "batch");
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     mkdirSync(path.join(artifactRoot, "missions"), { recursive: true });
     writeFileSync(path.join(artifactRoot, "missions", "existing-mission.md"), "existing mission");
-    run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/artifacts/missions/existing-mission.md`]);
+    await run(root, env, [
+      "doc",
+      "sync",
+      "--submit",
+      "--path",
+      `${packagePath}/artifacts/missions/existing-mission.md`,
+    ]);
     const tracker = path.join(root, ".batch-tracker");
     writeFileSync(
       path.join(root, "batch.json"),
@@ -285,7 +262,7 @@ test(
         2,
       ),
     );
-    const batch = runMaybe(root, env, ["runtime", "batch", "batch.json"]);
+    const batch = await runMaybe(root, env, ["runtime", "batch", "batch.json"]);
     assert.equal(batch.status, 1, `${batch.stderr}\n${JSON.stringify(batch.receipt)}`);
     assert.equal(batch.receipt.command, "runtime-batch");
     // The no-delivery task workers settle stopped, so the batch aggregate reports partial_failure
@@ -331,7 +308,7 @@ test(
     );
     const batchDispatchIds = new Set(settledTaskBatchRows.map((row) => String(row.dispatchId))),
       batchDispatches = (
-        runMaybe(root, env, ["task", "dispatches", taskId]).receipt.dispatches as Array<Record<string, unknown>>
+        (await runMaybe(root, env, ["task", "dispatches", taskId])).receipt.dispatches as Array<Record<string, unknown>>
       ).filter((row) => batchDispatchIds.has(String(row.dispatchId)));
     assert.equal(batchDispatches.length, settledTaskBatchRows.length);
     assert.equal(

@@ -46,10 +46,10 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
   seedSettingsEvent({ rootDir: root, repoId });
   const reader = makeTaskEventReader({ rootDir: root, repoId });
   try {
-    startDaemon(root, userRoot);
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
-    run(root, userRoot, ["settings", "update", "--closeout-profile", "strict"]);
-    const created = run(root, userRoot, [
+    await startDaemon(root, userRoot);
+    await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
+    await run(root, userRoot, ["settings", "update", "--closeout-profile", "strict"]);
+    const created = await run(root, userRoot, [
       "task",
       "create",
       "--id",
@@ -62,14 +62,14 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
     ]);
     assert.equal(created.status, "accepted_durable", JSON.stringify(created));
     const packagePath = String(created.workspacePackagePath),
-      settled = settle(root, userRoot, String(created.opId));
+      settled = await settle(root, userRoot, String(created.opId));
     assert.equal((settled.git as { state: string }).state, "verified");
     assert.equal((settled.worktree as { state: string }).state, "verified");
     assert.equal((settled.acceptance as { cut: { generation: number } }).cut.generation, 3, JSON.stringify(settled));
 
     writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedPlan("Release Acceptance Chain"));
-    run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
-    run(root, userRoot, [
+    await run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+    await run(root, userRoot, [
       "fact",
       "record",
       "--task",
@@ -79,15 +79,15 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
       "--source",
       `test:${taskId}`,
     ]);
-    run(root, userRoot, ["task", "start", taskId, "--execution-id", executionId], worker);
+    await run(root, userRoot, ["task", "start", taskId, "--execution-id", executionId], worker);
     writeCloseout(root, packagePath, "The chain fixture executed once.");
     const reportFile = path.join(root, packagePath, "artifacts", "implementation.md");
     mkdirSync(path.dirname(reportFile), { recursive: true });
     writeFileSync(reportFile, "# Release acceptance\n\nThe public probe is the delivery target.\n");
     // The probe below commits repo Git directly, so the daemon must finish publishing this cut first;
     // otherwise the two HEAD writers race and git dies with `cannot lock ref 'HEAD'`.
-    const probePublication = run(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
-    settle(root, userRoot, String(probePublication.opId), worker);
+    const probePublication = await run(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
+    await settle(root, userRoot, String(probePublication.opId), worker);
 
     // The code delivery belongs to the task's bound checkout; ledger publication uses the center checkout.
     const workerRoot = path.join(root, ".worktrees", taskId);
@@ -97,12 +97,12 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
     git(workerRoot, "commit", "--quiet", "-m", "release acceptance probe script");
     const commitSha = git(workerRoot, "rev-parse", "HEAD");
     writeCloseout(root, packagePath, `The chain fixture is complete at ${commitSha}.`);
-    const submitted = run(root, userRoot, ["task", "submit", taskId, "--execution-id", executionId], worker);
-    settle(root, userRoot, String(submitted.opId), worker);
+    const submitted = await run(root, userRoot, ["task", "submit", taskId, "--execution-id", executionId], worker);
+    await settle(root, userRoot, String(submitted.opId), worker);
     git(root, "merge", "--no-ff", "--quiet", "-m", "merge release acceptance delivery", taskId);
     const mergeCommitSha = git(root, "rev-parse", "HEAD");
     git(root, "update-ref", "refs/remotes/origin/main", mergeCommitSha);
-    run(
+    await run(
       root,
       userRoot,
       ["task", "annotate", taskId, "--execution-id", executionId, "--note", `merge_commit_sha:${mergeCommitSha}`],
@@ -113,7 +113,7 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
       path.join(root, packagePath, "artifacts", "reports", "release-acc-approved.md"),
       "# Review review-release-acc-approved\n\nIndependent reviewer approved the chain fixture.\n",
     );
-    const reviewed = run(
+    const reviewed = await run(
       root,
       userRoot,
       [
@@ -140,9 +140,9 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
       contentDigest = String(reviewed.contentDigest ?? "");
     assert.match(reviewDigest, /^sha256:/u, JSON.stringify(reviewed));
     assert.match(contentDigest, /^sha256:/u, JSON.stringify(reviewed));
-    const completed = run(root, userRoot, ["task", "complete", taskId, "--consent"], worker);
+    const completed = await run(root, userRoot, ["task", "complete", taskId, "--consent"], worker);
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
-    const shown = run(root, userRoot, ["task", "show", taskId]),
+    const shown = await run(root, userRoot, ["task", "show", taskId]),
       evidence = JSON.parse(String(shown.evidence)) as { task: { status: string } };
     assert.equal(evidence.task.status, "done");
 
@@ -171,7 +171,7 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
     });
     context.diagnostic(JSON.stringify({ schema: "release-acceptance-chain/v1", taskId, executionId, commitSha }));
   } finally {
-    stopDaemon(root, userRoot);
+    await stopDaemon(root, userRoot);
     await reader.drain();
     removeTempRepository(parent);
   }
@@ -193,10 +193,10 @@ test("release acceptance: changes_requested rework keeps both same-named reports
   seedSettingsEvent({ rootDir: root, repoId });
   const reader = makeTaskEventReader({ rootDir: root, repoId });
   try {
-    startDaemon(root, userRoot);
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
-    run(root, userRoot, ["settings", "update", "--closeout-profile", "strict"]);
-    const created = run(root, userRoot, [
+    await startDaemon(root, userRoot);
+    await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
+    await run(root, userRoot, ["settings", "update", "--closeout-profile", "strict"]);
+    const created = await run(root, userRoot, [
         "task",
         "create",
         "--id",
@@ -212,10 +212,10 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       reportLedgerLogical = reportLogical.replace(/^harness\//u, ""),
       reportFile = path.join(root, reportLogical);
     assert.equal(created.status, "accepted_durable", JSON.stringify(created));
-    settle(root, userRoot, String(created.opId));
+    await settle(root, userRoot, String(created.opId));
     writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedPlan("Release Acceptance Rework"));
-    run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
-    run(root, userRoot, [
+    await run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+    await run(root, userRoot, [
       "fact",
       "record",
       "--task",
@@ -227,11 +227,11 @@ test("release acceptance: changes_requested rework keeps both same-named reports
     ]);
     writeCloseout(root, packagePath, "First round.", "已知缺口：The report needs a second execution.");
     mkdirSync(path.dirname(reportFile), { recursive: true });
-    run(root, userRoot, ["task", "start", taskId, "--execution-id", firstExecutionId], worker);
+    await run(root, userRoot, ["task", "start", taskId, "--execution-id", firstExecutionId], worker);
     writeFileSync(reportFile, firstBody);
-    const firstPublication = run(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
+    const firstPublication = await run(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
     assert.equal(
-      (settle(root, userRoot, String(firstPublication.opId), worker).git as { state: string }).state,
+      ((await settle(root, userRoot, String(firstPublication.opId), worker)).git as { state: string }).state,
       "verified",
     );
     const firstCommit = git(root, "rev-parse", "HEAD");
@@ -241,7 +241,7 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       `First round: artifact:${reportLedgerLogical}@${firstPublication.revision}`,
       "已知缺口：The report needs a second execution.",
     );
-    run(root, userRoot, ["task", "submit", taskId, "--execution-id", firstExecutionId], worker);
+    await run(root, userRoot, ["task", "submit", taskId, "--execution-id", firstExecutionId], worker);
     const firstSubmission = reader
       .read()
       .events.find(
@@ -257,7 +257,7 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       path.join(root, packagePath, "artifacts", "reports", "release-acc-rework.md"),
       "# Review review-release-acc-rework\n\nThe report needs a second execution.\n",
     );
-    const returned = run(
+    const returned = await run(
       root,
       userRoot,
       [
@@ -282,14 +282,14 @@ test("release acceptance: changes_requested rework keeps both same-named reports
     assert.equal(returned.outcome, "applied", JSON.stringify(returned));
     // dec_E369B861 CH3: the adverse verdict itself reopens the second round; the manual return
     // command retired with the corridor.
-    const afterReturn = JSON.parse(String(run(root, userRoot, ["task", "show", taskId]).evidence)) as {
+    const afterReturn = JSON.parse(String((await run(root, userRoot, ["task", "show", taskId])).evidence)) as {
       task: { status: string; iteration: number };
     };
     assert.equal(afterReturn.task.status, "active");
     assert.equal(afterReturn.task.iteration, 1, "the adverse verdict opens the second round");
 
-    run(root, userRoot, ["task", "start", taskId, "--execution-id", secondExecutionId], worker);
-    run(
+    await run(root, userRoot, ["task", "start", taskId, "--execution-id", secondExecutionId], worker);
+    await run(
       root,
       userRoot,
       [
@@ -314,9 +314,9 @@ test("release acceptance: changes_requested rework keeps both same-named reports
     );
     writeFileSync(reportFile, secondBody);
     writeCloseout(root, packagePath, "The second execution addressed the returned review.");
-    const secondPublication = run(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
+    const secondPublication = await run(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
     assert.equal(secondPublication.status, "accepted_durable", JSON.stringify(secondPublication));
-    settle(root, userRoot, String(secondPublication.opId), worker);
+    await settle(root, userRoot, String(secondPublication.opId), worker);
     assert.deepEqual(gitBytes(root, `HEAD:${reportLogical}`), Buffer.from(secondBody));
     assert.deepEqual(gitBytes(root, `${firstCommit}:${reportLogical}`), Buffer.from(firstBody));
 
@@ -335,7 +335,7 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       assert.equal(secondEvent.payload.executionId, secondExecutionId);
     }
     writeCloseout(root, packagePath, `Second round: artifact:${reportLedgerLogical}@${secondPublication.revision}`);
-    run(root, userRoot, ["task", "submit", taskId, "--execution-id", secondExecutionId], worker);
+    await run(root, userRoot, ["task", "submit", taskId, "--execution-id", secondExecutionId], worker);
     const secondSubmission = reader
       .read()
       .events.find(
@@ -347,7 +347,7 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       path.join(root, packagePath, "artifacts", "reports", "release-acc-rework-2.md"),
       "# Review review-release-acc-rework-2\n\nThe second execution satisfied the requested changes.\n",
     );
-    const approved = run(
+    const approved = await run(
       root,
       userRoot,
       [
@@ -370,14 +370,14 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       reviewer,
     );
     assert.equal(approved.outcome, "applied", JSON.stringify(approved));
-    run(root, userRoot, ["task", "complete", taskId, "--execution-id", secondExecutionId, "--consent"], worker);
-    const evidence = JSON.parse(String(run(root, userRoot, ["task", "show", taskId]).evidence)) as {
+    await run(root, userRoot, ["task", "complete", taskId, "--execution-id", secondExecutionId, "--consent"], worker);
+    const evidence = JSON.parse(String((await run(root, userRoot, ["task", "show", taskId])).evidence)) as {
       task: { status: string };
     };
     assert.equal(evidence.task.status, "done");
     context.diagnostic(JSON.stringify({ schema: "release-acceptance-rework/v1", taskId }));
   } finally {
-    stopDaemon(root, userRoot);
+    await stopDaemon(root, userRoot);
     await reader.drain();
     removeTempRepository(parent);
   }
@@ -395,9 +395,9 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
   seedSettingsEvent({ rootDir: root, repoId });
   const reader = makeTaskEventReader({ rootDir: root, repoId });
   try {
-    startDaemon(root, userRoot);
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
-    const created = run(root, userRoot, [
+    await startDaemon(root, userRoot);
+    await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
+    const created = await run(root, userRoot, [
         "task",
         "create",
         "--id",
@@ -410,10 +410,10 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       ]),
       packagePath = String(created.workspacePackagePath);
     assert.equal(created.status, "accepted_durable", JSON.stringify(created));
-    settle(root, userRoot, String(created.opId));
+    await settle(root, userRoot, String(created.opId));
     writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedPlan("Release Acceptance Artifacts"));
-    run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
-    const artifactFact = run(root, userRoot, [
+    await run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+    const artifactFact = await run(root, userRoot, [
       "fact",
       "record",
       "--task",
@@ -423,7 +423,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       "--source",
       `test:${taskId}`,
     ]);
-    run(root, userRoot, ["task", "start", taskId, "--execution-id", executionId], worker);
+    await run(root, userRoot, ["task", "start", taskId, "--execution-id", executionId], worker);
 
     const metricsJson = Buffer.from(`${JSON.stringify({ runs: [1, 2, 3], verdict: "green" }, null, 2)}\n`),
       evidencePdf = Buffer.concat([
@@ -439,14 +439,14 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       ];
     for (const { source, destination, bytes } of cases) {
       writeFileSync(path.join(root, source), bytes);
-      const added = run(
+      const added = await run(
         root,
         userRoot,
         ["task", "artifact", "add", taskId, "--source", source, "--destination", destination],
         worker,
       );
       assert.equal(added.outcome, "applied", `${destination}: ${JSON.stringify(added)}`);
-      const settledAdd = settle(root, userRoot, String(added.opId), worker);
+      const settledAdd = await settle(root, userRoot, String(added.opId), worker);
       assert.equal((settledAdd.git as { state: string }).state, "verified", `${destination}: git`);
       assert.equal((settledAdd.worktree as { state: string }).state, "verified", `${destination}: worktree`);
       const logical = String(added.destination);
@@ -470,18 +470,18 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
     const unroutedBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]),
       unroutedLogical = `${packagePath}/artifacts/unrouted.png`;
     writeFileSync(path.join(root, unroutedLogical), unroutedBytes);
-    const status = run(root, userRoot, ["doc", "status", "--task", taskId], worker),
+    const status = await run(root, userRoot, ["doc", "status", "--task", taskId], worker),
       rows = docStatusRows(status),
       unrouted = rows.find((row) => String(row.path) === unroutedLogical);
     context.diagnostic(`release-acc-doc-status=${JSON.stringify(rows)}`);
     assert.ok(unrouted, `doc status must see the dropped artifact, saw ${JSON.stringify(rows)}`);
     assert.equal(unrouted.state, "eligible");
     assert.equal(unrouted.reason ?? null, null);
-    const synced = runMaybe(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
+    const synced = await runMaybe(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], worker);
     assert.equal(synced.status, 0, `doc sync must publish the raw artifact: ${synced.stdout}`);
     const syncedReceipt = JSON.parse(synced.stdout) as Record<string, unknown>;
     assert.equal(syncedReceipt.outcome, "applied", synced.stdout);
-    const settledSync = settle(root, userRoot, String(syncedReceipt.opId), worker);
+    const settledSync = await settle(root, userRoot, String(syncedReceipt.opId), worker);
     assert.equal((settledSync.git as { state: string }).state, "verified", "doc sync git cut");
     assert.equal((settledSync.worktree as { state: string }).state, "verified", "doc sync worktree");
     assert.equal(gitHasPath(root, `HEAD:${unroutedLogical}`), true, "doc sync directly publishes the raw artifact");
@@ -491,7 +491,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       path.join(root, "release-evidence-v2.pdf"),
       Buffer.concat([evidencePdf, Buffer.from("%PDF-appended")]),
     );
-    const collision = runMaybe(
+    const collision = await runMaybe(
       root,
       userRoot,
       [
@@ -508,7 +508,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
     );
     assert.notEqual(collision.status, 0, "a different-bytes republish must be refused");
     assert.equal((JSON.parse(collision.stdout) as { code?: string }).code, "artifact_collision", collision.stdout);
-    const replay = runMaybe(
+    const replay = await runMaybe(
       root,
       userRoot,
       [
@@ -529,7 +529,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
     const backupDir = path.join(parent, "release-backup"),
       restoredRoot = path.join(parent, "restored-repo"),
       restoredUserRoot = path.join(parent, "restored-user"),
-      backup = runOffline(root, userRoot, ["backup", backupDir, "--json"]);
+      backup = await runOffline(root, userRoot, ["backup", backupDir, "--json"]);
     assert.equal(backup.ok, true, JSON.stringify(backup));
     assert.equal(backup.schema, "ledger-backup-receipt/v1");
     const manifest = JSON.parse(readFileSync(String(backup.manifestPath), "utf8")) as {
@@ -538,7 +538,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       manifestPaths = manifest.files.map(({ path: held }) => held).join("\n");
     for (const { destination } of cases)
       assert.match(manifestPaths, new RegExp(destination.replace(/^artifacts\//u, ""), "u"));
-    const drill = runOffline(root, userRoot, [
+    const drill = await runOffline(root, userRoot, [
       "restore",
       "--drill",
       backupDir,
@@ -552,11 +552,11 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       const restored = readFileSync(path.join(shadowRoot, packagePath, destination));
       assert.deepEqual(restored, bytes, `${destination}: drill restore must return the original bytes`);
     }
-    const restored = runOffline(root, restoredUserRoot, ["restore", backupDir, "--to", restoredRoot, "--json"]);
+    const restored = await runOffline(root, restoredUserRoot, ["restore", backupDir, "--to", restoredRoot, "--json"]);
     assert.equal(restored.ok, true, JSON.stringify(restored));
     assert.equal((restored.registration as { repoId: string }).repoId, repoId);
-    startDaemon(restoredRoot, restoredUserRoot);
-    const rebound = run(restoredRoot, restoredUserRoot, [
+    await startDaemon(restoredRoot, restoredUserRoot);
+    const rebound = await run(restoredRoot, restoredUserRoot, [
       "init",
       "--repo-id",
       repoId,
@@ -566,8 +566,8 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       "Owner",
     ]);
     assert.equal(rebound.ok, true, JSON.stringify(rebound));
-    const restoredTask = run(restoredRoot, restoredUserRoot, ["task", "show", taskId]),
-      restoredFacts = run(restoredRoot, restoredUserRoot, [
+    const restoredTask = await run(restoredRoot, restoredUserRoot, ["task", "show", taskId]),
+      restoredFacts = await run(restoredRoot, restoredUserRoot, [
         "fact",
         "show",
         "--id",
@@ -577,8 +577,8 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
     assert.match(JSON.stringify(restoredFacts), /artifact fixture/u);
     context.diagnostic(JSON.stringify({ schema: "release-acceptance-artifacts/v1", taskId, backupDir, shadowRoot }));
   } finally {
-    stopDaemon(root, userRoot);
-    stopDaemon(path.join(parent, "restored-repo"), path.join(parent, "restored-user"));
+    await stopDaemon(root, userRoot);
+    await stopDaemon(path.join(parent, "restored-repo"), path.join(parent, "restored-user"));
     await reader.drain();
     removeTempRepository(parent);
   }
@@ -601,9 +601,9 @@ test("release acceptance: a relative artifact source names the caller's file, an
   seedSettingsEvent({ rootDir: root, repoId });
   const reader = makeTaskEventReader({ rootDir: root, repoId });
   try {
-    startDaemon(root, userRoot);
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
-    const created = run(root, userRoot, [
+    await startDaemon(root, userRoot);
+    await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
+    const created = await run(root, userRoot, [
         "task",
         "create",
         "--id",
@@ -616,10 +616,15 @@ test("release acceptance: a relative artifact source names the caller's file, an
       ]),
       packagePath = String(created.workspacePackagePath);
     assert.equal(created.status, "accepted_durable", JSON.stringify(created));
-    settle(root, userRoot, String(created.opId));
+    await settle(root, userRoot, String(created.opId));
     writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedPlan("Release Acceptance Artifact Source"));
-    run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
-    run(root, userRoot, ["task", "start", taskId, "--execution-id", "execution-release-acc-artifact-source"], worker);
+    await run(root, userRoot, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+    await run(
+      root,
+      userRoot,
+      ["task", "start", taskId, "--execution-id", "execution-release-acc-artifact-source"],
+      worker,
+    );
 
     // The worktree holds both probe files; the registered root holds neither of these names.
     const probeRoot = path.join(worktree, "artifacts-probe"),
@@ -632,7 +637,7 @@ test("release acceptance: a relative artifact source names the caller's file, an
     truncateSync(path.join(worktree, oversizedName), RAW_ARTIFACT_MAX_BYTES + 1);
 
     // A worker names its own worktree with --root; the relative source belongs to that workspace.
-    const added = run(
+    const added = await run(
       worktree,
       userRoot,
       ["task", "artifact", "add", taskId, "--source", smallName, "--destination", "artifacts/probe.md"],
@@ -641,7 +646,7 @@ test("release acceptance: a relative artifact source names the caller's file, an
     assert.equal(added.outcome, "applied", JSON.stringify(added));
     const logical = String(added.destination);
     assert.equal(logical, `${packagePath}/artifacts/probe.md`);
-    settle(root, userRoot, String(added.opId), worker);
+    await settle(root, userRoot, String(added.opId), worker);
     assert.deepEqual(
       readFileSync(path.join(root, ...logical.split("/"))),
       smallBytes,
@@ -650,7 +655,7 @@ test("release acceptance: a relative artifact source names the caller's file, an
 
     // The oversized source in that same worktree is refused for its size, not for a path that
     // resolves under the center root and is missing there.
-    const refused = runMaybe(
+    const refused = await runMaybe(
       worktree,
       userRoot,
       ["task", "artifact", "add", taskId, "--source", oversizedName, "--destination", "artifacts/oversized.bin"],
@@ -667,7 +672,7 @@ test("release acceptance: a relative artifact source names the caller's file, an
     );
     context.diagnostic(JSON.stringify({ schema: "release-acceptance-artifact-source/v1", taskId, worktree }));
   } finally {
-    stopDaemon(root, userRoot);
+    await stopDaemon(root, userRoot);
     await reader.drain();
     removeTempRepository(parent);
   }
@@ -683,10 +688,10 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
   seedSettingsEvent({ rootDir: root, repoId });
   const reader = makeTaskEventReader({ rootDir: root, repoId });
   try {
-    startDaemon(root, userRoot);
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
+    await startDaemon(root, userRoot);
+    await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]);
     // A manually initialized fixture has no vertical declaration yet; the supported CLI materializes it.
-    run(root, userRoot, ["migrate", "vertical-declaration"]);
+    await run(root, userRoot, ["migrate", "vertical-declaration"]);
     const kindDeclaration = {
       id: customKind,
       entityType: "artifact",
@@ -702,7 +707,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     // rejected before the daemon sees it.
     const kindFile = "release-runbook-kind.json";
     writeFileSync(path.join(root, kindFile), `${JSON.stringify(kindDeclaration, null, 2)}\n`);
-    const upserted = run(root, userRoot, [
+    const upserted = await run(root, userRoot, [
       "vertical",
       "kind",
       "upsert",
@@ -729,11 +734,11 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     writeFileSync(path.join(absoluteSource, "data.json"), dataBytes);
     writeFileSync(path.join(absoluteSource, "blobs", "binary.bin"), binaryBytes);
     // Same HEAD-race guard as scenario 1: drain the daemon's ledger publication before committing.
-    settle(root, userRoot, String(upserted.opId));
+    await settle(root, userRoot, String(upserted.opId));
     git(root, "add", sourcePath);
     git(root, "commit", "--quiet", "-m", "custom kind source");
 
-    const imported = run(root, userRoot, [
+    const imported = await run(root, userRoot, [
       "entity",
       "import",
       "--kind",
@@ -748,7 +753,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     assert.equal(imported.outcome, "applied", JSON.stringify(imported));
     const entityId = (JSON.parse(String(imported.evidence)) as { preview: { entityId: string } }).preview.entityId;
     assert.match(entityId, /^RLB-[a-f0-9]{32}$/u, entityId);
-    const settledImport = settle(root, userRoot, String(imported.opId));
+    const settledImport = await settle(root, userRoot, String(imported.opId));
     assert.equal((settledImport.git as { state: string }).state, "verified");
     assert.equal((settledImport.worktree as { state: string }).state, "verified");
     const contentRoot = `entities/release-runbooks/${entityId}`,
@@ -761,7 +766,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     assert.deepEqual(gitBytes(root, `HEAD:harness/${contentRoot}/blobs/binary.bin`), binaryBytes);
     assert.deepEqual(gitBytes(root, `HEAD:harness/${contentRoot}/README.md`), Buffer.from(readmeBytes));
 
-    const retry = run(root, userRoot, [
+    const retry = await run(root, userRoot, [
       "entity",
       "import",
       "--kind",
@@ -776,7 +781,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     assert.equal(retry.outcome, "no_changes", JSON.stringify(retry));
     assert.equal(retry.opId, imported.opId, "a retry resolves through the source binding");
 
-    const listed = run(root, userRoot, ["entity", "list", customKind]),
+    const listed = await run(root, userRoot, ["entity", "list", customKind]),
       listEvidence = JSON.parse(String(listed.evidence)) as {
         kind: string;
         entities: ReadonlyArray<{ id: string }>;
@@ -787,7 +792,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
       entities.some(({ id }) => id === entityId),
       JSON.stringify(entities),
     );
-    const got = run(root, userRoot, ["entity", "get", customKind, "--id", entityId]),
+    const got = await run(root, userRoot, ["entity", "get", customKind, "--id", entityId]),
       descriptor = (JSON.parse(String(got.evidence)) as { entity: { value?: { locator?: { value?: string } } } })
         .entity;
     assert.equal(descriptor.value?.locator?.value, sourcePath, JSON.stringify(descriptor));
@@ -800,7 +805,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     assert.deepEqual(readFileSync(held("README.md")), Buffer.from(readmeBytes));
 
     const importedRevision = Number(imported.revision),
-      updated = run(root, userRoot, [
+      updated = await run(root, userRoot, [
         "entity",
         "update",
         kindRef,
@@ -812,11 +817,11 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
         "Release runbook, retitled",
       ]);
     assert.equal(updated.outcome, "applied", JSON.stringify(updated));
-    settle(root, userRoot, String(updated.opId));
+    await settle(root, userRoot, String(updated.opId));
     const descriptorFile = path.join(root, "harness", `${contentRoot}.json`);
     assert.match(readFileSync(descriptorFile, "utf8"), /Release runbook, retitled/u);
 
-    const stale = runMaybe(root, userRoot, [
+    const stale = await runMaybe(root, userRoot, [
       "entity",
       "update",
       kindRef,
@@ -830,7 +835,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     assert.notEqual(stale.status, 0, "a stale fence must be refused");
     assert.equal((JSON.parse(stale.stdout) as { code?: string }).code, "revision_conflict", stale.stdout);
 
-    const deleted = run(root, userRoot, [
+    const deleted = await run(root, userRoot, [
       "entity",
       "delete",
       kindRef,
@@ -842,7 +847,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
       String(updated.revision),
     ]);
     assert.equal(deleted.outcome, "applied", JSON.stringify(deleted));
-    settle(root, userRoot, String(deleted.opId));
+    await settle(root, userRoot, String(deleted.opId));
     assert.equal(existsSync(descriptorFile), false);
     assert.equal(existsSync(held("README.md")), false);
     assert.equal(existsSync(held("blobs", "binary.bin")), false);
@@ -861,7 +866,7 @@ test("release acceptance: a fresh custom Artifact kind runs its file/folder life
     assert.deepEqual(Buffer.from(reader.readContentBlob(binaryBinding.contentSha256) ?? []), binaryBytes);
     context.diagnostic(JSON.stringify({ schema: "release-acceptance-entity/v1", customKind, entityId }));
   } finally {
-    stopDaemon(root, userRoot);
+    await stopDaemon(root, userRoot);
     await reader.drain();
     removeTempRepository(parent);
   }

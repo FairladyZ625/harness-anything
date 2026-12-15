@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/client/local-daemon-target";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 test("bootstrap CLI sends the password file contents only in transient local RPC params", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-bootstrap-rpc-")),
@@ -43,7 +44,6 @@ test("bootstrap CLI sends the password file contents only in transient local RPC
     server.listen(endpoint);
     await once(server, "listening");
     const argv = [
-        path.resolve("packages/cli/src/index.ts"),
         "--root",
         root,
         "--json",
@@ -61,27 +61,14 @@ test("bootstrap CLI sends the password file contents only in transient local RPC
         "--password-file",
         passwordFile,
       ],
-      child = spawn(process.execPath, argv, {
+      bootstrapResult = await runCliInProcessWithOptions({
+        argv,
         env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
-        stdio: ["ignore", "pipe", "pipe"],
+        replaceEnv: true,
+        timeoutMs: 10_000,
       });
-    let output = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += String(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += String(chunk);
-    });
-    try {
-      const [status] = await once(child, "close", { signal: AbortSignal.timeout(10_000) });
-      assert.equal(status, 0, output);
-    } finally {
-      if (child.exitCode === null && child.signalCode === null) {
-        const closed = once(child, "close", { signal: AbortSignal.timeout(5_000) });
-        child.kill("SIGKILL");
-        await closed;
-      }
-    }
+    const output = `${bootstrapResult.stdout}${bootstrapResult.stderr}`;
+    assert.equal(bootstrapResult.status, 0, output);
     assert.deepEqual(
       requests.map(({ method }) => method),
       ["protocol.hello", "daemon.rbac.manage"],
@@ -94,10 +81,8 @@ test("bootstrap CLI sends the password file contents only in transient local RPC
       personId: "person-owner",
       password,
     });
-    const retirement = spawn(
-      process.execPath,
-      [
-        path.resolve("packages/cli/src/index.ts"),
+    const retirementResult = await runCliInProcessWithOptions({
+      argv: [
         "--root",
         root,
         "--json",
@@ -111,28 +96,12 @@ test("bootstrap CLI sends the password file contents only in transient local RPC
         "--expected-version",
         "1",
       ],
-      {
-        env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    let retirementOutput = "";
-    retirement.stdout.on("data", (chunk: Buffer) => {
-      retirementOutput += String(chunk);
+      env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
+      replaceEnv: true,
+      timeoutMs: 10_000,
     });
-    retirement.stderr.on("data", (chunk: Buffer) => {
-      retirementOutput += String(chunk);
-    });
-    try {
-      const [status] = await once(retirement, "close", { signal: AbortSignal.timeout(10_000) });
-      assert.equal(status, 0, retirementOutput);
-    } finally {
-      if (retirement.exitCode === null && retirement.signalCode === null) {
-        const closed = once(retirement, "close", { signal: AbortSignal.timeout(5_000) });
-        retirement.kill("SIGKILL");
-        await closed;
-      }
-    }
+    const retirementOutput = `${retirementResult.stdout}${retirementResult.stderr}`;
+    assert.equal(retirementResult.status, 0, retirementOutput);
     assert.equal(requests.at(-1)?.method, "daemon.rbac.manage");
     assert.deepEqual(requests.at(-1)?.params, {
       operation: "node-unregister",
@@ -185,10 +154,22 @@ test("access password CLI sends file and stdin contents only in transient local 
     args: string[],
     input: string | undefined,
   ): Promise<{ readonly output: string; readonly argv: string[] }> => {
-    const argv = [path.resolve("packages/cli/src/index.ts"), "--root", root, "--json", ...args],
+    const cliArgs = ["--root", root, "--json", ...args];
+    if (input === undefined) {
+      const result = await runCliInProcessWithOptions({
+        argv: cliArgs,
+        env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
+        replaceEnv: true,
+        timeoutMs: 10_000,
+      });
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(result.status, 0, output);
+      return { output, argv: cliArgs };
+    }
+    const argv = [path.resolve("packages/cli/src/index.ts"), ...cliArgs],
       child = spawn(process.execPath, argv, {
         env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
-        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
     let output = "";
     child.stdout.on("data", (chunk: Buffer) => {
@@ -197,7 +178,7 @@ test("access password CLI sends file and stdin contents only in transient local 
     child.stderr.on("data", (chunk: Buffer) => {
       output += String(chunk);
     });
-    if (input !== undefined) child.stdin?.end(input);
+    child.stdin?.end(input);
     try {
       const [status] = await once(child, "close", { signal: AbortSignal.timeout(10_000) });
       assert.equal(status, 0, output);
@@ -277,10 +258,8 @@ for (const memberDevice of [false, true])
       mkdirSync(path.dirname(endpoint), { recursive: true });
       server.listen(endpoint);
       await once(server, "listening");
-      const child = spawn(
-        process.execPath,
-        [
-          path.resolve("packages/cli/src/index.ts"),
+      const result = await runCliInProcessWithOptions({
+        argv: [
           "--root",
           root,
           "--json",
@@ -303,21 +282,13 @@ for (const memberDevice of [false, true])
           "repo-a",
           ...(memberDevice ? [] : ["--join-group", "viewer"]),
         ],
-        {
-          env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      );
-      let output = "";
-      child.stdout.on("data", (chunk: Buffer) => {
-        output += String(chunk);
+        env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
+        replaceEnv: true,
+        timeoutMs: 10_000,
       });
-      child.stderr.on("data", (chunk: Buffer) => {
-        output += String(chunk);
-      });
-      const [status] = await once(child, "close", { signal: AbortSignal.timeout(10_000) });
-      assert.equal(status, 0, output);
-      const receipt = JSON.parse(output.trim()) as Record<string, unknown>;
+      const output = `${result.stdout}${result.stderr}`;
+      assert.equal(result.status, 0, output);
+      const receipt = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
       assert.equal(typeof receipt.link, "string");
       assert.match(String(receipt.link), /^harness-edge:\/\/join\/[A-Za-z0-9_-]+$/u);
       assert.equal(receipt.link, link);
@@ -367,10 +338,8 @@ test("edge join CLI sends its quota and exits with the daemon's initial sync fai
     mkdirSync(path.dirname(endpoint), { recursive: true });
     server.listen(endpoint);
     await once(server, "listening");
-    const child = spawn(
-      process.execPath,
-      [
-        path.resolve("packages/cli/src/index.ts"),
+    const result = await runCliInProcessWithOptions({
+      argv: [
         "--root",
         root,
         "--json",
@@ -382,20 +351,12 @@ test("edge join CLI sends its quota and exits with the daemon's initial sync fai
         "--quota-bytes",
         String(quotaBytes),
       ],
-      {
-        env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    let output = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += String(chunk);
+      env: { ...process.env, HOME: path.join(root, "home"), HARNESS_DAEMON_USER_ROOT: userRoot },
+      replaceEnv: true,
+      timeoutMs: 10_000,
     });
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += String(chunk);
-    });
-    const [status] = await once(child, "close", { signal: AbortSignal.timeout(10_000) });
-    assert.equal(status, 1, output);
+    const output = `${result.stdout}${result.stderr}`;
+    assert.equal(result.status, 1, output);
     assert.match(output, /base backup exceeds disk quota/u);
     assert.deepEqual(requests[1]?.params, {
       operation: "edge-join",

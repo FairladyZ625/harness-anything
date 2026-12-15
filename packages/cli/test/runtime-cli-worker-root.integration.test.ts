@@ -31,7 +31,7 @@ test("a task-worktree dispatch hands the worker only paths under its own root, l
   const fixture = await createRuntimeFixture(context),
     { parent, root, env } = fixture;
   gitRepository(root);
-  installIdentities(parent, root, env);
+  await installIdentities(parent, root, env);
   // The worker reads its plan and writes into its task package through the package root the mission names.
   writeProviderExecutable(
     path.join(parent, "bin", "codex"),
@@ -58,12 +58,12 @@ test("a task-worktree dispatch hands the worker only paths under its own root, l
       "",
     ].join("\n"),
   );
-  const task = seedTask(root, env, "wt-worker-root"),
+  const task = await seedTask(root, env, "wt-worker-root"),
     canonical = realpathSync(root),
     worktree = path.join(canonical, ".worktrees", task.taskId);
   // The probe worker writes its artifact but commits nothing and submits nothing, so the dispatch
   // stops without a submitted delivery and exits 1; the path scoping below is what this case verifies.
-  const probeRun = runMaybe(root, env, ["agent", "run", "terra", "--task", task.taskId, "--no-stream"]);
+  const probeRun = await runMaybe(root, env, ["agent", "run", "terra", "--task", task.taskId, "--no-stream"]);
   assert.equal(probeRun.status, 1, `${probeRun.stderr}\n${JSON.stringify(probeRun.receipt)}`);
   assert.equal(probeRun.receipt.outcome, "stopped", `${probeRun.stderr}\n${JSON.stringify(probeRun.receipt)}`);
   // The probe was written through the worker root and is read here from the canonical ledger: one ledger.
@@ -135,7 +135,7 @@ for (const afterResult of [false, true])
     },
     async (context) => {
       const { parent, root, env, version } = await createRuntimeFixture(context);
-      installIdentities(parent, root, env);
+      await installIdentities(parent, root, env);
       const pidPath = path.join(parent, "lost-provider.pid");
       writeProviderExecutable(
         path.join(parent, "bin", "codex"),
@@ -150,8 +150,8 @@ for (const afterResult of [false, true])
       setInterval(() => {}, 1000);
     `,
       );
-      const { taskId } = seedTask(root, env, `host-loss-${afterResult}`);
-      const spawned = run(root, env, [
+      const { taskId } = await seedTask(root, env, `host-loss-${afterResult}`);
+      const spawned = await run(root, env, [
         "agent",
         "run",
         "terra",
@@ -226,7 +226,7 @@ for (const afterResult of [false, true])
           projection.close();
           await reader.drain();
         }
-        const dispatches = runMaybe(root, env, ["task", "dispatches", taskId]).receipt.dispatches as Record<
+        const dispatches = (await runMaybe(root, env, ["task", "dispatches", taskId])).receipt.dispatches as Record<
           string,
           unknown
         >[];

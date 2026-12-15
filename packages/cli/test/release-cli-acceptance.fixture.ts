@@ -20,7 +20,9 @@ import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { realizedTaskPlan as realizedPlan } from "../../../tools/fixtures/task-plan.mjs";
-import { waitForDaemonProcessExitSync } from "./daemon-cleanup.fixture.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -65,11 +67,9 @@ const cli = path.resolve("packages/cli/src/index.ts"),
  */
 
 function initialize(root: string): void {
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   writeFileSync(path.join(root, "harness/harness.yaml"), "layout:\n  authoredRoot: harness\n");
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "Release Acceptance");
-  git(root, "config", "user.email", "release-acceptance@example.test");
   git(root, "add", "harness/harness.yaml");
   git(root, "commit", "--quiet", "-m", "release acceptance fixture");
 }
@@ -104,8 +104,8 @@ function environment(root: string, userRoot: string, actor?: string): NodeJS.Pro
   };
 }
 
-function startDaemon(root: string, userRoot: string): void {
-  const started = runMaybe(root, userRoot, ["daemon", "start", "--service"]);
+async function startDaemon(root: string, userRoot: string): Promise<void> {
+  const started = await runMaybe(root, userRoot, ["daemon", "start", "--service"]);
   if (started.status === 0) return;
   let receipt: Record<string, unknown>;
   try {
@@ -115,29 +115,35 @@ function startDaemon(root: string, userRoot: string): void {
   }
   if (receipt.code !== "daemon_starting") throw new Error(started.stderr || started.stdout);
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    if (runMaybe(root, userRoot, ["daemon", "status"]).status === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if ((await runMaybe(root, userRoot, ["daemon", "status"])).status === 0) return;
   }
   throw new Error(String(receipt.nextAction));
 }
 
-function run(root: string, userRoot: string, args: readonly string[], actor?: string): Record<string, unknown> {
-  const result = runMaybe(root, userRoot, args, actor);
-  assert.equal(result.status, 0, `${args.join(" ")}\n${result.stderr}\n${result.stdout}`);
-  return JSON.parse(result.stdout) as Record<string, unknown>;
-}
-
-function runMaybe(
+async function run(
   root: string,
   userRoot: string,
   args: readonly string[],
   actor?: string,
-): { readonly status: number | null; readonly stdout: string; readonly stderr: string } {
+): Promise<Record<string, unknown>> {
+  const result = await runMaybe(root, userRoot, args, actor);
+  assert.equal(result.status, 0, `${args.join(" ")}\n${result.stderr}\n${result.stdout}`);
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+async function runMaybe(
+  root: string,
+  userRoot: string,
+  args: readonly string[],
+  actor?: string,
+): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }> {
   realm.bind(userRoot);
   signInAt(userRoot, actor === "agent:release-reviewer" ? "reviewer" : "owner");
-  const result = spawnSync(process.execPath, [cli, "--root", root, "--json", ...args], {
-    encoding: "utf8",
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", root, "--json", ...args],
     env: environment(root, userRoot, actor),
+    replaceEnv: true,
   });
   return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
@@ -146,17 +152,18 @@ function runMaybe(
  * Offline storage commands (backup/restore/events) parse the leading token positionally, so they run
  * with the repository as cwd instead of a --root flag.
  */
-function runOffline(root: string, userRoot: string, args: readonly string[]): Record<string, unknown> {
-  const result = spawnSync(process.execPath, [cli, ...args], {
-    encoding: "utf8",
+async function runOffline(root: string, userRoot: string, args: readonly string[]): Promise<Record<string, unknown>> {
+  const result = await runCliInProcessWithOptions({
+    argv: args,
     cwd: root,
     env: environment(root, userRoot),
+    replaceEnv: true,
   });
   assert.equal(result.status, 0, `${args.join(" ")}\n${result.stderr}\n${result.stdout}`);
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 
-function settle(root: string, userRoot: string, opId: string, actor?: string): Record<string, unknown> {
+async function settle(root: string, userRoot: string, opId: string, actor?: string): Promise<Record<string, unknown>> {
   return run(
     root,
     userRoot,
@@ -192,12 +199,12 @@ function docStatusRows(receipt: Record<string, unknown>): ReadonlyArray<Record<s
   return scan.rows;
 }
 
-function stopDaemon(root: string, userRoot: string): void {
+async function stopDaemon(root: string, userRoot: string): Promise<void> {
   if (!existsSync(userRoot)) return;
   const pid = readDaemonPid(userRoot, daemonId);
   if (pid === null) return;
-  runMaybe(root, userRoot, ["daemon", "stop", "--daemon-id", daemonId]);
-  waitForDaemonProcessExitSync(pid);
+  await runMaybe(root, userRoot, ["daemon", "stop", "--daemon-id", daemonId]);
+  await waitForDaemonProcessExit(pid);
 }
 
 export {

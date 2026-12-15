@@ -19,10 +19,10 @@ import {
   seedTask,
 } from "./runtime-cli.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const {
   assert,
-  cli,
   cliEnv,
   localUserDaemonEndpoint,
   mkdirSync,
@@ -31,9 +31,8 @@ const {
   realpathSync,
   registerDaemonRepo,
   rmSync,
-  run,
+  runInProcess: run,
   seedSettingsEvent,
-  spawn,
   tmpdir,
   writeFileSync,
 } = shared;
@@ -75,7 +74,7 @@ async function relayFixture(): Promise<RelayFixture> {
     userRoot: fixture.userRoot,
     createConvenienceLinks: false,
   });
-  assert.equal(run(fixture.root, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+  assert.equal((await run(fixture.root, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
   mkdirSync(workerHome, { recursive: true });
   // The injected user root exists but its registry cannot be read: registry.json is a directory, so
   // every read fails the same way a sandbox-denied host path does, for any test uid.
@@ -106,23 +105,13 @@ async function relayFixture(): Promise<RelayFixture> {
   return { ...fixture, repoId, env, relay };
 }
 
-// The relay socket is served by this test process, so the child must run asynchronously: a
-// spawnSync would hold the event loop that accepts and forwards its connection.
-function runCli(root: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<CliResult> {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [cli, "--root", root, "--json", ...args], {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "",
-      stderr = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => {
-      stderr += chunk;
-    });
-    child.on("close", (status) => resolve({ status, stdout, stderr }));
+// The relay socket is served by this test process, so the CLI runs asynchronously on the event
+// loop (never blocking with spawnSync) via the in-process CLI entrypoint.
+async function runCli(root: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<CliResult> {
+  return runCliInProcessWithOptions({
+    argv: ["--root", root, "--json", ...args],
+    env,
+    replaceEnv: true,
   });
 }
 
@@ -430,15 +419,22 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { root, env } = fixture;
-    const restartDetached = runRuntimeCli(root, env, ["runtime", "run", "cli-worker", "--prompt", "hold", "--detach"]),
+    const restartDetached = await runRuntimeCli(root, env, [
+        "runtime",
+        "run",
+        "cli-worker",
+        "--prompt",
+        "hold",
+        "--detach",
+      ]),
       restartSessionId = String(restartDetached.runtimeSessionId),
       restartDispatchId = String(restartDetached.dispatchId),
       liveBeforeRestart = await eventuallyRuntimeStatus(root, env, restartSessionId, "live"),
       workerPid = Number(
         readDispatchRecords(root, restartDispatchId).find((record) => record.kind === "process_started")?.pid,
       ),
-      daemonBeforeRestart = runRuntimeCli(root, env, ["daemon", "status"]),
-      stoppedForRestart = runRuntimeCli(root, env, ["daemon", "stop", "--force"]);
+      daemonBeforeRestart = await runRuntimeCli(root, env, ["daemon", "status"]),
+      stoppedForRestart = await runRuntimeCli(root, env, ["daemon", "stop", "--force"]);
     assert.equal(liveBeforeRestart.session.liveness, "live");
     assert.equal(
       processAlive(workerPid),
@@ -447,14 +443,14 @@ test(
     );
     assert.equal(stoppedForRestart.forced, true, JSON.stringify(stoppedForRestart));
     assert.equal(processAlive(workerPid), true, `runtime worker ${String(workerPid)} must survive daemon stop --force`);
-    assert.equal(runRuntimeCli(root, env, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await runRuntimeCli(root, env, ["daemon", "start", "--service"])).ok, true);
     const liveAfterRestart = await eventuallyRuntimeStatus(root, env, restartSessionId, "live"),
-      daemonAfterRestart = runRuntimeCli(root, env, ["daemon", "status"]);
+      daemonAfterRestart = await runRuntimeCli(root, env, ["daemon", "status"]);
     assert.notEqual(daemonAfterRestart.pid, daemonBeforeRestart.pid, "runtime status must use a restarted daemon");
     assert.equal(liveAfterRestart.session.liveness, "live");
     assert.equal(liveAfterRestart.session.activity.outcome, null);
     assert.equal(processAlive(workerPid), true, `runtime worker ${String(workerPid)} must agree with runtime status`);
-    assert.equal(runRuntimeCli(root, env, ["runtime", "cancel", restartSessionId]).detail, "cancelled");
+    assert.equal((await runRuntimeCli(root, env, ["runtime", "cancel", restartSessionId])).detail, "cancelled");
     context.diagnostic(
       `daemon restart liveness: ${JSON.stringify({
         runtimeSessionId: restartSessionId,
@@ -474,9 +470,9 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { root, env } = fixture;
-    const { taskId, executionId } = seedTask(root, env, "validation");
-    runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const readOnly = runMaybe(root, env, [
+    const { taskId, executionId } = await seedTask(root, env, "validation");
+    await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const readOnly = await runMaybe(root, env, [
       "runtime",
       "run",
       "cli-worker",
@@ -497,7 +493,14 @@ test(
       String((readOnly.receipt.result as Record<string, unknown>).text),
       /Read-only Dispatch Contract[\s\S]*daemon-ledger commands are unavailable[\s\S]*final stdout/u,
     );
-    const noAction = runMaybe(root, env, ["runtime", "run", "cli-worker", "--prompt", "no-action", "--no-stream"]);
+    const noAction = await runMaybe(root, env, [
+      "runtime",
+      "run",
+      "cli-worker",
+      "--prompt",
+      "no-action",
+      "--no-stream",
+    ]);
     assert.equal(noAction.status, 0, `${noAction.stderr}\n${JSON.stringify(noAction.receipt)}`);
     assert.equal(noAction.receipt.outcome, "succeeded");
     writeFileSync(
@@ -509,7 +512,7 @@ test(
         permissionMode: "read-only",
       }),
     );
-    const unknownDeclaration = runMaybe(root, env, ["runtime", "batch", "batch-unknown-declaration.json"]);
+    const unknownDeclaration = await runMaybe(root, env, ["runtime", "batch", "batch-unknown-declaration.json"]);
     assert.equal(unknownDeclaration.status, 1);
     assert.equal(unknownDeclaration.receipt.code, "batch_file_invalid");
     assert.equal((unknownDeclaration.receipt.diagnostic as Record<string, unknown>).kind, "validation");
@@ -521,7 +524,7 @@ test(
         dispatches: [{ instance: "cli-worker", prompt: "unused", permissionMode: "read-only" }],
       }),
     );
-    const unknownDispatch = runMaybe(root, env, ["runtime", "batch", "batch-unknown-dispatch.json"]);
+    const unknownDispatch = await runMaybe(root, env, ["runtime", "batch", "batch-unknown-dispatch.json"]);
     assert.equal(unknownDispatch.status, 1);
     assert.equal(unknownDispatch.receipt.code, "batch_file_invalid");
     assert.equal((unknownDispatch.receipt.diagnostic as Record<string, unknown>).kind, "validation");

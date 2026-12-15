@@ -12,7 +12,6 @@ import { compileSettingsChangedEvent, readSettingsFacet, repositorySettings } fr
 import { activateEmptyCanonicalGeneration, makeTaskEventReader, makeTaskEventStore } from "@harness-anything/storage";
 
 import {
-  cli,
   git,
   makeCanary,
   register,
@@ -24,6 +23,8 @@ import {
   stop,
   waitForRun,
 } from "./daemon-multi-repo-lifecycle-cli.fixtures.ts";
+import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority parity, fixed receipt, and phantom-free Configure-Verify", async (t) => {
   const fixture = await setupEmpty(t);
@@ -32,7 +33,7 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
     assert.equal(existsSync(path.join(fixture.repo, "harness")), false);
     // No explicit daemon was started: init must auto-start the resident daemon
     // (bounded autostart) and still publish only through it.
-    const initialized = run(fixture.repo, fixture.userRoot, [
+    const initialized = await run(fixture.repo, fixture.userRoot, [
       "init",
       "--repo-id",
       "fresh",
@@ -68,7 +69,7 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
     assert.deepEqual(initialized.preserved, []);
     assert.deepEqual(initialized.drifted, []);
     for (const kind of ["agent", "squad"]) {
-      const catalog = JSON.parse(String(run(fixture.repo, fixture.userRoot, [kind, "list"]).evidence));
+      const catalog = JSON.parse(String((await run(fixture.repo, fixture.userRoot, [kind, "list"])).evidence));
       assert.deepEqual(catalog[`${kind}s`], []);
     }
     assert.match(String(initialized.next), /closeout-reviewer Agent is bundled/u);
@@ -171,15 +172,15 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
         .map((target) => target.slice("harness/".length))
         .sort(),
     );
-    const settingsRead = run(fixture.repo, fixture.userRoot, ["settings", "read"]).settings;
+    const settingsRead = (await run(fixture.repo, fixture.userRoot, ["settings", "read"])).settings;
     assert.equal(settingsRead.locale, "en-US");
     assert.deepEqual(
       repositorySettings(settingsRead),
       stream.events[0]?.schema === "settings-event/v1" ? stream.events[0].payload.settings : null,
     );
-    for (const event of stream.events) settleFollower(fixture.repo, fixture.userRoot, { opId: event.opId });
+    for (const event of stream.events) await settleFollower(fixture.repo, fixture.userRoot, { opId: event.opId });
     const beforeRepeat = git(ledgerRoot, "rev-list", "--count", "HEAD");
-    const repeated = run(fixture.repo, fixture.userRoot, [
+    const repeated = await run(fixture.repo, fixture.userRoot, [
       "init",
       "--repo-id",
       "fresh",
@@ -254,10 +255,8 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
           .events.map((event) => ({ type: event.type, opId: event.opId })),
       }),
     );
-    const textReceipt = spawnSync(
-      process.execPath,
-      [
-        cli,
+    const textReceipt = await runCliInProcessWithOptions({
+      argv: [
         "--root",
         fixture.repo,
         "init",
@@ -269,16 +268,14 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
         "Owner",
         "--add-npm-scripts",
       ],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          HOME: path.join(fixture.repo, ".home"),
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
-        },
+      env: {
+        ...process.env,
+        HOME: path.join(fixture.repo, ".home"),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
       },
-    );
+      replaceEnv: true,
+    });
     assert.equal(textReceipt.status, 0, textReceipt.stderr);
     assert.match(
       textReceipt.stdout,
@@ -292,30 +289,32 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
     assert.match(textReceipt.stdout, /agent install --source/u);
     assert.match(textReceipt.stdout, /squad install --source/u);
     git(fixture.repo, "config", "user.name", "Owner");
-    const inferredIdReceipt = spawnSync(process.execPath, [cli, "init"], {
+    const inferredIdReceipt = await runCliInProcessWithOptions({
+      argv: ["init"],
       cwd: fixture.repo,
-      encoding: "utf8",
       env: {
         ...process.env,
         HOME: path.join(fixture.repo, ".home"),
         GIT_CONFIG_GLOBAL: "/dev/null",
         HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
       },
+      replaceEnv: true,
     });
     assert.equal(inferredIdReceipt.status, 0, inferredIdReceipt.stderr);
     assert.match(
       inferredIdReceipt.stdout,
       /^This repository is already registered as fresh and is initialized\.\noutcome: noop/u,
     );
-    const conflictingIdReceipt = spawnSync(process.execPath, [cli, "init", "--repo-id", "conflict"], {
+    const conflictingIdReceipt = await runCliInProcessWithOptions({
+      argv: ["init", "--repo-id", "conflict"],
       cwd: fixture.repo,
-      encoding: "utf8",
       env: {
         ...process.env,
         HOME: path.join(fixture.repo, ".home"),
         GIT_CONFIG_GLOBAL: "/dev/null",
         HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
       },
+      replaceEnv: true,
     });
     assert.equal(conflictingIdReceipt.status, 1);
     assert.equal(
@@ -324,12 +323,21 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
         "rerun without --repo-id or with --repo-id fresh.",
     );
     assert.equal(
-      run(fixture.repo, fixture.userRoot, ["task", "create", "--id", "task-first", "--admin", "--title", "First task"])
-        .outcome,
+      (
+        await run(fixture.repo, fixture.userRoot, [
+          "task",
+          "create",
+          "--id",
+          "task-first",
+          "--admin",
+          "--title",
+          "First task",
+        ])
+      ).outcome,
       "applied",
     );
   } finally {
-    stop(fixture.repo, fixture.userRoot);
+    await stop(fixture.repo, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -347,7 +355,7 @@ test("local init isolates the ledger from later project commits and removes trac
     writeFileSync(path.join(fixture.repo, ".harness/cache/previous.txt"), "tracked runtime state\n");
     git(fixture.repo, "add", ".");
     git(fixture.repo, "commit", "--quiet", "-m", "project base");
-    const initialized = run(fixture.repo, fixture.userRoot, [
+    const initialized = await run(fixture.repo, fixture.userRoot, [
       "init",
       "--repo-id",
       "local",
@@ -373,7 +381,7 @@ test("local init isolates the ledger from later project commits and removes trac
     const projectHead = git(fixture.repo, "rev-parse", "HEAD"),
       ledgerHead = git(ledgerRoot, "rev-parse", "HEAD");
     assert.notEqual(projectHead, ledgerHead);
-    const written = run(fixture.repo, fixture.userRoot, [
+    const written = await run(fixture.repo, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -383,11 +391,11 @@ test("local init isolates the ledger from later project commits and removes trac
       "Still writable",
     ]);
     assert.equal(written.outcome, "applied", JSON.stringify(written));
-    assert.match(String(settleFollower(fixture.repo, fixture.userRoot, written).commitSha), /^[0-9a-f]{40}$/u);
+    assert.match(String((await settleFollower(fixture.repo, fixture.userRoot, written)).commitSha), /^[0-9a-f]{40}$/u);
     assert.ok(written.cut);
     assert.equal(git(fixture.repo, "rev-parse", "HEAD"), projectHead);
     assert.notEqual(git(ledgerRoot, "rev-parse", "HEAD"), ledgerHead);
-    stop(fixture.repo, fixture.userRoot);
+    await stop(fixture.repo, fixture.userRoot);
     const ledgerAfter = git(ledgerRoot, "rev-parse", "HEAD");
     assert.notEqual(ledgerAfter, ledgerHead);
     assert.equal(
@@ -398,7 +406,7 @@ test("local init isolates the ledger from later project commits and removes trac
       `ledger.git=true\nouter.check-ignore harness=${harnessIgnored}\nouter.check-ignore .harness=${runtimeIgnored}\nouter.ls-files harness/=${harnessTracked}\nouter.ls-files .harness/=${runtimeTracked}\nproject.head.after=${projectHead}\nledger.head.before=${ledgerHead}\nledger.head.after=${ledgerAfter}\nwrite.outcome=${String(written.outcome)}`,
     );
   } finally {
-    stop(fixture.repo, fixture.userRoot);
+    await stop(fixture.repo, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -428,10 +436,10 @@ test("center registration keeps an external ledger repository readable and writa
       }),
     );
     await store.drain();
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     await register(fixture.alpha, fixture.userRoot, "center");
     const before = git(fixture.alpha, "rev-parse", "HEAD"),
-      written = run(fixture.alpha, fixture.userRoot, [
+      written = await run(fixture.alpha, fixture.userRoot, [
         "task",
         "create",
         "--id",
@@ -441,15 +449,15 @@ test("center registration keeps an external ledger repository readable and writa
         "Center ledger",
       ]);
     assert.equal(written.outcome, "applied", JSON.stringify(written));
-    const visible = settleFollower(fixture.alpha, fixture.userRoot, written);
+    const visible = await settleFollower(fixture.alpha, fixture.userRoot, written);
     assert.match(String(visible.commitSha), /^[0-9a-f]{40}$/u);
     assert.ok(written.cut);
     assert.notEqual(git(fixture.alpha, "rev-parse", "HEAD"), before);
     assert.match(
-      String(run(fixture.alpha, fixture.userRoot, ["task", "show", "task-center"]).evidence),
+      String((await run(fixture.alpha, fixture.userRoot, ["task", "show", "task-center"])).evidence),
       /Center ledger/u,
     );
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     const after = git(fixture.alpha, "rev-parse", "HEAD");
     assert.notEqual(after, before);
     assert.equal((visible.git as { commitSha: string }).commitSha, after);
@@ -463,7 +471,7 @@ test("center registration keeps an external ledger repository readable and writa
       `ledger.git=${fixture.alpha}\nledger.head.before=${before}\nledger.head.after=${after}\nledger.sqlite.revision=${String(written.revision)}\nwrite.outcome=${String(written.outcome)}\nread.task=Center ledger`,
     );
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -478,8 +486,8 @@ test("REQ-CLI-016 adds only missing npm script keys while preserving existing pa
     writeFileSync(packagePath, original);
     git(fixture.alpha, "add", "package.json");
     git(fixture.alpha, "commit", "--quiet", "-m", "project package");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const receipt = run(fixture.alpha, fixture.userRoot, [
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const receipt = await run(fixture.alpha, fixture.userRoot, [
         "init",
         "--repo-id",
         "alpha",
@@ -494,7 +502,7 @@ test("REQ-CLI-016 adds only missing npm script keys while preserving existing pa
     assert.equal(readFileSync(packagePath, "utf8"), expected);
     assert.equal((receipt.updated as string[]).includes("package.json#scripts"), true);
     assert.equal((receipt.created as string[]).includes("package.json"), false);
-    const repeated = run(fixture.alpha, fixture.userRoot, [
+    const repeated = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       "alpha",
@@ -508,7 +516,7 @@ test("REQ-CLI-016 adds only missing npm script keys while preserving existing pa
     assert.equal((repeated.preserved as string[]).includes("package.json"), true);
     assert.equal(readFileSync(packagePath, "utf8"), expected);
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -523,7 +531,7 @@ test("init at a configured authored root writes the machine documents where ever
   try {
     mkdirSync(path.dirname(declarationPath), { recursive: true });
     writeFileSync(declarationPath, declaration);
-    const initialized = run(fixture.repo, fixture.userRoot, [
+    const initialized = await run(fixture.repo, fixture.userRoot, [
         "init",
         "--repo-id",
         "configured",
@@ -579,7 +587,7 @@ test("init at a configured authored root writes the machine documents where ever
       (settingsEvent.payload as { settings: { defaultVertical: string } }).settings.defaultVertical,
     );
   } finally {
-    stop(fixture.repo, fixture.userRoot);
+    await stop(fixture.repo, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -589,17 +597,15 @@ test("real CLI dogfoods a user-layer v3 preset through daemon phases and RepoCel
     source = makeCanary(fixture.root);
   t.after(() => removeTempRepository(fixture.root));
   try {
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     await register(fixture.alpha, fixture.userRoot, "alpha");
-    const installed = run(fixture.alpha, fixture.userRoot, ["preset", "install", "--source", source]);
+    const installed = await run(fixture.alpha, fixture.userRoot, ["preset", "install", "--source", source]);
     assert.equal(installed.outcome, "applied");
     assert.equal(installed.status, "settled_no_write");
     assert.equal(installed.acceptance, null);
     assert.equal((installed.git as Record<string, unknown>).state, "pending");
-    const result = spawnSync(
-      process.execPath,
-      [
-        cli,
+    const result = await runCliInProcessWithOptions({
+      argv: [
         "--root",
         fixture.alpha,
         "script",
@@ -610,16 +616,14 @@ test("real CLI dogfoods a user-layer v3 preset through daemon phases and RepoCel
         "--inputs",
         '{"title":"Daemon canary"}',
       ],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          HOME: path.join(fixture.alpha, ".home"),
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
-        },
+      env: {
+        ...process.env,
+        HOME: path.join(fixture.alpha, ".home"),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
       },
-    );
+      replaceEnv: true,
+    });
     assert.equal(result.status, 0, result.stderr);
     const output = result.stdout.trim().split("\n");
     for (const phase of ["admitted", "spawned", "running", "publishing", "applied"])
@@ -629,7 +633,7 @@ test("real CLI dogfoods a user-layer v3 preset through daemon phases and RepoCel
         `${phase}: ${result.stdout}`,
       );
     assert.match(
-      String(run(fixture.alpha, fixture.userRoot, ["task", "show", "task-canary"]).evidence),
+      String((await run(fixture.alpha, fixture.userRoot, ["task", "show", "task-canary"])).evidence),
       /Daemon canary/u,
     );
     const childEvent = makeTaskEventReader({
@@ -639,8 +643,8 @@ test("real CLI dogfoods a user-layer v3 preset through daemon phases and RepoCel
       .read()
       .events.find((event) => event.schema === "task-bootstrap-event/v1" && event.taskId === "task-canary");
     assert.ok(childEvent);
-    const producedReceipt = run(fixture.alpha, fixture.userRoot, ["receipt", "show", childEvent.opId]),
-      directReceipt = run(fixture.alpha, fixture.userRoot, [
+    const producedReceipt = await run(fixture.alpha, fixture.userRoot, ["receipt", "show", childEvent.opId]),
+      directReceipt = await run(fixture.alpha, fixture.userRoot, [
         "task",
         "create",
         "--id",
@@ -667,10 +671,10 @@ test("real CLI dogfoods a user-layer v3 preset through daemon phases and RepoCel
         canonicalVisible: directProof.canonicalVisible,
       },
     );
-    const directVisible = settleFollower(fixture.alpha, fixture.userRoot, directReceipt);
+    const directVisible = await settleFollower(fixture.alpha, fixture.userRoot, directReceipt);
     assert.equal(directVisible.commitSha, (directVisible.git as Record<string, unknown>).commitSha);
     assert.ok(directReceipt.cut);
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     const materialized = makeTaskEventReader({
       rootDir: fixture.alpha,
       repoId: "alpha",
@@ -685,7 +689,7 @@ test("real CLI dogfoods a user-layer v3 preset through daemon phases and RepoCel
       true,
     );
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -695,9 +699,9 @@ test("hard daemon crash projects an admitted child to outcome_unknown without re
     source = makeCanary(fixture.root, "setTimeout(() => process.exit(0), 2_000);", []);
   t.after(() => removeTempRepository(fixture.root));
   try {
-    run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]);
+    await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]);
     await register(fixture.alpha, fixture.userRoot, "alpha");
-    run(fixture.alpha, fixture.userRoot, ["preset", "install", "--source", source]);
+    await run(fixture.alpha, fixture.userRoot, ["preset", "install", "--source", source]);
     const params = {
         repo: { repoId: "alpha" },
         payload: {
@@ -715,8 +719,8 @@ test("hard daemon crash projects an admitted child to outcome_unknown without re
     const pid = readDaemonPid(fixture.userRoot, "default");
     assert.ok(pid);
     process.kill(pid, "SIGKILL");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]);
+    await waitForDaemonProcessExit(pid);
+    await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]);
     const unknown = await requestLocalDaemonJsonRpc(
       fixture.alpha,
       "repo.preset.run.status",
@@ -727,7 +731,7 @@ test("hard daemon crash projects an admitted child to outcome_unknown without re
     assert.equal(unknown.outcome, "outcome_unknown", JSON.stringify(unknown));
     assert.equal((unknown.phases as string[]).filter((phase) => phase === "spawned").length, 1);
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -742,10 +746,10 @@ test("one RepoCell lock failure closes only that repo admission", async (t) => {
       rootDir: canonicalRoot(fixture.alpha),
       ownerId: "external-writer",
     });
-    run(fixture.beta, fixture.userRoot, ["daemon", "start", "--service"]);
+    await run(fixture.beta, fixture.userRoot, ["daemon", "start", "--service"]);
     await register(fixture.alpha, fixture.userRoot, "alpha");
     await register(fixture.beta, fixture.userRoot, "beta");
-    const status = run(fixture.beta, fixture.userRoot, ["daemon", "status"]);
+    const status = await run(fixture.beta, fixture.userRoot, ["daemon", "status"]);
     const repos = status.repos as Array<{ repoId: string; state: string }>;
     assert.deepEqual(
       repos.map(({ repoId, state }) => [repoId, state]),
@@ -754,7 +758,7 @@ test("one RepoCell lock failure closes only that repo admission", async (t) => {
         ["beta", "attached"],
       ],
     );
-    const blocked = runMaybe(fixture.alpha, fixture.userRoot, [
+    const blocked = await runMaybe(fixture.alpha, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -766,12 +770,12 @@ test("one RepoCell lock failure closes only that repo admission", async (t) => {
     assert.notEqual(blocked.status, 0);
     assert.equal((blocked.receipt.error as { code?: string }).code, "repo_unavailable");
     assert.equal(
-      run(fixture.beta, fixture.userRoot, ["task", "create", "--id", "task-live", "--admin", "--title", "Live"])
+      (await run(fixture.beta, fixture.userRoot, ["task", "create", "--id", "task-live", "--admin", "--title", "Live"]))
         .outcome,
       "applied",
     );
   } finally {
-    stop(fixture.beta, fixture.userRoot);
+    await stop(fixture.beta, fixture.userRoot);
     await held?.close();
     removeTempRepository(fixture.root);
   }
@@ -781,10 +785,10 @@ test("one invalid registry entry stays visible and removable without blocking he
   const fixture = await setup(t);
   t.after(() => removeTempRepository(fixture.root));
   try {
-    run(fixture.beta, fixture.userRoot, ["daemon", "start", "--service"]);
+    await run(fixture.beta, fixture.userRoot, ["daemon", "start", "--service"]);
     await register(fixture.alpha, fixture.userRoot, "alpha");
     await register(fixture.beta, fixture.userRoot, "beta");
-    run(fixture.beta, fixture.userRoot, ["daemon", "stop"]);
+    await run(fixture.beta, fixture.userRoot, ["daemon", "stop"]);
     await new Promise((resolve) => setTimeout(resolve, 50));
     const registryPath = path.join(fixture.userRoot, "registry.json"),
       registry = JSON.parse(readFileSync(registryPath, "utf8")) as {
@@ -794,11 +798,11 @@ test("one invalid registry entry stays visible and removable without blocking he
     assert.ok(bad);
     delete bad.authoredBranch;
     writeFileSync(registryPath, `${JSON.stringify(registry, null, 2)}\n`);
-    assert.equal(run(fixture.beta, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.beta, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     // Socket readiness intentionally precedes background repository attachment. Exercise
     // the healthy repo through the CLI warming retry before asserting its settled status.
-    assert.equal(run(fixture.beta, fixture.userRoot, ["task", "list"]).outcome, "applied");
-    const status = run(fixture.beta, fixture.userRoot, ["daemon", "status"]),
+    assert.equal((await run(fixture.beta, fixture.userRoot, ["task", "list"])).outcome, "applied");
+    const status = await run(fixture.beta, fixture.userRoot, ["daemon", "status"]),
       rows = status.repos as Array<{
         repoId: string;
         state: string;
@@ -820,7 +824,7 @@ test("one invalid registry entry stays visible and removable without blocking he
       ).find((repo) => repo.repoId === "alpha");
     assert.equal(guiInvalid?.cellState, "unavailable");
     assert.match(guiInvalid?.unavailableReason ?? "", /authoredBranch/u);
-    const unbound = run(fixture.beta, fixture.userRoot, ["repo", "unbind", "alpha"]);
+    const unbound = await run(fixture.beta, fixture.userRoot, ["repo", "unbind", "alpha"]);
     assert.equal(unbound.ok, true);
     const persisted = JSON.parse(readFileSync(registryPath, "utf8")) as {
         repos: Array<Record<string, unknown>>;
@@ -828,7 +832,7 @@ test("one invalid registry entry stays visible and removable without blocking he
       removed = persisted.repos.find((repo) => repo.repoId === "alpha");
     assert.equal(removed, undefined);
   } finally {
-    stop(fixture.beta, fixture.userRoot);
+    await stop(fixture.beta, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
