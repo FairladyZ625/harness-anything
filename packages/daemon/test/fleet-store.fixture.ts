@@ -134,15 +134,17 @@ export function cloneGoldenFleetGitRepo(
     readonly userEmail: string;
     readonly branch?: string;
     readonly harnessCommitMessage?: string;
+    readonly baseVariant?: "basic" | "ingress";
   },
 ): void {
+  const baseVariant = options.baseVariant ?? "ingress";
   const commitMessage = options.harnessCommitMessage ?? "harness";
-  const cacheKey = `${options.branch ?? ""}\0${options.userName}\0${options.userEmail}\0${commitMessage}\0${options.harnessYaml}`;
+  const cacheKey = `${baseVariant}\0${options.branch ?? ""}\0${options.userName}\0${options.userEmail}\0${commitMessage}\0${options.harnessYaml}`;
   let tplDir = fleetGitTemplates.get(cacheKey);
   if (tplDir === undefined || !existsSync(tplDir)) {
     const base = ensureFleetGitTemplateBaseDir();
     tplDir = path.join(base, `repo-${fleetGitTemplates.size}`);
-    cloneGoldenGitRepo(tplDir, { variant: "ingress" });
+    cloneGoldenGitRepo(tplDir, { variant: baseVariant });
     const runGit = (...args: readonly string[]) =>
       execFileSync("git", ["-C", tplDir!, ...args], {
         encoding: "utf8",
@@ -155,7 +157,11 @@ export function cloneGoldenFleetGitRepo(
     mkdirSync(path.join(tplDir, "harness"), { recursive: true });
     writeFileSync(path.join(tplDir, "harness/harness.yaml"), options.harnessYaml, "utf8");
     runGit("add", "harness");
-    runGit("commit", "--amend", "--reset-author", "--allow-empty", "-qm", commitMessage);
+    if (baseVariant === "basic") {
+      runGit("commit", "--allow-empty", "-qm", commitMessage);
+    } else {
+      runGit("commit", "--amend", "--reset-author", "--allow-empty", "-qm", commitMessage);
+    }
     fleetGitTemplates.set(cacheKey, tplDir);
   }
   copyTreeCow(tplDir, targetDir);

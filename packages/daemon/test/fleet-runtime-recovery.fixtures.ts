@@ -69,6 +69,7 @@ export async function fleetFixture(
     harnessYaml: scheduleRepositoryDocument("fleet", repositoryInstances),
     userName: "Store Test",
     userEmail: "store@example.invalid",
+    baseVariant: "basic",
   });
   if (prTemplate !== undefined) {
     mkdirSync(path.join(repo, ".github"));

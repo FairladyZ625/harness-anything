@@ -88,6 +88,7 @@ export async function fleetFixture(
       `settings:\n  closeout:\n    profile: ${closeoutProfile}\n`,
     userName: "Store Test",
     userEmail: "store@example.invalid",
+    baseVariant: "basic",
   });
   registerDaemonRepo({ canonicalRoot: repo, repoId: "fleet-repo", userRoot, createConvenienceLinks: false });
   const { key, cert } = writeCachedLocalhostTlsCert(keyFile, certFile),
