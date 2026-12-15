@@ -1,26 +1,40 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { makeTaskEventReader, makeTaskProjectionReader } from "@harness-anything/storage";
+import test, { describe } from "node:test";
+import { makeEntityActionCatalogExecutor } from "@harness-anything/application/commands";
+import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
+import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
 import {
   deriveRelationId,
   INITIAL_SETTINGS_V1,
   repositorySettings,
+  type ActorIdentity,
+  type DecisionListFilters,
+  type DecisionProjectionRow,
   type TaskProjection,
 } from "@harness-anything/kernel";
-import { makeEntityActionCatalogExecutor } from "@harness-anything/application/commands";
-import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
-import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
+import { makeTaskEventReader, makeTaskProjectionReader } from "@harness-anything/storage";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { realizedDecisionBody } from "../../../tools/fixtures/task-plan.mjs";
 import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-context.ts";
 import { parseFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
+import { actionForDaemonMethod, commandClassForAction } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { createRepoCellApi } from "../src/daemon-host/repo-cell-api.ts";
+import { dispatchRead } from "../src/daemon-host/repo-cell-command.ts";
+import type { RepoCellApiContext } from "../src/daemon-host/repo-cell-types.ts";
+import type { RepoCell } from "../src/daemon-host/repo-cell.ts";
+import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-golden-cell.ts";
+import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
+import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
+import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const proposer = withPolicyGroup(
     {
@@ -940,3 +954,525 @@ function initRepo(rootDir: string): void {
 function git(rootDir: string, ...args: string[]): string {
   return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
 }
+
+describe("decision-entry-authorization-parity", () => {
+  const repoWriteJudgeId = "person_r2_repo_write",
+    arbiterJudgeId = "person_r2_arbiter",
+    proposerAgent: ActorIdentity = {
+      principal: { personId: "person_r2_proposer" },
+      executor: { kind: "agent", id: "r2-proposer-agent" },
+    };
+
+  test("adjudication entries share one qualification and transition judgment targets are parameter errors", async (context) => {
+    const server = createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request) body += String(chunk);
+      const scope = new URLSearchParams(body).get("permission")?.split("#").at(-1);
+      response.setHeader("content-type", "application/json");
+      response.end(
+        JSON.stringify({
+          result: scope !== "decision-accept" || request.headers.authorization === "Bearer fixture-judge",
+        }),
+      );
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    context.after(
+      () => new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),
+    );
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const authorityUrl = `http://127.0.0.1:${address.port}`;
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-entry-parity-"));
+    initRepo(rootDir);
+    const cell = await openRepoCell({
+      repoId: workspaceId("decision-entry-parity"),
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "decision-entry-parity-test",
+    });
+    const reader = makeTaskEventReader({ repoId: "decision-entry-parity", rootDir });
+    try {
+      const proposerBinding = scopedBinding(proposerAgent, "fixture-proposer", authorityUrl),
+        repoWriteBinding = scopedBinding(
+          { principal: { personId: repoWriteJudgeId }, executor: null },
+          "fixture-contributor",
+          authorityUrl,
+        ),
+        arbiterBinding = scopedBinding(
+          { principal: { personId: arbiterJudgeId }, executor: null },
+          "fixture-judge",
+          authorityUrl,
+        );
+
+      // Execution classes describe dispatch; authorization comes from the requested scope.
+      assert.deepEqual(
+        {
+          accept: commandClassForAction("decision-accept"),
+          reject: commandClassForAction("decision-reject"),
+          defer: commandClassForAction("decision-defer"),
+          transition: commandClassForAction("decision-transition"),
+        },
+        { accept: "repo-write", reject: "arbiter", defer: "repo-write", transition: "repo-write" },
+      );
+
+      const d1 = await propose(cell, reader, proposerBinding, "parity cli accept under repo-write"),
+        d2 = await propose(cell, reader, proposerBinding, "parity gui accept under repo-write"),
+        d3 = await propose(cell, reader, proposerBinding, "parity cli accept under arbiter"),
+        d4 = await propose(cell, reader, proposerBinding, "parity gui accept under arbiter"),
+        d5 = await propose(cell, reader, proposerBinding, "parity transition targets");
+
+      // 1. A Keycloak identity without decision-accept is denied at both entries.
+      const cliAccept = cliAction([
+        "decision",
+        "accept",
+        d1.decisionId,
+        "--rationale",
+        "repo-write only judge",
+        "--judgment-only",
+        "parity regression",
+      ]);
+      assert.equal(cliAccept.kind, "decision-accept");
+      assertUnqualifiedBeforeAcceptance("cli accept / repo-write", await cell.run(cliAccept, repoWriteBinding), reader);
+      const guiAccept = actionForDaemonMethod("repo.decision.accept", {
+        decisionId: d2.decisionId,
+        rationale: "repo-write only judge",
+        judgmentOnlyRationale: "parity regression",
+      });
+      assert.equal(guiAccept.kind, "decision-accept");
+      assertUnqualifiedBeforeAcceptance("gui accept / repo-write", await cell.run(guiAccept, repoWriteBinding), reader);
+
+      // 2. A non-proposer with decision-accept is allowed at both entries.
+      const arbiterCli = await cell.run(
+        cliAction([
+          "decision",
+          "accept",
+          d3.decisionId,
+          "--rationale",
+          "arbiter judge",
+          "--judgment-only",
+          "parity regression",
+        ]),
+        arbiterBinding,
+      );
+      assert.deepEqual(acceptedEventOf("cli accept / arbiter", arbiterCli, reader), {
+        schema: "decision-event/v1",
+        type: "decision_accepted",
+      });
+      const arbiterGui = await cell.run(
+        actionForDaemonMethod("repo.decision.accept", {
+          decisionId: d4.decisionId,
+          rationale: "arbiter judge",
+          judgmentOnlyRationale: "parity regression",
+        }),
+        arbiterBinding,
+      );
+      assert.deepEqual(acceptedEventOf("gui accept / arbiter", arbiterGui, reader), {
+        schema: "decision-event/v1",
+        type: "decision_accepted",
+      });
+
+      // 3. Transition judgment targets are parameter errors at the CLI parser…
+      for (const targetState of ["in_effect", "rejected", "deferred"]) {
+        const parsed = parseThinCommand(["decision", "transition", targetState, d5.decisionId]);
+        assert.equal(parsed.ok, false, targetState);
+        if (!parsed.ok) assert.equal(parsed.code, "invalid_field", targetState);
+      }
+      // …and at the daemon layer: a binding that is fully authorized for transition work still
+      // gets op_rejected/invalid_command — the rejection is the target, not the qualification.
+      for (const targetState of ["in_effect", "rejected", "deferred"]) {
+        const attempted = await cell.run(
+          { kind: "decision-transition", decisionId: d5.decisionId, targetState },
+          repoWriteBinding,
+        );
+        assert.deepEqual(
+          { outcome: attempted.outcome, code: attempted.code, canonicalEvent: reader.readEvent(attempted.opId) },
+          { outcome: "op_rejected", code: "invalid_command", canonicalEvent: null },
+          `transition ${targetState} / repo-write: expected a compile-level parameter rejection`,
+        );
+      }
+
+      // 4. The bookkeeping targets remain repo-write work end to end: adjudicate with the arbiter
+      // entry, then supersede with the repo-write-only binding.
+      const accepted = await cell.run(
+        cliAction([
+          "decision",
+          "accept",
+          d5.decisionId,
+          "--rationale",
+          "arbiter judge",
+          "--judgment-only",
+          "parity regression",
+        ]),
+        arbiterBinding,
+      );
+      assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
+      const superseded = await cell.run(
+        { kind: "decision-transition", decisionId: d5.decisionId, targetState: "superseded" },
+        repoWriteBinding,
+      );
+      assert.deepEqual(acceptedEventOf("transition superseded / repo-write", superseded, reader), {
+        schema: "decision-event/v1",
+        type: "decision_superseded",
+      });
+    } finally {
+      await cell.close();
+      removeTempRepository(rootDir);
+    }
+  });
+
+  function scopedBinding(actor: ActorIdentity, accessToken: string, url: string) {
+    return {
+      actor,
+      source: "local" as const,
+      identityAuthorization: {
+        session: { personId: actor.principal.personId, url, realm: "fixture", clientId: "fixture", accessToken },
+      },
+    };
+  }
+
+  function cliAction(argv: readonly string[]): Record<string, unknown> & { readonly kind: string } {
+    const parsed = parseThinCommand(argv);
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    if (!parsed.ok) throw new Error(`parse failed: ${JSON.stringify(parsed)}`);
+    return parsed.command.action as Record<string, unknown> & { readonly kind: string };
+  }
+
+  async function propose(
+    cell: RepoCell,
+    reader: ReturnType<typeof makeTaskEventReader>,
+    binding: ReturnType<typeof scopedBinding>,
+    title: string,
+  ): Promise<{ readonly decisionId: string; readonly revision: number }> {
+    const proposed = await cell.run(
+      {
+        kind: "decision-propose",
+        body: realizedDecisionBody(title),
+        jsonInput: JSON.stringify({
+          title,
+          question: "Does the entry point change the Policy qualification?",
+          riskTier: "medium",
+          urgency: "medium",
+          vertical: "software/coding",
+          preset: "decision-conformance",
+          decisionClass: "ordinary",
+          appliesTo: { modules: ["daemon"], productLines: [] },
+          chosen: [{ id: "CH1", text: "One adjudication semantics" }],
+          rejected: [{ id: "RJ1", text: "Entry-specific roles", whyNot: "It forks the same judgment" }],
+          claims: [],
+          fulfillments: [],
+        }),
+      },
+      binding,
+    );
+    assert.equal(proposed.outcome, "applied", JSON.stringify(proposed));
+    const decisionId = String(JSON.parse(String(proposed.evidence)).decisionId),
+      event = reader.readEvent(proposed.opId);
+    assert.ok(event, `proposal ${proposed.opId} has no canonical event`);
+    return { decisionId, revision: event.workspaceRevision };
+  }
+
+  function assertUnqualifiedBeforeAcceptance(
+    label: string,
+    receipt: { readonly opId: string } & Record<string, unknown>,
+    reader: ReturnType<typeof makeTaskEventReader>,
+  ): void {
+    assert.deepEqual(
+      {
+        outcome: receipt.outcome,
+        code: receipt.code,
+        canonicalEvent: reader.readEvent(receipt.opId),
+        acceptance: receipt.acceptance,
+      },
+      {
+        outcome: "op_rejected",
+        code: "authorization_denied",
+        canonicalEvent: null,
+        acceptance: null,
+      },
+      `${label}: expected a policy denial with no canonical acceptance`,
+    );
+  }
+
+  function acceptedEventOf(
+    label: string,
+    receipt: { readonly opId: string } & Record<string, unknown>,
+    reader: ReturnType<typeof makeTaskEventReader>,
+  ): { readonly schema: string; readonly type: string } {
+    assert.equal(receipt.outcome, "applied", `${label}: ${JSON.stringify(receipt)}`);
+    const event = reader.readEvent(receipt.opId);
+    assert.ok(event, `${label}: accepted op ${receipt.opId} has no canonical event`);
+    return { schema: event.schema, type: event.type };
+  }
+
+  function initRepo(rootDir: string): void {
+    execFileSync("git", ["-C", rootDir, "init", "-q"]);
+    execFileSync("git", ["-C", rootDir, "config", "user.name", "Decision Entry Parity Test"]);
+    execFileSync("git", ["-C", rootDir, "config", "user.email", "entry-parity@example.invalid"]);
+    mkdirSync(path.join(rootDir, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, "harness/harness.yaml"),
+      "layout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    execFileSync("git", ["-C", rootDir, "add", "."]);
+    execFileSync("git", ["-C", rootDir, "commit", "-qm", "base"]);
+  }
+});
+
+describe("decision-list-calculation", () => {
+  function decision(decisionId: string): DecisionProjectionRow {
+    return {
+      decisionId,
+      proposedAt: "2026-01-01T00:00:00.000Z",
+      appliesTo: { modules: [], productLines: [] },
+      title: "Probe",
+      state: "in_effect",
+      riskTier: "low",
+      urgency: "low",
+      body: null,
+      reviews: [],
+    } as unknown as DecisionProjectionRow;
+  }
+
+  test("full decision lists reuse Git calculation across unrelated cuts and invalidate every readiness input", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-cache-"));
+    t.after(() => removeTempRepository(rootDir));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" }).trim();
+    git("init", "-q");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    git("commit", "--allow-empty", "-qm", "base");
+    let rows = [decision("dec_a")],
+      revision = 1,
+      lists = 0;
+    const requestedStates: Array<DecisionProjectionRow["state"] | undefined> = [];
+    const cell = createRepoCellApi({
+      extracted: {},
+      mode: "local",
+      fleetRoster: null,
+      input: { repoId: "probe" },
+      state: "attached",
+      rootDir,
+      settings: { readRepository: () => ({ decisionReviewRequirement: "all" }) },
+      cellCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
+      dispatchRead,
+      projection: {
+        listDecisions: (filters: DecisionListFilters) => {
+          lists += 1;
+          requestedStates.push(filters.state);
+          assert.equal(filters.withBody, true);
+          return {
+            decisions: rows.filter((row) => filters.state === undefined || row.state === filters.state),
+            sourceRevision: revision,
+          };
+        },
+        readDecisions: () => {
+          throw new Error("duplicate hydration");
+        },
+        readCut: () => ({ sourceRevision: revision }),
+        readRuntimeDispatchesByDecision: () => assert.fail("full lists must not query dispatches per decision"),
+        readRuntimeDispatchesByDecisions: (() => {
+          let lastList = 0;
+          return (ids: readonly string[]) => {
+            assert.ok(lists > lastList, "full lists may query dispatches once per list");
+            assert.deepEqual(
+              ids,
+              rows.map(({ decisionId }) => decisionId),
+            );
+            lastList = lists;
+            return [];
+          };
+        })(),
+        readDispatchLifecycle: () => assert.fail("lists with no review dispatches must not query lifecycles"),
+      },
+    } as unknown as RepoCellApiContext);
+    const read = () => cell.read("repo.decisions.list", { projection: "full" });
+    let previous = (await read()).decisions[0]!.readiness;
+    revision += 1;
+    assert.equal((await read()).decisions[0]!.readiness, previous, "unrelated writes must reuse Git calculation");
+    for (const changed of [
+      { proposedAt: "2026-02-01T00:00:00.000Z" },
+      { appliesTo: { modules: ["nonexistent-module"], productLines: [] } },
+      { appliesTo: { modules: [], productLines: ["product"] } },
+      { decisionId: "dec_b" },
+    ]) {
+      rows = [{ ...rows[0]!, ...changed }];
+      const current = (await read()).decisions[0]!.readiness;
+      assert.notEqual(current, previous, JSON.stringify(changed));
+      previous = current;
+    }
+    rows.push(decision("dec_c"));
+    assert.notEqual((await read()).decisions[0]!.readiness, previous, "new decisions invalidate the calculation");
+    previous = (await read()).decisions[0]!.readiness;
+    rows.reverse();
+    assert.notEqual((await read()).decisions[1]!.readiness, previous, "row order is part of the positional result");
+    const full = await read();
+    assert.equal(full.decisions[0]!.body, null, "authored body must stay on server");
+    previous = full.decisions[0]!.readiness;
+    git("commit", "--allow-empty", "-qm", "next Git cut");
+    const changedCut = (await read()).decisions[0]!.readiness;
+    assert.notEqual(changedCut, previous, "new canonical Git cut invalidates readiness");
+    assert.equal(changedCut?.basisCommitSha, git("rev-parse", "HEAD"));
+    const proposed = await cell.read("repo.decisions.list", { projection: "full", state: "proposed" });
+    assert.deepEqual(proposed.decisions, []);
+    assert.equal(requestedStates.at(-1), "proposed");
+    await assert.rejects(
+      cell.read("repo.decisions.list", { projection: "full", state: "unknown" }),
+      /Decision list projection or state filter is invalid/u,
+    );
+    assert.equal(lists, 12);
+  });
+});
+
+describe("decision-propose-edge-forward", () => {
+  // The CLI's fleet route resolves --from-file and --body-file on the edge and sends the decoded
+  // packet as direct action fields. These are the only two shapes that reach the center.
+  const requiredPacket = {
+    title: "Edge decision",
+    question: "Can the edge submit the same Decision packet as the center?",
+    riskTier: "low",
+    urgency: "medium",
+    decisionClass: "ordinary",
+    chosen: [{ id: "CH1", text: "Forward the decoded packet." }],
+    rejected: [{ id: "RJ1", text: "Require the center's file path.", whyNot: "The edge owns that file." }],
+    claims: [],
+  };
+
+  function evidence(receipt: Record<string, unknown>): Record<string, unknown> {
+    return JSON.parse(String(receipt.evidence)) as Record<string, unknown>;
+  }
+
+  test(
+    "edge fleet decision proposals with required fields, with and without a body, reach the center",
+    { timeout: 90_000 },
+    async (t) => {
+      const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+      const vertical = await f.host.run("lease-repo", { kind: "vertical-declaration-migrate" }, localAuthFixture());
+      assert.equal(vertical.outcome, "applied", JSON.stringify(vertical));
+      await waitForFleetPublication(f.host, "lease-repo", String(vertical.opId), localAuthFixture());
+      const edge = await fleetEdgeHostFixture(t, f),
+        defaulted = ["vertical", "preset", "appliesTo", "fulfillments", "relations"];
+
+      const withBody = await edge.command({
+        kind: "decision-propose",
+        ...requiredPacket,
+        body:
+          `# ${requiredPacket.title}\n\n## 背景\n\nThe edge owns the packet file.\n\n` +
+          "## 权衡\n\nForwarding the decoded packet keeps one writer.\n\n## 结论\n\nSubmit from the edge.\n",
+      });
+      assert.equal(withBody.outcome, "applied", JSON.stringify(withBody));
+      assert.deepEqual(evidence(withBody).defaultedFields, defaulted);
+
+      const decisionId = String(evidence(withBody).decisionId);
+      const shown = await f.host.run("lease-repo", { kind: "decision-show", decisionId }, localAuthFixture());
+      assert.equal(
+        (evidence(shown).decision as Record<string, unknown>).title,
+        requiredPacket.title,
+        "the center read projects the edge proposal",
+      );
+
+      // A missing body is a content refusal on both nodes, never the frame-shape invalid_command.
+      const centerWithoutBody = await f.host.run(
+        "lease-repo",
+        {
+          kind: "decision-propose",
+          jsonInput: JSON.stringify({ ...requiredPacket, title: "Center decision without prose" }),
+        },
+        localAuthFixture(),
+      );
+      const withoutBody = await edge.command({
+        kind: "decision-propose",
+        ...requiredPacket,
+        title: "Edge decision without prose",
+      });
+      assert.equal(withoutBody.outcome, centerWithoutBody.outcome);
+      assert.equal(withoutBody.code, centerWithoutBody.code);
+      assert.notEqual(withoutBody.code, "invalid_command");
+    },
+  );
+});
+
+describe("decision-propose-receipt-diagnostics", () => {
+  const proposer = withPolicyGroup(
+      {
+        actor: { principal: { personId: "person-proposer" }, executor: { kind: "agent", id: "codex" } } as const,
+        source: "local" as const,
+      },
+      "admin",
+    ),
+    basePacket = {
+      title: "Diagnostics",
+      question: "Should the packet validate?",
+      riskTier: "medium",
+      urgency: "medium",
+      vertical: "software/coding",
+      preset: "standard-task",
+      decisionClass: "ordinary",
+      appliesTo: { modules: ["daemon"], productLines: [] },
+      chosen: [{ id: "CH1", text: "Use immutable events" }],
+      claims: [],
+      fulfillments: [],
+    };
+
+  test("decision propose receipts name the failing packet entry path and its limit", async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-diagnostics-"));
+    initRepo(rootDir);
+    const cell = await openRepoCell({
+      repoId: workspaceId("decision-diagnostics"),
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "decision-diagnostics-test",
+      now: () => "2026-08-15T00:00:00.000Z",
+    });
+    try {
+      const writePacket = (name: string, packet: Record<string, unknown>): string => {
+        const target = path.join(rootDir, name);
+        writeFileSync(target, JSON.stringify(packet));
+        return target;
+      };
+      const longWhyNot = writePacket("packet-why-not.json", {
+        ...basePacket,
+        rejected: [{ id: "RJ1", text: "Rewrite files", whyNot: "x".repeat(200) }],
+      });
+      const whyNotReceipt = await cell.run({ kind: "decision-propose", fromFile: longWhyNot }, proposer);
+      assert.equal(whyNotReceipt.outcome, "op_rejected");
+      assert.equal(whyNotReceipt.code, "invalid_command");
+      assert.match(
+        String(whyNotReceipt.rejectionExplanation),
+        /rejected\[0\]\.whyNot must be 1\.\.199 code points/u,
+        JSON.stringify(whyNotReceipt),
+      );
+      const extraClaim = writePacket("packet-claims.json", {
+        ...basePacket,
+        rejected: [{ id: "RJ1", text: "Rewrite files", whyNot: "It loses event history" }],
+        claims: [{ id: "C1", text: "The task provides evidence.", loadBearing: true, extra: "nope" }],
+      });
+      const claimsReceipt = await cell.run({ kind: "decision-propose", fromFile: extraClaim }, proposer);
+      assert.equal(claimsReceipt.outcome, "op_rejected");
+      assert.equal(claimsReceipt.code, "invalid_command");
+      assert.match(
+        String(claimsReceipt.rejectionExplanation),
+        /claims\[0\] has unsupported fields: extra/u,
+        JSON.stringify(claimsReceipt),
+      );
+    } finally {
+      await cell.close();
+      removeTempRepository(rootDir);
+    }
+  });
+
+  function initRepo(rootDir: string): void {
+    git(rootDir, "init", "-q");
+    git(rootDir, "config", "user.name", "Decision Diagnostics Test");
+    git(rootDir, "config", "user.email", "decision-diagnostics@example.invalid");
+    mkdirSync(path.join(rootDir, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, "harness/harness.yaml"),
+      "layout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    git(rootDir, "add", ".");
+    git(rootDir, "commit", "-qm", "base");
+  }
+
+  function git(rootDir: string, ...args: string[]): string {
+    return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
+  }
+});

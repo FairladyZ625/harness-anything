@@ -2,23 +2,26 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { makeTaskEventReader } from "@harness-anything/storage";
+import test, { describe } from "node:test";
 import {
   decisionReviewContentDigest,
   deriveRelationId,
   serializeCanonicalEvent,
   type DecisionDocumentState,
 } from "@harness-anything/kernel";
+import { makeTaskEventReader, openPersistentWriterEpoch } from "@harness-anything/storage";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { realizedDecisionBody } from "../../../tools/fixtures/task-plan.mjs";
 import { appendRuntimeWorkerRecord, openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
+import { resolveRepoBootstrap } from "../src/daemon-host/repo-bootstrap.ts";
+import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
+import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-golden-cell.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { realizedDecisionBody } from "../../../tools/fixtures/task-plan.mjs";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { openFencedRepoCell } from "./repo-settings.fixture.ts";
 
 const proposer = withPolicyGroup(
   {
@@ -1273,3 +1276,508 @@ function initRepo(rootDir: string): void {
   execFileSync("git", ["-C", rootDir, "add", "."]);
   execFileSync("git", ["-C", rootDir, "commit", "-qm", "base"]);
 }
+
+describe("decision-review-packet-file", () => {
+  const proposer = withPolicyGroup(
+    {
+      actor: {
+        principal: { personId: "person-proposer" },
+        executor: { kind: "agent" as const, id: "proposer-agent" },
+      },
+      source: "local" as const,
+      authorizationBindingMode: "declared" as const,
+    },
+    "contributor",
+  );
+  const reviewer = withPolicyGroup(
+    { actor: { principal: { personId: "person-reviewer" }, executor: null }, source: "local" as const },
+    "admin",
+  );
+  const owner = withPolicyGroup({ ...proposer, actor: { ...proposer.actor, executor: null } }, "admin");
+
+  test("respond-review and override-review read their packet from --from-file like review does", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-review-packet-file-"));
+    t.after(() => removeTempRepository(rootDir));
+    initRepo(rootDir);
+    const cell = await openRepoCell({
+      repoId: workspaceId("decision-review-packet-file"),
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "decision-review-packet-file-test",
+    });
+    try {
+      const proposed = await cell.run(decisionProposal(), proposer),
+        decisionId = receiptJson(proposed).decisionId as string,
+        digest = (
+          receiptJson(await cell.run({ kind: "decision-show", decisionId }, owner)).decision as {
+            readonly currentReviewContentDigest: `sha256:${string}`;
+          }
+        ).currentReviewContentDigest;
+      const reportRef = `decisions/decision-${decisionId}/artifacts/reports/changes.md`;
+      writePackage(rootDir, reportRef, "# Review\n\nOne finding.\n");
+      const reviewed = await cell.run(
+        {
+          kind: "decision-review",
+          decisionId,
+          reviewId: "review-changes",
+          reviewContentDigest: digest,
+          verdict: "changes_requested",
+          reason: "The claim lacks evidence.",
+          findings: [{ findingId: "F1", text: "Claim C1 has no evidence." }],
+          evidenceChecked: [],
+          reportRef,
+        },
+        reviewer,
+      );
+      assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+
+      writePackage(
+        rootDir,
+        "harness/tmp/respond.json",
+        JSON.stringify({
+          responses: [
+            {
+              reviewId: "review-changes",
+              findingId: "F1",
+              disposition: "rebut",
+              rationale: "The evidence lands in a follow-up.",
+              amendmentRef: null,
+            },
+          ],
+        }),
+      );
+      const responded = await cell.run(
+        { kind: "decision-respond-review", decisionId, fromFile: "harness/tmp/respond.json" },
+        proposer,
+      );
+      assert.equal(responded.outcome, "applied", JSON.stringify(responded));
+
+      writePackage(
+        rootDir,
+        "harness/tmp/override.json",
+        JSON.stringify({
+          reviewContentDigest: digest,
+          reviewIds: ["review-changes"],
+          reason: "Owner accepts the risk.",
+        }),
+      );
+      const overridden = await cell.run(
+        { kind: "decision-override-review", decisionId, fromFile: "harness/tmp/override.json" },
+        owner,
+      );
+      assert.equal(overridden.outcome, "applied", JSON.stringify(overridden));
+    } finally {
+      await cell.close();
+    }
+  });
+
+  test("decision review registers the finding category required by its dispatch mission", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-review-category-"));
+    t.after(() => removeTempRepository(rootDir));
+    initRepo(rootDir);
+    const cell = await openRepoCell({
+      repoId: workspaceId("decision-review-category"),
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "decision-review-category-test",
+    });
+    try {
+      const decisionId = receiptJson(await cell.run(decisionProposal(), proposer)).decisionId as string,
+        decision = receiptJson(await cell.run({ kind: "decision-show", decisionId }, owner)).decision as {
+          readonly currentReviewContentDigest: `sha256:${string}`;
+        },
+        reportRef = `decisions/decision-${decisionId}/artifacts/reports/category.md`,
+        packetRef = `decisions/decision-${decisionId}/artifacts/reports/category.json`,
+        finding = {
+          findingId: "F1",
+          text: "Claim C1 has no evidence.",
+          anchor: "claim/C1",
+          category: "correctness",
+          label: "Important",
+          evidenceDigest: `sha256:${"a".repeat(64)}`,
+          priorFindingRefs: ["review/prior/F1"],
+        };
+      writePackage(rootDir, reportRef, "# Review\n\nClaim C1 has no evidence.\n");
+      writePackage(
+        rootDir,
+        packetRef,
+        JSON.stringify({
+          reviewId: "review-category",
+          reviewContentDigest: decision.currentReviewContentDigest,
+          verdict: "changes_requested",
+          reason: "The claim lacks evidence.",
+          findings: [finding],
+          evidenceChecked: [],
+          reportRef,
+        }),
+      );
+      const reviewed = await cell.run(
+        { kind: "decision-review", decisionId, fromFile: `harness/${packetRef}` },
+        reviewer,
+      );
+      assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+      const readback = receiptJson(await cell.run({ kind: "decision-show", decisionId }, owner)).decision as {
+        readonly reviews: readonly { readonly findings: readonly unknown[] }[];
+      };
+      assert.deepEqual(readback.reviews[0]?.findings[0], finding);
+    } finally {
+      await cell.close();
+    }
+  });
+
+  function decisionProposal() {
+    return {
+      kind: "decision-propose",
+      body: realizedDecisionBody("Review packet file"),
+      jsonInput: JSON.stringify({
+        title: "Review packet file",
+        question: "Do review follow-up commands read their packet file?",
+        riskTier: "high",
+        urgency: "high",
+        vertical: "software/coding",
+        preset: "standard-task",
+        decisionClass: "ordinary",
+        appliesTo: { modules: ["daemon"], productLines: [] },
+        chosen: [{ id: "CH1", text: "Read the packet file" }],
+        rejected: [{ id: "RJ1", text: "Ignore the file", whyNot: "The command receives an empty payload" }],
+        claims: [{ id: "C1", text: "The file is read.", loadBearing: true }],
+        fulfillments: [],
+      }),
+    } as const;
+  }
+
+  function receiptJson(receipt: { readonly evidence?: string }): Record<string, unknown> {
+    return JSON.parse(String(receipt.evidence)) as Record<string, unknown>;
+  }
+
+  function writePackage(rootDir: string, ref: string, content: string): void {
+    const target = ref.startsWith("harness/")
+      ? path.join(rootDir, ref)
+      : path.join(rootDir, "harness", ...ref.split("/"));
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+
+  function initRepo(rootDir: string): void {
+    execFileSync("git", ["-C", rootDir, "init", "-q"]);
+    execFileSync("git", ["-C", rootDir, "config", "user.name", "Decision Review Test"]);
+    execFileSync("git", ["-C", rootDir, "config", "user.email", "decision-review@example.invalid"]);
+    mkdirSync(path.join(rootDir, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, "harness/harness.yaml"),
+      "layout:\n  authoredRoot: harness\n  localRoot: .harness\nsettings:\n  reviewIndependence: execution\n  decisionReviewRequirement: high\n",
+    );
+    execFileSync("git", ["-C", rootDir, "add", "."]);
+    execFileSync("git", ["-C", rootDir, "commit", "-qm", "base"]);
+  }
+});
+
+describe("decision-review-person-witness", () => {
+  const openRepoCell = openFencedRepoCell;
+  const auth = {
+    transportKind: "unix-socket",
+    unixSocketOwnerBoundary: { ownerUid: process.getuid?.() ?? 0, source: "unix-socket-filesystem-owner-boundary" },
+  } as unknown as DaemonAuthenticationContext;
+
+  // The production shape after the Keycloak migration: the projection carries no person entities, so
+  // an awaits edge can only target a person through the binding's identity witness.
+  const ownerBinding = (personId: string, executorId: string) =>
+      withPolicyGroup(
+        {
+          actor: { principal: { personId }, executor: { kind: "agent" as const, id: executorId } },
+          source: "local" as const,
+          authorizationBindingMode: "declared" as const,
+        },
+        "admin",
+      ),
+    reviewerBinding = (personId: string) =>
+      withPolicyGroup({ actor: { principal: { personId }, executor: null }, source: "local" as const }, "maintainer");
+
+  interface ReviewStage {
+    readonly cell: Awaited<ReturnType<typeof openRepoCell>>;
+    readonly owner: ReturnType<typeof ownerBinding>;
+    readonly reviewer: ReturnType<typeof reviewerBinding>;
+    readonly decisionId: string;
+    readonly rootDir: string;
+  }
+
+  async function stageDecision(reviewId: string): Promise<ReviewStage> {
+    const rootDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-decision-person-witness-"))),
+      repoId = workspaceId(`decision-person-witness-${reviewId}`),
+      stateRoot = path.join(rootDir, "writer-epochs"),
+      authority = openPersistentWriterEpoch({ stateRoot, holderId: "decision-person-witness-test" });
+    let lease: ReturnType<typeof authority.acquire>;
+    try {
+      lease = authority.acquire(repoId);
+    } finally {
+      authority.close();
+    }
+    const owner = ownerBinding("person-owner", "owner-agent"),
+      reviewer = reviewerBinding("person-reviewer");
+    let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+    try {
+      execFileSync("git", ["-C", rootDir, "init", "-q"]);
+      execFileSync("git", ["-C", rootDir, "config", "user.name", "Decision Person Witness Test"]);
+      execFileSync("git", ["-C", rootDir, "config", "user.email", "witness@example.invalid"]);
+      writeFileSync(path.join(rootDir, "README.md"), "# Project\n");
+      execFileSync("git", ["-C", rootDir, "add", "README.md"]);
+      execFileSync("git", ["-C", rootDir, "commit", "-qm", "project base"]);
+      cell = await openRepoCell({
+        repoId,
+        rootDir: canonicalRoot(rootDir),
+        ownerId: "decision-person-witness-test",
+        bootstrap: {
+          ...resolveRepoBootstrap({ rootDir, repoId, personId: "person-owner", displayName: "Owner" }, auth),
+          actor: owner.actor,
+          identityAuthorization: owner.identityAuthorization,
+        },
+        defaultWriterEpochFence: {
+          schema: "harness-writer-epoch-fence/v1",
+          stateRoot,
+          repoId,
+          epoch: lease.epoch,
+          holderId: lease.holderId,
+        },
+      });
+      const proposed = await cell.run(decisionProposal(), owner);
+      assert.equal(proposed.outcome, "applied", JSON.stringify(proposed));
+      const decisionId = receiptJson(proposed).decisionId as string,
+        shown = receiptJson(await cell.run({ kind: "decision-show", decisionId }, owner)).decision as {
+          readonly currentReviewContentDigest: `sha256:${string}`;
+        },
+        // A dispatched-style reviewId reports at the stem without its "review-" prefix.
+        stem = reviewId.startsWith("review-") ? reviewId.slice("review-".length) : reviewId,
+        reportRef = `decisions/decision-${decisionId}/artifacts/reports/${stem}.md`,
+        reportPath = path.join(rootDir, "harness", ...reportRef.split("/"));
+      mkdirSync(path.dirname(reportPath), { recursive: true });
+      writeFileSync(reportPath, "# Review\n\nCorrections are needed.\n");
+      const packetPath = path.join(
+        rootDir,
+        "harness",
+        "decisions",
+        `decision-${decisionId}`,
+        "artifacts",
+        "reports",
+        `${stem}.json`,
+      );
+      writeFileSync(
+        packetPath,
+        JSON.stringify({
+          reviewId,
+          reviewContentDigest: shown.currentReviewContentDigest,
+          verdict: "changes_requested",
+          reason: "The proposal needs named corrections.",
+          findings: [{ findingId: "finding-1", text: "Name the first correction." }],
+          evidenceChecked: [],
+          reportRef,
+        }),
+      );
+      return { cell, owner, reviewer, decisionId, rootDir };
+    } catch (error) {
+      await cell?.close();
+      removeTempRepository(rootDir);
+      throw error;
+    }
+  }
+
+  async function closeStage(stage: ReviewStage): Promise<void> {
+    await stage.cell.close();
+    removeTempRepository(stage.rootDir);
+  }
+
+  test("a from-file changes_requested review and its response resolve the proposal owner as an awaits target", async () => {
+    const stage = await stageDecision("review-from-file");
+    try {
+      const reviewed = await stage.cell.run(
+        {
+          kind: "decision-review",
+          decisionId: stage.decisionId,
+          fromFile: `harness/decisions/decision-${stage.decisionId}/artifacts/reports/from-file.json`,
+        },
+        stage.reviewer,
+      );
+      assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+      writeFileSync(
+        path.join(
+          stage.rootDir,
+          "harness",
+          "decisions",
+          `decision-${stage.decisionId}`,
+          "artifacts",
+          "reports",
+          "respond.json",
+        ),
+        JSON.stringify({
+          responses: [
+            {
+              reviewId: "review-from-file",
+              findingId: "finding-1",
+              disposition: "rebut",
+              rationale: "The correction conflicts with the chosen tradeoff.",
+              amendmentRef: null,
+            },
+          ],
+        }),
+      );
+      const responded = await stage.cell.run(
+        {
+          kind: "decision-respond-review",
+          decisionId: stage.decisionId,
+          fromFile: `harness/decisions/decision-${stage.decisionId}/artifacts/reports/respond.json`,
+        },
+        stage.owner,
+      );
+      assert.equal(responded.outcome, "applied", JSON.stringify(responded));
+      const awaits = (
+        JSON.parse(
+          String(
+            (await stage.cell.run({ kind: "relation-list", entity: `decision/${stage.decisionId}` }, stage.owner))
+              .evidence,
+          ),
+        ) as {
+          readonly rows: readonly {
+            readonly relationType: string;
+            readonly targetRef: string;
+            readonly state: string;
+          }[];
+        }
+      ).rows.filter(({ relationType }) => relationType === "awaits");
+      assert.deepEqual(
+        awaits.map(({ targetRef, state }) => ({ targetRef, state })),
+        [{ targetRef: "person/person-owner", state: "active" }],
+      );
+    } finally {
+      await closeStage(stage);
+    }
+  });
+
+  test("an invalid respond-review packet names its own field instead of a missing finding", async () => {
+    const stage = await stageDecision("review-direct");
+    try {
+      const shown = receiptJson(
+          await stage.cell.run({ kind: "decision-show", decisionId: stage.decisionId }, stage.owner),
+        ).decision as { readonly currentReviewContentDigest: `sha256:${string}` },
+        reportRef = `decisions/decision-${stage.decisionId}/artifacts/reports/direct.md`;
+      writeFileSync(
+        path.join(stage.rootDir, "harness", ...reportRef.split("/")),
+        "# Review\n\nA correction is needed.\n",
+      );
+      const reviewed = await stage.cell.run(
+        {
+          kind: "decision-review",
+          decisionId: stage.decisionId,
+          reviewId: "review-direct",
+          reviewContentDigest: shown.currentReviewContentDigest,
+          verdict: "changes_requested",
+          reason: "The proposal needs a named correction.",
+          findings: [{ findingId: "finding-1", text: "Name the correction before acceptance." }],
+          evidenceChecked: [],
+          reportRef,
+        },
+        stage.reviewer,
+      );
+      assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+      const packet = (responses: unknown) =>
+          stage.cell.run(
+            {
+              kind: "decision-respond-review",
+              decisionId: stage.decisionId,
+              jsonInput: JSON.stringify({ responses }),
+            },
+            stage.owner,
+          ),
+        invalidFields = await packet([
+          { reviewId: "review-direct", findingId: "finding-1", disposition: "accepted", text: "Wrong field names." },
+        ]);
+      assert.equal(invalidFields.outcome, "op_rejected", JSON.stringify(invalidFields));
+      assert.equal(invalidFields.code, "invalid_command", JSON.stringify(invalidFields));
+      assert.match(
+        String(invalidFields.rejectionExplanation ?? invalidFields.evidence ?? ""),
+        /responses\[0\]\.disposition/u,
+        "the rejection must name the invalid field, not a missing finding",
+      );
+      const missingFinding = await packet([
+        {
+          reviewId: "review-direct",
+          findingId: "finding-absent",
+          disposition: "adopt",
+          rationale: "Fields are valid, so this surfaces the existence judgment.",
+          amendmentRef: null,
+        },
+      ]);
+      assert.equal(missingFinding.code, "invalid_transition", JSON.stringify(missingFinding));
+      assert.match(
+        String(missingFinding.rejectionExplanation ?? missingFinding.evidence ?? ""),
+        /review-direct\/finding-absent does not exist/u,
+      );
+      const unknownField = await packet([
+        {
+          reviewId: "review-direct",
+          findingId: "finding-1",
+          disposition: "adopt",
+          rationale: "Every known field is valid; only the unknown field is wrong.",
+          amendmentRef: null,
+          text: "Not a response field.",
+        },
+      ]);
+      assert.equal(unknownField.code, "invalid_command", JSON.stringify(unknownField));
+      assert.match(
+        String(unknownField.rejectionExplanation ?? unknownField.evidence ?? ""),
+        /responses\[0\] does not accept text/u,
+      );
+      const omittedAmendmentRef = await packet([
+        {
+          reviewId: "review-direct",
+          findingId: "finding-1",
+          disposition: "adopt",
+          rationale: "An omitted amendmentRef normalizes to null.",
+        },
+      ]);
+      assert.equal(omittedAmendmentRef.outcome, "applied", JSON.stringify(omittedAmendmentRef));
+      const malformedFinding = await stage.cell.run(
+        {
+          kind: "decision-review",
+          decisionId: stage.decisionId,
+          reviewId: "review-malformed",
+          reviewContentDigest: shown.currentReviewContentDigest,
+          verdict: "changes_requested",
+          reason: "The finding item itself is malformed.",
+          findings: [{ findingId: "finding-2" }],
+          evidenceChecked: [],
+          reportRef,
+        },
+        stage.reviewer,
+      );
+      assert.equal(malformedFinding.code, "invalid_command", JSON.stringify(malformedFinding));
+      assert.match(
+        String(malformedFinding.rejectionExplanation ?? malformedFinding.evidence ?? ""),
+        /findings\[0\]\.text is required/u,
+      );
+    } finally {
+      await closeStage(stage);
+    }
+  });
+
+  function decisionProposal() {
+    return {
+      kind: "decision-propose",
+      body: realizedDecisionBody("Person witness review"),
+      jsonInput: JSON.stringify({
+        title: "Person witness review",
+        question: "Can a review await target the proposal owner without a person entity?",
+        riskTier: "high",
+        urgency: "high",
+        vertical: "software/coding",
+        preset: "standard-task",
+        decisionClass: "ordinary",
+        appliesTo: { modules: ["daemon"], productLines: [] },
+        chosen: [{ id: "CH1", text: "Resolve the owner through the identity witness" }],
+        rejected: [{ id: "RJ1", text: "Materialize person entities", whyNot: "People live in Keycloak" }],
+        claims: [{ id: "C1", text: "The awaits edge can target the owner.", loadBearing: true }],
+        fulfillments: [],
+      }),
+    } as const;
+  }
+
+  function receiptJson(receipt: { readonly evidence?: string }): Record<string, unknown> {
+    return JSON.parse(String(receipt.evidence)) as Record<string, unknown>;
+  }
+});

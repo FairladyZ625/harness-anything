@@ -1,10 +1,21 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import {
   assessTransitionDocument,
   compileTaskLifecycleWrite,
@@ -13,8 +24,14 @@ import {
   type TaskEventV1,
 } from "@harness-anything/kernel";
 import { makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
-import { compilePresetSnapshotUpgrade, compileTaskBootstrap, compileTaskPackage } from "../src/index.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import {
+  compilePresetSnapshotUpgrade,
+  compileTaskBootstrap,
+  compileTaskPackage,
+  installPresetPackage,
+} from "../src/index.ts";
+import { createPresetProcessService, waitFor, write } from "./preset-process-service.fixtures.ts";
 
 const PR_TEMPLATE_FIXTURE = `# English
 
@@ -850,3 +867,369 @@ test("compileTaskPackage and compileTaskBootstrap HTML-escape malicious titles i
 function workPlanWithMission(): string {
   return `# Work\n\n## Mission\n\nDeliver an authored and verifiable work goal.\n\n## Usage Questions\n\n- Which users need this?\n\n## Wave Decomposition\n\n- Implement the first wave.\n\n## Exit Criteria\n\n- Verify the authored outcome.\n\n## Context\n\nRelevant repository context.\n\n## Required Reading\n\n- Read the owning source.\n\n## Entry Conditions\n\nReady to begin.\n\n## Dependencies\n\nNone.\n\n## Execution Surface\n\nCLI and preset compiler.\n\n## PR/merge Operations\n\nFollow repository delivery.\n\n## Constraints\n\nPreserve shared validation.\n\n## Checkpoint\n\nReview the implementation.\n\n## Implementation Plan\n\n1. Implement and verify.\n\n## Deliverable Contract\n\nA tested implementation.\n\n## Evidence Protocol\n\nRecord test evidence.\n\n## Verification\n\nRun the owning tests.\n`;
 }
+
+describe("preset-inherited-entrypoint", () => {
+  test("an inherited entrypoint stages its declaring package and detects post-admission changes", async () => {
+    const fixture = inheritedScriptPackage(),
+      service = createPresetProcessService({
+        rootDir: fixture.rootDir,
+        userRoot: fixture.userRoot,
+        timeoutMs: 1_000,
+        publish: async () => {
+          throw new Error("unexpected produce");
+        },
+      });
+    try {
+      const started = await service.start({
+        presetId: "leaf-canary",
+        entrypoint: "check",
+        inputs: { title: "Inherited" },
+        idempotencyKey: "inherit-ok",
+      });
+      assert.equal(started.phase, "admitted");
+      const applied = await waitFor(
+        "inherited preset run to reach a terminal outcome",
+        () => service.status(started.runId),
+        ({ outcome }) => outcome === "applied" || outcome === "failed",
+      );
+      assert.equal(applied.outcome, "applied", JSON.stringify(applied));
+      assert.deepEqual(applied.phases, ["admitted", "spawned", "running", "publishing", "applied"]);
+      const admitted = await service.start({
+        presetId: "leaf-canary",
+        entrypoint: "check",
+        inputs: { title: "Tamper" },
+        idempotencyKey: "inherit-tamper",
+      });
+      assert.equal(admitted.phase, "admitted");
+      write(path.join(fixture.parentObject, "scripts/check.mjs"), "process.exit(0);");
+      const failed = await waitFor(
+        "changed preset package rejection",
+        () => service.status(admitted.runId),
+        ({ outcome }) => outcome === "failed",
+      );
+      assert.equal(failed.code, "package_changed");
+      assert.deepEqual(failed.phases, ["admitted", "failed"]);
+    } finally {
+      await service.close();
+      fixture.cleanup();
+    }
+  });
+
+  function inheritedScriptPackage() {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-preset-inherited-")),
+      userRoot = path.join(rootDir, ".harness/presets"),
+      source = path.join(rootDir, "source"),
+      manifest = (id: string, extra: Record<string, unknown>) => ({
+        schema: "preset-manifest/v3",
+        id,
+        title: id,
+        vertical: "software/coding",
+        version: "3.0.0",
+        kind: "process-action",
+        outputShape: "repository-diff",
+        kernelVersionRange: { min: "1.0.0" },
+        capabilityImports: [],
+        profiles: [
+          {
+            id: "baseline",
+            title: "Baseline",
+            completionGates: [],
+            templateSelections: [],
+          },
+        ],
+        defaultProfile: "baseline",
+        ...extra,
+      });
+    const parent = path.join(source, "base-canary"),
+      leaf = path.join(source, "leaf-canary");
+    write(
+      path.join(parent, "preset.json"),
+      JSON.stringify(
+        manifest("base-canary", {
+          entrypoints: {
+            check: {
+              type: "script",
+              intent: "Inherited check",
+              inputs: [{ name: "title", type: "string", required: true }],
+              requires: [],
+              produces: [],
+              sideEffects: [],
+              command: "scripts/check.mjs",
+            },
+          },
+        }),
+      ),
+    );
+    write(
+      path.join(parent, "PRESET.md"),
+      "---\nschema: preset-document/v1\ndescription: Base\nwhenToUse: Run inherited scripts.\n---\n# Base\n",
+    );
+    write(
+      path.join(parent, "scripts/check.mjs"),
+      'console.log(JSON.stringify({ schema: "preset-script-result/v1", produces: [] }));',
+    );
+    write(path.join(leaf, "preset.json"), JSON.stringify(manifest("leaf-canary", { extends: "base-canary" })));
+    write(
+      path.join(leaf, "PRESET.md"),
+      "---\nschema: preset-document/v1\ndescription: Leaf\nwhenToUse: Inherit the base.\n---\n# Leaf\n",
+    );
+    const installed = installPresetPackage({ source: parent, userRoot });
+    installPresetPackage({ source: leaf, userRoot });
+    return {
+      rootDir,
+      userRoot,
+      parentObject: path.join(userRoot, "preset-objects", installed.digest),
+      cleanup: () => removeTempRepository(rootDir),
+    };
+  }
+});
+
+describe("preset-scripts", () => {
+  const actor = { principal: { personId: "person-1" }, executor: null } as const;
+
+  test("task create materializes preset scripts into artifacts/scripts as byte-identical regular files", async () => {
+    const fixture = makeFixture({
+        "check-env.mjs": '// 预置脚本：输出环境标记（非 ASCII 注释验证字节保真）\nconsole.log("preset-script-ok");\n',
+        "sum.mjs": "const sum = (a, b) => a + b;\nconsole.log(sum(2, 3));\n",
+      }),
+      rootDir = mkdtempSync(path.join(tmpdir(), "ha-preset-scripts-e2e-"));
+    try {
+      git(rootDir, "init", "-q");
+      git(rootDir, "config", "user.name", "Preset Test");
+      git(rootDir, "config", "user.email", "preset@example.invalid");
+      git(rootDir, "commit", "--allow-empty", "-qm", "base");
+      const bootstrap = compileTaskBootstrap({
+        bundledRoot: fixture.bundledRoot,
+        userRoot: fixture.userRoot,
+        assetsRoot: fixture.assetsRoot,
+        verticalId: "software/coding",
+        profileId: "baseline",
+        locale: "en-US",
+        actor,
+        source: "local",
+        occurredAt: "2026-08-19T00:00:00.000Z",
+        taskId: "task-scripts",
+        title: "Scripts",
+        presetId: "standard-task",
+        workspaceRevision: 1,
+        eventId: "event-scripts",
+        opId: "op-scripts",
+      });
+      const store = makeTaskEventStore({ repoId: "preset-scripts-e2e", rootDir });
+      store.append({ event: bootstrap.event, plan: bootstrap.plan, blobs: bootstrap.blobs });
+      await store.settlePendingMaterialization();
+      const packageDir = path.join(rootDir, "harness", bootstrap.packagePath),
+        scriptsDir = path.join(packageDir, "artifacts", "scripts");
+      assert.deepEqual(readdirSync(scriptsDir).sort(), ["check-env.mjs", "sum.mjs"]);
+      assert.deepEqual(readdirSync(path.join(packageDir, "artifacts")).sort(), ["explainer.html", "scripts"]);
+      for (const name of ["check-env.mjs", "sum.mjs"]) {
+        const target = path.join(scriptsDir, name),
+          status = lstatSync(target);
+        assert.equal(status.isFile(), true);
+        assert.equal(status.isSymbolicLink(), false, `${name} must be a copy, not a symbolic link`);
+        assert.deepEqual(
+          readFileSync(target),
+          readFileSync(path.join(fixture.presetRoot, "scripts", name)),
+          `${name} must be byte-identical to the preset package file`,
+        );
+      }
+      const contract = JSON.parse(readFileSync(path.join(packageDir, "task-contract.json"), "utf8")) as {
+        documents: { path: string; owner: string; mediaType: string }[];
+      };
+      assert.deepEqual(
+        contract.documents
+          .filter(({ path: target }) => target.startsWith("artifacts/scripts/"))
+          .map(({ path: target }) => target),
+        ["artifacts/scripts/check-env.mjs", "artifacts/scripts/sum.mjs"],
+      );
+      // Materialized scripts must claim the media type doc-sync's classifier derives for the same
+      // path, so the projection does not disagree with the scanner about what the file is.
+      assert.deepEqual(
+        bootstrap.event.payload.initialDocumentClaims
+          .filter(({ path: target }) => target.includes("/artifacts/scripts/"))
+          .map(({ mediaType }) => mediaType),
+        ["text/javascript", "text/javascript"],
+      );
+      const run = spawnSync(process.execPath, [path.join(scriptsDir, "check-env.mjs")], { encoding: "utf8" });
+      assert.equal(run.status, 0, `node must execute the copied script: ${run.stderr}`);
+      assert.match(run.stdout, /preset-script-ok/u);
+    } finally {
+      removeTempRepository(rootDir);
+      fixture.cleanup();
+    }
+  });
+
+  test("a preset without scripts leaves the task package unchanged and creates no artifacts/scripts directory", async () => {
+    const fixture = makeFixture(),
+      rootDir = mkdtempSync(path.join(tmpdir(), "ha-preset-scripts-none-"));
+    try {
+      git(rootDir, "init", "-q");
+      git(rootDir, "config", "user.name", "Preset Test");
+      git(rootDir, "config", "user.email", "preset@example.invalid");
+      git(rootDir, "commit", "--allow-empty", "-qm", "base");
+      const bootstrap = compileTaskBootstrap({
+        bundledRoot: fixture.bundledRoot,
+        userRoot: fixture.userRoot,
+        assetsRoot: fixture.assetsRoot,
+        verticalId: "software/coding",
+        profileId: "baseline",
+        locale: "en-US",
+        actor,
+        source: "local",
+        occurredAt: "2026-08-19T00:00:00.000Z",
+        taskId: "task-plain",
+        title: "Plain",
+        presetId: "standard-task",
+        workspaceRevision: 1,
+        eventId: "event-plain",
+        opId: "op-plain",
+      });
+      assert.equal(
+        bootstrap.documents.some(({ relativePath }) => relativePath.startsWith("artifacts/scripts/")),
+        false,
+      );
+      assert.equal(bootstrap.documents.length, 5);
+      const store = makeTaskEventStore({ repoId: "preset-scripts-none", rootDir });
+      store.append({ event: bootstrap.event, plan: bootstrap.plan, blobs: bootstrap.blobs });
+      await store.settlePendingMaterialization();
+      assert.equal(existsSync(path.join(rootDir, "harness", bootstrap.packagePath, "artifacts", "scripts")), false);
+    } finally {
+      removeTempRepository(rootDir);
+      fixture.cleanup();
+    }
+  });
+
+  test("irregular scripts nodes fail closed instead of widening copy semantics", () => {
+    const nested = makeFixture({ "top.mjs": 'console.log("top");\n' }),
+      flat = makeFixture(),
+      linked = makeFixture({ "real.mjs": 'console.log("real");\n' });
+    try {
+      write(path.join(nested.presetRoot, "scripts/nested/deep.mjs"), 'console.log("deep");\n');
+      assert.throws(
+        () =>
+          compileTaskBootstrap({
+            bundledRoot: nested.bundledRoot,
+            userRoot: nested.userRoot,
+            assetsRoot: nested.assetsRoot,
+            verticalId: "software/coding",
+            profileId: "baseline",
+            locale: "en-US",
+            actor,
+            source: "local",
+            occurredAt: "2026-08-19T00:00:00.000Z",
+            taskId: "task-nested",
+            title: "Nested",
+            presetId: "standard-task",
+            workspaceRevision: 1,
+            eventId: "event-nested",
+            opId: "op-nested",
+          }),
+        (error: unknown) => (error as { code?: string }).code === "invalid_preset_scripts",
+      );
+      write(path.join(flat.presetRoot, "scripts"), "not a directory");
+      assert.throws(
+        () =>
+          compileTaskBootstrap({
+            bundledRoot: flat.bundledRoot,
+            userRoot: flat.userRoot,
+            assetsRoot: flat.assetsRoot,
+            verticalId: "software/coding",
+            profileId: "baseline",
+            locale: "en-US",
+            actor,
+            source: "local",
+            occurredAt: "2026-08-19T00:00:00.000Z",
+            taskId: "task-flat",
+            title: "Flat",
+            presetId: "standard-task",
+            workspaceRevision: 1,
+            eventId: "event-flat",
+            opId: "op-flat",
+          }),
+        (error: unknown) => (error as { code?: string }).code === "invalid_preset_scripts",
+      );
+      write(path.join(path.dirname(linked.presetRoot), "outside.mjs"), 'console.log("outside");\n');
+      symlinkSync(
+        path.join(path.dirname(linked.presetRoot), "outside.mjs"),
+        path.join(linked.presetRoot, "scripts/link.mjs"),
+      );
+      assert.throws(
+        () =>
+          compileTaskBootstrap({
+            bundledRoot: linked.bundledRoot,
+            userRoot: linked.userRoot,
+            assetsRoot: linked.assetsRoot,
+            verticalId: "software/coding",
+            profileId: "baseline",
+            locale: "en-US",
+            actor,
+            source: "local",
+            occurredAt: "2026-08-19T00:00:00.000Z",
+            taskId: "task-linked",
+            title: "Linked",
+            presetId: "standard-task",
+            workspaceRevision: 1,
+            eventId: "event-linked",
+            opId: "op-linked",
+          }),
+        (error: unknown) => (error as { code?: string }).code === "symlink_forbidden",
+      );
+    } finally {
+      nested.cleanup();
+      flat.cleanup();
+      linked.cleanup();
+    }
+  });
+
+  function makeFixture(scripts: Readonly<Record<string, string>> = {}) {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-preset-scripts-")),
+      bundledRoot = path.join(root, "bundled"),
+      userRoot = path.join(root, "user"),
+      assetsRoot = path.join(root, "assets"),
+      presetRoot = path.join(bundledRoot, "standard-task");
+    cpSync(new URL("../assets/software-coding/", import.meta.url), assetsRoot, { recursive: true });
+    write(
+      path.join(presetRoot, "preset.json"),
+      JSON.stringify({
+        schema: "preset-manifest/v3",
+        id: "standard-task",
+        title: "Standard Task",
+        vertical: "software/coding",
+        version: "3.0.0",
+        kind: "template-content",
+        outputShape: "repository-diff",
+        kernelVersionRange: { min: "1.0.0", maxExclusive: "2.0.0" },
+        capabilityImports: [],
+        profiles: [
+          {
+            id: "baseline",
+            title: "Baseline",
+            completionGates: [],
+            templateSelections: [],
+          },
+        ],
+        defaultProfile: "baseline",
+      }),
+    );
+    write(
+      path.join(presetRoot, "PRESET.md"),
+      "---\nschema: preset-document/v1\ndescription: General task\nwhenToUse: Use for ordinary repository work.\n---\n# Standard Task\n",
+    );
+    for (const [name, body] of Object.entries(scripts)) write(path.join(presetRoot, "scripts", name), body);
+    mkdirSync(userRoot, { recursive: true });
+    return {
+      bundledRoot,
+      userRoot,
+      assetsRoot,
+      presetRoot,
+      cleanup: () => removeTempRepository(root),
+    };
+  }
+  function write(target: string, body: string): void {
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, `${body}${body.endsWith("\n") ? "" : "\n"}`);
+  }
+  function git(rootDir: string, ...args: readonly string[]): string {
+    return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
+  }
+});

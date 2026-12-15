@@ -1900,6 +1900,126 @@
         "value": "packages/daemon/test/submit-task-worktree-documents.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/submit-old-data-copy-gate.integration.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/completion-command-source.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/completion-command-matrix.integration.test.ts (all 2 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/completion-contract-freeze.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/completion-command-matrix.integration.test.ts (all 5 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/completion-declaration-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/completion-command-matrix.integration.test.ts (all 2 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-entry-authorization-parity.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-surface.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-list-calculation.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-surface.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-propose-edge-forward.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-surface.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-propose-receipt-diagnostics.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-surface.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-provider-adapters.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-point-live-smoke.integration.test.ts (all 6 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-provider-cli-e2e.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-provider.integration.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-review-packet-file.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-review-independence.integration.test.ts (all 2 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/decision-review-person-witness.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-review-independence.integration.test.ts (all 2 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/schedule-assignment-history.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-actions.integration.test.ts (all 1 parameterized test site(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/schedule-backup-queue.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-builtin-executor.test.ts (all 2 test site(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/schedule-invalid-projection.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-actions.integration.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/schedule-latched-terminal-settlement.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-builtin-executor.test.ts (all 2 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/daemon/test/schedule-occurrence-workspace.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-actions.integration.test.ts (all 11 test site(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-inherited-entrypoint.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-bootstrap.test.ts (all 1 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-resolver-bundled-catalog.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-process-service.test.ts (all 6 test site(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-resolver-discovery-shadowing.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-resolver-scaffolding-overlays.test.ts (all 4 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-resolver-inheritance-capabilities.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-resolver-scaffolding-overlays.test.ts (all 5 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-resolver-snapshot-templates.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-process-settlement.test.ts (all 5 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-resolver-vertical-scripts.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-process-service.test.ts (all 5 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-resolver.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-process-settlement.test.ts (all 17 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
+      },
+      {
+        "value": "packages/preset/test/preset-scripts.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/preset-bootstrap.test.ts (all 3 test case(s) preserved 1:1 on shared/golden-ledger fixtures, task_1d79eb2b203ac6994ccba98c7a)."
       }
     ],
     "overBudgetFiles": []
