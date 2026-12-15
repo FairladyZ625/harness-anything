@@ -2,6 +2,7 @@
 import test from "node:test";
 import * as shared from "./cli-lifecycle-user-journey-stress.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const {
   assert,
@@ -31,8 +32,6 @@ const {
   published,
   runResult,
   git,
-  cli,
-  spawn,
 } = shared;
 
 test("eight CLI clients share one center while completing each task", async (context) => {
@@ -585,22 +584,16 @@ test("CLI task-plan conflict and recovery journeys share a daemon", async (conte
   }
 });
 
-function runPlain(
+async function runPlain(
   fixture: ReturnType<typeof setup>,
   args: readonly string[],
   environment: NodeJS.ProcessEnv,
 ): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, "--root", fixture.root, ...args], {
-      cwd: fixture.root,
-      env: environment,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "",
-      stderr = "";
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.once("error", reject);
-    child.once("close", (status) => resolve({ status, stdout: stdout.trim(), stderr: stderr.trim() }));
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", fixture.root, ...args],
+    env: environment,
+    replaceEnv: true,
+    cwd: fixture.root,
   });
+  return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }

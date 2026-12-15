@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-policy.fixtures.ts";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -48,8 +48,8 @@ test("real CLI signs in interactively, refreshes through login, runs real provid
     authFile = path.join(userRoot, "runtime-instances", "cli-worker", "home", ".codex", "auth.json");
   await signInProcessPolicyTestUser(userRoot, "owner", ["runtime-auth-cli"], "admin");
   try {
-    assert.equal(run(root, env, ["daemon", "start", "--service"]).ok, true);
-    const inventory = run(root, env, ["runtime", "instance", "list"]),
+    assert.equal((await run(root, env, ["daemon", "start", "--service"])).ok, true);
+    const inventory = await run(root, env, ["runtime", "instance", "list"]),
       installation = (inventory.installations as Array<Record<string, unknown>>).find(
         (row) => row.kindId === "codex" && row.version === `codex ${version}`,
       );
@@ -92,10 +92,10 @@ test("real CLI signs in interactively, refreshes through login, runs real provid
         "runtime-test-model",
         "--auth",
       ];
-    run(root, env, [...create, "subscription"]);
-    run(root, env, [...apiCreate, "api-key", "--credential-ref", "keychain:harness/cli-keyed"]);
-    run(root, env, ["init", "--repo-id", "runtime-auth-cli", "--person-id", "owner", "--display-name", "Owner"]);
-    const blocked = runMaybe(root, env, ["runtime", "run", "cli-worker", "--prompt", "too early", "--no-stream"]);
+    await run(root, env, [...create, "subscription"]);
+    await run(root, env, [...apiCreate, "api-key", "--credential-ref", "keychain:harness/cli-keyed"]);
+    await run(root, env, ["init", "--repo-id", "runtime-auth-cli", "--person-id", "owner", "--display-name", "Owner"]);
+    const blocked = await runMaybe(root, env, ["runtime", "run", "cli-worker", "--prompt", "too early", "--no-stream"]);
     assert.notEqual(blocked.status, 0, JSON.stringify(blocked));
     assert.equal((blocked.receipt.error as Record<string, unknown>).code, "runtime_subscription_required");
     const login = await runInteractive(
@@ -110,7 +110,7 @@ test("real CLI signs in interactively, refreshes through login, runs real provid
     assert.match(login.stderr, /Paste the operator sign-in token:[\s\S]*Signed in as first-operator-token\./u);
     assert.equal(JSON.stringify(login.receipt).includes("first-operator-token"), false);
     assert.equal(JSON.parse(readFileSync(authFile, "utf8")).token, "first-operator-token");
-    const first = run(root, env, ["runtime", "run", "cli-worker", "--prompt", "hello provider", "--no-stream"]);
+    const first = await run(root, env, ["runtime", "run", "cli-worker", "--prompt", "hello provider", "--no-stream"]);
     assert.equal((first.result as Record<string, unknown>).text, "final:hello provider");
     const refreshed = await runInteractive(
       root,
@@ -120,16 +120,23 @@ test("real CLI signs in interactively, refreshes through login, runs real provid
     );
     assert.equal(refreshed.status, 0, refreshed.stderr);
     assert.equal(JSON.parse(readFileSync(authFile, "utf8")).token, "second-operator-token");
-    const second = run(root, env, ["runtime", "run", "cli-worker", "--prompt", "after login refresh", "--no-stream"]);
+    const second = await run(root, env, [
+      "runtime",
+      "run",
+      "cli-worker",
+      "--prompt",
+      "after login refresh",
+      "--no-stream",
+    ]);
     assert.equal((second.result as Record<string, unknown>).text, "final:after login refresh");
-    const mismatch = runMaybe(root, env, ["runtime", "instance", "login", "cli-keyed"]);
+    const mismatch = await runMaybe(root, env, ["runtime", "instance", "login", "cli-keyed"]);
     assert.notEqual(mismatch.status, 0);
     assert.equal((mismatch.receipt.error as Record<string, unknown>).code, "runtime_auth_mode_mismatch");
     const logout = await runInteractive(root, env, ["runtime", "instance", "logout", "cli-worker"], "");
     assert.equal(logout.status, 0, logout.stderr);
     assert.equal((logout.receipt as Record<string, unknown>).exitCode, 0);
     assert.match(logout.stderr, /Signed out\./u);
-    const blockedAgain = runMaybe(root, env, [
+    const blockedAgain = await runMaybe(root, env, [
       "runtime",
       "run",
       "cli-worker",
@@ -140,12 +147,12 @@ test("real CLI signs in interactively, refreshes through login, runs real provid
     assert.notEqual(blockedAgain.status, 0);
     assert.equal((blockedAgain.receipt.error as Record<string, unknown>).code, "runtime_subscription_required");
     for (const receipt of [
-      run(root, env, ["runtime", "instance", "list"]),
-      run(root, env, ["runtime", "instance", "show", "cli-worker"]),
+      await run(root, env, ["runtime", "instance", "list"]),
+      await run(root, env, ["runtime", "instance", "show", "cli-worker"]),
     ])
       assert.equal(JSON.stringify(receipt).includes("operator-token"), false);
   } finally {
-    runMaybe(root, env, ["daemon", "stop"]);
+    await runMaybe(root, env, ["daemon", "stop"]);
     removeTempRepository(parent);
   }
 });
@@ -176,44 +183,16 @@ async function runInteractive(
 }
 const DEFAULT_CLI_SYNC_TIMEOUT_MS = 60_000;
 
-function run(root: string, env: NodeJS.ProcessEnv, args: readonly string[]): Record<string, unknown> {
-  const result = runMaybe(root, env, args);
-  assert.equal(result.status, 0, `${result.stderr}\n${JSON.stringify(result.receipt)}`);
-  return result.receipt;
+async function run(root: string, env: NodeJS.ProcessEnv, args: readonly string[]): Promise<Record<string, unknown>> {
+  return runRuntimeCli(root, env, args, DEFAULT_CLI_SYNC_TIMEOUT_MS);
 }
-function runMaybe(
+async function runMaybe(
   root: string,
   env: NodeJS.ProcessEnv,
   args: readonly string[],
   timeoutMs = DEFAULT_CLI_SYNC_TIMEOUT_MS,
-): { readonly status: number | null; receipt: Record<string, unknown>; readonly stderr: string } {
-  const result = spawnSync(process.execPath, [cli, "--root", root, "--json", ...args], {
-    encoding: "utf8",
-    env,
-    timeout: timeoutMs,
-  });
-  if (result.error) {
-    throw new Error(
-      `CLI command ${JSON.stringify(args)} failed before exit (timeoutMs=${timeoutMs}, status=${String(result.status)}, signal=${String(result.signal)}): ${result.error.message}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
-      { cause: result.error },
-    );
-  }
-  let receipt: Record<string, unknown> = {};
-  if (result.stdout.trim()) {
-    try {
-      receipt = JSON.parse(result.stdout) as Record<string, unknown>;
-    } catch (error) {
-      throw new Error(
-        `CLI command ${JSON.stringify(args)} returned invalid JSON (status=${String(result.status)}, signal=${String(result.signal)}): ${error instanceof Error ? error.message : String(error)}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
-        { cause: error },
-      );
-    }
-  }
-  return {
-    status: result.status,
-    receipt,
-    stderr: result.stderr,
-  };
+): Promise<{ readonly status: number | null; readonly receipt: Record<string, unknown>; readonly stderr: string }> {
+  return runRuntimeCliMaybe(root, env, args, timeoutMs);
 }
 function writeProvider(target: string, version: string): void {
   writeProviderExecutable(
@@ -227,16 +206,16 @@ test(
   { timeout: 300_000 },
   async (context) => {
     const fixture = await createRuntimeFixture(context);
-    installIdentities(fixture.parent, fixture.root, fixture.env);
+    await installIdentities(fixture.parent, fixture.root, fixture.env);
     const { parent, root, env } = fixture;
-    const { taskId, executionId, artifactRoot } = seedTask(root, env, "notification-failure");
-    runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const { taskId, executionId, artifactRoot } = await seedTask(root, env, "notification-failure");
+    await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     const nonzeroTrace = path.join(root, ".notify-nonzero.json");
     const nonzeroNotifier = writeProviderExecutable(
       path.join(parent, "notify-nonzero"),
       `const fs = require("node:fs"), payload = JSON.parse(fs.readFileSync(0, "utf8")); fs.writeFileSync(".notify-nonzero.json", JSON.stringify({ cwd: process.cwd(), environment: process.env, payload })); process.exit(23);\n`,
     );
-    const invalidOnExit = runRuntimeCliMaybe(root, env, [
+    const invalidOnExit = await runRuntimeCliMaybe(root, env, [
       "runtime",
       "run",
       "cli-worker",
@@ -248,8 +227,8 @@ test(
     assert.equal(invalidOnExit.status, 2);
     assert.equal(invalidOnExit.receipt.code, "invalid_field");
     assert.equal((invalidOnExit.receipt.diagnostic as Record<string, unknown>).kind, "validation");
-    runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const controlNotification = runRuntimeCli(root, env, [
+    await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const controlNotification = await runRuntimeCli(root, env, [
         "agent",
         "run",
         "terra",
@@ -259,10 +238,10 @@ test(
         ".",
         "--task",
         taskId,
-        ...recoverLatest(root, env, taskId),
+        ...(await recoverLatest(root, env, taskId)),
         "--detach",
       ]),
-      controlNotificationWait = runRuntimeCliMaybe(root, env, [
+      controlNotificationWait = await runRuntimeCliMaybe(root, env, [
         "runtime",
         "status",
         String(controlNotification.runtimeSessionId),
@@ -276,9 +255,9 @@ test(
         controlNotificationWait.receipt,
       );
     assert.equal(controlNotificationWait.status, 1, "a stopped-settled wait must not exit 0");
-    runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     const missingNotifier = path.join(parent, "missing-notifier"),
-      missingNotification = runRuntimeCli(root, env, [
+      missingNotification = await runRuntimeCli(root, env, [
         "agent",
         "run",
         "terra",
@@ -288,12 +267,12 @@ test(
         ".",
         "--task",
         taskId,
-        ...recoverLatest(root, env, taskId),
+        ...(await recoverLatest(root, env, taskId)),
         "--detach",
         "--on-exit",
         missingNotifier,
       ]),
-      missingNotificationWait = runRuntimeCliMaybe(root, env, [
+      missingNotificationWait = await runRuntimeCliMaybe(root, env, [
         "runtime",
         "status",
         String(missingNotification.runtimeSessionId),
@@ -307,8 +286,8 @@ test(
         missingNotification,
         missingNotificationWait.receipt,
       );
-    runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const nonzeroNotification = runRuntimeCli(root, env, [
+    await runRuntimeCli(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const nonzeroNotification = await runRuntimeCli(root, env, [
         "agent",
         "run",
         "terra",
@@ -318,12 +297,12 @@ test(
         ".",
         "--task",
         taskId,
-        ...recoverLatest(root, env, taskId),
+        ...(await recoverLatest(root, env, taskId)),
         "--detach",
         "--on-exit",
         nonzeroNotifier,
       ]),
-      nonzeroNotificationWait = runRuntimeCliMaybe(root, env, [
+      nonzeroNotificationWait = await runRuntimeCliMaybe(root, env, [
         "runtime",
         "status",
         String(nonzeroNotification.runtimeSessionId),

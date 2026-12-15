@@ -28,7 +28,7 @@ import { renderedRulingContract, writeIdentity, workerWorktreeBoundary } from ".
 test("a worker escalation blocks its task until the owner answers and resumes with that answer", async (context) => {
   const fixture = await createRuntimeFixture(context),
     { parent, root, env } = fixture,
-    task = seedTask(root, env, "worker-escalation"),
+    task = await seedTask(root, env, "worker-escalation"),
     answer = "Keep the original ownership boundary; the owner will handle the shared host change.",
     question = "May this worker change the shared host lifecycle?";
   writeProviderExecutable(
@@ -62,9 +62,9 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
     ].join("\n"),
   );
 
-  installIdentities(parent, root, env);
-  run(root, env, ["task", "start", task.taskId, "--execution-id", task.executionId]);
-  const first = runMaybe(root, env, [
+  await installIdentities(parent, root, env);
+  await run(root, env, ["task", "start", task.taskId, "--execution-id", task.executionId]);
+  const first = await runMaybe(root, env, [
     "agent",
     "run",
     "terra",
@@ -80,7 +80,7 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
   const firstSpawn = first.receipt.spawn as Record<string, unknown>;
   assert.equal(typeof firstSpawn.dispatchId, "string", JSON.stringify(first.receipt));
   const dispatchId = String(firstSpawn.dispatchId),
-    dispatches = runMaybe(root, env, ["task", "dispatches", task.taskId]).receipt.dispatches as Array<
+    dispatches = (await runMaybe(root, env, ["task", "dispatches", task.taskId])).receipt.dispatches as Array<
       Record<string, unknown>
     >,
     firstDispatch = dispatches.find((row) => row.dispatchId === dispatchId);
@@ -92,10 +92,10 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
     path: `${task.packagePath}/artifacts/rulings/${dispatchId}.md`,
   });
   assert.equal(firstDispatch?.reason, question);
-  const shownWhileBlocked = run(root, env, ["task", "show", task.taskId]);
+  const shownWhileBlocked = await run(root, env, ["task", "show", task.taskId]);
   assert.equal(JSON.parse(String(shownWhileBlocked.evidence)).task.status, "blocked");
 
-  const agenda = run(root, env, ["agenda"]),
+  const agenda = await run(root, env, ["agenda"]),
     agendaRows = (agenda.awaitingRuling ?? []) as Array<Record<string, unknown>>,
     agendaRow = agendaRows.find((row) => row.dispatchId === dispatchId);
   assert.equal(agendaRow?.question, question, JSON.stringify(agenda));
@@ -106,7 +106,7 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
   const rulingPath = path.join(root, task.packagePath, "artifacts", "rulings", `${dispatchId}.md`),
     resolutionSource = path.join(parent, "owner-resolution.json");
   writeFileSync(rulingPath, "");
-  run(root, env, ["doc", "sync", "--submit", "--path", `${task.packagePath}/artifacts/rulings/${dispatchId}.md`]);
+  await run(root, env, ["doc", "sync", "--submit", "--path", `${task.packagePath}/artifacts/rulings/${dispatchId}.md`]);
   writeFileSync(
     resolutionSource,
     JSON.stringify({
@@ -117,7 +117,7 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
       answeredAt: "2026-11-02T00:00:00.000Z",
     }),
   );
-  run(root, env, [
+  await run(root, env, [
     "task",
     "artifact",
     "add",
@@ -127,13 +127,13 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
     "--destination",
     `artifacts/rulings/${dispatchId}.resolution.md`,
   ]);
-  run(root, env, ["task", "escalation", "resolve", task.taskId, "--dispatch-id", dispatchId, "--answer", answer]);
-  const shownAfterResolution = run(root, env, ["task", "show", task.taskId]);
+  await run(root, env, ["task", "escalation", "resolve", task.taskId, "--dispatch-id", dispatchId, "--answer", answer]);
+  const shownAfterResolution = await run(root, env, ["task", "show", task.taskId]);
   const unblocked = JSON.parse(String(shownAfterResolution.evidence));
   assert.equal(unblocked.task.status, "active");
-  const readSetAfter = run(root, env, ["task", "read-set", task.taskId]);
+  const readSetAfter = await run(root, env, ["task", "read-set", task.taskId]);
   assert.ok(String(readSetAfter.evidence).includes(answer), JSON.stringify(readSetAfter));
-  const next = runMaybe(root, env, [
+  const next = await runMaybe(root, env, [
     "agent",
     "run",
     "terra",
@@ -160,7 +160,7 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
     (await readPublishedDispatch(path.join(parent, "observed-worker-prompt.md"))).includes(answer),
     "the next worker process must receive the owner's ruling answer",
   );
-  const afterFreshWorker = run(root, env, ["task", "show", task.taskId]);
+  const afterFreshWorker = await run(root, env, ["task", "show", task.taskId]);
   assert.notEqual(
     JSON.parse(String(afterFreshWorker.evidence)).task.status,
     "blocked",
@@ -179,8 +179,8 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { root, env } = fixture;
-    const { taskId, executionId } = seedTask(root, env, "executor");
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const { taskId, executionId } = await seedTask(root, env, "executor");
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     // #1572: with HARNESS_ACTOR declared, the daemon request log is the server-side proof that executor
     // attribution still arrives — inside the action for repo.task.run writes (task start) and at payload
     // level for preset methods (task create) — while nothing is ever rejected for an undeclared executor.
@@ -237,9 +237,13 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { parent, root, env } = fixture;
-    const { squadSource } = installIdentities(parent, root, env);
-    const agents = JSON.parse(String(run(root, env, ["agent", "list"]).evidence)) as { agents: Array<{ id: string }> },
-      squads = JSON.parse(String(run(root, env, ["squad", "list"]).evidence)) as { squads: Array<{ id: string }> };
+    const { squadSource } = await installIdentities(parent, root, env);
+    const agents = JSON.parse(String((await run(root, env, ["agent", "list"])).evidence)) as {
+        agents: Array<{ id: string }>;
+      },
+      squads = JSON.parse(String((await run(root, env, ["squad", "list"])).evidence)) as {
+        squads: Array<{ id: string }>;
+      };
     assert.deepEqual(
       agents.agents.map(({ id }) => id),
       ["any-worker", "fable", "opencode-worker", "outsider", "terra"],
@@ -261,16 +265,16 @@ test(
         roster: "# Core Squad\n\nFable delegates; humans edited this roster.",
       },
     });
-    run(root, env, ["squad", "install", "--source", squadSource]);
-    const squad = JSON.parse(String(run(root, env, ["squad", "inspect", "core-squad"]).evidence)) as {
+    await run(root, env, ["squad", "install", "--source", squadSource]);
+    const squad = JSON.parse(String((await run(root, env, ["squad", "inspect", "core-squad"])).evidence)) as {
       squad: { roster: string };
     };
     assert.match(squad.squad.roster, /humans edited/u);
-    const { taskId, executionId } = seedTask(root, env, "identity");
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const { taskId, executionId } = await seedTask(root, env, "identity");
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     // The wildcard worker completes its provider turn but delivers nothing on the task, so the
     // dispatch settles unknown and the no-stream wait exits 1 (F-4C182EEE).
-    const wildcard = runMaybe(root, env, [
+    const wildcard = await runMaybe(root, env, [
       "agent",
       "run",
       "any-worker",

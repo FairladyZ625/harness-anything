@@ -375,9 +375,9 @@ test("ordinary Chromium embeds real task data through authenticated browser RPC"
   try {
     initialize(root);
     seedSettingsEvent({ rootDir: root, repoId: "browser-e2e" });
-    startDaemon(root, userRoot);
-    run(root, userRoot, ["daemon", "repo", "register", "--repo-id", "browser-e2e", "--root", root, "--no-link"]);
-    run(root, userRoot, ["task", "create", "--id", "task-browser-e2e", "--admin", "--title", "Browser E2E task"]);
+    await startDaemon(root, userRoot);
+    await run(root, userRoot, ["daemon", "repo", "register", "--repo-id", "browser-e2e", "--root", root, "--no-link"]);
+    await run(root, userRoot, ["task", "create", "--id", "task-browser-e2e", "--admin", "--title", "Browser E2E task"]);
     const npmArgs = ["run", "build", "--workspace", "@harness-anything/gui"],
       npmCli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
     execFileSync(
@@ -438,7 +438,7 @@ test("ordinary Chromium embeds real task data through authenticated browser RPC"
       ]);
       const unavailableBody = unavailableResponse.json();
       assert.equal((await unavailableBody).error.code, "daemon_unavailable");
-      startDaemon(root, userRoot);
+      await startDaemon(root, userRoot);
       await waitForInitialAttachments(userRoot);
       const recoveredResponse = page.waitForResponse(
         (response) => new URL(response.url()).pathname === "/rpc" && response.status() === 200,
@@ -454,7 +454,7 @@ test("ordinary Chromium embeds real task data through authenticated browser RPC"
   } finally {
     if (broker) await broker.close();
     await new Promise<void>((resolve, reject) => parentServer.close((error) => (error ? reject(error) : resolve())));
-    stopDaemon(root, userRoot);
+    await stopDaemon(root, userRoot);
     if (previousUserRoot === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
     else process.env.HARNESS_DAEMON_USER_ROOT = previousUserRoot;
     if (previousDaemonId === undefined) delete process.env.HARNESS_DAEMON_ID;
@@ -480,8 +480,8 @@ test("browser writes preserve RepoCell idempotency, revision fences, and reposit
     const initialRevision = firstStore.read().revision;
     await firstStore.drain();
     await secondStore.drain();
-    startDaemon(firstRoot, userRoot);
-    run(firstRoot, userRoot, [
+    await startDaemon(firstRoot, userRoot);
+    await run(firstRoot, userRoot, [
       "daemon",
       "repo",
       "register",
@@ -491,7 +491,7 @@ test("browser writes preserve RepoCell idempotency, revision fences, and reposit
       firstRoot,
       "--no-link",
     ]);
-    run(secondRoot, userRoot, [
+    await run(secondRoot, userRoot, [
       "daemon",
       "repo",
       "register",
@@ -530,7 +530,7 @@ test("browser writes preserve RepoCell idempotency, revision fences, and reposit
     assert.match(readFileSync(path.join(secondRoot, "harness/harness.yaml"), "utf8"), /reviewReturnBudget: 6/u);
   } finally {
     if (broker) await broker.close();
-    stopDaemon(firstRoot, userRoot);
+    await stopDaemon(firstRoot, userRoot);
     if (previousUserRoot === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
     else process.env.HARNESS_DAEMON_USER_ROOT = previousUserRoot;
     if (previousDaemonId === undefined) delete process.env.HARNESS_DAEMON_ID;
@@ -585,8 +585,8 @@ async function settleBrowserWrite(url: URL, token: string, repoId: string, opId:
   );
 }
 
-function stopDaemon(root: string, userRoot: string): void {
-  const stopped = runMaybe(root, userRoot, ["daemon", "stop"]);
+async function stopDaemon(root: string, userRoot: string): Promise<void> {
+  const stopped = await runMaybe(root, userRoot, ["daemon", "stop"]);
   assert.equal(stopped.status, 0, `${stopped.stderr}\n${stopped.stdout}`);
   const receipt = JSON.parse(stopped.stdout) as { readonly draining?: boolean };
   assert.equal(receipt.draining, undefined, "fixture cleanup waits for the daemon to release its writers");

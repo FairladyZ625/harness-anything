@@ -90,19 +90,19 @@ test(
 
 const cancellationResumeTest = async (context: TestContext) => {
   const fixture = await createRuntimeFixture(context);
-  installIdentities(fixture.parent, fixture.root, fixture.env);
+  await installIdentities(fixture.parent, fixture.root, fixture.env);
   const { parent, root, env, userRoot, daemonId } = fixture;
-  const { taskId, executionId, packagePath, artifactRoot } = seedTask(root, env, "cancel-resume");
+  const { taskId, executionId, packagePath, artifactRoot } = await seedTask(root, env, "cancel-resume");
   const workerRelative = ".worktrees/resume-worker",
     workerRoot = path.join(root, workerRelative);
   mkdirSync(workerRoot, { recursive: true });
-  run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+  await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
   const notificationOnce = path.join(workerRoot, ".notify-once");
   const onceNotifier = writeProviderExecutable(
     path.join(parent, "notify-once"),
     'const fs = require("node:fs"); fs.readFileSync(0, "utf8"); fs.appendFileSync(".notify-once", "once\\n");\n',
   );
-  const detached = run(root, env, [
+  const detached = await run(root, env, [
       "agent",
       "run",
       "terra",
@@ -118,7 +118,7 @@ const cancellationResumeTest = async (context: TestContext) => {
     ]),
     detachedDispatchId = String(detached.dispatchId),
     detachedSessionId = String(detached.runtimeSessionId),
-    running = run(root, env, ["task", "dispatches", taskId]);
+    running = await run(root, env, ["task", "dispatches", taskId]);
   assert.equal(detached.outcome, "running");
   assert.equal(
     (running.dispatches as Array<Record<string, unknown>>).find((row) => row.dispatchId === detachedDispatchId)?.status,
@@ -133,8 +133,8 @@ const cancellationResumeTest = async (context: TestContext) => {
       }) ?? null,
     `dispatch ${detachedDispatchId} provider live event`,
   );
-  assert.equal(run(root, env, ["runtime", "cancel", detachedSessionId]).detail, "cancelled");
-  assert.equal(run(root, env, ["runtime", "cancel", detachedSessionId]).detail, "already-exited");
+  assert.equal((await run(root, env, ["runtime", "cancel", detachedSessionId])).detail, "cancelled");
+  assert.equal((await run(root, env, ["runtime", "cancel", detachedSessionId])).detail, "already-exited");
   const cancelled = await eventuallyTerminal(root, env, ["task", "dispatches", taskId]),
     cancelledRow = (cancelled.dispatches as Array<Record<string, unknown>>).find(
       (row) => row.dispatchId === detachedDispatchId,
@@ -167,7 +167,7 @@ const cancellationResumeTest = async (context: TestContext) => {
     false,
     "cancelled dispatch must not publish a fallback report",
   );
-  const cancelledWait = runMaybe(root, env, ["runtime", "status", detachedSessionId, "--wait", "--no-stream"]);
+  const cancelledWait = await runMaybe(root, env, ["runtime", "status", detachedSessionId, "--wait", "--no-stream"]);
   assert.equal(cancelledWait.status, 1);
   assert.equal(cancelledWait.receipt.outcome, "cancelled");
   const cancelledNotificationTrace = await eventuallyNotification(root, detachedDispatchId);
@@ -183,9 +183,9 @@ const cancellationResumeTest = async (context: TestContext) => {
   context.diagnostic(
     `notification at-most-once: ${JSON.stringify({ executions: onceLines.length, records: cancelledRecords })}`,
   );
-  run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+  await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
   const originalHeader = readDispatchRecords(root, detachedDispatchId)[0]!;
-  const mismatchedAgent = runMaybe(root, env, [
+  const mismatchedAgent = await runMaybe(root, env, [
     "agent",
     "run",
     "astra",
@@ -199,7 +199,7 @@ const cancellationResumeTest = async (context: TestContext) => {
   assert.equal(mismatchedAgent.receipt.code, "runtime_resume_agent_mismatch");
   // The resumed worker completes its provider turn but commits nothing, so the dispatch settles
   // stopped and the no-stream wait exits 1 (F-4C182EEE).
-  const resumedDispatch = runMaybe(root, env, [
+  const resumedDispatch = await runMaybe(root, env, [
     "agent",
     "run",
     "terra",
@@ -230,7 +230,7 @@ const cancellationResumeTest = async (context: TestContext) => {
     continuationContext: true,
   });
   const resumedRow = (
-    runMaybe(root, env, ["task", "dispatches", taskId]).receipt.dispatches as Array<Record<string, unknown>>
+    (await runMaybe(root, env, ["task", "dispatches", taskId])).receipt.dispatches as Array<Record<string, unknown>>
   ).find((row) => row.dispatchId === resumedDispatchId);
   assert.equal(resumedRow?.status, "stopped");
   const resumedHeader = readDispatchRecords(root, resumedDispatchId)[0];
@@ -239,7 +239,7 @@ const cancellationResumeTest = async (context: TestContext) => {
   assert.equal(resumedHeader?.model, originalHeader.model);
   assert.equal(resumedHeader?.permissionMode, originalHeader.permissionMode);
   assert.equal(resumedHeader?.resumedFromDispatchId, detachedDispatchId);
-  const duplicateResume = runMaybe(root, env, [
+  const duplicateResume = await runMaybe(root, env, [
     "agent",
     "run",
     "terra",

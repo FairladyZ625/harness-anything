@@ -1,6 +1,5 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -10,7 +9,6 @@ import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/clien
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import {
-  cli,
   git,
   register,
   run,
@@ -20,6 +18,7 @@ import {
   stop,
   trackLedgerReaders,
 } from "./daemon-multi-repo-lifecycle-cli.fixtures.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -27,7 +26,7 @@ test("daemon stop requires a mounted root unless --daemon-id is explicit", async
   const fixture = await setup(t);
   t.after(() => removeTempRepository(fixture.root));
   try {
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     await register(fixture.alpha, fixture.userRoot, "alpha");
     const pid = readDaemonPid(fixture.userRoot, "default"),
       socket = localUserDaemonEndpoint(fixture.userRoot, "default"),
@@ -35,7 +34,7 @@ test("daemon stop requires a mounted root unless --daemon-id is explicit", async
     assert.ok(pid, "the fixture daemon must publish its pid");
 
     for (const extra of [[], ["--force"]]) {
-      const refused = runMaybe(fixture.beta, fixture.userRoot, ["daemon", "stop", ...extra]);
+      const refused = await runMaybe(fixture.beta, fixture.userRoot, ["daemon", "stop", ...extra]);
       assert.equal(refused.status, 1);
       assert.equal(refused.receipt.code, "workspace_not_registered", JSON.stringify(refused.receipt));
       assert.equal(readDaemonPid(fixture.userRoot, "default"), pid, "refusal must preserve daemon ownership");
@@ -43,8 +42,8 @@ test("daemon stop requires a mounted root unless --daemon-id is explicit", async
       assert.equal(existsSync(marker), false, "refusal must not write the stopped marker");
     }
 
-    const inherited = spawnSync(process.execPath, [cli, "--root", fixture.beta, "--json", "daemon", "stop"], {
-      encoding: "utf8",
+    const inherited = await runCliInProcessWithOptions({
+      argv: ["--root", fixture.beta, "--json", "daemon", "stop"],
       env: {
         ...process.env,
         HOME: path.join(fixture.beta, ".home"),
@@ -52,21 +51,22 @@ test("daemon stop requires a mounted root unless --daemon-id is explicit", async
         HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
         HARNESS_DAEMON_ID: "default",
       },
+      replaceEnv: true,
     });
     assert.equal(inherited.status, 1);
     assert.equal(JSON.parse(inherited.stdout).code, "workspace_not_registered");
     assert.equal(readDaemonPid(fixture.userRoot, "default"), pid, "an inherited daemon id is not explicit intent");
     assert.equal(existsSync(marker), false, "an inherited daemon id must not write the stopped marker");
 
-    const explicit = run(fixture.beta, fixture.userRoot, ["daemon", "stop", "--daemon-id", "default"]);
+    const explicit = await run(fixture.beta, fixture.userRoot, ["daemon", "stop", "--daemon-id", "default"]);
     assert.equal(explicit.ok, true, JSON.stringify(explicit));
     assert.equal(existsSync(marker), true, "an explicit daemon target remains stoppable from another root");
 
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const attached = run(fixture.alpha, fixture.userRoot, ["daemon", "stop"]);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const attached = await run(fixture.alpha, fixture.userRoot, ["daemon", "stop"]);
     assert.equal(attached.ok, true, JSON.stringify(attached));
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -76,7 +76,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     ledgerReaders = trackLedgerReaders();
   t.after(() => removeTempRepository(fixture.root));
   try {
-    const noDaemon = runMaybe(fixture.alpha, fixture.userRoot, [
+    const noDaemon = await runMaybe(fixture.alpha, fixture.userRoot, [
       "daemon",
       "repo",
       "register",
@@ -89,10 +89,10 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     assert.notEqual(noDaemon.status, 0);
     assert.equal((noDaemon.receipt.error as { code?: string }).code, "daemon_unavailable");
     assert.equal(existsSync(path.join(fixture.userRoot, "registry.json")), false);
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     await register(fixture.alpha, fixture.userRoot, "alpha");
     await register(fixture.beta, fixture.userRoot, "beta");
-    const alphaPreview = run(fixture.alpha, fixture.userRoot, [
+    const alphaPreview = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -107,25 +107,27 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     assert.equal(alphaPreview.ledgerPackagePath, "tasks/task-alpha-alpha");
     assert.equal(existsSync(path.join(fixture.alpha, "harness/tasks/task-alpha-alpha")), false);
     // A low-risk create selects the short profile automatically when the preset declares it.
-    const lowRisk = (extra: readonly string[]) =>
+    const lowRisk = async (extra: readonly string[]) =>
       String(
-        run(fixture.alpha, fixture.userRoot, [
-          "task",
-          "create",
-          "--id",
-          "task-low",
-          "--admin",
-          "--title",
-          "Low",
-          "--risk-tier",
-          "low",
-          "--dry-run",
-          ...extra,
-        ]).summary,
+        (
+          await run(fixture.alpha, fixture.userRoot, [
+            "task",
+            "create",
+            "--id",
+            "task-low",
+            "--admin",
+            "--title",
+            "Low",
+            "--risk-tier",
+            "low",
+            "--dry-run",
+            ...extra,
+          ])
+        ).summary,
       );
-    assert.match(lowRisk([]), /would create task task-low/u);
-    assert.match(lowRisk(["--preset", "decision-conformance"]), /would create task task-low/u);
-    assert.throws(() =>
+    assert.match(await lowRisk([]), /would create task task-low/u);
+    assert.match(await lowRisk(["--preset", "decision-conformance"]), /would create task task-low/u);
+    await assert.rejects(() =>
       run(fixture.alpha, fixture.userRoot, [
         "task",
         "create",
@@ -140,10 +142,8 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
         "lightweight",
       ]),
     );
-    const textPreview = spawnSync(
-      process.execPath,
-      [
-        cli,
+    const textPreview = await runCliInProcessWithOptions({
+      argv: [
         "--root",
         fixture.alpha,
         "task",
@@ -155,16 +155,14 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
         "Alpha",
         "--dry-run",
       ],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          HOME: path.join(fixture.alpha, ".home"),
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
-        },
+      env: {
+        ...process.env,
+        HOME: path.join(fixture.alpha, ".home"),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        HARNESS_DAEMON_USER_ROOT: fixture.userRoot,
       },
-    );
+      replaceEnv: true,
+    });
     assert.equal(textPreview.status, 0, textPreview.stderr);
     assert.equal(
       textPreview.stdout.trim(),
@@ -188,7 +186,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
         "next: 如果这个 task 落实一项方向性裁决（改方案、定预算、定模型、定入口），先立 decision 再关联；评审意见拆出的后续任务可以不关联。",
       ].join("\n"),
     );
-    const alpha = run(fixture.alpha, fixture.userRoot, [
+    const alpha = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -197,7 +195,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       "--title",
       "Alpha",
     ]);
-    const beta = run(fixture.beta, fixture.userRoot, [
+    const beta = await run(fixture.beta, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -213,14 +211,14 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       alpha.summary,
       "created task task-alpha at harness/tasks/task-alpha-alpha\nwork: none (standalone task)\nnext: ha work list",
     );
-    settleFollower(fixture.alpha, fixture.userRoot, alpha);
+    await settleFollower(fixture.alpha, fixture.userRoot, alpha);
     const alphaPlan = `${String(alpha.workspacePackagePath)}/task_plan.md`;
     writeFileSync(path.join(fixture.alpha, alphaPlan), realizedTaskPlan("Alpha"));
     assert.equal(
-      run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", alphaPlan]).outcome,
+      (await run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", alphaPlan])).outcome,
       "applied",
     );
-    const factRecord = run(fixture.alpha, fixture.userRoot, [
+    const factRecord = await run(fixture.alpha, fixture.userRoot, [
       "fact",
       "record",
       "--task",
@@ -231,7 +229,10 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       "integration",
     ]);
     assert.equal(factRecord.outcome, "applied", JSON.stringify(factRecord));
-    assert.match(String(settleFollower(fixture.alpha, fixture.userRoot, factRecord).commitSha), /^[0-9a-f]{40}$/u);
+    assert.match(
+      String((await settleFollower(fixture.alpha, fixture.userRoot, factRecord)).commitSha),
+      /^[0-9a-f]{40}$/u,
+    );
     assert.ok(factRecord.cut);
     const fact = JSON.parse(String(factRecord.evidence)) as {
       factId: string;
@@ -239,7 +240,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     };
     assert.equal(fact.state, "standing");
     const factShow = JSON.parse(
-      String(run(fixture.alpha, fixture.userRoot, ["fact", "show", "--id", fact.factId]).evidence),
+      String((await run(fixture.alpha, fixture.userRoot, ["fact", "show", "--id", fact.factId])).evidence),
     ) as { fact: { statement: string } };
     assert.equal(factShow.fact.statement, "Canonical Fact from CLI");
     const decisionPacket = JSON.stringify({
@@ -256,7 +257,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
         claims: [],
         fulfillments: [],
       }),
-      decisionPropose = run(fixture.alpha, fixture.userRoot, [
+      decisionPropose = await run(fixture.alpha, fixture.userRoot, [
         "decision",
         "propose",
         "--json-input",
@@ -274,7 +275,10 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       decisionPath = `decisions/decision-${decision.decisionId}/decision.md`;
     assert.equal(decision.state, "proposed");
     assert.equal(decisionPropose.path, decisionPath);
-    assert.match(String(settleFollower(fixture.alpha, fixture.userRoot, decisionPropose).commitSha), /^[0-9a-f]{40}$/u);
+    assert.match(
+      String((await settleFollower(fixture.alpha, fixture.userRoot, decisionPropose)).commitSha),
+      /^[0-9a-f]{40}$/u,
+    );
     assert.ok(decisionPropose.cut);
     assert.match(String(decisionPropose.documentSha256), /^[0-9a-f]{64}$/u);
     const scaffoldPattern = new RegExp(
@@ -300,14 +304,15 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
         "## 结论\n\nUse the event-backed lifecycle selected by this fixture.\n",
     );
     assert.equal(
-      run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", `harness/${decisionPath}`]).outcome,
+      (await run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", `harness/${decisionPath}`]))
+        .outcome,
       "applied",
     );
     const decisionValidation = JSON.parse(
-      String(run(fixture.alpha, fixture.userRoot, ["decision", "validate", decision.decisionId]).evidence),
+      String((await run(fixture.alpha, fixture.userRoot, ["decision", "validate", decision.decisionId])).evidence),
     ) as { rows: readonly { readonly path: string }[] };
     assert.equal(decisionValidation.rows[0]?.path, `harness/${decisionPath}`);
-    const rematerializePreview = run(fixture.alpha, fixture.userRoot, [
+    const rematerializePreview = await run(fixture.alpha, fixture.userRoot, [
       "decision",
       "rematerialize",
       "--id",
@@ -335,7 +340,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     ]))
       assert.match(path, /^harness\/decisions\//u, `rematerialize receipt path ${path}`);
     const beforeAccepted = ledgerReaders.open(fixture.alpha, "alpha").readHead()!.revision;
-    const acceptedDecision = run(fixture.alpha, fixture.userRoot, [
+    const acceptedDecision = await run(fixture.alpha, fixture.userRoot, [
       "decision",
       "accept",
       decision.decisionId,
@@ -348,7 +353,9 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     assert.match(String(acceptedDecision.consentId), /^djc_[0-9a-f]{26}$/u);
     assert.equal(ledgerReaders.open(fixture.alpha, "alpha").readHead()?.revision, beforeAccepted + 1);
     const decisionList = JSON.parse(
-      String(run(fixture.alpha, fixture.userRoot, ["decision", "list", "--search", "Canonical Decision"]).evidence),
+      String(
+        (await run(fixture.alpha, fixture.userRoot, ["decision", "list", "--search", "Canonical Decision"])).evidence,
+      ),
     ) as { decisions: readonly { decisionId: string }[] };
     assert.deepEqual(
       decisionList.decisions.map((row) => row.decisionId),
@@ -357,17 +364,19 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     assert.deepEqual(
       (
         JSON.parse(
-          String(run(fixture.alpha, fixture.userRoot, ["decision", "list", "--search", "Uncanonical"]).evidence),
+          String(
+            (await run(fixture.alpha, fixture.userRoot, ["decision", "list", "--search", "Uncanonical"])).evidence,
+          ),
         ) as { decisions: readonly { decisionId: string }[] }
       ).decisions,
       [],
     );
     const decisionShow = JSON.parse(
-      String(run(fixture.alpha, fixture.userRoot, ["decision", "show", decision.decisionId]).evidence),
+      String((await run(fixture.alpha, fixture.userRoot, ["decision", "show", decision.decisionId])).evidence),
     ) as { decision: { decisionId: string; body: unknown } };
     assert.equal(decisionShow.decision.decisionId, decision.decisionId);
     assert.equal(decisionShow.decision.body, null);
-    const reckon = run(fixture.alpha, fixture.userRoot, [
+    const reckon = await run(fixture.alpha, fixture.userRoot, [
       "decision",
       "reckon",
       decision.decisionId,
@@ -392,8 +401,17 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       ),
       true,
     );
-    assert.match(String(run(fixture.alpha, fixture.userRoot, ["task", "show", "task-alpha"]).evidence), /Alpha/u);
-    const started = run(fixture.alpha, fixture.userRoot, ["task", "start", "task-alpha", "--execution-id", "exec-doc"]);
+    assert.match(
+      String((await run(fixture.alpha, fixture.userRoot, ["task", "show", "task-alpha"])).evidence),
+      /Alpha/u,
+    );
+    const started = await run(fixture.alpha, fixture.userRoot, [
+      "task",
+      "start",
+      "task-alpha",
+      "--execution-id",
+      "exec-doc",
+    ]);
     assert.equal(started.outcome, "applied", JSON.stringify(started));
     // The caller reads the workspace spelling in both the path list and the semicolon evidence.
     assert.deepEqual(
@@ -416,7 +434,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       ["tasks/task-alpha-alpha/INDEX.md", "tasks/task-alpha-alpha/executions/exec-doc.md"].sort(),
     );
     writeFileSync(path.join(fixture.alpha, "cli-artifact.md"), "# CLI artifact\n");
-    const artifact = run(fixture.alpha, fixture.userRoot, [
+    const artifact = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "artifact",
       "add",
@@ -434,9 +452,9 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       artifactEvent?.schema === "doc-event/v1" ? artifactEvent.payload.changes.map((change) => change.path) : undefined,
       ["tasks/task-alpha-alpha/artifacts/evidence/cli.md"],
     );
-    settleFollower(fixture.alpha, fixture.userRoot, artifact);
+    await settleFollower(fixture.alpha, fixture.userRoot, artifact);
     assert.equal(readFileSync(path.join(fixture.alpha, String(artifact.destination)), "utf8"), "# CLI artifact\n");
-    const progress = run(fixture.alpha, fixture.userRoot, [
+    const progress = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "progress",
       "append",
@@ -448,7 +466,10 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     ]);
     assert.equal(progress.progressPath, "harness/tasks/task-alpha-alpha/progress.md");
     assert.equal(progress.summary, "appended progress for task-alpha at harness/tasks/task-alpha-alpha/progress.md");
-    assert.match(String(settleFollower(fixture.alpha, fixture.userRoot, progress).commitSha), /^[0-9a-f]{40}$/u);
+    assert.match(
+      String((await settleFollower(fixture.alpha, fixture.userRoot, progress)).commitSha),
+      /^[0-9a-f]{40}$/u,
+    );
     assert.ok(progress.cut);
     assert.match(String(progress.evidence), /file:harness\/tasks\/task-alpha-alpha\/progress\.md/u);
     assert.match(
@@ -460,10 +481,10 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       authored = path.join(fixture.alpha, docPath);
     mkdirSync(path.dirname(authored), { recursive: true });
     writeFileSync(authored, docBody);
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["doc", "status", "--path", docPath]).outcome, "applied");
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["doc", "status", "--path", docPath])).outcome, "applied");
     const reader = ledgerReaders.open(fixture.alpha, "alpha");
     const beforeFlush = reader.read().events.filter((event) => event.type === "documents_written");
-    const flushTrigger = run(fixture.alpha, fixture.userRoot, [
+    const flushTrigger = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "progress",
       "append",
@@ -471,22 +492,22 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       "--text",
       "Flush with unsubmitted prose present.",
     ]);
-    settleFollower(fixture.alpha, fixture.userRoot, flushTrigger);
-    const afterFlushStatus = run(fixture.alpha, fixture.userRoot, ["doc", "status", "--path", docPath]);
+    await settleFollower(fixture.alpha, fixture.userRoot, flushTrigger);
+    const afterFlushStatus = await run(fixture.alpha, fixture.userRoot, ["doc", "status", "--path", docPath]);
     assert.match(String(afterFlushStatus.evidence), /"state":"eligible"/u);
     assert.deepEqual(
       reader.read().events.filter((event) => event.type === "documents_written"),
       beforeFlush,
     );
-    const notesSubmit = run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", docPath]);
+    const notesSubmit = await run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", docPath]);
     assert.equal(notesSubmit.outcome, "applied", JSON.stringify(notesSubmit));
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["doc", "show", "--path", docPath]).evidence, docBody);
-    const cleanSubmit = runMaybe(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", docPath]);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["doc", "show", "--path", docPath])).evidence, docBody);
+    const cleanSubmit = await runMaybe(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", docPath]);
     assert.equal(cleanSubmit.status, 0, cleanSubmit.stderr);
     assert.equal(cleanSubmit.receipt.ok, true, JSON.stringify(cleanSubmit.receipt));
     assert.equal(cleanSubmit.receipt.outcome, "no_changes", JSON.stringify(cleanSubmit.receipt));
     assert.equal(cleanSubmit.receipt.code, "no_changes");
-    const invalidSubmit = runMaybe(fixture.alpha, fixture.userRoot, [
+    const invalidSubmit = await runMaybe(fixture.alpha, fixture.userRoot, [
       "doc",
       "sync",
       "--submit",
@@ -503,12 +524,12 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
     mkdirSync(path.dirname(blockedFile), { recursive: true });
     const stableMachineDocument = "---\nschema: stable\n---\n# Stable\n";
     writeFileSync(blockedFile, stableMachineDocument);
-    const stableSubmit = run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", blockedPath]);
+    const stableSubmit = await run(fixture.alpha, fixture.userRoot, ["doc", "sync", "--submit", "--path", blockedPath]);
     assert.equal(stableSubmit.outcome, "applied", JSON.stringify(stableSubmit));
-    settleFollower(fixture.alpha, fixture.userRoot, stableSubmit);
+    await settleFollower(fixture.alpha, fixture.userRoot, stableSubmit);
     writeFileSync(blockedFile, "---\nschema: changed\n---\n# Stable\n");
     writeFileSync(path.join(fixture.alpha, eligiblePath), "# Eligible\n");
-    const partial = runMaybe(fixture.alpha, fixture.userRoot, [
+    const partial = await runMaybe(fixture.alpha, fixture.userRoot, [
       "doc",
       "sync",
       "--submit",
@@ -524,11 +545,11 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       /doc-submit: applied[\s\S]*blocked \(not submitted; owning task and required route shown\):[\s\S]*context\/other-session\.md\tblocked\ttask=-\trequiredRoute=typed-machine-writer\tmachine region changed/u,
     );
     assert.equal(
-      run(fixture.alpha, fixture.userRoot, ["doc", "show", "--path", eligiblePath]).evidence,
+      (await run(fixture.alpha, fixture.userRoot, ["doc", "show", "--path", eligiblePath])).evidence,
       "# Eligible\n",
     );
     assert.equal(
-      run(fixture.alpha, fixture.userRoot, ["doc", "show", "--path", blockedPath]).evidence,
+      (await run(fixture.alpha, fixture.userRoot, ["doc", "show", "--path", blockedPath])).evidence,
       stableMachineDocument,
     );
     const spoof = await requestLocalDaemonJsonRpc(
@@ -551,7 +572,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       [fixture.alpha, ledgerReaders.open(fixture.alpha, "alpha").read().revision],
       [fixture.beta, ledgerReaders.open(fixture.beta, "beta").read().revision],
     ]);
-    stop(fixture.alpha, fixture.userRoot); // Drain the event-derived follower before independent Git read-back.
+    await stop(fixture.alpha, fixture.userRoot); // Drain the event-derived follower before independent Git read-back.
     for (const root of [fixture.alpha, fixture.beta]) {
       const manifest = JSON.parse(git(root, "show", "HEAD:harness/events/segments/manifest.json")) as {
         schema: string;
@@ -576,7 +597,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       true,
     );
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     await ledgerReaders.drain();
     removeTempRepository(fixture.root);
   }

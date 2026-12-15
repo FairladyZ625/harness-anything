@@ -33,9 +33,9 @@ test("U-12 Configure-Verify failure keeps the canonical publication and returns 
     writeFileSync(overlayPath, "{}\n");
     git(fixture.alpha, "add", "harness");
     git(fixture.alpha, "commit", "--quiet", "-m", "invalid task overlay");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     const before = git(fixture.alpha, "rev-parse", "HEAD"),
-      result = runMaybe(fixture.alpha, fixture.userRoot, [
+      result = await runMaybe(fixture.alpha, fixture.userRoot, [
         "init",
         "--repo-id",
         fixture.repoId,
@@ -67,7 +67,7 @@ test("U-12 Configure-Verify failure keeps the canonical publication and returns 
     assert.equal(stream.events[1]?.schema, "vertical-declaration-event/v1");
     assert.equal(stream.events[2]?.schema, "doc-event/v1");
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     await ledgerReaders.drain();
     removeTempRepository(fixture.root);
   }
@@ -81,8 +81,8 @@ test("existing c606 pair upgrades additively and explicit name is the only confi
       peoplePath = path.join(fixture.alpha, "harness/people.yaml"),
       originalConfig = readFileSync(configPath, "utf8"),
       originalPeople = readFileSync(peoplePath, "utf8");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const additive = run(fixture.alpha, fixture.userRoot, [
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const additive = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       fixture.repoId,
@@ -97,7 +97,7 @@ test("existing c606 pair upgrades additively and explicit name is the only confi
     assert.equal((additive.created as string[]).includes("harness/people.yaml"), false);
     assert.equal(readFileSync(configPath, "utf8"), originalConfig);
     assert.equal(readFileSync(peoplePath, "utf8"), originalPeople);
-    const named = run(fixture.alpha, fixture.userRoot, [
+    const named = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       fixture.repoId,
@@ -113,7 +113,7 @@ test("existing c606 pair upgrades additively and explicit name is the only confi
     assert.deepEqual(named.updated, ["harness/harness.yaml#name"]);
     assert.equal(readFileSync(configPath, "utf8"), `name: "Alpha Project"\n${originalConfig}`);
     assert.equal(readFileSync(peoplePath, "utf8"), originalPeople);
-    const same = run(fixture.alpha, fixture.userRoot, [
+    const same = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       fixture.repoId,
@@ -129,7 +129,7 @@ test("existing c606 pair upgrades additively and explicit name is the only confi
     assert.deepEqual(same.updated, []);
     assert.equal(same.commit, null);
     assert.equal(readFileSync(configPath, "utf8"), `name: "Alpha Project"\n${originalConfig}`);
-    const renamed = run(fixture.alpha, fixture.userRoot, [
+    const renamed = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       fixture.repoId,
@@ -143,7 +143,7 @@ test("existing c606 pair upgrades additively and explicit name is the only confi
     assert.deepEqual(renamed.updated, ["harness/harness.yaml#name"]);
     assert.equal(readFileSync(configPath, "utf8"), `name: "Renamed"\n${originalConfig}`);
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     removeTempRepository(fixture.root);
   }
 });
@@ -156,8 +156,8 @@ test("an existing config without a legacy people file initializes through Keyclo
     const configPath = path.join(fixture.repo, "harness/harness.yaml"),
       config = "layout:\n  authoredRoot: harness\n";
     writeFileSync(configPath, config);
-    assert.equal(run(fixture.repo, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const initialized = run(fixture.repo, fixture.userRoot, [
+    assert.equal((await run(fixture.repo, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const initialized = await run(fixture.repo, fixture.userRoot, [
       "init",
       "--repo-id",
       "partial",
@@ -169,7 +169,7 @@ test("an existing config without a legacy people file initializes through Keyclo
     assert.equal(existsSync(path.join(fixture.repo, "harness/people.yaml")), false);
     assert.equal(existsSync(path.join(fixture.repo, "harness/context")), true);
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     removeTempRepository(fixture.root);
   }
 });
@@ -188,8 +188,8 @@ test("existing architecture assets remain byte-owned and a half model is not com
     writeFileSync(path.join(architectureRoot, "model/nodes.json"), nodes);
     git(fixture.alpha, "add", "harness/context/architecture");
     git(fixture.alpha, "commit", "--quiet", "-m", "partial architecture");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const initialized = run(fixture.alpha, fixture.userRoot, [
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const initialized = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       fixture.repoId,
@@ -206,7 +206,7 @@ test("existing architecture assets remain byte-owned and a half model is not com
     assert.equal((initialized.preserved as string[]).includes("harness/context/architecture/README.md"), true);
     assert.equal((initialized.drifted as string[]).includes("harness/context/architecture/README.md"), true);
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     removeTempRepository(fixture.root);
   }
 });
@@ -240,9 +240,9 @@ test("repository overlay is additive, preserves authored prose, and rejects an i
     writeFileSync(path.join(fixture.alpha, "harness/harness.yaml"), config);
     git(fixture.alpha, "add", "harness", "AGENTS.md", "CLAUDE.md");
     git(fixture.alpha, "commit", "--quiet", "-m", "repository overlay");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     const before = git(fixture.alpha, "rev-parse", "HEAD"),
-      initialized = run(fixture.alpha, fixture.userRoot, [
+      initialized = await run(fixture.alpha, fixture.userRoot, [
         "init",
         "--repo-id",
         "alpha",
@@ -282,7 +282,7 @@ test("repository overlay is additive, preserves authored prose, and rejects an i
       "governance-repository-scaffold.json",
     );
     assert.notEqual(initialized.commit, before);
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     const invalid = await setup(t);
     t.after(() => removeTempRepository(invalid.root));
     writeFileSync(
@@ -292,10 +292,10 @@ test("repository overlay is additive, preserves authored prose, and rejects an i
     writeFileSync(path.join(invalid.alpha, "harness/invalid.json"), "{}\n");
     git(invalid.alpha, "add", "harness");
     git(invalid.alpha, "commit", "--quiet", "-m", "invalid overlay");
-    assert.equal(run(invalid.alpha, invalid.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(invalid.alpha, invalid.userRoot, ["daemon", "start", "--service"])).ok, true);
     const invalidHead = git(invalid.alpha, "rev-parse", "HEAD"),
       invalidStatus = git(invalid.alpha, "status", "--porcelain"),
-      rejected = runMaybe(invalid.alpha, invalid.userRoot, [
+      rejected = await runMaybe(invalid.alpha, invalid.userRoot, [
         "init",
         "--repo-id",
         "alpha",
@@ -309,10 +309,10 @@ test("repository overlay is additive, preserves authored prose, and rejects an i
     assert.equal(git(invalid.alpha, "rev-parse", "HEAD"), invalidHead);
     assert.equal(git(invalid.alpha, "status", "--porcelain"), invalidStatus);
     assert.equal(existsSync(path.join(invalid.alpha, "harness/context")), false);
-    stop(invalid.alpha, invalid.userRoot);
+    await stop(invalid.alpha, invalid.userRoot);
     removeTempRepository(invalid.root);
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -333,8 +333,8 @@ test("a changed overlay path leaves the prior authored document and reports it a
     writeFileSync(overlayPath, overlay("harness/context/old-project.md"));
     git(fixture.alpha, "add", "harness");
     git(fixture.alpha, "commit", "--quiet", "-m", "add project document");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const first = run(fixture.alpha, fixture.userRoot, [
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const first = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       "alpha",
@@ -346,14 +346,14 @@ test("a changed overlay path leaves the prior authored document and reports it a
     assert.equal((first.created as string[]).includes("harness/context/old-project.md"), true);
     const oldBody = readFileSync(path.join(fixture.alpha, "harness/context/old-project.md"), "utf8"),
       ledgerRoot = path.join(fixture.alpha, "harness");
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     writeFileSync(overlayPath, overlay("harness/context/new-project.md"));
     git(ledgerRoot, "add", "governance/repository-scaffold.json");
     // Constructing the out-of-band overlay change means committing inside the
     // ledger repository itself; the fixture plays that writer via the marker.
     gitLedgerWriter(ledgerRoot, "commit", "--quiet", "-m", "change project document path");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
-    const changed = run(fixture.alpha, fixture.userRoot, [
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    const changed = await run(fixture.alpha, fixture.userRoot, [
       "init",
       "--repo-id",
       "alpha",
@@ -368,7 +368,7 @@ test("a changed overlay path leaves the prior authored document and reports it a
     assert.equal(readFileSync(path.join(fixture.alpha, "harness/context/old-project.md"), "utf8"), oldBody);
     assert.equal(readFileSync(path.join(fixture.alpha, "harness/context/new-project.md"), "utf8"), oldBody);
   } finally {
-    stop(fixture.alpha, fixture.userRoot);
+    await stop(fixture.alpha, fixture.userRoot);
     removeTempRepository(fixture.root);
   }
 });
@@ -383,10 +383,10 @@ test("old-only standards fail closed before repository scaffold publication", as
     writeFileSync(path.join(fixture.alpha, "harness/standards/README.md"), "# Legacy standards\n");
     git(fixture.alpha, "add", "harness/standards");
     git(fixture.alpha, "commit", "--quiet", "-m", "legacy standards");
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     const before = git(fixture.alpha, "rev-parse", "HEAD"),
       status = git(fixture.alpha, "status", "--porcelain"),
-      rejected = runMaybe(fixture.alpha, fixture.userRoot, [
+      rejected = await runMaybe(fixture.alpha, fixture.userRoot, [
         "init",
         "--repo-id",
         fixture.repoId,
@@ -403,7 +403,7 @@ test("old-only standards fail closed before repository scaffold publication", as
     assert.equal(existsSync(path.join(fixture.alpha, "harness/governance")), false);
     assert.equal(existsSync(path.join(fixture.alpha, "harness/context")), false);
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     removeTempRepository(fixture.root);
   }
 });

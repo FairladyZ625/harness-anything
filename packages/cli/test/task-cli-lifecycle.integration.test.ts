@@ -34,30 +34,30 @@ test(
 
     await context.test(
       "CLI plan-file rejection directs repair to its input and the same create succeeds after repair",
-      (context) => {
+      async (context) => {
         const taskId = "task_cli_plan_guidance",
           source = "plans/input.md",
           plan = realizedTaskPlan("CLI input repair"),
           args = ["task", "create", "--id", taskId, "--admin", "--title", "CLI input repair", "--plan-file", source];
         mkdirSync(path.join(root, "plans"));
         writeFileSync(path.join(root, source), plan.replace(/\n\n## Verification\n\n[^\n]+/u, ""));
-        const rejected = runMaybe(root, env, args);
+        const rejected = await runMaybe(root, env, args);
         assert.equal(rejected.status, 1);
         assert.equal(rejected.receipt.code, "plan_placeholder");
         const rendered = renderCliReceipt(rejected.receipt).text;
         assert.match(rendered, /Edit plans\/input.md, then rerun ha task create/u);
         assert.match(rendered, /Verification/u);
         assert.doesNotMatch(rendered, /ha doc sync|Edit harness\/tasks/u);
-        assert.equal(runMaybe(root, env, ["task", "show", taskId]).status, 1);
+        assert.equal((await runMaybe(root, env, ["task", "show", taskId])).status, 1);
         writeFileSync(path.join(root, source), plan);
-        const created = run(root, env, args);
-        published(root, env, created);
-        const graph = run(root, env, ["graph", taskId, "--depth", "1"]);
+        const created = await run(root, env, args);
+        await published(root, env, created);
+        const graph = await run(root, env, ["graph", taskId, "--depth", "1"]);
         assert.equal(graph.ok, true);
-        const badDepth = runMaybe(root, env, ["graph", taskId, "--depth", "17"]);
+        const badDepth = await runMaybe(root, env, ["graph", taskId, "--depth", "17"]);
         assert.equal(badDepth.status, 2);
         assert.equal(badDepth.receipt.code, "invalid_field");
-        const review = runMaybe(root, env, [
+        const review = await runMaybe(root, env, [
           "task",
           "review-execution",
           taskId,
@@ -84,15 +84,15 @@ test(
     // file could then only be updated by hand. This is the one path the errors now point at.
     await context.test(
       "a scratchpad mission is published, edited, and dispatched by name without a manual copy",
-      () => {
-        installIdentities(parent, root, env);
-        const { taskId, executionId, packagePath } = seedTask(root, env, "mission-write"),
+      async () => {
+        await installIdentities(parent, root, env);
+        const { taskId, executionId, packagePath } = await seedTask(root, env, "mission-write"),
           publishedMission = path.join(root, packagePath, "artifacts", "missions", "w1.md");
-        run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+        await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
 
         const scratchpad = path.join(parent, "scratch-w1.md");
         writeFileSync(scratchpad, "mission v1\n");
-        const added = run(root, env, [
+        const added = await run(root, env, [
           "task",
           "artifact",
           "add",
@@ -103,11 +103,11 @@ test(
           "artifacts/missions/w1.md",
         ]);
         assert.equal(added.outcome, "applied", JSON.stringify(added));
-        published(root, env, added);
+        await published(root, env, added);
         assert.equal(readFileSync(publishedMission, "utf8"), "mission v1\n");
 
         writeFileSync(publishedMission, "mission v2\n");
-        const synced = runMaybe(root, env, [
+        const synced = await runMaybe(root, env, [
           "doc",
           "sync",
           "--submit",
@@ -117,7 +117,7 @@ test(
         assert.equal(synced.status, 0, synced.stderr);
         assert.ok(["applied", "no_changes"].includes(String(synced.receipt.outcome)), JSON.stringify(synced.receipt));
 
-        const preview = runMaybe(root, env, [
+        const preview = await runMaybe(root, env, [
           "agent",
           "run",
           "terra",
@@ -135,45 +135,54 @@ test(
       },
     );
 
-    await context.test("task start returns non-blocking structured risk-tier advice for a low lightweight task", () => {
-      const taskId = "task-start-risk-advice",
-        created = run(root, env, [
-          "task",
-          "create",
-          "--id",
-          taskId,
-          "--admin",
-          "--title",
-          "Task start risk advice",
-          "--risk-tier",
-          "low",
-        ]),
-        packagePath = String(created.workspacePackagePath);
-      published(root, env, created);
-      writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedTaskPlan("Task start risk advice"));
-      run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+    await context.test(
+      "task start returns non-blocking structured risk-tier advice for a low lightweight task",
+      async () => {
+        const taskId = "task-start-risk-advice",
+          created = await run(root, env, [
+            "task",
+            "create",
+            "--id",
+            taskId,
+            "--admin",
+            "--title",
+            "Task start risk advice",
+            "--risk-tier",
+            "low",
+          ]),
+          packagePath = String(created.workspacePackagePath);
+        await published(root, env, created);
+        writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedTaskPlan("Task start risk advice"));
+        await run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
 
-      const started = run(root, env, ["task", "start", taskId, "--execution-id", "exec-start-risk-advice"]),
-        advice = started.riskTierAdvice as Record<string, unknown>;
-      assert.equal(started.outcome, "applied", JSON.stringify(started));
-      assert.deepEqual(Object.keys(advice).sort(), ["declaredTier", "profileId", "reasons", "schema", "suggestedTier"]);
-      assert.equal(advice.schema, "task-risk-tier-advice/v1");
-      assert.equal(advice.declaredTier, "low");
-      assert.equal(advice.suggestedTier, "low");
-      assert.equal(advice.profileId, "lightweight");
-      assert.ok(Array.isArray(advice.reasons) && advice.reasons.length > 0);
-      assert.match(renderCliReceipt(started).text, /risk tier suggestion: low \(profile: lightweight\)/u);
+        const started = await run(root, env, ["task", "start", taskId, "--execution-id", "exec-start-risk-advice"]),
+          advice = started.riskTierAdvice as Record<string, unknown>;
+        assert.equal(started.outcome, "applied", JSON.stringify(started));
+        assert.deepEqual(Object.keys(advice).sort(), [
+          "declaredTier",
+          "profileId",
+          "reasons",
+          "schema",
+          "suggestedTier",
+        ]);
+        assert.equal(advice.schema, "task-risk-tier-advice/v1");
+        assert.equal(advice.declaredTier, "low");
+        assert.equal(advice.suggestedTier, "low");
+        assert.equal(advice.profileId, "lightweight");
+        assert.ok(Array.isArray(advice.reasons) && advice.reasons.length > 0);
+        assert.match(renderCliReceipt(started).text, /risk tier suggestion: low \(profile: lightweight\)/u);
 
-      const rejoined = run(root, env, ["task", "start", taskId]);
-      assert.equal(rejoined.outcome, "no_changes", JSON.stringify(rejoined));
-      assert.deepEqual(rejoined.riskTierAdvice, advice, "joining the active execution also returns its advice");
-    });
+        const rejoined = await run(root, env, ["task", "start", taskId]);
+        assert.equal(rejoined.outcome, "no_changes", JSON.stringify(rejoined));
+        assert.deepEqual(rejoined.riskTierAdvice, advice, "joining the active execution also returns its advice");
+      },
+    );
 
-    await context.test("CLI assignment freezes expiry and a center start preserves it across release", () => {
-      const { taskId, executionId } = seedTask(root, env, "assignment");
-      const show = () => JSON.parse(String(run(root, env, ["task", "show", taskId]).evidence));
-      const before = show();
-      const assigned = run(root, env, [
+    await context.test("CLI assignment freezes expiry and a center start preserves it across release", async () => {
+      const { taskId, executionId } = await seedTask(root, env, "assignment");
+      const show = async () => JSON.parse(String((await run(root, env, ["task", "show", taskId])).evidence));
+      const before = await show();
+      const assigned = await run(root, env, [
         "task",
         "assign",
         taskId,
@@ -183,21 +192,33 @@ test(
         String(before.revision),
       ]);
       assert.equal(assigned.outcome, "applied");
-      const after = show();
+      const after = await show();
       assert.equal(after.task.assignment.assignee.personId, "owner");
       const expiresAt = after.task.assignment.expiresAt;
       assert.ok(Date.parse(expiresAt) > Date.now() + 23 * 60 * 60 * 1000);
-      const conflict = runMaybe(root, env, ["task", "unassign", taskId, "--expected-version", String(before.revision)]);
+      const conflict = await runMaybe(root, env, [
+        "task",
+        "unassign",
+        taskId,
+        "--expected-version",
+        String(before.revision),
+      ]);
       assert.notEqual(conflict.status, 0);
-      run(root, { ...env, HARNESS_ACTOR: "" }, ["settings", "update", "--task-assignment-ttl-ms", "3600000"]);
-      assert.equal(show().task.assignment.expiresAt, expiresAt);
-      run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-      const rejected = runMaybe(root, env, ["task", "unassign", taskId, "--expected-version", String(show().revision)]);
+      await run(root, { ...env, HARNESS_ACTOR: "" }, ["settings", "update", "--task-assignment-ttl-ms", "3600000"]);
+      assert.equal((await show()).task.assignment.expiresAt, expiresAt);
+      await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+      const rejected = await runMaybe(root, env, [
+        "task",
+        "unassign",
+        taskId,
+        "--expected-version",
+        String((await show()).revision),
+      ]);
       assert.notEqual(rejected.status, 0);
-      run(root, env, ["task", "release", taskId]);
-      assert.equal(show().task.assignment.expiresAt, expiresAt);
-      run(root, env, ["task", "unassign", taskId, "--expected-version", String(show().revision)]);
-      assert.equal(show().task.assignment, null);
+      await run(root, env, ["task", "release", taskId]);
+      assert.equal((await show()).task.assignment.expiresAt, expiresAt);
+      await run(root, env, ["task", "unassign", taskId, "--expected-version", String((await show()).revision)]);
+      assert.equal((await show()).task.assignment, null);
     });
   },
 );
@@ -208,17 +229,17 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { parent, root, env, userRoot, daemonId } = fixture;
-    installIdentities(parent, root, env);
+    await installIdentities(parent, root, env);
     // The stub worker completes its provider turn but never commits, so every task-bound dispatch in
     // this file settles stopped and each wait/report command honestly exits 1 (F-4C182EEE).
-    const runStopped = (args: readonly string[]): Record<string, unknown> => {
-      const result = runMaybe(root, env, args);
+    const runStopped = async (args: readonly string[]): Promise<Record<string, unknown>> => {
+      const result = await runMaybe(root, env, args);
       assert.equal(result.status, 1, `${result.stderr}\n${JSON.stringify(result.receipt)}`);
       return result.receipt;
     };
-    const { taskId, executionId, packagePath, artifactRoot } = seedTask(root, env, "archive");
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const first = runStopped([
+    const { taskId, executionId, packagePath, artifactRoot } = await seedTask(root, env, "archive");
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const first = await runStopped([
       "agent",
       "run",
       "terra",
@@ -232,7 +253,7 @@ test(
     ]);
     const firstDispatchId = String((first.spawn as Record<string, unknown>).dispatchId);
     await readPublishedDispatch(path.join(artifactRoot, "dispatches", `${firstDispatchId}.json`));
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     const assembledPromptPrefix =
         "# Agent Identity: Terra (terra)\n\nReview precisely.\n\n# Harness Execution Discipline",
       boundArgs = [
@@ -247,10 +268,10 @@ test(
         ".",
         "--task",
         taskId,
-        ...recoverLatest(root, env, taskId),
+        ...(await recoverLatest(root, env, taskId)),
         "--no-stream",
       ],
-      bound = runStopped(boundArgs),
+      bound = await runStopped(boundArgs),
       boundSpawn = bound.spawn as Record<string, unknown>,
       boundDispatchId = String(boundSpawn.dispatchId),
       boundDispatch = JSON.parse(
@@ -258,14 +279,15 @@ test(
       ) as Record<string, unknown>;
     // #4376: a caller that lost the first receipt retries the same recovery through the real CLI and
     // daemon RPC; it gets the receipt of the dispatch already produced, and no second worker runs.
-    const boundReplay = runMaybe(root, env, boundArgs),
+    const boundReplay = await runMaybe(root, env, boundArgs),
       boundReplaySpawn = boundReplay.receipt.spawn as Record<string, unknown> | undefined;
     assert.equal(boundReplaySpawn?.dispatchId, boundDispatchId, JSON.stringify(boundReplay.receipt));
     assert.equal(boundReplaySpawn?.opId, boundSpawn.opId, "the replay answers with the original operation");
     assert.equal(boundReplaySpawn?.status, "accepted_durable", JSON.stringify(boundReplaySpawn));
     assert.equal((boundReplaySpawn?.recovery as Record<string, unknown> | undefined)?.replayed, true);
     assert.equal(
-      (runMaybe(root, env, ["task", "dispatches", taskId]).receipt.dispatches as Array<Record<string, unknown>>).length,
+      ((await runMaybe(root, env, ["task", "dispatches", taskId])).receipt.dispatches as Array<Record<string, unknown>>)
+        .length,
       2,
       "the replay leaves the first and the recovered dispatch only",
     );
@@ -370,10 +392,10 @@ test(
     assert.match(String(boundDispatch.endedAt), /^\d{4}-\d{2}-\d{2}T/u);
     assert.doesNotMatch(JSON.stringify(boundDispatch), /(?:OPENAI_API_KEY|sk-runtime-secret-1234567890)/u);
     assert.ok(readDispatchRecords(root, boundDispatchId).length > 0);
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const dispatchRow = (runStopped(["task", "dispatches", taskId]).dispatches as Array<Record<string, unknown>>).find(
-      (row) => row.dispatchId === boundDispatchId,
-    );
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const dispatchRow = (
+      (await runStopped(["task", "dispatches", taskId])).dispatches as Array<Record<string, unknown>>
+    ).find((row) => row.dispatchId === boundDispatchId);
     assert.deepEqual(
       dispatchRow && {
         agentId: dispatchRow.agentId,
@@ -382,7 +404,7 @@ test(
       },
       { agentId: "terra", delegatedByAgentId: "fable", squadId: "core-squad" },
     );
-    const outsider = runMaybe(root, env, [
+    const outsider = await runMaybe(root, env, [
       "agent",
       "run",
       "fable",
@@ -394,15 +416,15 @@ test(
       ".",
       "--task",
       taskId,
-      ...recoverLatest(root, env, taskId),
+      ...(await recoverLatest(root, env, taskId)),
       "--no-stream",
     ]);
     assert.equal(outsider.status, 1);
     assert.equal(outsider.receipt.code, "squad_member_not_found");
     // An explicit instance pin must still serve the target Agent's declaration; a foreign
     // runtime kind cannot be borrowed by naming the instance directly.
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const crossKind = runMaybe(root, env, [
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const crossKind = await runMaybe(root, env, [
       "agent",
       "run",
       "fable",
@@ -416,7 +438,7 @@ test(
       ".",
       "--task",
       taskId,
-      ...recoverLatest(root, env, taskId),
+      ...(await recoverLatest(root, env, taskId)),
       "--no-stream",
     ]);
     assert.equal(crossKind.status, 1, JSON.stringify(crossKind));
@@ -430,15 +452,15 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { parent, root, env, userRoot, daemonId } = fixture;
-    installIdentities(parent, root, env);
-    const { taskId, executionId, packagePath, artifactRoot } = seedTask(root, env, "mission");
+    await installIdentities(parent, root, env);
+    const { taskId, executionId, packagePath, artifactRoot } = await seedTask(root, env, "mission");
     const stopGuidance = (dispatchId: string) =>
       `\n\nTask ${taskId} is not submitted: the worker exited without a submitted delivery. ` +
       `Recover the stopped worker with: ha agent run terra --task ${taskId} --recover-dispatch ${dispatchId} ` +
       `--execution-id ${executionId} --expected-version <revision> --idempotency-key <key>`;
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     const existingMissionPath = `${packagePath}/artifacts/missions/existing-mission.md`;
-    const pathLikeMission = runMaybe(root, env, [
+    const pathLikeMission = await runMaybe(root, env, [
       "agent",
       "run",
       "terra",
@@ -448,7 +470,7 @@ test(
       ".",
       "--task",
       taskId,
-      ...recoverLatest(root, env, taskId),
+      ...(await recoverLatest(root, env, taskId)),
       "--no-stream",
     ]);
     assert.equal(pathLikeMission.status, 1);
@@ -468,7 +490,7 @@ test(
     // The unavailable rejection is only deterministic while the file is absent: once it exists on
     // disk, the WAL materializer's authored-candidate settlement may auto-submit it after any
     // flush, racing both this rejection and a doc status that expects "eligible".
-    const unsyncedMission = runMaybe(root, env, [
+    const unsyncedMission = await runMaybe(root, env, [
       "agent",
       "run",
       "terra",
@@ -478,7 +500,7 @@ test(
       ".",
       "--task",
       taskId,
-      ...recoverLatest(root, env, taskId),
+      ...(await recoverLatest(root, env, taskId)),
       "--no-stream",
     ]);
     assert.equal(unsyncedMission.status, 1);
@@ -487,9 +509,12 @@ test(
     writeFileSync(path.join(root, existingMissionPath), "existing mission");
     // Manual sync stays the tested path; a concurrent authored-candidate settlement may have won
     // the write, which the receipt reports as no_changes — both outcomes leave the doc clean.
-    const missionSync = run(root, env, ["doc", "sync", "--submit", "--path", existingMissionPath]);
-    assert.match(String(run(root, env, ["doc", "status", "--path", existingMissionPath]).evidence), /"state":"clean"/u);
-    const promptFile = runMaybe(root, env, [
+    const missionSync = await run(root, env, ["doc", "sync", "--submit", "--path", existingMissionPath]);
+    assert.match(
+      String((await run(root, env, ["doc", "status", "--path", existingMissionPath])).evidence),
+      /"state":"clean"/u,
+    );
+    const promptFile = await runMaybe(root, env, [
       "agent",
       "run",
       "terra",
@@ -499,7 +524,7 @@ test(
       ".",
       "--task",
       taskId,
-      ...recoverLatest(root, env, taskId),
+      ...(await recoverLatest(root, env, taskId)),
       "--no-stream",
     ]);
     assert.equal(promptFile.status, 1, JSON.stringify(promptFile));
@@ -516,7 +541,7 @@ test(
           stopGuidance(promptFileDispatchId),
       ),
     );
-    const reused = runMaybe(root, env, [
+    const reused = await runMaybe(root, env, [
         "agent",
         "run",
         "terra",
@@ -526,7 +551,7 @@ test(
         ".",
         "--task",
         taskId,
-        ...recoverLatest(root, env, taskId),
+        ...(await recoverLatest(root, env, taskId)),
         "--no-stream",
       ]),
       reusedDispatchId = String((reused.receipt.spawn as Record<string, unknown>).dispatchId),
@@ -574,16 +599,16 @@ test(
         `${taskPrPublicationNote}\n\n# Mission: existing-mission\n\nexisting mission`,
       continuationContext: true,
     });
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
     const taskPackage = path.join(realpathSync(root), packagePath);
     // The task-derived mission run also settles stopped (no delivery), so it exits 1 with its result.
-    const derived = runMaybe(root, env, [
+    const derived = await runMaybe(root, env, [
         "agent",
         "run",
         "terra",
         "--task",
         taskId,
-        ...recoverLatest(root, env, taskId),
+        ...(await recoverLatest(root, env, taskId)),
         "--cwd",
         ".",
         "--no-stream",

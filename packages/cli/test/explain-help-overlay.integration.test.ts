@@ -2,8 +2,8 @@
 import { spawnKeycloak, signInAt } from "../../daemon/test/keycloak.fixtures.ts";
 import { deriveBasePolicyGroups, effectivePolicyGroupScopes } from "@harness-anything/kernel";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
@@ -14,7 +14,9 @@ import { canonicalRoot, workspaceId } from "@harness-anything/daemon/internal/pr
 import { withPolicyGroup } from "../../daemon/test/keycloak-policy.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
-import { waitForDaemonProcessExitSync } from "./daemon-cleanup.fixture.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -26,8 +28,7 @@ await realm.control({
   actions: effectivePolicyGroupScopes(deriveBasePolicyGroups(), "admin"),
 });
 
-const cli = path.resolve("packages/cli/src/index.ts"),
-  repoId = "explain-help-overlay";
+const repoId = "explain-help-overlay";
 
 const repetitions = Number(process.env.FLEET_STRESS_EXPLAIN_REPETITIONS ?? 1);
 assert.ok(Number.isInteger(repetitions) && repetitions >= 1 && repetitions <= 20);
@@ -45,16 +46,26 @@ for (let repetition = 1; repetition <= repetitions; repetition += 1) {
         realm.bind(userRoot);
         signInAt(userRoot, "owner");
         const seeded = await seedTasks(root);
-        startDaemon(root, userRoot);
+        await startDaemon(root, userRoot);
         assert.equal(
-          runJson(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"])
-            .status,
+          (
+            await runJson(root, userRoot, [
+              "daemon",
+              "repo",
+              "register",
+              "--repo-id",
+              repoId,
+              "--root",
+              root,
+              "--no-link",
+            ])
+          ).status,
           0,
         );
 
         // Task creation returns at durable acceptance. Wait for its followers before taking the
         // zero-write baseline, rather than sampling Git on a wall-clock budget.
-        const published = runJson(root, userRoot, [
+        const published = await runJson(root, userRoot, [
           "receipt",
           "show",
           String(seeded.opId),
@@ -72,9 +83,11 @@ for (let repetition = 1; repetition <= repetitions; repetition += 1) {
         const store = makeTaskEventReader({ repoId: workspaceId(repoId), rootDir: canonicalRoot(root) }),
           beforeStream = store.read(),
           beforeGit = git(root, "status", "--porcelain=v1"),
-          catalog = requireSuccess(runJson(root, userRoot, ["explain", "task"])),
-          explained = requireSuccess(runJson(root, userRoot, ["explain", "task/task-planned"])),
-          overlaid = requireSuccess(runJson(root, userRoot, ["task", "--help", "--explain", "task/task-planned"]));
+          catalog = requireSuccess(await runJson(root, userRoot, ["explain", "task"])),
+          explained = requireSuccess(await runJson(root, userRoot, ["explain", "task/task-planned"])),
+          overlaid = requireSuccess(
+            await runJson(root, userRoot, ["task", "--help", "--explain", "task/task-planned"]),
+          );
         assert.equal(catalog.mode, "catalog");
         assert.equal(catalog.evaluatedAtCut, null);
         assert.equal(
@@ -85,20 +98,20 @@ for (let repetition = 1; repetition <= repetitions; repetition += 1) {
         );
         assert.deepEqual(overlaid, explained);
 
-        const explainHuman = runText(root, userRoot, ["explain", "task/task-planned"]),
-          overlayHuman = runText(root, userRoot, ["task", "--help", "--explain", "task/task-planned"]);
+        const explainHuman = await runText(root, userRoot, ["explain", "task/task-planned"]),
+          overlayHuman = await runText(root, userRoot, ["task", "--help", "--explain", "task/task-planned"]);
         assert.equal(explainHuman.status, 0, explainHuman.stderr);
         assert.equal(overlayHuman.status, 0, overlayHuman.stderr);
         assert.equal(overlayHuman.stdout, explainHuman.stdout);
         assert.match(explainHuman.stdout, /evaluated cut: canonical:/u);
 
-        const active = requireSuccess(runJson(root, userRoot, ["explain", "task/task-active"]));
+        const active = requireSuccess(await runJson(root, userRoot, ["explain", "task/task-active"]));
         assert.notDeepEqual(availability(explained), availability(active));
 
         const refs = Array.from({ length: 500 }, (_, index) =>
             index % 2 === 0 ? "task/task-planned" : "task/task-active",
           ),
-          batch = requireSuccess(runJson(root, userRoot, ["explain", ...refs]));
+          batch = requireSuccess(await runJson(root, userRoot, ["explain", ...refs]));
         console.log(
           `500 refs action bytes: ${JSON.stringify(
             Object.fromEntries(
@@ -117,14 +130,19 @@ for (let repetition = 1; repetition <= repetitions; repetition += 1) {
         );
         assert.equal(batch.evaluatedAtCut, explained.evaluatedAtCut);
 
-        const failures = runJson(root, userRoot, ["explain", "not-a-ref", "fact/F-ABCDEFGH", "task/task-missing"]);
+        const failures = await runJson(root, userRoot, [
+          "explain",
+          "not-a-ref",
+          "fact/F-ABCDEFGH",
+          "task/task-missing",
+        ]);
         assert.equal(failures.status, 1, `${failures.stderr}\n${JSON.stringify(failures.value)}`);
         assert.equal(failures.value.schema, "entity-action-explanation/v1");
         assert.deepEqual(
           (failures.value as unknown as Explanation).subjects.map(({ failure }) => failure?.code),
           ["invalid_entity_ref", "unsupported_explain_target", "entity_not_found"],
         );
-        const failureHuman = runText(root, userRoot, ["explain", "not-a-ref"]);
+        const failureHuman = await runText(root, userRoot, ["explain", "not-a-ref"]);
         assert.equal(failureHuman.status, 1, failureHuman.stderr);
         assert.match(failureHuman.stdout, /^not-a-ref: invalid_entity_ref$/mu);
         assert.match(failureHuman.stdout, /^ {2}message: Entity ref not-a-ref is invalid\.$/mu);
@@ -132,10 +150,10 @@ for (let repetition = 1; repetition <= repetitions; repetition += 1) {
           failureHuman.stdout,
           /^ {2}next: Use a registered EntityRef such as task\/<task-id>, person\/<person-id>, or squad\/<squad-id>\.$/mu,
         );
-        const overMaximum = runJson(root, userRoot, ["explain", ...refs, "task/task-over-maximum"]);
+        const overMaximum = await runJson(root, userRoot, ["explain", ...refs, "task/task-over-maximum"]);
         assert.equal(overMaximum.status, 2);
         assert.equal(overMaximum.value.code, "invalid_field");
-        const retired = runJson(root, userRoot, ["entity", "explain", "task"]);
+        const retired = await runJson(root, userRoot, ["entity", "explain", "task"]);
         assert.equal(retired.status, 2);
         assert.equal(retired.value.code, "unsupported_command");
 
@@ -149,7 +167,7 @@ for (let repetition = 1; repetition <= repetitions; repetition += 1) {
           [],
         );
       } finally {
-        stopDaemon(root, userRoot);
+        await stopDaemon(root, userRoot);
         removeTempRepository(parent);
       }
     },
@@ -172,12 +190,13 @@ test("ha explain reports submit availability for the same actor that can submit"
     git(root, "commit", "--quiet", "-m", "test: prepare submit actor delivery");
     const deliveryCommit = git(root, "rev-parse", "HEAD");
     await seedTasks(root);
-    startDaemon(root, userRoot);
+    await startDaemon(root, userRoot);
     assert.equal(
-      runJson(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]).status,
+      (await runJson(root, userRoot, ["daemon", "repo", "register", "--repo-id", repoId, "--root", root, "--no-link"]))
+        .status,
       0,
     );
-    const created = runJson(
+    const created = await runJson(
       root,
       userRoot,
       ["task", "create", "--title", "Submit actor", "--id", taskId, "--admin"],
@@ -186,11 +205,11 @@ test("ha explain reports submit availability for the same actor that can submit"
     assert.equal(created.status, 0, created.stderr);
     const packagePath = String(created.value.workspacePackagePath);
     await realizeTaskPlanFixture(root, packagePath, async () => {
-      const synced = runJson(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], actorId);
+      const synced = await runJson(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], actorId);
       assert.equal(synced.status, 0, synced.stderr);
       return synced.value as never;
     });
-    const started = runJson(root, userRoot, ["task", "start", taskId], actorId);
+    const started = await runJson(root, userRoot, ["task", "start", taskId], actorId);
     assert.equal(started.status, 0, started.stderr);
     const closeoutBody =
       `## Summary\n\nSubmit actor fixture at ${deliveryCommit}.\n\n## Verification\n\nCLI integration.\n\n` +
@@ -200,20 +219,20 @@ test("ha explain reports submit availability for the same actor that can submit"
       mkdirSync(path.dirname(closeoutPath), { recursive: true });
       writeFileSync(closeoutPath, closeoutBody);
     }
-    const closeoutSynced = runJson(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], actorId);
+    const closeoutSynced = await runJson(root, userRoot, ["doc", "sync", "--submit", "--task", taskId], actorId);
     assert.equal(closeoutSynced.status, 0, closeoutSynced.stderr);
 
-    const explained = requireSuccess(runJson(root, userRoot, ["explain", `task/${taskId}`], actorId)),
+    const explained = requireSuccess(await runJson(root, userRoot, ["explain", `task/${taskId}`], actorId)),
       submit = explained.subjects[0]!.actions.find(({ action }) => action.id === "submit");
-    const other = requireSuccess(runJson(root, userRoot, ["explain", `task/${taskId}`], "agent:other-actor")),
+    const other = requireSuccess(await runJson(root, userRoot, ["explain", `task/${taskId}`], "agent:other-actor")),
       otherSubmit = other.subjects[0]!.actions.find(({ action }) => action.id === "submit");
     assert.equal(otherSubmit?.available, false, JSON.stringify(otherSubmit));
-    const submitted = runJson(root, userRoot, ["task", "submit", taskId], actorId);
+    const submitted = await runJson(root, userRoot, ["task", "submit", taskId], actorId);
     assert.equal(submitted.status, 0, `${submitted.stderr}\n${JSON.stringify(submitted.value)}`);
     assert.equal(submitted.value.outcome, "applied", JSON.stringify(submitted.value));
     assert.equal(submit?.available, true, JSON.stringify(submit));
   } finally {
-    stopDaemon(root, userRoot);
+    await stopDaemon(root, userRoot);
     removeTempRepository(parent);
   }
 });
@@ -276,6 +295,7 @@ async function seedTasks(root: string): Promise<Record<string, unknown>> {
 }
 
 function initialize(root: string): void {
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   writeFileSync(path.join(root, "README.md"), "# Explain fixture\n", "utf8");
   writeFileSync(
@@ -283,40 +303,36 @@ function initialize(root: string): void {
     "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
     "utf8",
   );
-
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "Explain Test");
-  git(root, "config", "user.email", "explain@example.test");
   git(root, "add", "README.md", "harness");
   git(root, "commit", "--quiet", "-m", "fixture");
 }
 
-function stopDaemon(root: string, userRoot: string): void {
+async function stopDaemon(root: string, userRoot: string): Promise<void> {
   if (!existsSync(userRoot)) return;
   const pid = readDaemonPid(userRoot, repoId);
   if (pid === null) return;
-  runText(root, userRoot, ["daemon", "stop", "--daemon-id", repoId]);
-  waitForDaemonProcessExitSync(pid);
+  await runText(root, userRoot, ["daemon", "stop", "--daemon-id", repoId]);
+  await waitForDaemonProcessExit(pid);
 }
 
-function startDaemon(root: string, userRoot: string): void {
-  const started = runJson(root, userRoot, ["daemon", "start", "--service"]);
+async function startDaemon(root: string, userRoot: string): Promise<void> {
+  const started = await runJson(root, userRoot, ["daemon", "start", "--service"]);
   if (started.status === 0) return;
   assert.equal(started.value.code, "daemon_starting", JSON.stringify(started));
   // Unbounded: the test timeout is the hang guard; daemon status is the durable predicate.
   for (;;) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    if (runJson(root, userRoot, ["daemon", "status"]).status === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if ((await runJson(root, userRoot, ["daemon", "status"])).status === 0) return;
   }
 }
 
-function runJson(
+async function runJson(
   root: string,
   userRoot: string,
   args: readonly string[],
   actor?: string,
-): { readonly status: number | null; readonly value: Record<string, unknown>; readonly stderr: string } {
-  const result = runText(root, userRoot, args, true, actor);
+): Promise<{ readonly status: number | null; readonly value: Record<string, unknown>; readonly stderr: string }> {
+  const result = await runText(root, userRoot, args, true, actor);
   let value: Record<string, unknown>;
   try {
     value = JSON.parse(result.stdout) as Record<string, unknown>;
@@ -326,40 +342,27 @@ function runJson(
   return { status: result.status, value, stderr: result.stderr };
 }
 
-function runText(
+async function runText(
   root: string,
   userRoot: string,
   args: readonly string[],
   json = false,
   actor?: string,
-): { readonly status: number | null; readonly stdout: string; readonly stderr: string } {
-  const output = mkdtempSync(path.join(tmpdir(), "ha-explain-output-")),
-    stdoutPath = path.join(output, "stdout"),
-    stderrPath = path.join(output, "stderr"),
-    stdoutFd = openSync(stdoutPath, "w"),
-    stderrFd = openSync(stderrPath, "w");
-  try {
-    const started = performance.now();
-    const result = spawnSync(process.execPath, [cli, "--root", root, ...(json ? ["--json"] : []), ...args], {
-      stdio: ["ignore", stdoutFd, stderrFd],
-      env: { ...environment(root, userRoot), ...(actor ? { HARNESS_ACTOR: actor } : {}) },
-    });
-    assert.ifError(result.error);
-    const stdout = readFileSync(stdoutPath, "utf8"),
-      stderr = readFileSync(stderrPath, "utf8");
-    if (args[0] === "explain" && args.length === 501)
-      console.log(
-        `500 refs explain stdout bytes: ${Buffer.byteLength(stdout)}; durationMs: ${performance.now() - started}`,
-      );
-    return { status: result.status, stdout: stdout.trim(), stderr: stderr.trim() };
-  } finally {
-    closeSync(stdoutFd);
-    closeSync(stderrFd);
-    removeTempRepository(output);
-  }
+): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }> {
+  const started = performance.now();
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", root, ...(json ? ["--json"] : []), ...args],
+    env: { ...environment(root, userRoot), ...(actor ? { HARNESS_ACTOR: actor } : {}) },
+    replaceEnv: true,
+  });
+  if (args[0] === "explain" && args.length === 501)
+    console.log(
+      `500 refs explain stdout bytes: ${Buffer.byteLength(result.stdout)}; durationMs: ${performance.now() - started}`,
+    );
+  return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
 
-function requireSuccess(result: ReturnType<typeof runJson>): Explanation {
+function requireSuccess(result: Awaited<ReturnType<typeof runJson>>): Explanation {
   assert.equal(result.status, 0, `${result.stderr}\n${JSON.stringify(result.value)}`);
   assert.equal(result.value.schema, "entity-action-explanation/v1");
   return result.value as unknown as Explanation;

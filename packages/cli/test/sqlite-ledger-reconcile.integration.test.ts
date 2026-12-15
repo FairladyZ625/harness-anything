@@ -1,6 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,8 +14,7 @@ import { localUserDaemonEndpoint } from "../src/daemon/client.ts";
 
 import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-policy.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
-
-const cli = path.resolve("packages/cli/src/index.ts");
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 test("local CLI initializes and accepts the native generation-3 SQLite ledger", async (context) => {
   const parent = mkdtempSync(path.join(tmpdir(), "ha-cli-sqlite-reconcile-")),
@@ -31,8 +30,8 @@ test("local CLI initializes and accepts the native generation-3 SQLite ledger", 
   git(root, "commit", "--allow-empty", "-qm", "project root");
   await signInProcessPolicyTestUser(userRoot, "person_zeyu", [repoId], "admin");
   try {
-    assert.equal(run(root, userRoot, ["daemon", "start", "--service"]).ok, true);
-    const initialized = run(root, userRoot, [
+    assert.equal((await run(root, userRoot, ["daemon", "start", "--service"])).ok, true);
+    const initialized = await run(root, userRoot, [
       "init",
       "--repo-id",
       repoId,
@@ -42,7 +41,7 @@ test("local CLI initializes and accepts the native generation-3 SQLite ledger", 
       "Zeyu Li",
     ]);
     assert.equal(initialized.ok, true, JSON.stringify(initialized));
-    const absentGenerationOne = invoke(root, userRoot, ["ledger", "reconcile", "--generation", "1"]);
+    const absentGenerationOne = await invoke(root, userRoot, ["ledger", "reconcile", "--generation", "1"]);
     assert.notEqual(absentGenerationOne.status, 0, JSON.stringify(absentGenerationOne));
     assert.equal(absentGenerationOne.receipt.outcome, "op_rejected", JSON.stringify(absentGenerationOne.receipt));
     assert.equal(absentGenerationOne.receipt.code, "unsupported_command", JSON.stringify(absentGenerationOne.receipt));
@@ -51,20 +50,20 @@ test("local CLI initializes and accepts the native generation-3 SQLite ledger", 
     assert.equal(existsSync(databasePath), true, "init must activate the native generation-3 SQLite ledger");
     assert.equal(existsSync(activationPath), true, "init must publish the generation-2 activation certificate");
     for (const title of ["Initial SQLite", "After acceptance one", "After acceptance two"])
-      waitForAcceptedReceipt(root, userRoot, run(root, userRoot, ["task", "create", "--title", title]));
+      await waitForAcceptedReceipt(root, userRoot, await run(root, userRoot, ["task", "create", "--title", title]));
 
     const authoredPath = "context/explicitly-submitted.md",
       authoredBody = "# Explicitly submitted\n\nThe daemon accepts this document through doc submit.\n";
     mkdirSync(path.join(root, "harness", "context"), { recursive: true });
     writeFileSync(path.join(root, "harness", authoredPath), authoredBody);
-    const lastAccepted = waitForAcceptedReceipt(
+    const lastAccepted = await waitForAcceptedReceipt(
       root,
       userRoot,
-      run(root, userRoot, ["doc", "sync", "--submit", "--path", `harness/${authoredPath}`]),
+      await run(root, userRoot, ["doc", "sync", "--submit", "--path", `harness/${authoredPath}`]),
     );
     // Let the Git follower certify this accepted write before the center takes over the writer
     // epoch; a receipt read after takeover is correctly rejected as a stale local writer.
-    waitForAcceptedReceipt(root, userRoot, lastAccepted);
+    await waitForAcceptedReceipt(root, userRoot, lastAccepted);
 
     const counts = sqliteCounts(root),
       authoredRoot = path.join(root, "harness"),
@@ -86,13 +85,13 @@ test("local CLI initializes and accepts the native generation-3 SQLite ledger", 
     } finally {
       db.close();
     }
-    stop(root, userRoot);
+    await stop(root, userRoot);
     assert.doesNotMatch(
       readFileSync(daemonStdioLogPath(userRoot, "default"), "utf8"),
       /writer epoch fence is unavailable/u,
     );
     context.diagnostic(JSON.stringify({ generation: 3, sqliteEvents: counts.events, sqliteObjects: counts.objects }));
-    assert.equal(run(root, userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(root, userRoot, ["daemon", "start", "--service"])).ok, true);
 
     generateCertificate(keyFile, certFile);
     const writerEpochStateRoot = path.join(userRoot, "fleet"),
@@ -132,7 +131,7 @@ test("local CLI initializes and accepts the native generation-3 SQLite ledger", 
         sqliteBeforeStaleWrite.events,
         "the Git follower must certify the current SQLite cut before the stale-write baseline",
       );
-      const stale = invoke(root, userRoot, ["task", "create", "--title", "Rejected stale local write"]);
+      const stale = await invoke(root, userRoot, ["task", "create", "--title", "Rejected stale local write"]);
       assert.notEqual(stale.status, 0, `${stale.stderr}\n${JSON.stringify(stale.receipt)}`);
       assert.equal(stale.receipt.outcome, "op_rejected", JSON.stringify(stale.receipt));
       assert.equal(stale.receipt.code, "repo_unavailable", JSON.stringify(stale.receipt));
@@ -154,30 +153,31 @@ test("local CLI initializes and accepts the native generation-3 SQLite ledger", 
       await center.close();
     }
   } finally {
-    stop(root, userRoot);
+    await stop(root, userRoot);
     removeTempRepository(parent);
   }
 });
 
-function run(root: string, userRoot: string, args: readonly string[]): Record<string, unknown> {
-  const result = invoke(root, userRoot, args);
+async function run(root: string, userRoot: string, args: readonly string[]): Promise<Record<string, unknown>> {
+  const result = await invoke(root, userRoot, args);
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   return result.receipt;
 }
 
-function invoke(
+async function invoke(
   root: string,
   userRoot: string,
   args: readonly string[],
-): {
+): Promise<{
   readonly status: number | null;
   readonly stdout: string;
   readonly stderr: string;
   readonly receipt: Record<string, unknown>;
-} {
-  const result = spawnSync(process.execPath, [cli, "--root", root, "--json", ...args], {
-    encoding: "utf8",
+}> {
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", root, "--json", ...args],
     env: environment(root, userRoot),
+    replaceEnv: true,
   });
   return {
     status: result.status,
@@ -255,16 +255,16 @@ function generateCertificate(keyFile: string, certFile: string): void {
   );
 }
 
-function waitForAcceptedReceipt(
+async function waitForAcceptedReceipt(
   root: string,
   userRoot: string,
   receipt: Record<string, unknown>,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
   assert.equal(receipt.status, "accepted_durable", JSON.stringify(receipt));
   assert.equal((receipt.acceptance as { readonly storage?: unknown } | null)?.storage, "sqlite");
   assert.equal(typeof receipt.opId, "string");
-  const settled = run(root, userRoot, [
+  const settled = await run(root, userRoot, [
     "receipt",
     "show",
     String(receipt.opId),
@@ -280,10 +280,11 @@ function waitForAcceptedReceipt(
   return settled;
 }
 
-function stop(root: string, userRoot: string): void {
-  spawnSync(process.execPath, [cli, "--root", root, "--json", "daemon", "stop"], {
-    encoding: "utf8",
+async function stop(root: string, userRoot: string): Promise<void> {
+  await runCliInProcessWithOptions({
+    argv: ["--root", root, "--json", "daemon", "stop"],
     env: environment(root, userRoot),
+    replaceEnv: true,
   });
 }
 

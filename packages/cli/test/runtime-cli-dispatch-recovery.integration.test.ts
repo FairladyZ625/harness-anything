@@ -11,6 +11,7 @@ import {
   readDispatchRecords,
   run,
   runMaybe,
+  runSpawnMaybe,
   seedTask,
 } from "./runtime-cli.fixtures.ts";
 import { eventuallyValue } from "../../daemon/test/fixtures/runtime-ingress.ts";
@@ -20,11 +21,11 @@ test(
   { timeout: 300_000 },
   async (context) => {
     const fixture = await createRuntimeFixture(context);
-    installIdentities(fixture.parent, fixture.root, fixture.env);
+    await installIdentities(fixture.parent, fixture.root, fixture.env);
     const { root, env } = fixture,
-      { taskId, executionId } = seedTask(root, env, "rejected-resume-stop-proof");
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
-    const detached = run(root, env, [
+      { taskId, executionId } = await seedTask(root, env, "rejected-resume-stop-proof");
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    const detached = await run(root, env, [
       "agent",
       "run",
       "terra",
@@ -46,19 +47,19 @@ test(
         }) ?? null,
       `dispatch ${sourceDispatchId} provider live event`,
     );
-    assert.equal(run(root, env, ["runtime", "cancel", sourceSessionId]).detail, "cancelled");
+    assert.equal((await run(root, env, ["runtime", "cancel", sourceSessionId])).detail, "cancelled");
     await eventuallyTerminal(root, env, ["task", "dispatches", taskId]);
-    run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+    await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
 
     const streamRoot = path.join(root, ".harness", "runtime", "dispatches"),
       streamsBeforeRejectedResume = readdirSync(streamRoot).sort(),
       leaseBeforeRejectedResume = (
-        JSON.parse(String(run(root, env, ["task", "show", taskId]).evidence)) as {
+        JSON.parse(String((await run(root, env, ["task", "show", taskId])).evidence)) as {
           lease: { phase: string } | null;
         }
       ).lease?.phase;
     assert.equal(leaseBeforeRejectedResume, "held", "the task must hold its lease before retry admission");
-    const rejectedResume = runMaybe(root, env, [
+    const rejectedResume = await runMaybe(root, env, [
       "runtime",
       "run",
       "--resume-dispatch",
@@ -73,7 +74,7 @@ test(
     const streamsAfterRejectedResume = readdirSync(streamRoot).sort(),
       leasePhase =
         (
-          JSON.parse(String(run(root, env, ["task", "show", taskId]).evidence)) as {
+          JSON.parse(String((await run(root, env, ["task", "show", taskId])).evidence)) as {
             lease: { phase: string } | null;
           }
         ).lease?.phase ?? null,
@@ -100,7 +101,7 @@ test(
   async (context) => {
     const fixture = await createRuntimeFixture(context);
     const { root, env, userRoot, daemonId } = fixture;
-    const detachedProcess = runMaybe(root, env, [
+    const detachedProcess = runSpawnMaybe(root, env, [
         "runtime",
         "run",
         "cli-worker",
@@ -116,7 +117,7 @@ test(
       String(detachedReceipt.summary),
       new RegExp(`^wait: ha runtime status ${detachedRuntimeSessionId} --wait blocks until settlement`, "mu"),
     );
-    const retrievalProcess = runMaybe(root, env, [
+    const retrievalProcess = runSpawnMaybe(root, env, [
         "runtime",
         "status",
         detachedRuntimeSessionId,
@@ -145,9 +146,9 @@ test(
   { timeout: 300_000 },
   async (context) => {
     const fixture = await createRuntimeFixture(context);
-    installIdentities(fixture.parent, fixture.root, fixture.env);
+    await installIdentities(fixture.parent, fixture.root, fixture.env);
     const { root, env } = fixture,
-      { taskId, executionId } = seedTask(root, env, "claude-session-executor-recovery"),
+      { taskId, executionId } = await seedTask(root, env, "claude-session-executor-recovery"),
       workerRelative = ".worktrees/worker-claude",
       humanEnv: NodeJS.ProcessEnv = { ...env },
       claudeEnv: NodeJS.ProcessEnv = {
@@ -157,8 +158,8 @@ test(
     delete humanEnv.HARNESS_ACTOR;
     delete claudeEnv.HARNESS_ACTOR;
     mkdirSync(path.join(root, workerRelative), { recursive: true });
-    run(root, humanEnv, ["task", "start", taskId, "--execution-id", executionId]);
-    const initialRun = runMaybe(root, claudeEnv, [
+    await run(root, humanEnv, ["task", "start", taskId, "--execution-id", executionId]);
+    const initialRun = await runMaybe(root, claudeEnv, [
       "agent",
       "run",
       "terra",
@@ -178,20 +179,19 @@ test(
       firstSessionId = String(initialRun.receipt.runtimeSessionId);
     assert.ok(firstDispatchId.length > 0 && firstSessionId.length > 0, JSON.stringify(initialRun.receipt));
     assert.equal(initialRun.receipt.outcome, "stopped", JSON.stringify(initialRun.receipt));
-    const shownBeforeRecover = JSON.parse(String(run(root, humanEnv, ["task", "show", taskId]).evidence)) as {
+    const shownBeforeRecover = JSON.parse(String((await run(root, humanEnv, ["task", "show", taskId])).evidence)) as {
         readonly revision: number;
       },
       revisionBeforeRecover = Number(shownBeforeRecover.revision);
     assert.equal(Number.isInteger(revisionBeforeRecover), true, JSON.stringify(shownBeforeRecover));
-    const dispatchesAfterInitial = runMaybe(root, humanEnv, ["task", "dispatches", taskId]).receipt.dispatches as Array<
-      Record<string, unknown>
-    >;
+    const dispatchesAfterInitial = (await runMaybe(root, humanEnv, ["task", "dispatches", taskId])).receipt
+      .dispatches as Array<Record<string, unknown>>;
     assert.equal(
       dispatchesAfterInitial.find((row) => row.dispatchId === firstDispatchId)?.status,
       "stopped",
       JSON.stringify(dispatchesAfterInitial),
     );
-    const recoveredRun = runMaybe(root, claudeEnv, [
+    const recoveredRun = await runMaybe(root, claudeEnv, [
       "agent",
       "run",
       "terra",
@@ -219,7 +219,7 @@ test(
     assert.equal(recoveredRun.receipt.outcome, "stopped", JSON.stringify(recoveredRun.receipt));
     const recoveredHeader = readDispatchRecords(root, recoveredDispatchId)[0];
     assert.equal(recoveredHeader?.resumedFromDispatchId, undefined);
-    const resumedRun = runMaybe(root, claudeEnv, [
+    const resumedRun = await runMaybe(root, claudeEnv, [
       "agent",
       "run",
       "terra",

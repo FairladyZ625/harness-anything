@@ -6,7 +6,7 @@ import { readFleetEdgeConfig, writeFleetEdgeConfig } from "@harness-anything/dae
 import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-policy.fixtures.ts";
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -28,6 +28,9 @@ import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
 import { runDaemonControl } from "../src/daemon/control.ts";
 import { cliDaemonServeLaunch, daemonServeEntry } from "../src/daemon/client.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const cli = path.resolve("packages/cli/src/index.ts"),
   quotaBytes = 64 * 1024 * 1024;
@@ -64,9 +67,8 @@ test(
         nodeId: "edge-one",
         personId: "edge-operator",
       });
-      const capabilities = JSON.parse(
-        spawnSync(process.execPath, [cli, "capabilities", "--json"], { encoding: "utf8" }).stdout,
-      ) as Record<string, string[]>;
+      const capabilitiesResult = await runCliInProcessWithOptions({ argv: ["capabilities", "--json"] });
+      const capabilities = JSON.parse(capabilitiesResult.stdout) as Record<string, string[]>;
       assert.deepEqual(
         capabilities.daemon?.filter((id) => id.startsWith("daemon-fleet")),
         [
@@ -80,38 +82,47 @@ test(
           "daemon-fleet-edge-sync",
         ],
       );
-      assert.equal(run(fixture, "center", ["daemon", "start", "--service"]).ok, true);
-      register(fixture);
-      const created = run(fixture, "center", ["task", "create", "--id", "task-fleet", "--admin", "--title", "Fleet"]);
+      assert.equal((await run(fixture, "center", ["daemon", "start", "--service"])).ok, true);
+      await register(fixture);
+      const created = await run(fixture, "center", [
+        "task",
+        "create",
+        "--id",
+        "task-fleet",
+        "--admin",
+        "--title",
+        "Fleet",
+      ]);
       assert.equal(created.outcome, "applied");
-      published(fixture, "center", created);
+      await published(fixture, "center", created);
       const planPath = `${String(created.workspacePackagePath)}/task_plan.md`;
       writeFileSync(path.join(fixture.repo, planPath), realizedTaskPlan("Fleet"));
-      assert.equal(run(fixture, "center", ["doc", "sync", "--submit", "--path", planPath]).outcome, "applied");
+      assert.equal((await run(fixture, "center", ["doc", "sync", "--submit", "--path", planPath])).outcome, "applied");
       assert.equal(
-        run(fixture, "center", ["task", "start", "task-fleet", "--execution-id", "exec-fleet"]).outcome,
+        (await run(fixture, "center", ["task", "start", "task-fleet", "--execution-id", "exec-fleet"])).outcome,
         "applied",
       );
       const docPath = "tasks/task-fleet-fleet/notes.md",
         workspaceDocPath = `harness/${docPath}`,
         docBody = "# Fleet mirror note\n\nfirst cut\n";
       writeFileSync(path.join(fixture.repo, "harness", docPath), docBody);
-      assert.equal(run(fixture, "center", ["doc", "sync", "--submit", "--task", "task-fleet"]).outcome, "applied");
-      const missing = maybeRun(fixture, "center", ["daemon", "fleet", "center", "start"]);
+      assert.equal(
+        (await run(fixture, "center", ["doc", "sync", "--submit", "--task", "task-fleet"])).outcome,
+        "applied",
+      );
+      const missing = await maybeRun(fixture, "center", ["daemon", "fleet", "center", "start"]);
       assert.equal(missing.status, 2);
       assert.equal(missing.receipt.code, "missing_field");
-      const repointMissing = maybeRun(fixture, "center", ["daemon", "fleet", "edge", "repoint"]);
+      const repointMissing = await maybeRun(fixture, "center", ["daemon", "fleet", "edge", "repoint"]);
       assert.equal(repointMissing.status, 2);
       assert.equal(repointMissing.receipt.command, "daemon-fleet-edge-repoint");
       assert.equal(repointMissing.receipt.code, "missing_field");
       assert.match(String(repointMissing.receipt.nextAction), /--spki-sha256/u);
-      const help = spawnSync(process.execPath, [cli, "daemon", "fleet", "center", "start", "--help"], {
-        encoding: "utf8",
-      });
+      const help = await runCliInProcessWithOptions({ argv: ["daemon", "fleet", "center", "start", "--help"] });
       assert.equal(help.status, 0, help.stderr);
       assert.match(help.stdout, /--repo/u);
       assert.doesNotMatch(help.stdout, /--roster/u);
-      const center = run(fixture, "center", [
+      const center = await run(fixture, "center", [
         "daemon",
         "fleet",
         "center",
@@ -146,8 +157,8 @@ test(
       assert.equal(enabled.keyPath, fixture.key);
       assert.equal(enabled.certPath, fixture.cert);
       assert.equal(enabled.externalUrl, "https://localhost:7545");
-      stop(fixture, "center");
-      assert.equal(run(fixture, "center", ["daemon", "start", "--service"]).ok, true);
+      await stop(fixture, "center");
+      assert.equal((await run(fixture, "center", ["daemon", "start", "--service"])).ok, true);
       // No second center-start: the same verified TLS port must survive a real CLI restart.
       writeFleetEdgeConfig(fixture.edgeUser, "fleet-demo", {
         repoId: "fleet-demo",
@@ -162,25 +173,27 @@ test(
       // dec_F01770FD0DCF72683B7C4C7A47/CH5: transport registration and a user-device login are separate.
       await realm.control({ op: "session", nodeId: "edge-one", personId: "edge-operator", issuer: realm.url });
       realm.bind(fixture.edgeUser);
-      assert.equal(run(fixture, "edge", ["daemon", "start", "--service"]).ok, true);
+      assert.equal((await run(fixture, "edge", ["daemon", "start", "--service"])).ok, true);
       assert.equal(
-        run(fixture, "edge", [
-          "daemon",
-          "repo",
-          "register",
-          "--repo-id",
-          "fleet-demo",
-          "--root",
-          fixture.edgeRepo,
-          "--mode",
-          "remote-edge",
-        ]).ok,
+        (
+          await run(fixture, "edge", [
+            "daemon",
+            "repo",
+            "register",
+            "--repo-id",
+            "fleet-demo",
+            "--root",
+            fixture.edgeRepo,
+            "--mode",
+            "remote-edge",
+          ])
+        ).ok,
         true,
       );
       signInAt(fixture.edgeUser, "edge-operator", undefined, undefined, fixture.edgeRepo);
-      stop(fixture, "edge");
-      assert.equal(run(fixture, "edge", ["daemon", "start", "--service"]).ok, true);
-      const initialStatus = run(fixture, "edge", ["daemon", "status"]);
+      await stop(fixture, "edge");
+      assert.equal((await run(fixture, "edge", ["daemon", "start", "--service"])).ok, true);
+      const initialStatus = await run(fixture, "edge", ["daemon", "status"]);
       assert.equal(initialStatus.ok, true, "an unsynced edge has no canonical Git publication to fail");
       assert.equal(
         (initialStatus.repos as { repoId: string; materialization: unknown }[]).find(
@@ -213,13 +226,13 @@ test(
       assert.equal(observed.status, 0, JSON.stringify({ stdout: observed.stdout, stderr: observed.stderr }));
       const first = JSON.parse(observed.stdout) as Record<string, unknown>,
         sync = (extra: readonly string[] = []) => run(fixture, "edge", [...syncArgs, ...extra]);
-      const pulled = first.ok === false && first.code === "replica_pending" ? retryReplicaPending(sync) : first;
+      const pulled = first.ok === false && first.code === "replica_pending" ? await retryReplicaPending(sync) : first;
       assert.ok(
         ["fleet.ack.result/v1", "fleet.replica.current/v1"].includes(String(pulled.status)),
         JSON.stringify(pulled),
       );
       assert.equal(pulled.viewId, "edge-one");
-      const syncedStatus = run(fixture, "edge", ["daemon", "status"]);
+      const syncedStatus = await run(fixture, "edge", ["daemon", "status"]);
       assert.equal(
         syncedStatus.ok,
         true,
@@ -232,7 +245,7 @@ test(
         null,
       );
       assert.equal((pulled.cut as { revision: number }).revision, pulled.ackCut);
-      const replaced = run(fixture, "center", [
+      const replaced = await run(fixture, "center", [
         "daemon",
         "fleet",
         "center",
@@ -253,7 +266,7 @@ test(
       assert.equal(replaced.serviceStatus, "listening");
       assert.equal(replaced.port, port);
       assert.equal(JSON.parse(readFileSync(configFile, "utf8")).quotaBytes, quotaBytes + 1);
-      assert.equal(retryReplicaPending(sync).ok, true);
+      assert.equal((await retryReplicaPending(sync)).ok, true);
       const viewRoot = path.join(fixture.viewRoot, "repos", "fleet-demo", "views", "edge-one");
       assert.equal(readCutFile(viewRoot, pulled.ackCut as number, docPath), docBody);
       assert.equal(
@@ -273,12 +286,12 @@ test(
       );
       // A local read needs the node owner's identity on the edge (dec_8DC9 CH2): none is signed in yet.
       signOutAt(fixture.edgeUser);
-      const anonymous = maybeRun(fixture, "edge", ["task", "show", "task-fleet"]);
+      const anonymous = await maybeRun(fixture, "edge", ["task", "show", "task-fleet"]);
       assert.equal(anonymous.status, 1);
       assert.equal(anonymous.receipt.code, "authentication_required", JSON.stringify(anonymous.receipt));
       realm.bind(fixture.edgeUser);
       signInAt(fixture.edgeUser, "edge-operator", undefined, undefined, fixture.edgeRepo);
-      const shown = run(fixture, "edge", ["task", "show", "task-fleet"]);
+      const shown = await run(fixture, "edge", ["task", "show", "task-fleet"]);
       assert.equal((shown.proof as { appliedCut: number }).appliedCut, pulled.ackCut);
       assert.equal(shown.revision, shown.expectedVersion);
       assert.doesNotMatch(String(shown.summary), /task=null/u);
@@ -290,7 +303,7 @@ test(
           ["doc", "status"],
           ["doc", "sync", "--dry-run"],
         ]) {
-          const status = run(fixture, "edge", [...command, "--path", workspaceDocPath]);
+          const status = await run(fixture, "edge", [...command, "--path", workspaceDocPath]);
           assert.equal((status.cut as { revision: number }).revision, pulled.ackCut);
           const rows = status.rows as { path: string; state: string }[];
           assert.deepEqual(
@@ -307,20 +320,21 @@ test(
         metadata: { position: { revision: number } };
       };
       assert.equal(current.metadata.position.revision, pulled.ackCut);
-      const stoppedPid = stop(fixture, "edge");
-      const restarted = run(fixture, "edge", ["daemon", "start", "--service"]);
+      const stoppedPid = await stop(fixture, "edge");
+      const restarted = await run(fixture, "edge", ["daemon", "start", "--service"]);
       assert.equal(restarted.ok, true);
       assert.equal(Number.isSafeInteger(restarted.pid), true);
       assert.notEqual(restarted.pid, stoppedPid, "replay must run in a new daemon process");
       let attached = false;
-      for (let attempt = 0; attempt < 40 && !attached; attempt += 1) {
-        const status = run(fixture, "edge", ["daemon", "status"]);
+      for (let attempt = 0; attempt < 100 && !attached; attempt += 1) {
+        const status = await run(fixture, "edge", ["daemon", "status"]);
         attached = (status.repos as { repoId: string; state: string }[]).some(
           (repo) => repo.repoId === "fleet-demo" && repo.state === "attached",
         );
+        if (!attached) await new Promise((resolve) => setTimeout(resolve, 100));
       }
       assert.equal(attached, true, "the restarted host owns the resident stream before sync");
-      const again = sync();
+      const again = await sync();
       assert.equal(again.status, "fleet.replica.current/v1");
       assert.deepEqual(again.cut, pulled.cut);
       assert.equal(
@@ -328,7 +342,7 @@ test(
         docBody,
         "restart replay is idempotent at the registered path",
       );
-      const refused = maybeRun(fixture, "edge", [
+      const refused = await maybeRun(fixture, "edge", [
         "daemon",
         "fleet",
         "edge",
@@ -353,13 +367,17 @@ test(
       assert.equal(JSON.stringify(refused).includes(machineCredential), false);
       const deltaBody = "# Fleet mirror note\n\nsecond cut\n";
       writeFileSync(path.join(fixture.repo, "harness", docPath), deltaBody);
-      assert.equal(run(fixture, "center", ["doc", "sync", "--submit", "--task", "task-fleet"]).outcome, "applied");
+      assert.equal(
+        (await run(fixture, "center", ["doc", "sync", "--submit", "--task", "task-fleet"])).outcome,
+        "applied",
+      );
       // The edge daemon's background sync may pull the new cut before this explicit sync runs; either way
       // the explicit sync must leave the edge on the new cut, by transferring it or by confirming it current.
-      let delta = retryReplicaPending(sync),
+      let delta = await retryReplicaPending(sync),
         deltaCut = (delta.cut as { revision: number }).revision;
-      for (let attempt = 0; attempt < 40 && !(deltaCut > (pulled.ackCut as number)); attempt += 1) {
-        delta = retryReplicaPending(sync);
+      for (let attempt = 0; attempt < 100 && !(deltaCut > (pulled.ackCut as number)); attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        delta = await retryReplicaPending(sync);
         deltaCut = (delta.cut as { revision: number }).revision;
       }
       assert.ok(
@@ -379,7 +397,7 @@ test(
       const edgePlan = sizedTaskPlan(950, "边缘 CLI 计划");
       mkdirSync(path.join(fixture.edgeRepo, "harness", "inputs"), { recursive: true });
       writeFileSync(path.join(fixture.edgeRepo, "harness", "inputs", "edge-plan.md"), edgePlan);
-      const edgeCreated = run(fixture, "edge", [
+      const edgeCreated = await run(fixture, "edge", [
         "task",
         "create",
         "--title",
@@ -388,7 +406,7 @@ test(
         "harness/inputs/edge-plan.md",
       ]);
       assert.equal(edgeCreated.outcome, "applied", JSON.stringify(edgeCreated));
-      published(fixture, "center", edgeCreated);
+      await published(fixture, "center", edgeCreated);
       assert.equal(
         readFileSync(path.join(fixture.repo, String(edgeCreated.workspacePackagePath), "task_plan.md"), "utf8"),
         edgePlan,
@@ -396,16 +414,16 @@ test(
       );
       // A failed restore is visible through the real process lifecycle, while the local
       // authorized control path remains available to repair its references.
-      stop(fixture, "center");
+      await stop(fixture, "center");
       writeFileSync(configFile, JSON.stringify({ ...enabled, keyPath: path.join(fixture.root, "missing.key") }));
-      assert.equal(run(fixture, "center", ["daemon", "start", "--service"]).ok, true);
+      assert.equal((await run(fixture, "center", ["daemon", "start", "--service"])).ok, true);
       const lifecycle = readFileSync(path.join(fixture.centerUser, "logs", "daemon-default-lifecycle.jsonl"), "utf8")
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
       const failedRestore = lifecycle.findLast((entry) => entry.event === "fleet_center_restore_failed");
       assert.match(String(failedRestore?.error), /missing\.key.*could not be read/u);
-      const repaired = run(fixture, "center", [
+      const repaired = await run(fixture, "center", [
         "daemon",
         "fleet",
         "center",
@@ -422,7 +440,7 @@ test(
         String(quotaBytes),
       ]);
       assert.equal(repaired.ok, true);
-      assert.equal(retryReplicaPending(sync).ok, true);
+      assert.equal((await retryReplicaPending(sync)).ok, true);
       const originalEdgeConfig = readFleetEdgeConfig(fixture.edgeUser, "fleet-demo")!,
         spkiSha256 = createHash("sha256")
           .update(new X509Certificate(readFileSync(fixture.cert)).publicKey.export({ type: "spki", format: "der" }))
@@ -432,7 +450,7 @@ test(
         servername: "old-center.example.test",
         spkiSha256,
       });
-      const servernameProbe = maybeRun(fixture, "edge", [
+      const servernameProbe = await maybeRun(fixture, "edge", [
         "daemon",
         "fleet",
         "edge",
@@ -457,10 +475,10 @@ test(
       );
     } finally {
       try {
-        stop(fixture, "center", true);
+        await stop(fixture, "center", true);
       } finally {
         try {
-          stop(fixture, "edge", true);
+          await stop(fixture, "edge", true);
         } finally {
           realm.close();
           removeTempRepository(fixture.root);
@@ -490,14 +508,22 @@ test(
       });
       signInAt(fixture.centerUser, "owner");
       assert.equal(existsSync(path.join(fixture.edgeRepo, "harness", "people.yaml")), false);
-      assert.equal(run(fixture, "center", ["daemon", "start", "--service"]).ok, true);
-      register(fixture);
-      const created = run(fixture, "center", ["task", "create", "--id", "task-fleet", "--admin", "--title", "Fleet"]);
-      published(fixture, "center", created);
+      assert.equal((await run(fixture, "center", ["daemon", "start", "--service"])).ok, true);
+      await register(fixture);
+      const created = await run(fixture, "center", [
+        "task",
+        "create",
+        "--id",
+        "task-fleet",
+        "--admin",
+        "--title",
+        "Fleet",
+      ]);
+      await published(fixture, "center", created);
       const planPath = `${String(created.workspacePackagePath)}/task_plan.md`;
       writeFileSync(path.join(fixture.repo, planPath), realizedTaskPlan("Fleet"));
-      assert.equal(run(fixture, "center", ["doc", "sync", "--submit", "--path", planPath]).outcome, "applied");
-      const center = run(fixture, "center", [
+      assert.equal((await run(fixture, "center", ["doc", "sync", "--submit", "--path", planPath])).outcome, "applied");
+      const center = await run(fixture, "center", [
           "daemon",
           "fleet",
           "center",
@@ -514,19 +540,21 @@ test(
           String(quotaBytes),
         ]),
         port = center.port as number;
-      assert.equal(run(fixture, "edge", ["daemon", "start", "--service"]).ok, true);
+      assert.equal((await run(fixture, "edge", ["daemon", "start", "--service"])).ok, true);
       assert.equal(
-        run(fixture, "edge", [
-          "daemon",
-          "repo",
-          "register",
-          "--repo-id",
-          "fleet-demo",
-          "--root",
-          fixture.edgeRepo,
-          "--mode",
-          "remote-edge",
-        ]).ok,
+        (
+          await run(fixture, "edge", [
+            "daemon",
+            "repo",
+            "register",
+            "--repo-id",
+            "fleet-demo",
+            "--root",
+            fixture.edgeRepo,
+            "--mode",
+            "remote-edge",
+          ])
+        ).ok,
         true,
       );
       const sync = (credential: string) =>
@@ -557,7 +585,7 @@ test(
       await realm.control({ op: "session", nodeId: "edge-one", personId: "edge-operator", issuer: realm.url });
       realm.bind(fixture.edgeUser);
       signInAt(fixture.edgeUser, "edge-operator", undefined, undefined, fixture.edgeRepo);
-      const unregistered = sync("any-credential");
+      const unregistered = await sync("any-credential");
       assert.equal(unregistered.status, 1);
       assert.equal(unregistered.receipt.code, "authentication_failed");
       assert.notEqual(unregistered.receipt.code, "authentication_required");
@@ -569,25 +597,25 @@ test(
       const credentialFile = path.join(fixture.root, "edge-one.credential"),
         registration = ["bootstrap", "--operation", "node-register", "--node-id", "edge-one"],
         registerArgs = [...registration, "--person-id", "edge-operator", "--operation-id", "register-edge-one"],
-        nodes = () => run(fixture, "center", ["bootstrap", "--operation", "node-list"]).nodes;
+        nodes = async () => (await run(fixture, "center", ["bootstrap", "--operation", "node-list"])).nodes;
       await realm.control({ op: "account", personId: "person-admin" });
       await realm.control({ op: "permit", personId: "person-admin", resource: "@fleet", actions: ["access-manage"] });
       signInAt(fixture.centerUser, "person-admin");
       //    The credential is minted once, so a registration with no file to receive it is refused before
       //    Keycloak is written, and so is one whose file is already somebody's.
-      const fileless = maybeRun(fixture, "center", registerArgs);
+      const fileless = await maybeRun(fixture, "center", registerArgs);
       assert.equal(fileless.status, 2);
       assert.equal(fileless.receipt.code, "missing_field", JSON.stringify(fileless.receipt));
-      assert.deepEqual(nodes(), []);
+      assert.deepEqual(await nodes(), []);
       writeFileSync(credentialFile, "somebody else's credential");
-      const taken = maybeRun(fixture, "center", [...registerArgs, "--credential-file", credentialFile]);
+      const taken = await maybeRun(fixture, "center", [...registerArgs, "--credential-file", credentialFile]);
       assert.equal(taken.status, 1);
       assert.equal(taken.receipt.code, "credential_file_unavailable", JSON.stringify(taken.receipt));
       assert.equal(readFileSync(credentialFile, "utf8"), "somebody else's credential");
-      assert.deepEqual(nodes(), []);
+      assert.deepEqual(await nodes(), []);
       rmSync(credentialFile);
       //    The receipt names the file and nothing the CLI printed carries what is in it.
-      const registered = maybeRun(fixture, "center", [...registerArgs, "--credential-file", credentialFile]);
+      const registered = await maybeRun(fixture, "center", [...registerArgs, "--credential-file", credentialFile]);
       assert.equal(registered.status, 0, JSON.stringify(registered));
       assert.equal(registered.receipt.credentialFile, credentialFile);
       assert.equal("credential" in registered.receipt, false);
@@ -597,13 +625,13 @@ test(
       if (process.platform === "win32") assert.equal(credentialMode, 0o666);
       else assert.equal(credentialMode, 0o600);
       assert.equal(JSON.stringify(registered).includes(credential), false);
-      assert.equal((nodes() as { nodeId: string }[])[0]?.nodeId, "edge-one");
+      assert.equal(((await nodes()) as { nodeId: string }[])[0]?.nodeId, "edge-one");
       signOutAt(fixture.centerUser);
 
       // 3. The right credential authenticates the machine; its owner holds no grant yet, so the center
       //    denies the action. Three different answers for three different conditions.
       signOutAt(fixture.edgeUser);
-      const unsigned = sync(credential);
+      const unsigned = await sync(credential);
       assert.equal(unsigned.status, 1);
       assert.equal(unsigned.receipt.code, "authentication_required");
       // The center must accept the machine credential before it can report the missing user session.
@@ -614,7 +642,7 @@ test(
       await realm.control({ op: "session", nodeId: "edge-one", personId: "edge-operator", issuer: realm.url });
       realm.bind(fixture.edgeUser);
       signInAt(fixture.edgeUser, "edge-operator", undefined, undefined, fixture.edgeRepo);
-      const ungranted = sync(credential);
+      const ungranted = await sync(credential);
       assert.equal(ungranted.status, 1);
       assert.equal(ungranted.receipt.code, "authorization_denied", JSON.stringify(ungranted.receipt));
       // What the operator is told to do differs with the cause: a grant, not another credential.
@@ -641,25 +669,29 @@ test(
       });
       signInAt(fixture.edgeUser, "edge-operator", undefined, undefined, fixture.edgeRepo);
       // The sync command observes the resident stream; attach its registered config first.
-      stop(fixture, "edge");
-      assert.equal(run(fixture, "edge", ["daemon", "start", "--service"]).ok, true);
+      await stop(fixture, "edge");
+      assert.equal((await run(fixture, "edge", ["daemon", "start", "--service"])).ok, true);
       assert.equal(
-        run(fixture, "edge", [
-          "daemon",
-          "repo",
-          "register",
-          "--repo-id",
-          "fleet-demo",
-          "--root",
-          fixture.edgeRepo,
-          "--mode",
-          "remote-edge",
-        ]).ok,
+        (
+          await run(fixture, "edge", [
+            "daemon",
+            "repo",
+            "register",
+            "--repo-id",
+            "fleet-demo",
+            "--root",
+            fixture.edgeRepo,
+            "--mode",
+            "remote-edge",
+          ])
+        ).ok,
         true,
       );
-      let first = sync(credential);
-      for (let attempt = 0; attempt < 40 && first.receipt.code === "replica_pending"; attempt += 1)
-        first = sync(credential);
+      let first = await sync(credential);
+      for (let attempt = 0; attempt < 100 && first.receipt.code === "replica_pending"; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        first = await sync(credential);
+      }
       assert.equal(first.status, 0, JSON.stringify(first.receipt));
       assert.equal(first.receipt.viewId, "edge-one");
       assert.equal(
@@ -669,36 +701,36 @@ test(
       );
       // Mirroring is reading: the one repository-read grant admits both the sync and the reads.
       // The newly authored registration config belongs to the next RepoCell attachment.
-      stop(fixture, "edge");
-      assert.equal(run(fixture, "edge", ["daemon", "start", "--service"]).ok, true);
+      await stop(fixture, "edge");
+      assert.equal((await run(fixture, "edge", ["daemon", "start", "--service"])).ok, true);
       // Local reads also need the node owner's identity on the edge (dec_8DC9 CH2).
       signOutAt(fixture.edgeUser);
-      const anonymousRead = maybeRun(fixture, "edge", ["task", "show", "task-fleet"]);
+      const anonymousRead = await maybeRun(fixture, "edge", ["task", "show", "task-fleet"]);
       assert.equal(anonymousRead.status, 1);
       assert.equal(anonymousRead.receipt.code, "authentication_required", JSON.stringify(anonymousRead.receipt));
       realm.bind(fixture.edgeUser);
       signInAt(fixture.edgeUser, "edge-operator", undefined, undefined, fixture.edgeRepo);
-      const readable = maybeRun(fixture, "edge", ["task", "show", "task-fleet"]);
+      const readable = await maybeRun(fixture, "edge", ["task", "show", "task-fleet"]);
       assert.equal(readable.status, 0, JSON.stringify(readable.receipt));
 
       // 5. A wrong credential for the now-registered node is refused by the center with the credential code.
       const loginCount = (await logins()).length;
-      const wrong = sync(`${credential}-wrong`);
+      const wrong = await sync(`${credential}-wrong`);
       assert.equal(wrong.status, 1);
       assert.equal(wrong.receipt.code, "authentication_failed");
       assert.equal(JSON.stringify(wrong).includes(credential), false);
       // A later valid sync also logs in; the last global entry does not identify the wrong request.
-      assert.equal(sync(credential).status, 0);
+      assert.equal((await sync(credential)).status, 0);
       assert.deepEqual(
         (await logins()).slice(loginCount).filter((login) => !login.ok),
         [{ clientId: "harness-node-edge-one", ok: false }],
       );
     } finally {
       try {
-        stop(fixture, "center", true);
+        await stop(fixture, "center", true);
       } finally {
         try {
-          stop(fixture, "edge", true);
+          await stop(fixture, "edge", true);
         } finally {
           realm.close();
           removeTempRepository(fixture.root);
@@ -708,11 +740,12 @@ test(
   },
 );
 
-function retryReplicaPending(sync: () => Record<string, unknown>): Record<string, unknown> {
+async function retryReplicaPending(sync: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
   let last: Record<string, unknown> = {};
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    last = sync();
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    last = await sync();
     if (last.ok !== false || last.code !== "replica_pending") return last;
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return last;
 }
@@ -744,6 +777,8 @@ function setup(): {
     edgeUser = path.join(root, "edge-user"),
     viewRoot = path.join(root, "edge-view"),
     tls = path.join(root, "tls");
+  cloneGoldenGitRepo(repo, "basic");
+  cloneGoldenGitRepo(edgeRepo, "basic");
   mkdirSync(path.join(repo, "harness"), { recursive: true });
   mkdirSync(path.join(edgeRepo, "harness"), { recursive: true });
   mkdirSync(tls, { recursive: true });
@@ -760,14 +795,8 @@ function setup(): {
   }
   writeFileSync(path.join(repo, "harness", "harness.yaml"), "layout:\n  authoredRoot: harness\n", "utf8");
   writeFileSync(path.join(edgeRepo, "harness", "harness.yaml"), "layout:\n  authoredRoot: harness\n", "utf8");
-  git(repo, "init", "--quiet");
-  git(repo, "config", "user.name", "Fleet CLI Test");
-  git(repo, "config", "user.email", "fleet-cli@example.test");
   git(repo, "add", "harness");
   git(repo, "commit", "--quiet", "-m", "fixture");
-  git(edgeRepo, "init", "--quiet");
-  git(edgeRepo, "config", "user.name", "Fleet Edge Test");
-  git(edgeRepo, "config", "user.email", "fleet-edge@example.test");
   git(edgeRepo, "add", "harness");
   git(edgeRepo, "commit", "--quiet", "-m", "edge fixture");
   execFileSync(
@@ -839,38 +868,44 @@ function setup(): {
     ca: path.join(tls, "ca.pem"),
   };
 }
-function register(fixture: ReturnType<typeof setup>): void {
+async function register(fixture: ReturnType<typeof setup>): Promise<void> {
   seedSettingsEvent({ rootDir: fixture.repo, repoId: "fleet-demo" });
   assert.equal(
-    run(fixture, "center", ["daemon", "repo", "register", "--repo-id", "fleet-demo", "--root", fixture.repo]).ok,
+    (await run(fixture, "center", ["daemon", "repo", "register", "--repo-id", "fleet-demo", "--root", fixture.repo]))
+      .ok,
     true,
   );
 }
-function run(
+async function run(
   fixture: ReturnType<typeof setup>,
   machine: "center" | "edge",
   args: readonly string[],
-): Record<string, unknown> {
-  const result = maybeRun(fixture, machine, args);
+): Promise<Record<string, unknown>> {
+  const result = await maybeRun(fixture, machine, args);
   assert.equal(result.status, 0, `${result.stderr}\n${JSON.stringify(result.receipt)}`);
   return result.receipt;
 }
 // The fleet command reads the materialized files after durable acceptance.
-function published(fixture: ReturnType<typeof setup>, machine: "center" | "edge", receipt: Record<string, unknown>) {
+async function published(
+  fixture: ReturnType<typeof setup>,
+  machine: "center" | "edge",
+  receipt: Record<string, unknown>,
+) {
   const wait = ["--wait", "worktree_visible", "--timeout-ms", "5000"];
   return run(fixture, machine, ["receipt", "show", String(receipt.opId), ...wait]);
 }
-function maybeRun(
+async function maybeRun(
   fixture: ReturnType<typeof setup>,
   machine: "center" | "edge",
   args: readonly string[],
-): { status: number | null; receipt: Record<string, unknown>; stderr: string } {
+): Promise<{ status: number | null; receipt: Record<string, unknown>; stderr: string }> {
   const userRoot = machine === "center" ? fixture.centerUser : fixture.edgeUser,
     home = path.join(userRoot, "home");
   const commandRoot = machine === "center" ? fixture.repo : fixture.edgeRepo;
-  const result = spawnSync(process.execPath, [cli, "--root", commandRoot, "--json", ...args], {
-    encoding: "utf8",
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", commandRoot, "--json", ...args],
     env: { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", HARNESS_DAEMON_USER_ROOT: userRoot },
+    replaceEnv: true,
   });
   return {
     status: result.status,
@@ -904,10 +939,15 @@ function spawnedRun(
     child.once("close", (status) => resolve({ status, argv, stdout, stderr }));
   });
 }
-function stop(fixture: ReturnType<typeof setup>, machine: "center" | "edge", allowUnavailable = false): number {
-  const result = spawnSync(process.execPath, [cli, "--json", "daemon", "stop", "--daemon-id", "default"], {
-    encoding: "utf8",
+async function stop(
+  fixture: ReturnType<typeof setup>,
+  machine: "center" | "edge",
+  allowUnavailable = false,
+): Promise<number> {
+  const result = await runCliInProcessWithOptions({
+    argv: ["--json", "daemon", "stop", "--daemon-id", "default"],
     env: { ...process.env, HARNESS_DAEMON_USER_ROOT: machine === "center" ? fixture.centerUser : fixture.edgeUser },
+    replaceEnv: true,
   });
   const receipt = JSON.parse(result.stdout) as { ok: boolean; pid: number; draining?: boolean; code?: string };
   if (result.status !== 0) {
@@ -918,6 +958,7 @@ function stop(fixture: ReturnType<typeof setup>, machine: "center" | "edge", all
   assert.equal(receipt.ok, true);
   assert.equal(receipt.draining, undefined, "stop must finish, not merely start draining");
   assert.equal(Number.isSafeInteger(receipt.pid), true);
+  await waitForDaemonProcessExit(receipt.pid);
   return receipt.pid;
 }
 function git(root: string, ...args: string[]): string {
@@ -1040,7 +1081,7 @@ test("fleet center start takes the certificate pair together or not at all", asy
   assert.doesNotMatch(String(incomplete[0]?.nextAction), /--cert/u);
 });
 
-test("fleet edge sync and daemon connection failures return receipts instead of bare stacks", () => {
+test("fleet edge sync and daemon connection failures return receipts instead of bare stacks", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-cli-unregistered-")),
     workspace = path.join(root, "workspace"),
     userRoot = path.join(root, "user");
@@ -1080,9 +1121,10 @@ test("fleet edge sync and daemon connection failures return receipts instead of 
   try {
     // An unregistered workspace is answered with a receipt naming the remote-edge registration
     // remedy, never with an unhandled rejection from the target resolver.
-    const json = spawnSync(process.execPath, [cli, "--root", workspace, "--json", ...edgeSyncArgs], {
-      encoding: "utf8",
+    const json = await runCliInProcessWithOptions({
+      argv: ["--root", workspace, "--json", ...edgeSyncArgs],
       env,
+      replaceEnv: true,
     });
     assert.equal(json.status, 1, `${json.stdout}\n${json.stderr}`);
     assert.doesNotMatch(json.stderr, /Node\.js v\d/u, "a known coded error must not leave as a bare stack");
@@ -1097,18 +1139,22 @@ test("fleet edge sync and daemon connection failures return receipts instead of 
       ),
     );
     // The human-readable form carries the same code and remedy, still with no stack trace.
-    const human = spawnSync(process.execPath, [cli, "--root", workspace, ...edgeSyncArgs], { encoding: "utf8", env });
+    const human = await runCliInProcessWithOptions({
+      argv: ["--root", workspace, ...edgeSyncArgs],
+      env,
+      replaceEnv: true,
+    });
     assert.equal(human.status, 1, `${human.stdout}\n${human.stderr}`);
     assert.doesNotMatch(human.stderr, /Node\.js v\d/u, human.stderr);
     assert.match(`${human.stdout}${human.stderr}`, /workspace_not_registered/u);
     assert.match(`${human.stdout}${human.stderr}`, /ha daemon repo register .* --mode remote-edge/u);
     // The same escape used to swallow daemon-connection refusals: an unreachable daemon is a
     // daemon_unavailable receipt, not a bare ENOENT stack.
-    const unreachable = spawnSync(
-      process.execPath,
-      [cli, "--root", workspace, "--json", "daemon", "connection", "add", "--endpoint", "tcp://127.0.0.1:9"],
-      { encoding: "utf8", env },
-    );
+    const unreachable = await runCliInProcessWithOptions({
+      argv: ["--root", workspace, "--json", "daemon", "connection", "add", "--endpoint", "tcp://127.0.0.1:9"],
+      env,
+      replaceEnv: true,
+    });
     assert.equal(unreachable.status, 1, `${unreachable.stdout}\n${unreachable.stderr}`);
     assert.doesNotMatch(unreachable.stderr, /Node\.js v\d/u, unreachable.stderr);
     assert.equal((JSON.parse(unreachable.stdout) as Record<string, unknown>).code, "daemon_unavailable");
@@ -1161,9 +1207,17 @@ test("daemon control reports Git follower failure while SQLite keeps accepting c
   let refLock: string | null = null;
   const indexLock = path.join(fixture.repo, ".git", "index.lock");
   try {
-    assert.equal(runJson(fixture, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await runJson(fixture, ["daemon", "start", "--service"])).ok, true);
 
-    const registered = runText(fixture, ["daemon", "repo", "register", "--repo-id", "receipt", "--root", fixture.repo]);
+    const registered = await runText(fixture, [
+      "daemon",
+      "repo",
+      "register",
+      "--repo-id",
+      "receipt",
+      "--root",
+      fixture.repo,
+    ]);
     assert.equal(registered.status, 0, registered.stderr);
     assert.match(registered.stdout, /repoId=receipt/u);
     assert.match(
@@ -1172,32 +1226,54 @@ test("daemon control reports Git follower failure while SQLite keeps accepting c
     );
     assert.match(registered.stdout, /changed=true/u);
 
-    const unchanged = runText(fixture, ["daemon", "repo", "register", "--repo-id", "receipt", "--root", fixture.repo]);
+    const unchanged = await runText(fixture, [
+      "daemon",
+      "repo",
+      "register",
+      "--repo-id",
+      "receipt",
+      "--root",
+      fixture.repo,
+    ]);
     assert.equal(unchanged.status, 0, unchanged.stderr);
     assert.match(unchanged.stdout, /repoId=receipt/u);
     assert.match(unchanged.stdout, /changed=false/u);
 
-    const status = runText(fixture, ["daemon", "status"]);
+    const status = await runText(fixture, ["daemon", "status"]);
     assert.equal(status.status, 0, status.stderr);
     assert.match(status.stdout, /pid=\d+/u);
     assert.match(status.stdout, /repos=1/u);
-    const healthyStatus = runJson(fixture, ["daemon", "status"]),
+    let healthyStatus = await runJson(fixture, ["daemon", "status"]),
       healthyRepo = (healthyStatus.repos as readonly Record<string, unknown>[])[0]!;
+    for (
+      let attempt = 0;
+      attempt < 50 && (healthyRepo.materialization as Record<string, unknown>).state === "retrying";
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      healthyStatus = await runJson(fixture, ["daemon", "status"]);
+      healthyRepo = (healthyStatus.repos as readonly Record<string, unknown>[])[0]!;
+    }
     assert.deepEqual((healthyRepo.materialization as Record<string, unknown>).state, "ok");
 
     writeFileSync(indexLock, "held by CLI contract test\n");
-    const indexAccepted = runJson(fixture, ["task", "create", "--title", "SQLite accepts with caller index locked"]);
+    const indexAccepted = await runJson(fixture, [
+      "task",
+      "create",
+      "--title",
+      "SQLite accepts with caller index locked",
+    ]);
     assert.equal(indexAccepted.outcome, "applied", JSON.stringify(indexAccepted));
-    assert.equal((gitSettled(fixture, indexAccepted).git as Record<string, unknown>).state, "verified");
+    assert.equal(((await gitSettled(fixture, indexAccepted)).git as Record<string, unknown>).state, "verified");
     assert.equal(readFileSync(indexLock, "utf8"), "held by CLI contract test\n");
     rmSync(indexLock);
     const branchRef = receiptGit(fixture.repo, "symbolic-ref", "HEAD");
     refLock = path.join(fixture.repo, ".git", `${branchRef}.lock`);
     writeFileSync(refLock, "hold follower ref\n");
-    const pending = runJson(fixture, ["task", "create", "--title", "Accepted before Git failure"]);
+    const pending = await runJson(fixture, ["task", "create", "--title", "Accepted before Git failure"]);
     assert.equal(pending.status, "accepted_durable");
     assert.ok(pending.acceptance);
-    const observed = runJson(fixture, [
+    const observed = await runJson(fixture, [
       "receipt",
       "show",
       String(pending.opId),
@@ -1208,39 +1284,49 @@ test("daemon control reports Git follower failure while SQLite keeps accepting c
     ]);
     assert.equal(observed.status, "accepted_durable");
     assert.equal((observed.git as Record<string, unknown>).state, "pending");
-    const failedStatus = runJsonResult(fixture, ["daemon", "status"]);
-    const failedRepo = (failedStatus.receipt.repos as readonly Record<string, unknown>[])[0]!;
+    let failedStatus = await runJsonResult(fixture, ["daemon", "status"]);
+    let failedRepo = (failedStatus.receipt.repos as readonly Record<string, unknown>[])[0]!;
+    for (
+      let attempt = 0;
+      attempt < 50 && (failedRepo.materialization as Record<string, unknown>).state !== "failed";
+      attempt += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      failedStatus = await runJsonResult(fixture, ["daemon", "status"]);
+      failedRepo = (failedStatus.receipt.repos as readonly Record<string, unknown>[])[0]!;
+    }
     assert.equal((failedRepo.materialization as Record<string, unknown>).state, "failed");
-    const next = runJson(fixture, ["task", "create", "--title", "SQLite remains accepting"]);
+    const next = await runJson(fixture, ["task", "create", "--title", "SQLite remains accepting"]);
     assert.equal(next.status, "accepted_durable");
     rmSync(refLock);
     refLock = null;
-    const recoveredWrite = runJson(fixture, ["task", "create", "--title", "Accepted after follower repair"]);
+    const recoveredWrite = await runJson(fixture, ["task", "create", "--title", "Accepted after follower repair"]);
     assert.equal(recoveredWrite.status, "accepted_durable");
-    assert.equal((gitSettled(fixture, recoveredWrite).git as Record<string, unknown>).state, "verified");
-    const recovered = runJson(fixture, ["receipt", "show", String(pending.opId)]);
+    assert.equal(((await gitSettled(fixture, recoveredWrite)).git as Record<string, unknown>).state, "verified");
+    const recovered = await runJson(fixture, ["receipt", "show", String(pending.opId)]);
     assert.equal((recovered.git as Record<string, unknown>).state, "verified");
 
-    const rebuilt = runText(fixture, ["daemon", "projection", "rebuild"]);
+    const rebuilt = await runText(fixture, ["daemon", "projection", "rebuild"]);
     assert.equal(rebuilt.status, 0, rebuilt.stderr);
     assert.match(rebuilt.stdout, /stateDigest=sha256:[0-9a-f]{64}/u);
 
-    const removed = runText(fixture, ["repo", "unbind", "receipt"]);
+    const removed = await runText(fixture, ["repo", "unbind", "receipt"]);
     assert.equal(removed.status, 0, removed.stderr);
     assert.match(removed.stdout, /Repository receipt is unbound/u);
     assert.match(removed.stdout, /run ha init there to bind it again/u);
 
-    const gone = runText(fixture, ["repo", "unbind", "receipt"]);
+    const gone = await runText(fixture, ["repo", "unbind", "receipt"]);
     assert.notEqual(gone.status, 0);
     // The daemon route refuses an unknown repoId as repo_namespace_unknown; the kernel path says "not registered".
     assert.match(`${gone.stdout}${gone.stderr}`, /not registered|repo_namespace_unknown/u);
   } finally {
     rmSync(indexLock, { force: true });
     if (refLock !== null) rmSync(refLock, { force: true });
-    const stopped = runJsonResult(fixture, ["daemon", "stop", "--daemon-id", "default"]);
+    const stopped = await runJsonResult(fixture, ["daemon", "stop", "--daemon-id", "default"]);
     assert.equal(stopped.status, 0, `${stopped.stdout}\n${stopped.stderr}`);
     assert.equal(stopped.receipt.ok, true);
     assert.equal(stopped.receipt.draining, undefined);
+    if (typeof stopped.receipt.pid === "number") await waitForDaemonProcessExit(stopped.receipt.pid);
     removeTempRepository(fixture.root);
   }
 });
@@ -1249,6 +1335,7 @@ function receiptSetup(): { readonly root: string; readonly repo: string; readonl
   const root = mkdtempSync(path.join(tmpdir(), "ha-daemon-receipt-")),
     repo = path.join(root, "repo"),
     userRoot = path.join(root, "user");
+  cloneGoldenGitRepo(repo, "basic");
   mkdirSync(path.join(repo, "harness"), { recursive: true });
   mkdirSync(userRoot);
   writeFileSync(
@@ -1262,17 +1349,20 @@ function receiptSetup(): { readonly root: string; readonly repo: string; readonl
       "",
     ].join("\n"),
   );
-  receiptGit(repo, "init", "--quiet");
   receiptGit(repo, "add", "harness");
   receiptGit(repo, "commit", "--quiet", "-m", "fixture");
   seedSettingsEvent({ rootDir: repo, repoId: "receipt" });
   return { root, repo, userRoot };
 }
 
-function runJson(fixture: ReturnType<typeof receiptSetup>, args: readonly string[]): Record<string, unknown> {
-  const result = spawnSync(process.execPath, [cli, "--root", fixture.repo, "--json", ...args], {
-    encoding: "utf8",
+async function runJson(
+  fixture: ReturnType<typeof receiptSetup>,
+  args: readonly string[],
+): Promise<Record<string, unknown>> {
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", fixture.repo, "--json", ...args],
     env: environment(fixture),
+    replaceEnv: true,
   });
   const daemonLog = path.join(fixture.userRoot, "logs", "daemon-default.log"),
     log = existsSync(daemonLog) ? readFileSync(daemonLog, "utf8") : "daemon log absent";
@@ -1280,22 +1370,25 @@ function runJson(fixture: ReturnType<typeof receiptSetup>, args: readonly string
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 // Writes return their acceptance receipt; Git follower progress is observed through the explicit receipt wait.
-function gitSettled(
+async function gitSettled(
   fixture: ReturnType<typeof receiptSetup>,
   receipt: Record<string, unknown>,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   return runJson(fixture, ["receipt", "show", String(receipt.opId), "--wait", "git_verified", "--timeout-ms", "5000"]);
 }
-function runText(fixture: ReturnType<typeof receiptSetup>, args: readonly string[]) {
-  return spawnSync(process.execPath, [cli, "--root", fixture.repo, ...args], {
-    encoding: "utf8",
+async function runText(fixture: ReturnType<typeof receiptSetup>, args: readonly string[]) {
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", fixture.repo, ...args],
     env: environment(fixture),
+    replaceEnv: true,
   });
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
-function runJsonResult(fixture: ReturnType<typeof receiptSetup>, args: readonly string[]) {
-  const result = spawnSync(process.execPath, [cli, "--root", fixture.repo, "--json", ...args], {
-    encoding: "utf8",
+async function runJsonResult(fixture: ReturnType<typeof receiptSetup>, args: readonly string[]) {
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", fixture.repo, "--json", ...args],
     env: environment(fixture),
+    replaceEnv: true,
   });
   return {
     status: result.status,

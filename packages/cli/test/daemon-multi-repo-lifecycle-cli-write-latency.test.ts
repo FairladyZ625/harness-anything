@@ -26,11 +26,13 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
     ledgerReaders = trackLedgerReaders();
   t.after(() => removeTempRepository(fixture.root));
   try {
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"]).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
     await register(fixture.alpha, fixture.userRoot, fixture.repoId);
-    const vertical = run(fixture.alpha, fixture.userRoot, ["migrate", "vertical-declaration"]);
+    const vertical = await run(fixture.alpha, fixture.userRoot, ["migrate", "vertical-declaration"]);
     assert.equal(vertical.outcome, "applied", JSON.stringify(vertical));
-    const catalog = JSON.parse(String(run(fixture.alpha, fixture.userRoot, ["preset", "list"]).evidence)) as Array<{
+    const catalog = JSON.parse(
+      String((await run(fixture.alpha, fixture.userRoot, ["preset", "list"])).evidence),
+    ) as Array<{
       id: string;
       validity: string;
     }>;
@@ -43,7 +45,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
         { id: "subtask-expansion", validity: "valid" },
       ],
     );
-    const decisionProposal = run(fixture.alpha, fixture.userRoot, [
+    const decisionProposal = await run(fixture.alpha, fixture.userRoot, [
         "decision",
         "propose",
         "--json-input",
@@ -66,7 +68,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       ]),
       decisionId = String((JSON.parse(String(decisionProposal.evidence)) as { decisionId: string }).decisionId);
     assert.equal(decisionProposal.outcome, "applied", JSON.stringify(decisionProposal));
-    const acceptedDecision = run(fixture.alpha, fixture.userRoot, [
+    const acceptedDecision = await run(fixture.alpha, fixture.userRoot, [
       "decision",
       "accept",
       decisionId,
@@ -99,7 +101,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       planPath = path.join(fixture.alpha, "plans", "work.md");
     mkdirSync(path.dirname(planPath), { recursive: true });
     writeFileSync(planPath, workPlan);
-    const work = run(fixture.alpha, fixture.userRoot, [
+    const work = await run(fixture.alpha, fixture.userRoot, [
       "work",
       "create",
       "--title",
@@ -116,7 +118,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       String(work.summary),
       new RegExp(`work: ${workId} Parent \\(new work root; add tasks with --work ${workId}\\)`, "u"),
     );
-    const decisionTask = run(fixture.alpha, fixture.userRoot, [
+    const decisionTask = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "create",
       "--title",
@@ -143,7 +145,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
         { source: decisionRelation.payload.relation.source, target: decisionRelation.payload.relation.target },
         { source: `task/${decisionTaskId}`, target: `decision/${decisionId}/CH1` },
       );
-    const child = run(fixture.alpha, fixture.userRoot, [
+    const child = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -158,7 +160,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
     ]);
     assert.equal(child.outcome, "applied", JSON.stringify(child));
     assert.match(String(child.summary), new RegExp(`work: ${workId} Parent`, "u"));
-    const standalone = run(fixture.alpha, fixture.userRoot, [
+    const standalone = await run(fixture.alpha, fixture.userRoot, [
       "task",
       "create",
       "--id",
@@ -184,7 +186,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       workId,
     );
     const children = JSON.parse(
-      String(run(fixture.alpha, fixture.userRoot, ["task", "list", "--parent", workId]).evidence),
+      String((await run(fixture.alpha, fixture.userRoot, ["task", "list", "--parent", workId])).evidence),
     ) as { rows: Array<{ taskId: string; workspacePackagePath?: string; ledgerPackagePath?: string }> };
     assert.deepEqual(
       children.rows.map(({ taskId }) => taskId),
@@ -195,10 +197,10 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
     const childRow = children.rows[0]!;
     assert.match(String(childRow.workspacePackagePath), /^harness\/tasks\//u, JSON.stringify(childRow));
     assert.equal(childRow.workspacePackagePath, `harness/${String(childRow.ledgerPackagePath)}`);
-    const works = JSON.parse(String(run(fixture.alpha, fixture.userRoot, ["work", "list"]).evidence)) as {
+    const works = JSON.parse(String((await run(fixture.alpha, fixture.userRoot, ["work", "list"])).evidence)) as {
         rows: Array<{ taskId: string; root: string; taskCount: number }>;
       },
-      shown = JSON.parse(String(run(fixture.alpha, fixture.userRoot, ["work", "show", workId]).evidence)) as {
+      shown = JSON.parse(String((await run(fixture.alpha, fixture.userRoot, ["work", "show", workId])).evidence)) as {
         root: { taskId: string };
         openTasks: Array<{ taskId: string }>;
       };
@@ -212,9 +214,9 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
       ["task-child"],
     );
     // Help is a local static contract and must not issue live work-list requests.
-    const listText = runText(fixture.alpha, fixture.userRoot, ["work", "list"]);
+    const listText = await runText(fixture.alpha, fixture.userRoot, ["work", "list"]);
     assert.match(listText, new RegExp(`^works:\\n${workId}\\tParent\\t`, "u"));
-    const help = runText(fixture.alpha, fixture.userRoot, ["task", "create", "--help"]);
+    const help = await runText(fixture.alpha, fixture.userRoot, ["task", "create", "--help"]);
     assert.match(
       help,
       /如果这个 task 落实一项方向性裁决（改方案、定预算、定模型、定入口），先立 decision 再关联；评审意见拆出的后续任务可以不关联。/u,
@@ -224,7 +226,7 @@ test("real CLI files subtask-expansion packages under a work and reads the work 
     assert.match(help, /--work <id> files it under that work/u);
     assert.match(help, /ha work create --title <name> --decision <id>/u);
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     await ledgerReaders.drain();
     removeTempRepository(fixture.root);
   }
@@ -236,7 +238,7 @@ test("resident daemon CLI write p50 includes process startup through parsed rece
   try {
     buildCliDist();
     await t.test("compiled CLI help loads no TypeScript and matches source", () => assertJavaScriptCli(builtCli));
-    assert.equal(run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"], builtCli).ok, true);
+    assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"], builtCli)).ok, true);
     await register(fixture.alpha, fixture.userRoot, fixture.repoId, builtCli);
     // Warm two short rounds before measuring. GitHub's runner has a cold page/cache
     // penalty that is absent on the developer machine; one measured sample reached
@@ -256,8 +258,8 @@ test("resident daemon CLI write p50 includes process startup through parsed rece
       for (let sample = 0; sample < samplesPerRound; sample += 1) {
         const id = warmup * samplesPerRound + sample;
         const first = (warmup + sample) % 2 === 0;
-        const warmCli = (): void => {
-          const receipt = run(
+        const warmCli = async (): Promise<void> => {
+          const receipt = await run(
             fixture.alpha,
             fixture.userRoot,
             ["task", "create", "--id", `task-latency-warmup-${id}`, "--admin", "--title", `Latency warmup ${id}`],
@@ -269,11 +271,11 @@ test("resident daemon CLI write p50 includes process startup through parsed rece
           assert.equal(runNoop(fixture.alpha, fixture.userRoot, builtCli).status, 0);
         };
         if (first) {
-          warmCli();
+          await warmCli();
           warmNoop();
         } else {
           warmNoop();
-          warmCli();
+          await warmCli();
         }
       }
     }
@@ -282,9 +284,9 @@ test("resident daemon CLI write p50 includes process startup through parsed rece
         noopRound: number[] = [];
       for (let sample = 0; sample < samplesPerRound; sample += 1) {
         const index = round * samplesPerRound + sample;
-        const measureCli = (): void => {
+        const measureCli = async (): Promise<void> => {
           const started = performance.now();
-          const receipt = run(
+          const receipt = await run(
             fixture.alpha,
             fixture.userRoot,
             ["task", "create", "--id", `task-latency-${index}`, "--admin", "--title", `Latency ${index}`],
@@ -303,11 +305,11 @@ test("resident daemon CLI write p50 includes process startup through parsed rece
           noopRound.push(elapsed);
         };
         if ((round + sample) % 2 === 0) {
-          measureCli();
+          await measureCli();
           measureNoop();
         } else {
           measureNoop();
-          measureCli();
+          await measureCli();
         }
       }
       ratios.push(median(cliRound) / median(noopRound));
@@ -328,7 +330,7 @@ test("resident daemon CLI write p50 includes process startup through parsed rece
     );
     t.diagnostic(`latency-round-ratios=${ratios.map((value) => value.toFixed(3)).join(",")}`);
   } finally {
-    resident.release(fixture.root);
+    await resident.release(fixture.root);
     removeTempRepository(fixture.root);
   }
 });

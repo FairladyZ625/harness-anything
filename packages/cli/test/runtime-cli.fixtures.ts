@@ -15,6 +15,7 @@ import { localUserDaemonEndpoint } from "../src/daemon/client.ts";
 import { realizedTaskPlan as realizedPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { waitForValue } from "../../../tools/fixtures/wait-for-condition.ts";
 import { ownDaemonFixture } from "./daemon-cleanup.fixture.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 import { readDaemonLifecycleGeneration } from "@harness-anything/daemon/internal/lifecycle-log";
 
 const realm = await spawnKeycloak();
@@ -31,26 +32,61 @@ export const cli = path.resolve("packages/cli/src/index.ts");
 
 const DEFAULT_CLI_SYNC_TIMEOUT_MS = 60_000;
 
-export function run(
+export async function run(
   root: string,
   env: NodeJS.ProcessEnv,
   args: readonly string[],
   timeoutMs = DEFAULT_CLI_SYNC_TIMEOUT_MS,
-): Record<string, unknown> {
-  const result = runMaybe(root, env, args, timeoutMs);
+): Promise<Record<string, unknown>> {
+  const result = await runMaybe(root, env, args, timeoutMs);
   assert.equal(result.status, 0, `${result.stderr}\n${JSON.stringify(result.receipt)}`);
   return result.receipt;
 }
 // Writes return at durable acceptance; a test that reads Git or the worktree waits for both followers explicitly.
-export function published(
+export async function published(
   root: string,
   env: NodeJS.ProcessEnv,
   receipt: Record<string, unknown>,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const wait = ["--wait", "git_verified,worktree_visible", "--timeout-ms", "5000"];
   return run(root, env, ["receipt", "show", String(receipt.opId), ...wait]);
 }
-export function runMaybe(
+export async function runMaybe(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+  timeoutMs = DEFAULT_CLI_SYNC_TIMEOUT_MS,
+): Promise<{
+  readonly status: number | null;
+  readonly pid: number | undefined;
+  readonly receipt: Record<string, unknown>;
+  readonly stderr: string;
+}> {
+  const result = await runCliInProcessWithOptions({
+    argv: ["--root", root, "--json", ...args],
+    env,
+    replaceEnv: true,
+    timeoutMs,
+  });
+  let receipt: Record<string, unknown> = {};
+  if (result.stdout.trim()) {
+    try {
+      receipt = JSON.parse(result.stdout) as Record<string, unknown>;
+    } catch (error) {
+      throw new Error(
+        `CLI command ${JSON.stringify(args)} returned invalid JSON (status=${String(result.status)}): ${error instanceof Error ? error.message : String(error)}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+        { cause: error },
+      );
+    }
+  }
+  return {
+    status: result.status,
+    pid: undefined,
+    receipt,
+    stderr: result.stderr,
+  };
+}
+export function runSpawnMaybe(
   root: string,
   env: NodeJS.ProcessEnv,
   args: readonly string[],
@@ -201,12 +237,12 @@ export async function createRuntimeFixture(context: TestContext) {
   ownDaemonFixture({ parent, userRoot, daemonId, env }, context);
   realm.bind(userRoot);
   signInAt(userRoot, "owner");
-  const started = runMaybe(root, env, ["daemon", "start", "--service"]);
+  const started = await runMaybe(root, env, ["daemon", "start", "--service"]);
   if (started.status !== 0) {
     assert.equal(started.receipt.code, "daemon_starting", `${started.stderr}\n${JSON.stringify(started.receipt)}`);
   }
   await waitForRuntimeDaemonIdentity(userRoot, daemonId);
-  run(root, env, [
+  await run(root, env, [
     "runtime",
     "instance",
     "create",
@@ -223,7 +259,7 @@ export async function createRuntimeFixture(context: TestContext) {
     "--auth",
     "subscription",
   ]);
-  run(root, env, [
+  await run(root, env, [
     "runtime",
     "instance",
     "create",
@@ -240,7 +276,7 @@ export async function createRuntimeFixture(context: TestContext) {
     "--auth",
     "subscription",
   ]);
-  run(root, env, ["init", "--repo-id", "runtime-cli", "--person-id", "owner", "--display-name", "Owner"]);
+  await run(root, env, ["init", "--repo-id", "runtime-cli", "--person-id", "owner", "--display-name", "Owner"]);
   return { parent, root, userRoot, daemonId, env, version };
 }
 
@@ -253,19 +289,19 @@ async function waitForRuntimeDaemonIdentity(userRoot: string, daemonId: string):
   }, "runtime fixture daemon identity readiness");
 }
 
-export function seedTask(root: string, env: NodeJS.ProcessEnv, scenario: string) {
+export async function seedTask(root: string, env: NodeJS.ProcessEnv, scenario: string) {
   const taskId = `task-runtime-${scenario}`,
     executionId = `exec-runtime-${scenario}`,
-    created = run(root, env, ["task", "create", "--id", taskId, "--admin", "--title", scenario]),
+    created = await run(root, env, ["task", "create", "--id", taskId, "--admin", "--title", scenario]),
     packagePath = String(created.workspacePackagePath),
     artifactRoot = path.join(root, packagePath, "artifacts");
-  published(root, env, created);
+  await published(root, env, created);
   writeFileSync(path.join(root, packagePath, "task_plan.md"), realizedPlan(scenario));
-  run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
+  await run(root, env, ["doc", "sync", "--submit", "--path", `${packagePath}/task_plan.md`]);
   return { taskId, executionId, packagePath, artifactRoot };
 }
 
-export function installIdentities(parent: string, root: string, env: NodeJS.ProcessEnv) {
+export async function installIdentities(parent: string, root: string, env: NodeJS.ProcessEnv) {
   mkdirSync(path.join(root, "harness", "skills", "review"), { recursive: true });
   writeFileSync(
     path.join(root, "harness", "skills", "review", "SKILL.md"),
@@ -328,7 +364,7 @@ export function installIdentities(parent: string, root: string, env: NodeJS.Proc
         preset: "standard-task",
       },
     });
-    run(root, env, ["agent", "install", "--source", agentSource]);
+    await run(root, env, ["agent", "install", "--source", agentSource]);
   }
   const settingsLocalPath = path.join(root, ".harness", "settings.local.json"),
     settingsLocal = JSON.parse(readFileSync(settingsLocalPath, "utf8")) as Record<string, unknown>;
@@ -350,7 +386,7 @@ export function installIdentities(parent: string, root: string, env: NodeJS.Proc
       roster: "# Core Squad\n\nFable delegates to Terra and OpenCode Worker.",
     },
   });
-  run(root, env, ["squad", "install", "--source", squadSource]);
+  await run(root, env, ["squad", "install", "--source", squadSource]);
   return { squadSource };
 }
 
@@ -435,6 +471,22 @@ export async function readPublishedDispatch(target: string): Promise<string> {
 export async function eventuallyFile(target: string): Promise<void> {
   await waitForValue(() => (existsSync(target) ? target : null), `file ${target} to appear`, { timeoutMs: 60_000 });
 }
+export async function eventuallyMaterializationSettled(
+  root: string,
+  env: NodeJS.ProcessEnv,
+): Promise<Record<string, unknown>> {
+  let last: Record<string, unknown> = {};
+  return waitForValue(
+    async () => {
+      const mat = ((await run(root, env, ["daemon", "status"])).repos as Array<Record<string, unknown>>)[0]
+        ?.materialization as Record<string, unknown>;
+      last = mat;
+      return mat.state === "retrying" ? null : mat;
+    },
+    "materialization to settle out of retrying",
+    { timeoutMs: 10_000, describeLast: () => JSON.stringify(last) },
+  );
+}
 export async function eventually<T>(read: () => T): Promise<T> {
   return waitForValue(
     () => {
@@ -455,8 +507,8 @@ export async function eventuallyTerminal(
 ): Promise<Record<string, unknown>> {
   let last: Record<string, unknown> = {};
   return waitForValue(
-    () => {
-      last = runMaybe(root, env, args).receipt;
+    async () => {
+      last = (await runMaybe(root, env, args)).receipt;
       const rows = last.dispatches;
       return Array.isArray(rows) && rows.some((row) => (row as Record<string, unknown>).status === "cancelled")
         ? last
@@ -474,8 +526,8 @@ export async function eventuallyRuntimeStatus(
 ): Promise<{ readonly session: Record<string, unknown> & { readonly activity: Record<string, unknown> } }> {
   let last: Record<string, unknown> = {};
   return waitForValue(
-    () => {
-      last = run(root, env, ["runtime", "status", runtimeSessionId]);
+    async () => {
+      last = await run(root, env, ["runtime", "status", runtimeSessionId]);
       const session = last.session as Record<string, unknown> & { readonly activity: Record<string, unknown> };
       return session.liveness === liveness ? { session } : null;
     },
@@ -592,8 +644,8 @@ export function assertTaskMissionPrompt(
  * its current execution, or none for the execution's first dispatch. A stopped worker is replaced
  * only through this fence (#4376); call it after any `task start`, which advances the revision.
  */
-export function recoverLatest(root: string, env: NodeJS.ProcessEnv, taskId: string): string[] {
-  const shown = JSON.parse(String(run(root, env, ["task", "show", taskId]).evidence)) as {
+export async function recoverLatest(root: string, env: NodeJS.ProcessEnv, taskId: string): Promise<string[]> {
+  const shown = JSON.parse(String((await run(root, env, ["task", "show", taskId])).evidence)) as {
       readonly revision: number;
       readonly task: { readonly iteration: number };
       readonly executions: readonly {
@@ -606,7 +658,9 @@ export function recoverLatest(root: string, env: NodeJS.ProcessEnv, taskId: stri
       (execution) => execution.state === "active" && execution.iteration === shown.task.iteration,
     )?.executionId,
     // `task dispatches` exits 1 when its latest dispatch stopped: that is exactly the state to recover.
-    latest = (runMaybe(root, env, ["task", "dispatches", taskId]).receipt.dispatches as Array<Record<string, unknown>>)
+    latest = (
+      (await runMaybe(root, env, ["task", "dispatches", taskId])).receipt.dispatches as Array<Record<string, unknown>>
+    )
       .filter((row) => row.executionId === executionId && row.role !== "reviewer")
       .sort((left, right) => String(left.startedAt).localeCompare(String(right.startedAt)))
       .at(-1);

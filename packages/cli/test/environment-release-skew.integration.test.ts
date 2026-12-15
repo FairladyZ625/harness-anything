@@ -14,6 +14,7 @@ import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/clien
 import { daemonPidPath, daemonSingletonLockPath } from "@harness-anything/daemon/internal/daemon-singleton";
 import { currentDaemonProtocolVersion } from "@harness-anything/daemon/internal/protocol/version";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 // A failed hello must dominate every later side effect, including host control fallbacks.
 async function fixture(stopOk: boolean) {
@@ -109,10 +110,12 @@ for (const force of [false, true])
         if (fixtureDaemonHello().build.commit) env.HARNESS_BUILD_COMMIT = fixtureDaemonHello().build.commit!;
         env.HARNESS_DAEMON_USER_ROOT = f.userRoot;
         env.HARNESS_DAEMON_ID = f.daemonId;
-        const cli = spawn(
-          process.execPath,
-          [
-            "packages/cli/src/index.ts",
+        const {
+          status: exitCode,
+          stdout,
+          stderr,
+        } = await runCliInProcessWithOptions({
+          argv: [
             "daemon",
             "stop",
             ...(force ? ["--force"] : []),
@@ -124,17 +127,9 @@ for (const force of [false, true])
             f.parent,
             "--json",
           ],
-          { env, stdio: ["ignore", "pipe", "pipe"] },
-        );
-        let stdout = "",
-          stderr = "";
-        cli.stdout!.on("data", (chunk: Buffer) => {
-          stdout += chunk.toString();
+          env,
+          replaceEnv: true,
         });
-        cli.stderr!.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString();
-        });
-        const [exitCode] = await once(cli, "close");
         const stoppedMarker = daemonPidPath(f.userRoot, f.daemonId).replace(/\.pid$/u, ".stopped");
         const observed = {
           exitCode,
@@ -195,19 +190,11 @@ test("ordinary CLI requests preserve protocol mismatch as their error code", asy
     const env = { ...process.env };
     for (const key of Object.keys(env)) if (key.startsWith("HARNESS_")) delete env[key];
     Object.assign(env, { HARNESS_DAEMON_USER_ROOT: f.userRoot, HARNESS_DAEMON_ID: f.daemonId });
-    const cli = spawn(process.execPath, ["packages/cli/src/index.ts", "--root", f.parent, "task", "list", "--json"], {
+    const { status, stdout, stderr } = await runCliInProcessWithOptions({
+      argv: ["--root", f.parent, "task", "list", "--json"],
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      replaceEnv: true,
     });
-    let stdout = "",
-      stderr = "";
-    cli.stdout.on("data", (chunk) => {
-      stdout += chunk;
-    });
-    cli.stderr.on("data", (chunk) => {
-      stderr += chunk;
-    });
-    const [status] = await once(cli, "close");
     assert.equal(status, 1, stderr + stdout);
     assert.equal(JSON.parse(stdout).code, "incompatible_protocol_version", stdout);
     assert.deepEqual(f.methods, ["protocol.hello"]);

@@ -1,6 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,19 +13,19 @@ import { parseThinCommand } from "../src/cli/thin-command.ts";
 import { type TestContext } from "node:test";
 import { waitForValue } from "../../../tools/fixtures/wait-for-condition.ts";
 import {
-  cli,
   cliEnv,
   connectSocket,
   currentDaemonProtocolVersion,
   JsonRpcLineClient,
   localUserDaemonEndpoint,
   probeRuntimeAttach,
-  register,
+  registerInProcess as register,
   requestDaemonJsonRpcAt,
-  run as runAutostartCli,
+  runInProcess as runAutostartCli,
+  runMaybeInProcess,
   seedAttachableRuntime,
   setup as setupAutostartFixture,
-  stop as stopAutostartDaemon,
+  stopInProcess as stopAutostartDaemon,
   waitForFileContent,
 } from "./daemon-autostart-cli.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -549,30 +549,27 @@ const runtimeAttachWhileBlockedTest = async (context: TestContext) => {
     endpoint = localUserDaemonEndpoint(fixture.userRoot, "default");
   let client: JsonRpcLineClient | undefined, scriptRequest: Promise<Record<string, unknown>> | undefined;
   try {
-    register(fixture.root, fixture.userRoot, repoId);
+    await register(fixture.root, fixture.userRoot, repoId);
     assert.equal(
-      runAutostartCli(fixture.root, fixture.userRoot, [
-        "task",
-        "create",
-        "--id",
-        taskId,
-        "--admin",
-        "--title",
-        "Runtime Attach Live",
-      ]).outcome,
+      (
+        await runAutostartCli(fixture.root, fixture.userRoot, [
+          "task",
+          "create",
+          "--id",
+          taskId,
+          "--admin",
+          "--title",
+          "Runtime Attach Live",
+        ])
+      ).outcome,
       "applied",
     );
-    stopAutostartDaemon(fixture.root, fixture.userRoot);
+    await stopAutostartDaemon(fixture.root, fixture.userRoot);
     await seedAttachableRuntime(fixture.root, fixture.userRoot, repoId, runtimeSessionId);
     writeFileSync(blocker, "blocked\n", "utf8");
-    const launched = spawnSync(
-      process.execPath,
-      [cli, "--root", fixture.root, "--json", "daemon", "start", "--service"],
-      {
-        encoding: "utf8",
-        env: { ...cliEnv(fixture.root, fixture.userRoot), HARNESS_TEST_VERTICAL_SCRIPT_BLOCK_FILE: blocker },
-      },
-    );
+    const launched = await runMaybeInProcess(fixture.root, fixture.userRoot, ["daemon", "start", "--service"], {
+      env: { ...cliEnv(fixture.root, fixture.userRoot), HARNESS_TEST_VERTICAL_SCRIPT_BLOCK_FILE: blocker },
+    });
     assert.equal(
       launched.status,
       0,

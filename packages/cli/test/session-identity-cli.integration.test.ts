@@ -9,6 +9,8 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { ownDaemonFixture } from "./daemon-cleanup.fixture.ts";
 import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
 after(() => realm.close());
@@ -32,19 +34,31 @@ test("CLI fleet status and interactive identity share a daemon", { timeout: 120_
   const fixture = setup();
   ownDaemonFixture({ ...fixture, daemonId: "default", env: cliEnv(fixture.root, fixture.userRoot, {}) }, context);
   seedSettingsEvent({ rootDir: fixture.root, repoId: "fleet-status" });
-  assert.equal(run(fixture, ["daemon", "start", "--service"]).ok, true);
+  assert.equal((await run(fixture, ["daemon", "start", "--service"])).ok, true);
   assert.equal(
-    run(fixture, ["daemon", "repo", "register", "--repo-id", "fleet-status", "--root", fixture.root, "--no-link"]).ok,
+    (
+      await run(fixture, [
+        "daemon",
+        "repo",
+        "register",
+        "--repo-id",
+        "fleet-status",
+        "--root",
+        fixture.root,
+        "--no-link",
+      ])
+    ).ok,
     true,
   );
 
-  await context.test("daemon fleet status renders the shared overview read through a live daemon", () => {
+  await context.test("daemon fleet status renders the shared overview read through a live daemon", async () => {
     const run = (args: readonly string[]) =>
-      spawnSync(process.execPath, [cli, "--root", fixture.root, ...args], {
-        encoding: "utf8",
+      runCliInProcessWithOptions({
+        argv: ["--root", fixture.root, ...args],
         env: cliEnv(fixture.root, fixture.userRoot, { HARNESS_ACTOR: "agent:harness-test" }),
+        replaceEnv: true,
       });
-    const human = run(["daemon", "fleet", "status"]);
+    const human = await run(["daemon", "fleet", "status"]);
     assert.equal(human.status, 0, `${human.stderr}\n${human.stdout}`);
     assert.match(human.stdout, /fleet overview repo=fleet-status mode=local/u);
     assert.match(human.stdout, /node center role=center/u);
@@ -52,7 +66,7 @@ test("CLI fleet status and interactive identity share a daemon", { timeout: 120_
     assert.match(human.stdout, /doing no task leases/u);
     assert.match(human.stdout, /links 0/u);
 
-    const jsonRun = run(["daemon", "fleet", "status", "--json"]);
+    const jsonRun = await run(["daemon", "fleet", "status", "--json"]);
     assert.equal(jsonRun.status, 0, `${jsonRun.stderr}\n${jsonRun.stdout}`);
     const overview = JSON.parse(jsonRun.stdout) as {
       schema: string;
@@ -68,179 +82,210 @@ test("CLI fleet status and interactive identity share a daemon", { timeout: 120_
     );
     assert.deepEqual(overview.links, []);
 
-    const bogus = run(["daemon", "fleet", "bogus", "--json"]);
+    const bogus = await run(["daemon", "fleet", "bogus", "--json"]);
     assert.equal(bogus.status, 2);
     assert.match(String(JSON.parse(bogus.stdout).nextAction), /daemon fleet status/u);
   });
 
-  await context.test("interactive CLI Task, Fact, and Decision writes carry resolver-owned session identity", () => {
-    const claude = {
-      CLAUDE_CODE_SESSION_ID: claudeIdentity.sessionId,
-      CLAUDE_CODE_HOST_SESSION_ID: "local-must-not-be-forwarded",
-    };
-    assert.equal(
-      run(
-        fixture,
-        ["task", "create", "--id", "task-interactive-session", "--admin", "--title", "Interactive Session"],
-        claude,
-      ).outcome,
-      "applied",
-    );
-    const fact = run(
-      fixture,
-      [
-        "fact",
-        "record",
-        "task-interactive-session",
-        "--text",
-        "Interactive writes retain session identity.",
-        "--source",
-        "cli-e2e",
-        "--confidence",
-        "high",
-      ],
-      claude,
-    );
-    const proposal = JSON.stringify({
-      title: "Interactive session",
-      question: "Should interactive writes retain session identity?",
-      riskTier: "medium",
-      urgency: "medium",
-      vertical: "software/coding",
-      preset: "standard-task",
-      decisionClass: "ordinary",
-      appliesTo: { modules: ["daemon"], productLines: [] },
-      chosen: [{ id: "CH1", text: "Retain it" }],
-      rejected: [
-        {
-          id: "RJ1",
-          text: "Discard it",
-          whyNot: "The association cannot be recovered later",
-        },
-      ],
-      claims: [],
-      fulfillments: [],
-    });
-    const proposed = run(
+  await context.test(
+    "interactive CLI Task, Fact, and Decision writes carry resolver-owned session identity",
+    async () => {
+      const claude = {
+        CLAUDE_CODE_SESSION_ID: claudeIdentity.sessionId,
+        CLAUDE_CODE_HOST_SESSION_ID: "local-must-not-be-forwarded",
+      };
+      assert.equal(
+        (
+          await run(
+            fixture,
+            ["task", "create", "--id", "task-interactive-session", "--admin", "--title", "Interactive Session"],
+            claude,
+          )
+        ).outcome,
+        "applied",
+      );
+      const fact = await run(
         fixture,
         [
-          "decision",
-          "propose",
-          "--json-input",
-          "@-",
-          "--body",
-          "# Session identity\n\n## 背景\n\nWrites need attribution.\n\n## 权衡\n\nCompare retaining and discarding identity.\n\n## 结论\n\nRetain session identity.\n",
+          "fact",
+          "record",
+          "task-interactive-session",
+          "--text",
+          "Interactive writes retain session identity.",
+          "--source",
+          "cli-e2e",
+          "--confidence",
+          "high",
         ],
         claude,
-        proposal,
-      ),
-      proposedEvidence = evidence(proposed),
-      decisionId = String(proposedEvidence.decisionId);
+      );
+      const proposal = JSON.stringify({
+        title: "Interactive session",
+        question: "Should interactive writes retain session identity?",
+        riskTier: "medium",
+        urgency: "medium",
+        vertical: "software/coding",
+        preset: "standard-task",
+        decisionClass: "ordinary",
+        appliesTo: { modules: ["daemon"], productLines: [] },
+        chosen: [{ id: "CH1", text: "Retain it" }],
+        rejected: [
+          {
+            id: "RJ1",
+            text: "Discard it",
+            whyNot: "The association cannot be recovered later",
+          },
+        ],
+        claims: [],
+        fulfillments: [],
+      });
+      const proposed = await run(
+          fixture,
+          [
+            "decision",
+            "propose",
+            "--json-input",
+            "@-",
+            "--body",
+            "# Session identity\n\n## 背景\n\nWrites need attribution.\n\n## 权衡\n\nCompare retaining and discarding identity.\n\n## 结论\n\nRetain session identity.\n",
+          ],
+          claude,
+          proposal,
+        ),
+        proposedEvidence = evidence(proposed),
+        decisionId = String(proposedEvidence.decisionId);
 
-    const task = evidence(run(fixture, ["task", "show", "task-interactive-session"])).task as {
-      createdBy: unknown;
-      provenance: unknown[];
-    };
-    const shownFact = evidence(run(fixture, ["fact", "show", "--id", String(fact.factId)])).fact as {
-      provenance: unknown[];
-    };
-    const decision = evidence(run(fixture, ["decision", "show", decisionId])).decision as { provenance: unknown[] };
-    for (const provenance of [task.provenance, shownFact.provenance, decision.provenance])
-      assert.deepEqual(identity(provenance), claudeIdentity);
-    assert.deepEqual(task.createdBy, {
-      principal: { personId: "owner" },
-      executor: { kind: "agent", id: "claude-session:claude-interactive-session" },
-    });
-    published(fixture, proposed);
-    const decisionDocument = readFileSync(path.join(fixture.root, "harness", String(proposed.path)), "utf8");
-    assert.match(decisionDocument, new RegExp(claudeIdentity.sessionId, "u"));
-    assert.doesNotMatch(decisionDocument, /local-must-not-be-forwarded/u);
+      const task = evidence(await run(fixture, ["task", "show", "task-interactive-session"])).task as {
+        createdBy: unknown;
+        provenance: unknown[];
+      };
+      const shownFact = evidence(await run(fixture, ["fact", "show", "--id", String(fact.factId)])).fact as {
+        provenance: unknown[];
+      };
+      const decision = evidence(await run(fixture, ["decision", "show", decisionId])).decision as {
+        provenance: unknown[];
+      };
+      for (const provenance of [task.provenance, shownFact.provenance, decision.provenance])
+        assert.deepEqual(identity(provenance), claudeIdentity);
+      assert.deepEqual(task.createdBy, {
+        principal: { personId: "owner" },
+        executor: { kind: "agent", id: "claude-session:claude-interactive-session" },
+      });
+      await published(fixture, proposed);
+      const decisionDocument = readFileSync(path.join(fixture.root, "harness", String(proposed.path)), "utf8");
+      assert.match(decisionDocument, new RegExp(claudeIdentity.sessionId, "u"));
+      assert.doesNotMatch(decisionDocument, /local-must-not-be-forwarded/u);
 
-    assert.equal(
-      run(fixture, ["task", "create", "--id", "task-interactive-codex", "--admin", "--title", "Interactive Codex"], {
-        CODEX_THREAD_ID: "codex-interactive-thread",
-      }).outcome,
-      "applied",
-    );
-    const codexTask = evidence(run(fixture, ["task", "show", "task-interactive-codex"])).task as {
-      createdBy: unknown;
-      provenance: unknown[];
-    };
-    assert.deepEqual(identity(codexTask.provenance), {
-      runtime: "codex",
-      sessionId: "codex-interactive-thread",
-      transcriptReachability: "by_session_id",
-    });
-    assert.deepEqual(codexTask.createdBy, {
-      principal: { personId: "owner" },
-      executor: { kind: "agent", id: "codex-session:codex-interactive-thread" },
-    });
+      assert.equal(
+        (
+          await run(
+            fixture,
+            ["task", "create", "--id", "task-interactive-codex", "--admin", "--title", "Interactive Codex"],
+            {
+              CODEX_THREAD_ID: "codex-interactive-thread",
+            },
+          )
+        ).outcome,
+        "applied",
+      );
+      const codexTask = evidence(await run(fixture, ["task", "show", "task-interactive-codex"])).task as {
+        createdBy: unknown;
+        provenance: unknown[];
+      };
+      assert.deepEqual(identity(codexTask.provenance), {
+        runtime: "codex",
+        sessionId: "codex-interactive-thread",
+        transcriptReachability: "by_session_id",
+      });
+      assert.deepEqual(codexTask.createdBy, {
+        principal: { personId: "owner" },
+        executor: { kind: "agent", id: "codex-session:codex-interactive-thread" },
+      });
 
-    assert.equal(
-      run(fixture, ["task", "create", "--id", "task-session-unavailable", "--admin", "--title", "No Session"], {
-        CLAUDE_CODE_HOST_SESSION_ID: "local-is-not-a-session",
-      }).outcome,
-      "applied",
-    );
-    const unavailable = evidence(run(fixture, ["task", "show", "task-session-unavailable"])).task as {
-      provenance: unknown[];
-    };
-    assert.deepEqual(identity(unavailable.provenance), {
-      runtime: "unavailable",
-      sessionId: null,
-      transcriptReachability: "unavailable",
-    });
+      assert.equal(
+        (
+          await run(
+            fixture,
+            ["task", "create", "--id", "task-session-unavailable", "--admin", "--title", "No Session"],
+            {
+              CLAUDE_CODE_HOST_SESSION_ID: "local-is-not-a-session",
+            },
+          )
+        ).outcome,
+        "applied",
+      );
+      const unavailable = evidence(await run(fixture, ["task", "show", "task-session-unavailable"])).task as {
+        provenance: unknown[];
+      };
+      assert.deepEqual(identity(unavailable.provenance), {
+        runtime: "unavailable",
+        sessionId: null,
+        transcriptReachability: "unavailable",
+      });
 
-    assert.equal(
-      run(fixture, ["task", "create", "--id", "task-session-conflict", "--admin", "--title", "Session Conflict"], {
+      assert.equal(
+        (
+          await run(
+            fixture,
+            ["task", "create", "--id", "task-session-conflict", "--admin", "--title", "Session Conflict"],
+            {
+              CODEX_THREAD_ID: "codex-thread-a",
+              CODEX_SESSION_ID: "codex-thread-b",
+            },
+          )
+        ).outcome,
+        "applied",
+      );
+      const conflicted = evidence(await run(fixture, ["task", "show", "task-session-conflict"])).task as {
+        createdBy: unknown;
+      };
+      assert.deepEqual(conflicted.createdBy, { principal: { personId: "owner" }, executor: null });
+      await run(fixture, ["task", "create", "--id", "task-mixed-conflict", "--admin", "--title", "Mixed Conflict"], {
+        CLAUDE_CODE_SESSION_ID: "claude-session",
         CODEX_THREAD_ID: "codex-thread-a",
         CODEX_SESSION_ID: "codex-thread-b",
-      }).outcome,
-      "applied",
-    );
-    const conflicted = evidence(run(fixture, ["task", "show", "task-session-conflict"])).task as {
-      createdBy: unknown;
-    };
-    assert.deepEqual(conflicted.createdBy, { principal: { personId: "owner" }, executor: null });
-    run(fixture, ["task", "create", "--id", "task-mixed-conflict", "--admin", "--title", "Mixed Conflict"], {
-      CLAUDE_CODE_SESSION_ID: "claude-session",
-      CODEX_THREAD_ID: "codex-thread-a",
-      CODEX_SESSION_ID: "codex-thread-b",
-    });
-    const mixed = evidence(run(fixture, ["task", "show", "task-mixed-conflict"])).task as {
-      createdBy: unknown;
-    };
-    assert.deepEqual(mixed.createdBy, { principal: { personId: "owner" }, executor: null });
-  });
+      });
+      const mixed = evidence(await run(fixture, ["task", "show", "task-mixed-conflict"])).task as {
+        createdBy: unknown;
+      };
+      assert.deepEqual(mixed.createdBy, { principal: { personId: "owner" }, executor: null });
+    },
+  );
 });
 
 function setup(): { parent: string; root: string; userRoot: string } {
   const parent = mkdtempSync(path.join(tmpdir(), "ha-interactive-session-")),
     root = path.join(parent, "repo"),
     userRoot = path.join(parent, "user");
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
-  writeFileSync(path.join(root, "README.md"), "# Fixture\n");
   writeFileSync(path.join(root, "harness/harness.yaml"), "layout:\n  authoredRoot: harness\n");
-
-  git(root, "init", "--quiet");
-  git(root, "config", "user.name", "Session Identity Test");
-  git(root, "config", "user.email", "session-identity@example.test");
   git(root, "add", ".");
   git(root, "commit", "--quiet", "-m", "fixture");
   realm.bind(userRoot);
   signInAt(userRoot, "owner");
   return { parent, root, userRoot };
 }
-function run(
+async function run(
   fixture: { root: string; userRoot: string },
   args: readonly string[],
   session: Readonly<Record<string, string>> = {},
   input?: string,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
+  const env = cliEnv(fixture.root, fixture.userRoot, session);
+  if (input === undefined) {
+    const result = await runCliInProcessWithOptions({
+      argv: ["--root", fixture.root, "--json", ...args],
+      env,
+      replaceEnv: true,
+    });
+    assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+    return JSON.parse(result.stdout) as Record<string, unknown>;
+  }
   const result = spawnSync(process.execPath, [cli, "--root", fixture.root, "--json", ...args], {
     encoding: "utf8",
-    env: cliEnv(fixture.root, fixture.userRoot, session),
-    ...(input === undefined ? {} : { input }),
+    env,
+    input,
   });
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   return JSON.parse(result.stdout) as Record<string, unknown>;

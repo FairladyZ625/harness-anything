@@ -2,15 +2,13 @@
 import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/event-arrival.ts";
 import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-policy.fixtures.ts";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
-const cli = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const repoId = "center-restore-probe";
 
 type Side = { readonly root: string; readonly userRoot: string; readonly daemonId: string };
@@ -50,23 +48,25 @@ function sideEnvironment(side: Side | null): NodeJS.ProcessEnv {
   };
 }
 
-function run(side: Side | null, args: readonly string[]): RunResult {
-  const result = spawnSync(process.execPath, [cli, "--json", ...args], {
-    cwd: side?.root ?? os.tmpdir(),
-    encoding: "utf8",
+async function run(side: Side | null, args: readonly string[]): Promise<RunResult> {
+  const cwd = side?.root && existsSync(side.root) ? side.root : os.tmpdir();
+  const result = await runCliInProcessWithOptions({
+    argv: ["--json", ...args],
+    cwd,
     env: sideEnvironment(side),
+    replaceEnv: true,
   });
   return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
 
-function receiptOf(side: Side | null, args: readonly string[]): Record<string, unknown> {
-  const result = run(side, args);
+async function receiptOf(side: Side | null, args: readonly string[]): Promise<Record<string, unknown>> {
+  const result = await run(side, args);
   assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 
-function applied(side: Side | null, args: readonly string[]): Record<string, unknown> {
-  const receipt = receiptOf(side, args);
+async function applied(side: Side | null, args: readonly string[]): Promise<Record<string, unknown>> {
+  const receipt = await receiptOf(side, args);
   assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
   return receipt;
 }
@@ -107,11 +107,11 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
       daemonId: "center-restore-center",
     },
     backupDir = path.join(parent, "backup");
-  const waitFor = (_description: string, probe: () => boolean): Promise<void> =>
-    waitForArrival(() => (probe() ? true : null), watchDirectoryArrival(parent));
-  t.after(() => {
-    run(source, ["daemon", "stop"]);
-    run(center, ["daemon", "stop"]);
+  const waitFor = (_description: string, probe: () => Promise<boolean>): Promise<void> =>
+    waitForArrival(async () => ((await probe()) ? true : null), watchDirectoryArrival(parent));
+  t.after(async () => {
+    await run(source, ["daemon", "stop"]);
+    await run(center, ["daemon", "stop"]);
     removeTempRepository(parent);
   });
   await signInProcessPolicyTestUser(source.userRoot, "center-restore-owner", [repoId], "admin");
@@ -120,7 +120,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
   // Seed the source exactly the way an operator's repository is born: `ha init` scaffolds the
   // authored ledger; the signed-in Keycloak account authorizes real writes through the
   // resident daemon.
-  applied(source, [
+  await applied(source, [
     "--root",
     source.root,
     "init",
@@ -134,7 +134,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
     "center-restore-source",
   ]);
   const taskId = "task-center-restore-probe";
-  const created = applied(source, [
+  const created = await applied(source, [
     "--root",
     source.root,
     "task",
@@ -151,7 +151,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
     "docs",
     "--admin",
   ]);
-  applied(source, [
+  await applied(source, [
     "--root",
     source.root,
     "receipt",
@@ -165,7 +165,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
   const packagePath = String(created.workspacePackagePath),
     planPath = path.join(source.root, packagePath, "task_plan.md");
   writeFileSync(planPath, "# Plan\n\nCenter restore probe plan body.\n");
-  const published = applied(source, [
+  const published = await applied(source, [
     "--root",
     source.root,
     "doc",
@@ -174,7 +174,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
     "--path",
     `${packagePath}/task_plan.md`,
   ]);
-  applied(source, [
+  await applied(source, [
     "--root",
     source.root,
     "receipt",
@@ -188,13 +188,13 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
 
   // The supported consistent entry: backup through the source daemon's writer queue, then an
   // offline restore into a destination that does not exist yet.
-  const backup = receiptOf(source, ["--root", source.root, "backup", backupDir]);
+  const backup = await receiptOf(source, ["--root", source.root, "backup", backupDir]);
   assert.equal(backup.schema, "ledger-backup-receipt/v1");
   assert.equal((backup.registration as Record<string, unknown>).repoId, repoId);
   const acceptedRevision = (backup.accepted as Record<string, unknown>).revision;
   assert.ok(typeof acceptedRevision === "number" && acceptedRevision > 0, JSON.stringify(backup));
 
-  const restored = run(null, ["restore", backupDir, "--to", center.root]);
+  const restored = await run(null, ["restore", backupDir, "--to", center.root]);
   assert.equal(restored.status, 0, `${restored.stderr}\n${restored.stdout}`);
   const restoreReceipt = JSON.parse(restored.stdout) as Record<string, unknown>;
   assert.equal(restoreReceipt.schema, "ledger-restore-receipt/v1");
@@ -211,7 +211,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
 
   // The restored SQLite ledger reads offline, before any center daemon exists, and its last
   // accepted revision is exactly the backup's cut.
-  const tail = run(null, ["--root", center.root, "events", "tail", "--since", "0"]);
+  const tail = await run(null, ["--root", center.root, "events", "tail", "--since", "0"]);
   assert.equal(tail.status, 0, `${tail.stderr}\n${tail.stdout}`);
   assert.match(tail.stdout, new RegExp(taskId));
   const revisions = (JSON.parse(tail.stdout) as { events: readonly { workspaceRevision: number }[] }).events.map(
@@ -222,8 +222,8 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
   // The center sequence: start the center daemon, register the restored root as
   // remote-center, wait for attach, and prove the projection rebuild lands on the exact cut.
   await signInProcessPolicyTestUser(center.userRoot, "center-restore-owner", [repoId], "admin");
-  receiptOf(center, ["daemon", "start", "--service"]);
-  applied(center, [
+  await receiptOf(center, ["daemon", "start", "--service"]);
+  await applied(center, [
     "daemon",
     "repo",
     "register",
@@ -234,13 +234,13 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
     "--mode",
     "remote-center",
   ]);
-  await waitFor(`${repoId} attached in remote-center mode`, () => {
-    const status = run(center, ["daemon", "status"]);
+  await waitFor(`${repoId} attached in remote-center mode`, async () => {
+    const status = await run(center, ["daemon", "status"]);
     if (status.status !== 0) return false;
     const row = repoRow(JSON.parse(status.stdout) as Record<string, unknown>);
     return row?.state === "attached" && row?.mode === "remote-center";
   });
-  const rebuild = applied(center, ["--root", center.root, "daemon", "projection", "rebuild"]);
+  const rebuild = await applied(center, ["--root", center.root, "daemon", "projection", "rebuild"]);
   assert.equal(rebuild.status, "settled_no_write");
   assert.equal(rebuild.proof, undefined, "rebuilding a local projection never claims new canonical acceptance");
   const rebuiltCut = JSON.parse(String(rebuild.evidence)) as { watermark: number; sourceRevision: number };
@@ -250,7 +250,7 @@ test("center bootstrap chain: backup, offline restore, remote-center register, r
   assert.ok(rebuiltCut.watermark >= acceptedRevision, JSON.stringify(rebuild));
 
   // Entities read back through the center daemon from the restored canonical ledger.
-  const shown = receiptOf(center, ["--root", center.root, "task", "show", taskId]);
+  const shown = await receiptOf(center, ["--root", center.root, "task", "show", taskId]);
   const evidence = JSON.parse(String(shown.evidence)) as { task: { title: string } };
   assert.equal(evidence.task.title, "Center restore probe");
 });
@@ -266,13 +266,13 @@ test("restore refuses an existing center root and a tampered backup", async (t) 
     occupiedRoot = path.join(parent, "occupied"),
     tamperedDir = path.join(parent, "tampered"),
     freshRoot = path.join(parent, "fresh");
-  t.after(() => {
-    run(source, ["daemon", "stop"]);
+  t.after(async () => {
+    await run(source, ["daemon", "stop"]);
     removeTempRepository(parent);
   });
   await signInProcessPolicyTestUser(source.userRoot, "center-restore-owner", [repoId], "admin");
   mkdirSync(source.root, { recursive: true });
-  applied(source, [
+  await applied(source, [
     "--root",
     source.root,
     "init",
@@ -285,27 +285,27 @@ test("restore refuses an existing center root and a tampered backup", async (t) 
     "--name",
     "center-restore-negative",
   ]);
-  receiptOf(source, ["--root", source.root, "backup", backupDir]);
+  await receiptOf(source, ["--root", source.root, "backup", backupDir]);
 
   mkdirSync(occupiedRoot, { recursive: true });
   writeFileSync(path.join(occupiedRoot, "sentinel"), "existing data\n");
-  const occupied = run(null, ["restore", backupDir, "--to", occupiedRoot]);
+  const occupied = await run(null, ["restore", backupDir, "--to", occupiedRoot]);
   assert.equal(occupied.status, 1);
   assert.match(String((JSON.parse(occupied.stdout) as { hint: string }).hint), /already exists/u);
   assert.equal(readFileSync(path.join(occupiedRoot, "sentinel"), "utf8"), "existing data\n");
 
   const flipped = flipOnePayloadByte(backupDir, tamperedDir);
-  const tampered = run(null, ["restore", tamperedDir, "--to", freshRoot]);
+  const tampered = await run(null, ["restore", tamperedDir, "--to", freshRoot]);
   assert.equal(tampered.status, 1);
   assert.match(String((JSON.parse(tampered.stdout) as { hint: string }).hint), /differs/u);
   assert.ok(!existsSync(freshRoot), "a rejected restore must not leave a destination behind");
   assert.ok(flipped);
 });
 
-test("offline restore and events tail route with a leading --json flag", () => {
+test("offline restore and events tail route with a leading --json flag", async () => {
   // The wrapper invokes the CLI as `<cli> --json restore ...`; the offline parser must resolve
   // the subcommand by position, not by assuming argv[0].
-  const missing = run(null, [
+  const missing = await run(null, [
     "restore",
     path.join(os.tmpdir(), `ha-absent-backup-${process.pid}`),
     "--to",
