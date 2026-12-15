@@ -23,17 +23,13 @@ function preservesCandidates(event: CanonicalEventV1): boolean {
 
 // Each guarded store owns one cut. Allocate distinct tokens even when an in-place
 // recovery replaces the store at exactly the same revision and writer generation.
-const cuts = new WeakMap<CanonicalEventStore, { revision: number; version: number }>();
+const cuts = new WeakMap<CanonicalEventStore, { revision: number | undefined; version: number }>();
 let nextVersion = 0;
 
 export function pollStatus(store: CanonicalEventStore, status: RepoCellStatus): PollStatus {
-  const revision = status.ledgerRevision;
-  if (revision === undefined || !status.projectionReadable) {
-    cuts.delete(store);
-    return status;
-  }
+  const revision = status.projectionReadable ? status.ledgerRevision : undefined;
   let cut = cuts.get(store);
-  if (cut?.revision !== revision) {
+  if (!cut || cut.revision !== revision) {
     cut = { revision, version: ++nextVersion };
     cuts.set(store, cut);
   }
@@ -47,7 +43,7 @@ export function observePollCommit(
   receipt: ReturnType<CanonicalEventStore["append"]>,
 ) {
   const cut = cuts.get(store);
-  if (cut) {
+  if (cut?.revision !== undefined) {
     const preceding = bundle.preceding ?? [];
     if (
       receipt.revision !== cut.revision + preceding.length + 1 ||

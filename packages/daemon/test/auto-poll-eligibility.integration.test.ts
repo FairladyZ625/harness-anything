@@ -86,8 +86,8 @@ test("PG center polls reuse both reads across a committed heartbeat and refresh 
       opId: "poll-start",
       payload: { ...session, launchGeneration: 1, attachable: true },
     });
-    // Writer-side housekeeping can overlap a poll. Every reader session checks
-    // ha_projection_meta. Count those SQL reads separately from all cluster traffic.
+    // Asynchronous writer work also reads the head. Attribute polls by their
+    // task-page and assignment queries, and report total traffic separately.
     const statements = () =>
       readFileSync(path.join(pg.root, "postgres.log"), "utf8")
         .split(/LOG:\s+(?:statement|execute [^:]+):/gu)
@@ -99,11 +99,16 @@ test("PG center polls reuse both reads across a committed heartbeat and refresh 
       assert.deepEqual((await api.readNodeAutoClaimCandidates(repoId, auth)).candidates, []);
       const all = statements();
       const groups = [all.slice(start, middle), all.slice(middle)];
+      const sessions = groups.map((group) => group.filter((sql) => /^\s*BEGIN[^\n]*READ ONLY/iu.test(sql)).length);
       const counts = groups.map((group) => group.filter((sql) => /\bFROM\s+ha_projection_meta\b/iu.test(sql)).length);
+      const reads = [
+        groups[0].filter((sql) => /\bha_task_snapshots\b/u.test(sql)).length,
+        groups[1].filter((sql) => /\bha_relations\b/u.test(sql)).length,
+      ];
       t.diagnostic(
-        `${phase} PG statements [dispatch, claim] = ${JSON.stringify(groups.map((g) => g.length))}, projection cuts = ${JSON.stringify(counts)}`,
+        `${phase} PG statements [dispatch, claim] = ${JSON.stringify(groups.map((g) => g.length))}, read sessions = ${JSON.stringify(sessions)}, projection cuts = ${JSON.stringify(counts)}, candidate queries = ${JSON.stringify(reads)}`,
       );
-      return counts;
+      return reads;
     };
     assert.ok((await poll("cold")).every((n) => n > 0));
     assert.deepEqual(await poll("warm"), [0, 0]);

@@ -124,6 +124,7 @@ test("polling still requires a fully projected cut and loses continuity on reset
   ])
     assert.equal(cache(() => status(change), "reader", 100).hit, undefined);
 
+  assert.equal(read(), revision(), "an unreadable cut cannot become a hit again at the same head");
   const stale = cache(status, "other", 100);
   const observed = revision();
   append({ type: "future" });
