@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { readProjectionShape } from "./center-shape.mjs";
 import { readTrafficLogs, extractTrafficModel } from "./center-model.mjs";
+import { withWatchdog } from "./watchdog.mjs";
 
 export function defaultTrafficModel() {
   // Calibration only. A measured baseline must supply a model extracted from connection logs.
@@ -177,6 +178,13 @@ export async function runCenterBenchmark({
         const row = await campaign.measureCenter(fixture, () =>
           replayTraffic({ model, fixture, nodes: count, durationMs, bindings }),
         );
+        await awaitReplicaIncrementalCommits({
+          fixture,
+          clients: connected.clients,
+          writeCount: row.write?.count ?? 0,
+          nodes: count,
+          durationMs,
+        });
         report.capacity.push({
           ...row,
           replication: {
@@ -214,6 +222,47 @@ export async function runCenterBenchmark({
   } finally {
     report.recordedTraffic = await fixture.close();
     for (const row of report.capacity) row.wireObservedMethods = report.recordedTraffic?.tagged[row.traceTag] ?? {};
+  }
+}
+
+async function awaitReplicaIncrementalCommits({ fixture, clients, writeCount, nodes, durationMs }) {
+  if (!(writeCount > 0) || clients.length === 0) return;
+  const targetPosition = (await fixture.request("position")).position;
+  const timeoutMs = Math.max(30_000, durationMs * 2);
+  try {
+    await withWatchdog(
+      () =>
+        Promise.allSettled(
+          clients.map((replica) =>
+            replica.waitFor(
+              (state) =>
+                state.closed || ((state.position?.sequence ?? -1) >= targetPosition.sequence && state.commits > 0),
+              `replica incremental commit convergence (seq ${targetPosition.sequence})`,
+            ),
+          ),
+        ),
+      {
+        timeoutMs,
+        label: `replica incremental commit convergence (nodes=${nodes}, seq=${targetPosition.sequence})`,
+      },
+    );
+  } catch (error) {
+    console.error(
+      `CENTER_REPLICA_CONVERGENCE_TIMEOUT\t${JSON.stringify({
+        nodes,
+        targetPosition,
+        writeCount,
+        error: error.message,
+        clients: clients.map(({ state }, index) => ({
+          index,
+          commits: state.commits,
+          frames: state.frames,
+          position: state.position,
+          closed: state.closed,
+          error: state.error?.message ?? null,
+        })),
+      })}`,
+    );
   }
 }
 

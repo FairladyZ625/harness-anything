@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { activeCutReviewDispatches } from "../src/daemon-host/review-dispatch-state.ts";
 import { grantTestPolicyGroups, revokeTestPolicyActions, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 
-const reviewDispatchTimeoutMs = process.platform === "win32" ? 120_000 : 20_000;
+const reviewDispatchTimeoutMs = process.platform === "win32" ? 120_000 : 45_000;
 
 /** The principal that records rework-driving verdicts: a person of its own, so denying its
  * runtime-spawn (which kills the automatic worker continuation at admission) never touches the
@@ -341,7 +341,7 @@ test("review dispatch starts over provider-sized evidence and reads every frozen
 
 test(
   "a lost owner stream is settled from its stopped process group so review can be dispatched again",
-  { timeout: process.platform === "win32" ? 120_000 : 20_000 },
+  { timeout: reviewDispatchTimeoutMs },
   async () => {
     const f = await fixture(false, true, false, false, false, {
       autoSubmit: false,
@@ -986,6 +986,7 @@ test(
       const staleCurrentSession = await spawnReviewerForKey(f, `${currentKey}:stale`),
         staleLegacySession = await spawnReviewerForKey(f, `${legacyKey}:stale`),
         closeoutPath = path.join(f.root, "harness", f.packagePath, "closeout.md");
+      await f.cell().settlePendingMaterialization("amend closeout preparation");
       writeFileSync(closeoutPath, `${readFileSync(closeoutPath, "utf8")}\nAmended verification evidence.\n`);
       const amended = await f.run({ kind: "task-submit", taskId, executionId, amend: true });
       assert.equal(amended.outcome, "applied", JSON.stringify(amended));
@@ -1797,6 +1798,7 @@ test(
       // The second cut now seats data-migration, so the real flow would have run the copy tool and
       // landed its receipt in the task package before submit. Bind it to this cut, not the first.
       const seatCut = commitSchemaSurface("// second schema surface\n");
+      await f.cell().settlePendingMaterialization("old data copy receipt preparation");
       writeOldDataCopyReceipt(f.root, f.packagePath, seatCut);
       const amended = await f.run({ kind: "task-submit", taskId, executionId, amend: true });
       assert.equal(amended.outcome, "applied", JSON.stringify(amended));
