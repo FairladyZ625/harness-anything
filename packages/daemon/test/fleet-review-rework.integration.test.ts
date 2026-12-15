@@ -13,6 +13,7 @@ import { openNodeAutoDispatchLoop, parseNodeAutoDispatchSnapshot } from "../src/
 import { dualSyncFixture, ledgerRevision } from "./fleet-dual-sync.fixture.ts";
 import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { scheduleRuntimePorts, definition } from "./schedule-actions.fixtures.ts";
+import * as fleetSubmitReviewCases from "./fleet-submit-review.cases.ts";
 
 test(
   "edge settlement registers its carried review through the center before terminal outcome",
@@ -860,3 +861,25 @@ test("an explicit --to target routes the review to the healthy node only", { tim
   assert.equal(routedCandidate?.payload.role, "reviewer");
   assert.match(String(routedCandidate?.payload.prompt), /Reviewer node: node-two/u);
 });
+
+// Consolidated from fleet-submit-review.integration.test.ts
+test(
+  "an edge worker credential submits its cut and automatically dispatches its reviewer",
+  { timeout: 90_000 },
+  fleetSubmitReviewCases.case_1,
+);
+test(
+  "the real edge host persists auto-review launch failures and dispatches after explicit retry",
+  { timeout: 120_000 },
+  fleetSubmitReviewCases.case_2,
+);
+test(
+  "hosted edge automatic review publishes and confirms its frozen PR head before launch",
+  { timeout: 90_000 },
+  fleetSubmitReviewCases.case_3,
+);
+test(
+  "hosted edge review resolves hosting credentials when execution uses declare-executor without runtime-session",
+  { timeout: 120_000 },
+  fleetSubmitReviewCases.case_4,
+);

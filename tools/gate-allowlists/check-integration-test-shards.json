@@ -3815,6 +3815,161 @@
         "value": "tools/soak/daemon-soak-fixture.integration.test.mjs",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into tools/scale/center-bench.integration.test.mjs (all 1 test case(s) and 6 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-backup-cut.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-replication.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-center-admission.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-unregister-cuts-session.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-center-owner-ruling.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-write-wait-budget.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-center-relocation-e2e.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-write-wait-budget.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-center-upload-hardening.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-authored-write-forward.integration.test.ts (all 12 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-declaration-lifecycle.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-unregister-cuts-session.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-edge-dispatch-context-dedupe.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-node-materialization.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-gui-replica-scope.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-node-materialization.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-lease-broker.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-runtime-assignment-ownership.integration.test.ts (all 12 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-node-session-status.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-unregister-cuts-session.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-operational-business-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-node-materialization.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-replica-resident-stream.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-replica-edge-hardening.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-repository-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-replication.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-repository-sync.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-replication.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-resume-admission.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-unregister-cuts-session.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-review-restart-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-review-dispatch-forward.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-schedule-claim-race.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-runtime-assignment-ownership.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-schedule-terminal-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-runtime-assignment-ownership.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-sessions-await-token-rotation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-user-token-api.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-settled-identity.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-remote-runtime-control-resilience.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-split-brain.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-write-wait-budget.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-submit-review.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-review-rework.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-terminal-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-remote-runtime-control-resilience.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-transport-replica-sync.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-transport-scale.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-transport-tls-session.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-user-token-api.integration.test.ts (all 15 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-wal-disruption-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-replica-edge-hardening.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-writer-epoch.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fleet-write-wait-budget.integration.test.ts (all 13 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/preset/test/bundled-agent-declarations.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/office-collab-gates.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/preset/test/completion-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/office-collab-gates.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/preset/test/repository-vertical.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/office-collab-gates.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
+      },
+      {
+        "value": "packages/preset/test/vertical-contract-paths.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/preset/test/office-collab-gates.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 14 integration consolidation, task_7617ea81b41909c8ec0780ac86)."
       }
     ],
     "overBudgetFiles": []

@@ -18,6 +18,7 @@ import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-set
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import * as fleetTransportReplicaSyncCases from "./fleet-transport-replica-sync.cases.ts";
 
 type FleetTestSubject = {
   nodeId: string;
@@ -480,3 +481,19 @@ async function waitForVisibleWorktree(
     (await host.run(repoId, { kind: "receipt-show", opId }, binding)).worktree?.state === "verified" ? true : null,
   );
 }
+
+// Consolidated from fleet-transport-replica-sync.integration.test.ts
+test(
+  "resident replica sync and runtime request correlation share one center",
+  { timeout: 180_000 },
+  fleetTransportReplicaSyncCases.case_1,
+);
+test(
+  "a replica stopped during token resolution never enters the session handshake",
+  fleetTransportReplicaSyncCases.case_2,
+);
+test(
+  "a replica stopped while awaiting session.ready releases its connection",
+  { timeout: 10_000 },
+  fleetTransportReplicaSyncCases.case_3,
+);

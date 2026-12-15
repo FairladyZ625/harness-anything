@@ -1,10 +1,12 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { listBundledAgentDeclarationIds, readBundledAgentDeclaration } from "../src/index.ts";
 
-for (const role of ["worker", "reviewer", "commander"] as const)
-  test(`bundled ${role} is a portable identity without skills or provider bindings`, () => {
+export const loop_1_items = ["worker", "reviewer", "commander"] as const;
+type Loop1Item = (typeof loop_1_items)[number];
+export const loop_1_case_1 = (role: Loop1Item): CaseFn => {
+  return () => {
     assert.ok(listBundledAgentDeclarationIds("software/coding").includes(role));
     const agent = readBundledAgentDeclaration(role, "software/coding");
     assert.ok(agent);
@@ -19,16 +21,17 @@ for (const role of ["worker", "reviewer", "commander"] as const)
     assert.equal(agent.permissionMode, undefined);
     assert.deepEqual(agent.prompts ?? [], []);
     assert.doesNotMatch(agent.instructions, /harness|skills?\/|\/Users\/|[A-Z]:\\|provider|codex|claude/iu);
-  });
+  };
+};
 
-test("live acceptance makes missing business evidence and Standing-Policy violations blocking even at medium risk", () => {
+export const case_1: CaseFn = () => {
   const reviewer = readBundledAgentDeclaration("closeout-reviewer", "software/coding");
   assert.ok(reviewer);
   assert.match(reviewer.instructions, /live-acceptance-proof.*changes_requested.*business.*Standing-Policy/u);
   assert.match(reviewer.instructions, /independentNode.*fresh session/u);
-});
+};
 
-test("bundled agent ids are enumerable and every offered id resolves to a bundled declaration", () => {
+export const case_2: CaseFn = () => {
   const ids = listBundledAgentDeclarationIds("software/coding");
   assert.ok(ids.includes("closeout-reviewer"), `bundled face must offer the default reviewer: ${ids.join(", ")}`);
   for (const id of ids) assert.ok(readBundledAgentDeclaration(id, "software/coding")?.id === id);
@@ -42,4 +45,4 @@ test("bundled agent ids are enumerable and every offered id resolves to a bundle
   // dec_42EB7B8F636C12381A447E52A3/CH1: unknown or empty verticals never fall back to software/coding agents.
   assert.deepEqual(listBundledAgentDeclarationIds("unknown/vertical"), []);
   assert.equal(readBundledAgentDeclaration("closeout-reviewer", "unknown/vertical"), null);
-});
+};

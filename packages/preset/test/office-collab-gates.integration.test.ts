@@ -24,6 +24,10 @@ import { compileRepoTaskBootstrap, createPresetProcessService, runPresetAction }
 import { waitFor } from "./preset-process-service.fixtures.ts";
 import { git } from "./preset-resolver.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import * as completionMigrationCases from "./completion-migration.cases.ts";
+import * as repositoryVerticalCases from "./repository-vertical.cases.ts";
+import * as bundledAgentDeclarationsCases from "./bundled-agent-declarations.cases.ts";
+import * as verticalContractPathsCases from "./vertical-contract-paths.cases.ts";
 
 const sha256 = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
 
@@ -565,3 +569,57 @@ test("frozen preset process executes office/collab gates: red blocks completion 
     removeTempRepository(rootDir);
   }
 });
+
+// Consolidated from completion-migration.integration.test.ts
+test(
+  "offline CLI converts the historical declaration without changing the source; unknown formats stay rejected",
+  completionMigrationCases.case_1,
+);
+test("offline CLI converts an installed profile that still overrides codeDoc", completionMigrationCases.case_2);
+test("offline CLI converts an old repository declaration that still stores codeDoc", completionMigrationCases.case_3);
+
+// Consolidated from repository-vertical.test.ts
+test(
+  "repository default shares discovery, scaffold, task freeze and live preset inventory",
+  repositoryVerticalCases.case_1,
+);
+test(
+  "repository acceptance rejects unknown IDs, unknown sources, duplicate IDs and builtin overrides",
+  repositoryVerticalCases.case_2,
+);
+test(
+  "upgrade compatibility: pre-existing local office/collab vertical shadows builtin without blocking software/coding or other verticals",
+  repositoryVerticalCases.case_3,
+);
+test(
+  "Python entrypoints report unsupported interpreter before spawning for frozen and live runs",
+  repositoryVerticalCases.case_4,
+);
+
+// Consolidated from bundled-agent-declarations.test.ts
+for (const role of bundledAgentDeclarationsCases.loop_1_items) {
+  test(
+    `bundled ${role} is a portable identity without skills or provider bindings`,
+    bundledAgentDeclarationsCases.loop_1_case_1(role),
+  );
+}
+test(
+  "live acceptance makes missing business evidence and Standing-Policy violations blocking even at medium risk",
+  bundledAgentDeclarationsCases.case_1,
+);
+test(
+  "bundled agent ids are enumerable and every offered id resolves to a bundled declaration",
+  bundledAgentDeclarationsCases.case_2,
+);
+
+// Consolidated from vertical-contract-paths.integration.test.ts
+test(
+  "validate, discovery, and create materialization accept one compiled custom vertical source",
+  verticalContractPathsCases.case_1,
+);
+for (const counterexample of verticalContractPathsCases.loop_1_items) {
+  test(
+    `all three compiled vertical consumers fail closed on ${counterexample.name}`,
+    verticalContractPathsCases.loop_1_case_1(counterexample),
+  );
+}

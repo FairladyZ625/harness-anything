@@ -16,6 +16,10 @@ import { localAuthFixture } from "./fleet-tls-session.fixture.ts";
 import { initHarnessRepo, scheduleRuntimePorts } from "./schedule-actions.fixtures.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import * as fleetCenterRelocationE2eCases from "./fleet-center-relocation-e2e.cases.ts";
+import * as fleetCenterOwnerRulingCases from "./fleet-center-owner-ruling.cases.ts";
+import * as fleetWriterEpochCases from "./fleet-writer-epoch.cases.ts";
+import * as fleetSplitBrainCases from "./fleet-split-brain.cases.ts";
 
 // A mutating center round trip settles when the single-writer queue applies the operation, so the
 // edge's write sessions carry the configured center wait budget instead of the read path's flat
@@ -192,3 +196,76 @@ test("edge write round trips wait out a briefly stalled center", { timeout: 120_
     removeTempRepository(root);
   }
 });
+
+// Consolidated from fleet-center-relocation-e2e.integration.test.ts
+test(
+  "M1-M4 relocation exports, activates, repoints, and manually promotes a complete edge replica",
+  { timeout: 360_000 },
+  fleetCenterRelocationE2eCases.case_1,
+);
+test(
+  "Switchover Slice 1: RPO=0 negative control, Phase 1 crash fencing + oldEpoch+2 rollback, history/log-window preservation, and A -> B -> A round-trip",
+  { timeout: 360_000 },
+  fleetCenterRelocationE2eCases.case_2,
+);
+
+// Consolidated from fleet-center-owner-ruling.integration.test.ts
+for (const reviewer of fleetCenterOwnerRulingCases.loop_1_items) {
+  test(
+    reviewer
+      ? "a center owner can abandon an unreachable reviewer after an amended cut"
+      : "a center owner ruling durably closes an unreachable edge attempt without claiming a physical stop",
+    { timeout: 120_000 },
+    fleetCenterOwnerRulingCases.loop_1_case_1(reviewer),
+  );
+}
+test(
+  "edge cancel exhausts the current reviewer fallback after the local stream is lost",
+  { timeout: 60_000 },
+  fleetCenterOwnerRulingCases.case_1,
+);
+test(
+  "same-node owner ruling forwards to center when local session is dead and its dispatch credential is rejected, while keeping live-process and coordinator guards",
+  { timeout: 120_000 },
+  fleetCenterOwnerRulingCases.case_2,
+);
+
+// Consolidated from fleet-writer-epoch.integration.test.ts
+test("legacy writer epochs require explicit migration before current-layout reads", fleetWriterEpochCases.case_1);
+test(
+  "writer-epoch migration isolates an unreadable repo floor and rejects empty legacy databases",
+  fleetWriterEpochCases.case_2,
+);
+test("persistent writer epochs allocate monotonically and fence a stale holder", fleetWriterEpochCases.case_3);
+test(
+  "per-repository epoch databases import legacy floors and then retire the old source",
+  fleetWriterEpochCases.case_4,
+);
+test(
+  "remote-edge lease allocation with ledger floor zero stays above a legacy epoch of 42",
+  fleetWriterEpochCases.case_5,
+);
+test("SQLite acceptance verifies the writer epoch before committing events and outcomes", fleetWriterEpochCases.case_6);
+test("two concurrent processes take over monotonically after a prior holder exits", fleetWriterEpochCases.case_7);
+test("retiring the current row preserves the historical epoch high watermark", fleetWriterEpochCases.case_8);
+test("append fences for distinct repositories do not contend on one shared write lock", fleetWriterEpochCases.case_9);
+test("append transaction serializes takeover before rejecting the next stale write", fleetWriterEpochCases.case_10);
+test(
+  "remote-center takeover preserves the committed SQLite outcome without prepared publication refs",
+  fleetWriterEpochCases.case_11,
+);
+test(
+  "a lease taken before registration floors at the restored ledger's recorded writer epoch",
+  fleetWriterEpochCases.case_12,
+);
+test(
+  "cold-import writer epoch is a floor and never permits an equal-epoch holder or stale writer",
+  fleetWriterEpochCases.case_13,
+);
+
+// Consolidated from fleet-split-brain.integration.test.ts
+test(
+  "an old center cannot persist a late write after a successor raises the writer epoch",
+  { timeout: 60_000 },
+  fleetSplitBrainCases.case_1,
+);

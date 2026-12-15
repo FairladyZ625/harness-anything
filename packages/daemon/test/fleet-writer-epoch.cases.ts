@@ -1,4 +1,3 @@
-// harness-test-tier: integration
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -6,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   compileTaskLifecycleWrite,
@@ -122,7 +122,7 @@ function seedFrozenLegacyWriterEpochSample(stateRoot: string): void {
   }
 }
 
-test("legacy writer epochs require explicit migration before current-layout reads", () => {
+export const case_1: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-cli-migrate-")),
     userRoot = path.join(root, "user"),
     stateRoot = path.join(userRoot, "fleet");
@@ -182,9 +182,9 @@ test("legacy writer epochs require explicit migration before current-layout read
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
-test("writer-epoch migration isolates an unreadable repo floor and rejects empty legacy databases", () => {
+export const case_2: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-partial-migrate-")),
     userRoot = path.join(root, "user"),
     stateRoot = path.join(userRoot, "fleet");
@@ -247,7 +247,7 @@ test("writer-epoch migration isolates an unreadable repo floor and rejects empty
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
 function childEpoch(
   source: string,
@@ -280,7 +280,7 @@ function childEpoch(
   });
 }
 
-test("persistent writer epochs allocate monotonically and fence a stale holder", () => {
+export const case_3: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-"));
   try {
     const first = openPersistentWriterEpoch({
@@ -342,9 +342,9 @@ test("persistent writer epochs allocate monotonically and fence a stale holder",
     closeWriterEpochFenceDescriptors();
     removeTempRepository(root);
   }
-});
+};
 
-test("per-repository epoch databases import legacy floors and then retire the old source", () => {
+export const case_4: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-fresh-"));
   try {
     seedLegacyWriterEpochDatabase(root, {
@@ -387,9 +387,9 @@ test("per-repository epoch databases import legacy floors and then retire the ol
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
-test("remote-edge lease allocation with ledger floor zero stays above a legacy epoch of 42", () => {
+export const case_5: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-edge-legacy-"));
   try {
     seedLegacyWriterEpochDatabase(root, {
@@ -409,9 +409,9 @@ test("remote-edge lease allocation with ledger floor zero stays above a legacy e
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
-test("SQLite acceptance verifies the writer epoch before committing events and outcomes", async () => {
+export const case_6: CaseFn = async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-worker-fence-")),
     repo = probeRepo(root),
     stateRoot = path.join(root, "state"),
@@ -456,9 +456,9 @@ test("SQLite acceptance verifies the writer epoch before committing events and o
     closeWriterEpochFenceDescriptors();
     removeTempRepository(root);
   }
-});
+};
 
-test("two concurrent processes take over monotonically after a prior holder exits", async () => {
+export const case_7: CaseFn = async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-race-"));
   try {
     const source = path.resolve("packages/storage/src/writer-epoch.ts"),
@@ -473,7 +473,7 @@ test("two concurrent processes take over monotonically after a prior holder exit
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
 function appendWorkerTask(store: ReturnType<typeof makeTaskEventStore>, revision: number): void {
   const event = workerTaskCreated(revision);
@@ -525,7 +525,7 @@ function workerTaskCreated(revision: number): TaskEventV1 {
   };
 }
 
-test("retiring the current row preserves the historical epoch high watermark", () => {
+export const case_8: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-floor-"));
   try {
     const first = openPersistentWriterEpoch({ stateRoot: root, holderId: "center" }),
@@ -549,9 +549,9 @@ test("retiring the current row preserves the historical epoch high watermark", (
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
-test("append fences for distinct repositories do not contend on one shared write lock", async () => {
+export const case_9: CaseFn = async () => {
   // Causal regression for the CI-only "database is locked" doc-submit rejection: every
   // repository's append used to take its fence transaction on one writer-epochs.sqlite, so a
   // repository could exhaust busy_timeout waiting behind unrelated repositories' appends.
@@ -606,9 +606,9 @@ test("append fences for distinct repositories do not contend on one shared write
     assert.equal(await holderExit, 0, `holder child failed: ${holderErrors}`);
     removeTempRepository(root);
   }
-});
+};
 
-test("append transaction serializes takeover before rejecting the next stale write", async () => {
+export const case_10: CaseFn = async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-append-gap-")),
     repo = probeRepo(root),
     stateRoot = path.join(root, "state");
@@ -677,9 +677,9 @@ test("append transaction serializes takeover before rejecting the next stale wri
       .catch((error: unknown) => assert.equal((error as { readonly code?: string }).code, "materialization_failed"));
     removeTempRepository(root);
   }
-});
+};
 
-test("remote-center takeover preserves the committed SQLite outcome without prepared publication refs", async () => {
+export const case_11: CaseFn = async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-prepared-")),
     repo = probeRepo(root),
     stateRoot = path.join(root, "state");
@@ -767,9 +767,9 @@ test("remote-center takeover preserves the committed SQLite outcome without prep
     await oldCell?.close();
     removeTempRepository(root);
   }
-});
+};
 
-test("a lease taken before registration floors at the restored ledger's recorded writer epoch", () => {
+export const case_12: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-writer-epoch-restore-floor-")),
     repo = probeRepo(root),
     _initialized = activateEmptyCanonicalGeneration({ repoId: "probe-repo", rootInput: repo }),
@@ -793,9 +793,9 @@ test("a lease taken before registration floors at the restored ledger's recorded
     store.close();
     removeTempRepository(root);
   }
-});
+};
 
-test("cold-import writer epoch is a floor and never permits an equal-epoch holder or stale writer", () => {
+export const case_13: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-import-writer-floor-")),
     repo = probeRepo(root),
     _initialized = activateEmptyCanonicalGeneration({ repoId: "probe-repo", rootInput: repo }),
@@ -827,4 +827,4 @@ test("cold-import writer epoch is a floor and never permits an equal-epoch holde
     store.close();
     removeTempRepository(root);
   }
-});
+};

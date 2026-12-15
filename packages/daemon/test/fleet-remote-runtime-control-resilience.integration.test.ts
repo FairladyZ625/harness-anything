@@ -38,6 +38,8 @@ import {
   waitForCenterSessionCondition,
   waitForProviderBound,
 } from "./fleet-remote-runtime-control.fixture.ts";
+import * as fleetTerminalRecoveryCases from "./fleet-terminal-recovery.cases.ts";
+import * as fleetSettledIdentityCases from "./fleet-settled-identity.cases.ts";
 
 test(
   "F11/F14/F15: Center fences controlReceipt against persisted request, rejects conflicting terminal receipts, and accepts authorized late receipts on cancelled task-bound sessions without breaking N-1 reducer",
@@ -882,4 +884,35 @@ test(
       { ...localAuth, connectionSignal: AbortSignal.timeout(30_000) },
     );
   },
+);
+
+// Consolidated from fleet-terminal-recovery.integration.test.ts
+test(
+  "edge terminal task settlement rejects a changed node owner",
+  { timeout: 120_000 },
+  fleetTerminalRecoveryCases.case_1,
+);
+for (const restart of fleetTerminalRecoveryCases.loop_1_items) {
+  test(
+    `edge terminal outcome recovers after center disconnect (restart=${restart})`,
+    { timeout: 120_000 },
+    fleetTerminalRecoveryCases.loop_1_case_1(restart),
+  );
+}
+test(
+  "edge sync / reconcile settles an exited task runtime after its 12h execution credential expired",
+  { timeout: 120_000 },
+  fleetTerminalRecoveryCases.case_2,
+);
+
+// Consolidated from fleet-settled-identity.integration.test.ts
+test(
+  "legal control: an archived settled dispatch has no edge-local execution identity",
+  { timeout: 120_000 },
+  fleetSettledIdentityCases.case_1,
+);
+test(
+  "terminal scope refusal precedes local identity retirement and the strict entry refusal",
+  { timeout: 120_000 },
+  fleetSettledIdentityCases.case_2,
 );

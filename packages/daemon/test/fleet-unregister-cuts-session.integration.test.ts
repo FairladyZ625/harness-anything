@@ -24,6 +24,10 @@ import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-comman
 import { lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
 import { fleetFixture, rawPeer, replicaQuota } from "./fleet-tls-session.fixture.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
+import * as fleetDeclarationLifecycleCases from "./fleet-declaration-lifecycle.cases.ts";
+import * as fleetNodeSessionStatusCases from "./fleet-node-session-status.cases.ts";
+import * as fleetResumeAdmissionCases from "./fleet-resume-admission.cases.ts";
+import * as fleetCenterAdmissionCases from "./fleet-center-admission.cases.ts";
 
 // A settled unregistration is the center cutting the node's live sessions, not a per-frame question.
 // These cases cover repository metadata and the upload/ack family, plus a handshake still awaiting
@@ -559,3 +563,62 @@ test("node retirement reports only that node's held lifecycle reservations in a 
     await store.drain();
   });
 });
+
+// Consolidated from fleet-declaration-lifecycle.integration.test.ts
+test(
+  "remote-edge CLI completes a baseline lifecycle with independent review and interactive consent",
+  { timeout: 120_000 },
+  fleetDeclarationLifecycleCases.case_1,
+);
+
+// Consolidated from fleet-node-session-status.integration.test.ts
+test(
+  "real TLS session facts survive disconnect and restart, isolate nodes, and preserve the latest failure",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_1,
+);
+test(
+  "authenticated replication rejection preserves the upgrade code and timestamp",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_2,
+);
+test(
+  "fleet overview is a viewer Policy action and repository-read alone cannot authorize it",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_3,
+);
+test(
+  "an edge-reported center upgrade failure keeps its code in the center overview",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_4,
+);
+test(
+  "pre-observation nodes are offline without inventing build, online time or failures",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_5,
+);
+test(
+  "a connected replica waiting for install ACK exposes its exact phase and progress time",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_6,
+);
+test(
+  "a rejected interactive session is visible before any slot ACK and creates no backup",
+  { timeout: 60_000 },
+  fleetNodeSessionStatusCases.case_7,
+);
+
+// Consolidated from fleet-resume-admission.integration.test.ts
+test(
+  "center resume admission retains source identity and consumes it once across two TLS sessions of the lease-holding node",
+  { timeout: 60_000 },
+  fleetResumeAdmissionCases.case_1,
+);
+
+// Consolidated from fleet-center-admission.integration.test.ts
+test(
+  "upload staging follows a repo that attaches after the listener started",
+  { timeout: 30_000 },
+  fleetCenterAdmissionCases.case_1,
+);
+test("upload staging is refused once an attached repo detaches", { timeout: 30_000 }, fleetCenterAdmissionCases.case_2);

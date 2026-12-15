@@ -1,9 +1,9 @@
-// harness-test-tier: integration
 import { waitForDurableValue } from "../../../tools/fixtures/event-arrival.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { submissionDigest } from "@harness-anything/kernel";
 
@@ -13,8 +13,10 @@ import { appendRuntimeWorkerRecord, readDispatchStream } from "../src/daemon-hos
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { scheduleRuntimePorts, definition } from "./schedule-actions.fixtures.ts";
 
-for (const persistedIdentity of ["valid", "expired", "foreign-person"] as const)
-  test(`edge restart recovers carried reviewer identity (${persistedIdentity})`, { timeout: 120_000 }, async (t) => {
+export const loop_1_items = ["valid", "expired", "foreign-person"] as const;
+type Loop1Item = (typeof loop_1_items)[number];
+export const loop_1_case_1 = (persistedIdentity: Loop1Item): CaseFn => {
+  return async (t) => {
     const fixture = await dualSyncFixture(scheduleRuntimePorts().runtimeInstances());
     t.after(() => fixture.close());
     const created = await fixture.createTask(
@@ -230,4 +232,5 @@ for (const persistedIdentity of ["valid", "expired", "foreign-person"] as const)
       "approved",
       "review settlement accepts the JSON packet together with its Markdown report",
     );
-  });
+  };
+};

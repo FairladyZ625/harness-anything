@@ -1,4 +1,3 @@
-// harness-test-tier: integration
 // TC-FLEET-CHAOS-02 (design: harness/tasks/task_0f452959ff91b5dcaa78604f61-fleet/artifacts/
 // fleet-concurrency-test-design.md §3.2): two edge nodes release their claims for the same Schedule
 // occurrence through one barrier; the center's single write queue must admit exactly one holder,
@@ -17,7 +16,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import { type TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { type ScheduleEventV1 } from "@harness-anything/kernel";
 import { fleetNodeOwners } from "./fleet-store.fixture.ts";
@@ -37,128 +37,116 @@ const repoId = "schedule-claim-race",
 
 type ClaimResult = Awaited<ReturnType<typeof runFleetScheduleCommandClient>>;
 
-test(
-  "two edges claim one Schedule occurrence concurrently and exactly one holds it",
-  { timeout: 90_000 },
-  async (t) => {
-    const fixture = await claimRaceFixture(t),
-      before = fixture.eventCount(),
-      gate = Promise.withResolvers<void>(),
-      alphaOpId = randomUUID(),
-      betaOpId = randomUUID(),
-      claims = [
-        claimAfter(gate.promise, fixture, "edge-alpha", occurrenceKey, alphaOpId),
-        claimAfter(gate.promise, fixture, "edge-beta", occurrenceKey, betaOpId),
-      ];
-    gate.resolve();
-    const [alpha, beta] = await Promise.all(claims);
+export const case_1: CaseFn = async (t) => {
+  const fixture = await claimRaceFixture(t),
+    before = fixture.eventCount(),
+    gate = Promise.withResolvers<void>(),
+    alphaOpId = randomUUID(),
+    betaOpId = randomUUID(),
+    claims = [
+      claimAfter(gate.promise, fixture, "edge-alpha", occurrenceKey, alphaOpId),
+      claimAfter(gate.promise, fixture, "edge-beta", occurrenceKey, betaOpId),
+    ];
+  gate.resolve();
+  const [alpha, beta] = await Promise.all(claims);
 
-    // Strict exclusivity: one applied, one rejected for single flight. Neither outcome may be
-    // "applied" twice, and the loser must carry a code the edge runtime can act on.
-    const results = [
-        { nodeId: "edge-alpha", result: alpha },
-        { nodeId: "edge-beta", result: beta },
-      ],
-      winners = results.filter(({ result }) => result.outcome === "applied"),
-      losers = results.filter(({ result }) => result.outcome !== "applied");
-    assert.equal(winners.length, 1, JSON.stringify(results.map(({ nodeId, result }) => [nodeId, result])));
-    assert.equal(losers.length, 1, JSON.stringify(results.map(({ nodeId, result }) => [nodeId, result])));
-    assert.equal(losers[0]!.result.outcome, "op_rejected");
-    assert.equal(
-      losers[0]!.result.code,
-      "schedule_single_flight_active",
-      "the loser is told the occurrence is taken, not handed a generic failure",
-    );
+  // Strict exclusivity: one applied, one rejected for single flight. Neither outcome may be
+  // "applied" twice, and the loser must carry a code the edge runtime can act on.
+  const results = [
+      { nodeId: "edge-alpha", result: alpha },
+      { nodeId: "edge-beta", result: beta },
+    ],
+    winners = results.filter(({ result }) => result.outcome === "applied"),
+    losers = results.filter(({ result }) => result.outcome !== "applied");
+  assert.equal(winners.length, 1, JSON.stringify(results.map(({ nodeId, result }) => [nodeId, result])));
+  assert.equal(losers.length, 1, JSON.stringify(results.map(({ nodeId, result }) => [nodeId, result])));
+  assert.equal(losers[0]!.result.outcome, "op_rejected");
+  assert.equal(
+    losers[0]!.result.code,
+    "schedule_single_flight_active",
+    "the loser is told the occurrence is taken, not handed a generic failure",
+  );
 
-    // The holder the winner observed is the node that actually claimed: no cross-node claim.
-    const winner = winners[0]!,
-      winnerOpId = winner.nodeId === "edge-alpha" ? alphaOpId : betaOpId,
-      claimed = activeRun(winner.result);
-    assert.equal(claimed.nodeId, winner.nodeId, "the recorded holder is the node that won");
-    assert.match(claimed.claimFence, /^claim_[0-9a-f]{24}$/u);
-    // Both requests carry their own random correlation id (never a repo/schedule/session string),
-    // while the occurrence business key is action.idempotencyKey. The center therefore derives one
-    // occurrence identity for the tick; single flight, not occurrence identity, rejects the loser.
-    assert.notEqual(alphaOpId, betaOpId, "each request has its own operation id");
-    for (const opId of [alphaOpId, betaOpId]) {
-      assert.match(opId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
-      assert.equal(opId.includes(repoId) || opId.includes(scheduleId) || opId.includes(occurrenceKey), false);
-    }
-    const expected = expectedOccurrenceId(occurrenceKey);
-    assert.equal(
-      claimed.occurrenceId,
-      expected,
-      "both edges carry the same business key, so the center derives one occurrence",
-    );
+  // The holder the winner observed is the node that actually claimed: no cross-node claim.
+  const winner = winners[0]!,
+    winnerOpId = winner.nodeId === "edge-alpha" ? alphaOpId : betaOpId,
+    claimed = activeRun(winner.result);
+  assert.equal(claimed.nodeId, winner.nodeId, "the recorded holder is the node that won");
+  assert.match(claimed.claimFence, /^claim_[0-9a-f]{24}$/u);
+  // Both requests carry their own random correlation id (never a repo/schedule/session string),
+  // while the occurrence business key is action.idempotencyKey. The center therefore derives one
+  // occurrence identity for the tick; single flight, not occurrence identity, rejects the loser.
+  assert.notEqual(alphaOpId, betaOpId, "each request has its own operation id");
+  for (const opId of [alphaOpId, betaOpId]) {
+    assert.match(opId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+    assert.equal(opId.includes(repoId) || opId.includes(scheduleId) || opId.includes(occurrenceKey), false);
+  }
+  const expected = expectedOccurrenceId(occurrenceKey);
+  assert.equal(
+    claimed.occurrenceId,
+    expected,
+    "both edges carry the same business key, so the center derives one occurrence",
+  );
 
-    // One canonical claim event, not two: a losing attempt writes no schedule event.
-    assert.equal(fixture.eventCount(), before + 1, "the race appended exactly one canonical event");
-    assert.deepEqual(fixture.claimEvents(), [claimed.claimFence]);
+  // One canonical claim event, not two: a losing attempt writes no schedule event.
+  assert.equal(fixture.eventCount(), before + 1, "the race appended exactly one canonical event");
+  assert.deepEqual(fixture.claimEvents(), [claimed.claimFence]);
 
-    // Idempotent replay of the winner's own key: same action content, same occurrence, same fence.
-    const replay = await fixture.claim(winner.nodeId, occurrenceKey, winnerOpId);
-    assert.equal(replay.outcome, "applied", JSON.stringify(replay));
-    assert.equal(activeRun(replay).claimFence, claimed.claimFence, "a retry replays the winning fence");
-    assert.equal(fixture.eventCount(), before + 1, "a replayed claim appends nothing");
+  // Idempotent replay of the winner's own key: same action content, same occurrence, same fence.
+  const replay = await fixture.claim(winner.nodeId, occurrenceKey, winnerOpId);
+  assert.equal(replay.outcome, "applied", JSON.stringify(replay));
+  assert.equal(activeRun(replay).claimFence, claimed.claimFence, "a retry replays the winning fence");
+  assert.equal(fixture.eventCount(), before + 1, "a replayed claim appends nothing");
 
-    // The caller may lose the response and only keep its request opId. receipt-show must resolve
-    // the committed canonical receipt through the listener's correlation map.
-    const recovered = await fixture.receipt(winner.nodeId, winnerOpId);
-    assert.equal(recovered.outcome, "applied", JSON.stringify(recovered));
-    assert.equal(recovered.opId, winner.result.receipt?.opId);
+  // The caller may lose the response and only keep its request opId. receipt-show must resolve
+  // the committed canonical receipt through the listener's correlation map.
+  const recovered = await fixture.receipt(winner.nodeId, winnerOpId);
+  assert.equal(recovered.outcome, "applied", JSON.stringify(recovered));
+  assert.equal(recovered.opId, winner.result.receipt?.opId);
 
-    // Reusing the same frame opId for a different business intent is a different request. If the
-    // center still used frame.opId as the business key it would replay the winner's applied
-    // receipt; it must instead reach the Schedule single-flight check and reject.
-    const reused = await fixture.claim(winner.nodeId, `${occurrenceKey}:different-intent`, winnerOpId);
-    assert.equal(reused.outcome, "op_rejected", JSON.stringify(reused));
-    assert.equal(reused.code, "schedule_single_flight_active");
-    assert.equal(fixture.eventCount(), before + 1, "a different intent under the same frame opId appends nothing");
-  },
-);
+  // Reusing the same frame opId for a different business intent is a different request. If the
+  // center still used frame.opId as the business key it would replay the winner's applied
+  // receipt; it must instead reach the Schedule single-flight check and reject.
+  const reused = await fixture.claim(winner.nodeId, `${occurrenceKey}:different-intent`, winnerOpId);
+  assert.equal(reused.outcome, "op_rejected", JSON.stringify(reused));
+  assert.equal(reused.code, "schedule_single_flight_active");
+  assert.equal(fixture.eventCount(), before + 1, "a different intent under the same frame opId appends nothing");
+};
 
-test(
-  "a losing edge's retry with its own key is still refused while the winner holds the occurrence",
-  { timeout: 90_000 },
-  async (t) => {
-    const fixture = await claimRaceFixture(t);
-    const winner = await fixture.claim("edge-alpha", occurrenceKey, randomUUID()),
-      fence = activeRun(winner).claimFence,
-      heldEvents = fixture.eventCount();
-    // A different idempotency key is a different occurrence, but single flight counts occurrences of
-    // the Schedule, so the second attempt must not start work next to the live one.
-    const retried = await fixture.claim("edge-beta", `${occurrenceKey}:retry`);
-    assert.equal(retried.outcome, "op_rejected", JSON.stringify(retried));
-    assert.equal(retried.code, "schedule_single_flight_active");
-    assert.equal(fixture.eventCount(), heldEvents, "a refused claim appends no event");
-    assert.deepEqual(fixture.claimEvents(), [fence]);
-  },
-);
+export const case_2: CaseFn = async (t) => {
+  const fixture = await claimRaceFixture(t);
+  const winner = await fixture.claim("edge-alpha", occurrenceKey, randomUUID()),
+    fence = activeRun(winner).claimFence,
+    heldEvents = fixture.eventCount();
+  // A different idempotency key is a different occurrence, but single flight counts occurrences of
+  // the Schedule, so the second attempt must not start work next to the live one.
+  const retried = await fixture.claim("edge-beta", `${occurrenceKey}:retry`);
+  assert.equal(retried.outcome, "op_rejected", JSON.stringify(retried));
+  assert.equal(retried.code, "schedule_single_flight_active");
+  assert.equal(fixture.eventCount(), heldEvents, "a refused claim appends no event");
+  assert.deepEqual(fixture.claimEvents(), [fence]);
+};
 
-test(
-  "a previous-version schedule frame without the business key keeps the old frame-opId dedup semantics",
-  { timeout: 90_000 },
-  async (t) => {
-    const fixture = await claimRaceFixture(t),
-      legacyOpId = randomUUID(),
-      legacyAction = { kind: "schedule-run-now", scheduleId, scheduledFor } as const;
-    // The previous protocol shape carried the occurrence key in frame.opId; the center keeps that
-    // old source only for frames that cannot express action.idempotencyKey.
-    const accepted = await fixture.command("edge-alpha", legacyAction, legacyOpId);
-    assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
-    const claimed = activeRun(accepted);
-    assert.equal(claimed.occurrenceId, expectedOccurrenceId(legacyOpId));
-    // Same shape and same request id: the old semantics replay the same business occurrence.
-    const replayed = await fixture.command("edge-alpha", legacyAction, legacyOpId);
-    assert.equal(replayed.outcome, "applied", JSON.stringify(replayed));
-    assert.equal(activeRun(replayed).claimFence, claimed.claimFence, "the old shape still dedups on frame.opId");
-    // A different request id is a different old-style business key, so it does not replay; it
-    // reaches the Schedule single-flight check and is rejected while the first claim is live.
-    const second = await fixture.command("edge-alpha", legacyAction, randomUUID());
-    assert.equal(second.outcome, "op_rejected", JSON.stringify(second));
-    assert.equal(second.code, "schedule_single_flight_active");
-  },
-);
+export const case_3: CaseFn = async (t) => {
+  const fixture = await claimRaceFixture(t),
+    legacyOpId = randomUUID(),
+    legacyAction = { kind: "schedule-run-now", scheduleId, scheduledFor } as const;
+  // The previous protocol shape carried the occurrence key in frame.opId; the center keeps that
+  // old source only for frames that cannot express action.idempotencyKey.
+  const accepted = await fixture.command("edge-alpha", legacyAction, legacyOpId);
+  assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
+  const claimed = activeRun(accepted);
+  assert.equal(claimed.occurrenceId, expectedOccurrenceId(legacyOpId));
+  // Same shape and same request id: the old semantics replay the same business occurrence.
+  const replayed = await fixture.command("edge-alpha", legacyAction, legacyOpId);
+  assert.equal(replayed.outcome, "applied", JSON.stringify(replayed));
+  assert.equal(activeRun(replayed).claimFence, claimed.claimFence, "the old shape still dedups on frame.opId");
+  // A different request id is a different old-style business key, so it does not replay; it
+  // reaches the Schedule single-flight check and is rejected while the first claim is live.
+  const second = await fixture.command("edge-alpha", legacyAction, randomUUID());
+  assert.equal(second.outcome, "op_rejected", JSON.stringify(second));
+  assert.equal(second.code, "schedule_single_flight_active");
+};
 
 function claimAfter(
   gate: Promise<void>,

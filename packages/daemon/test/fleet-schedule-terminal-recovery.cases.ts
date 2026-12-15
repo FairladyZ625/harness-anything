@@ -1,11 +1,11 @@
-// harness-test-tier: integration
 import { waitForDurableValue } from "../../../tools/fixtures/event-arrival.ts";
 import assert from "node:assert/strict";
 import { makeTaskEventReader } from "@harness-anything/storage";
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { appendRuntimeWorkerRecord, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
@@ -18,8 +18,10 @@ import { fleetFixture, localAuthFixture } from "./fleet-runtime-recovery.fixture
 import { definition, initHarnessRepo, scheduleRuntimePorts } from "./schedule-actions.fixtures.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
 
-for (const restart of [false, true])
-  test(`Schedule terminal settlement recovers on its claim (restart=${restart})`, { timeout: 60_000 }, async (t) => {
+export const loop_1_items = [false, true];
+type Loop1Item = (typeof loop_1_items)[number];
+export const loop_1_case_1 = (restart: Loop1Item): CaseFn => {
+  return async (t) => {
     const installation = {
       installationId: definition.installationId,
       kindId: definition.kindId,
@@ -368,4 +370,5 @@ for (const restart of [false, true])
       "a reader node without owner stream reads the full uploaded schedule result while offline",
     );
     t.diagnostic(`B offline schedule report bytes=${Buffer.byteLength(reportBody)} from the accepted result cut`);
-  });
+  };
+};

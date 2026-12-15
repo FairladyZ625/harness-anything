@@ -1,4 +1,3 @@
-// harness-test-tier: integration
 // TC-FLEET-CHAOS-03 (design: harness/tasks/task_0f452959ff91b5dcaa78604f61-fleet/artifacts/
 // fleet-concurrency-test-design.md §3.3): a replication connection cut inside a content object must
 // leave the edge mirror at its last durable ACK, and the next session must catch the same mirror up
@@ -14,7 +13,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { connect, createServer, type TLSSocket } from "node:tls";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { DatabaseSync } from "node:sqlite";
 import { makeTaskProjectionReader } from "@harness-anything/storage";
 
@@ -180,136 +180,132 @@ async function cuttingRelay(
   };
 }
 
-test(
-  "a replication cut inside a content object leaves the mirror at its ACK and the next session catches up exactly once",
-  { timeout: 180_000 },
-  async (t) => {
-    const fixture: FleetReplicationFixture = await fleetReplicationFixture(t);
-    await seedCenterData(fixture, seededTask);
-    await fixture.openCenter();
+export const case_1: CaseFn = async (t) => {
+  const fixture: FleetReplicationFixture = await fleetReplicationFixture(t);
+  await seedCenterData(fixture, seededTask);
+  await fixture.openCenter();
 
-    // The edge installs its baseline through the relay; the cut targets a later artifact, so the
-    // object travels as `replica.object` instead of inside the base backup.
-    const relay = await cuttingRelay(fixture.centerPort(), fixture.cert, fixture.key);
-    t.after(() => relay.close());
-    const cutEdge = fixture.startEdge("edge-one", { port: relay.port }),
-      installed = await cutEdge.waitForEvent("installed"),
-      ledgerPath = String(installed.ledgerPath),
-      cutGenerationId = readReplicaGenerationId(cutEdge.mirrorRoot),
-      objectRoot = objectRootOf(cutEdge.mirrorRoot),
-      beforeCut = mirrorPosition(ledgerPath),
-      eventsBeforeCut = eventRows(ledgerPath);
+  // The edge installs its baseline through the relay; the cut targets a later artifact, so the
+  // object travels as `replica.object` instead of inside the base backup.
+  const relay = await cuttingRelay(fixture.centerPort(), fixture.cert, fixture.key);
+  t.after(() => relay.close());
+  const cutEdge = fixture.startEdge("edge-one", { port: relay.port }),
+    installed = await cutEdge.waitForEvent("installed"),
+    ledgerPath = String(installed.ledgerPath),
+    cutGenerationId = readReplicaGenerationId(cutEdge.mirrorRoot),
+    objectRoot = objectRootOf(cutEdge.mirrorRoot),
+    beforeCut = mirrorPosition(ledgerPath),
+    eventsBeforeCut = eventRows(ledgerPath);
 
-    writeFileSync(path.join(fixture.repo, "big.bin"), artifactBytes);
-    const added = await fixture.centerRun({
-      kind: "task-artifact-add",
-      taskId: seededTask.taskId,
-      source: "big.bin",
-      destination: "reports/big.bin",
-    });
-    assert.equal(added.outcome, "applied", JSON.stringify(added));
-    assert.ok(fixture.eventCount() > beforeCut.revision, "the center accepted the artifact event");
+  writeFileSync(path.join(fixture.repo, "big.bin"), artifactBytes);
+  const added = await fixture.centerRun({
+    kind: "task-artifact-add",
+    taskId: seededTask.taskId,
+    source: "big.bin",
+    destination: "reports/big.bin",
+  });
+  assert.equal(added.outcome, "applied", JSON.stringify(added));
+  assert.ok(fixture.eventCount() > beforeCut.revision, "the center accepted the artifact event");
 
-    const failure = await cutEdge.waitForEvent("error", 60_000);
-    await cutEdge.exited;
-    const cutPoint = await relay.cut;
-    assert.ok(cutPoint.bytes > 0);
-    // A peer that goes away mid-object is not a center fault. The listener must treat the sender's
-    // EPIPE/ECONNRESET as the session ending, exactly like a closed socket, not report it as a
-    // center error that hides real handler failures in the same log.
+  const failure = await cutEdge.waitForEvent("error", 60_000);
+  await cutEdge.exited;
+  const cutPoint = await relay.cut;
+  assert.ok(cutPoint.bytes > 0);
+  // A peer that goes away mid-object is not a center fault. The listener must treat the sender's
+  // EPIPE/ECONNRESET as the session ending, exactly like a closed socket, not report it as a
+  // center error that hides real handler failures in the same log.
+  assert.deepEqual(
+    fixture.transportErrors,
+    [],
+    `a peer disconnect must not be reported as a center failure: ${JSON.stringify(fixture.transportErrors)}`,
+  );
+
+  // Durability boundary: the cut advanced neither the sequence nor the revision, applied no commit,
+  // and left no received object file behind.
+  assert.equal(
+    failure.code,
+    null,
+    `the receiver reports a transport failure, not an invented domain code: ${JSON.stringify(failure)}`,
+  );
+  assert.match(String(failure.message), /closed|abort|drop|lost/iu, String(failure.message));
+  assert.deepEqual(mirrorPosition(ledgerPath), beforeCut, "the cut advanced neither sequence nor revision");
+  assert.equal(eventRows(ledgerPath), eventsBeforeCut, "no partially received object was applied");
+  assert.deepEqual(stagedFiles(cutEdge.mirrorRoot), [], "the half-received object was removed, not published");
+  const digest = createHash("sha256").update(artifactBytes).digest("hex"),
+    partialObject = path.join(objectRoot, digest.slice(0, 2), digest.slice(2));
+  assert.equal(existsSync(partialObject), false, "the content-addressed object was never published");
+
+  // The cut session began with no generation, so its own start carried position null (a base
+  // backup). The resume claim under test is the *next* session's frame.
+  assert.deepEqual(
+    relay.startPositions,
+    [null],
+    "the cut session was the first: it started from no generation, so no resume was skipped",
+  );
+
+  // Reconnect the same mirror to the real center; the edge resumes from its last durable ACK.
+  const replacement = await cuttingRelay(fixture.centerPort(), fixture.cert, fixture.key);
+  t.after(() => replacement.close());
+  const resumed = fixture.startEdge("edge-one", { retry: true, port: replacement.port }),
+    resume = await resumed.waitForEvent("resumed");
+  assert.equal(
+    (resume.position as { sequence: number }).sequence,
+    beforeCut.sequence,
+    "the resumed generation was reopened at the durable position",
+  );
+  await waitForState(
+    () => replacement.startPositions.length === 1,
+    "the resumed session to send its replica.start",
+    60_000,
+  );
+  assert.equal(
+    replacement.startPositions[0]?.sequence,
+    beforeCut.sequence,
+    `the wire frame names the durable ACK, so the center replays the suffix instead of the whole log: ${JSON.stringify(replacement.startPositions)}`,
+  );
+  const centerRevision = makeTaskProjectionReader({ rootDir: fixture.repo }).withSession(
+      (queries) => queries.readCut().watermark,
+    ),
+    centerSequence = centerSequenceOf(fixture.ledgerPath);
+  await waitForState(
+    () => {
+      try {
+        return mirrorPosition(ledgerPath).revision === centerRevision;
+      } catch {
+        return false;
+      }
+    },
+    "the resumed mirror to reach the center revision",
+    120_000,
+  );
+  assert.equal(
+    resumed.events.filter((event) => event.event === "backup-header").length,
+    0,
+    "an in-window resume replays the suffix instead of re-packaging the repository",
+  );
+  assert.equal(
+    readReplicaGenerationId(cutEdge.mirrorRoot),
+    cutGenerationId,
+    "the resume kept the installed generation instead of replacing it with a fresh base backup",
+  );
+
+  // Exactly-once, byte-identical convergence.
+  assert.deepEqual(readFileSync(partialObject), artifactBytes, "the object arrived byte-identical to the center's");
+  const mirrored = new DatabaseSync(ledgerPath, { readOnly: true });
+  try {
+    mirrored.exec("PRAGMA busy_timeout=5000");
     assert.deepEqual(
-      fixture.transportErrors,
+      mirrored.prepare("SELECT op_id, COUNT(*) AS n FROM event GROUP BY op_id HAVING n > 1").all(),
       [],
-      `a peer disconnect must not be reported as a center failure: ${JSON.stringify(fixture.transportErrors)}`,
+      "the resumed replay applied every canonical op exactly once",
     );
-
-    // Durability boundary: the cut advanced neither the sequence nor the revision, applied no commit,
-    // and left no received object file behind.
-    assert.equal(
-      failure.code,
-      null,
-      `the receiver reports a transport failure, not an invented domain code: ${JSON.stringify(failure)}`,
-    );
-    assert.match(String(failure.message), /closed|abort|drop|lost/iu, String(failure.message));
-    assert.deepEqual(mirrorPosition(ledgerPath), beforeCut, "the cut advanced neither sequence nor revision");
-    assert.equal(eventRows(ledgerPath), eventsBeforeCut, "no partially received object was applied");
-    assert.deepEqual(stagedFiles(cutEdge.mirrorRoot), [], "the half-received object was removed, not published");
-    const digest = createHash("sha256").update(artifactBytes).digest("hex"),
-      partialObject = path.join(objectRoot, digest.slice(0, 2), digest.slice(2));
-    assert.equal(existsSync(partialObject), false, "the content-addressed object was never published");
-
-    // The cut session began with no generation, so its own start carried position null (a base
-    // backup). The resume claim under test is the *next* session's frame.
-    assert.deepEqual(
-      relay.startPositions,
-      [null],
-      "the cut session was the first: it started from no generation, so no resume was skipped",
-    );
-
-    // Reconnect the same mirror to the real center; the edge resumes from its last durable ACK.
-    const replacement = await cuttingRelay(fixture.centerPort(), fixture.cert, fixture.key);
-    t.after(() => replacement.close());
-    const resumed = fixture.startEdge("edge-one", { retry: true, port: replacement.port }),
-      resume = await resumed.waitForEvent("resumed");
-    assert.equal(
-      (resume.position as { sequence: number }).sequence,
-      beforeCut.sequence,
-      "the resumed generation was reopened at the durable position",
-    );
-    await waitForState(
-      () => replacement.startPositions.length === 1,
-      "the resumed session to send its replica.start",
-      60_000,
-    );
-    assert.equal(
-      replacement.startPositions[0]?.sequence,
-      beforeCut.sequence,
-      `the wire frame names the durable ACK, so the center replays the suffix instead of the whole log: ${JSON.stringify(replacement.startPositions)}`,
-    );
-    const centerRevision = makeTaskProjectionReader({ rootDir: fixture.repo }).withSession(
-        (queries) => queries.readCut().watermark,
-      ),
-      centerSequence = centerSequenceOf(fixture.ledgerPath);
-    await waitForState(
-      () => {
-        try {
-          return mirrorPosition(ledgerPath).revision === centerRevision;
-        } catch {
-          return false;
-        }
-      },
-      "the resumed mirror to reach the center revision",
-      120_000,
-    );
-    assert.equal(
-      resumed.events.filter((event) => event.event === "backup-header").length,
-      0,
-      "an in-window resume replays the suffix instead of re-packaging the repository",
-    );
-    assert.equal(
-      readReplicaGenerationId(cutEdge.mirrorRoot),
-      cutGenerationId,
-      "the resume kept the installed generation instead of replacing it with a fresh base backup",
-    );
-
-    // Exactly-once, byte-identical convergence.
-    assert.deepEqual(readFileSync(partialObject), artifactBytes, "the object arrived byte-identical to the center's");
-    const mirrored = new DatabaseSync(ledgerPath, { readOnly: true });
-    try {
-      mirrored.exec("PRAGMA busy_timeout=5000");
-      assert.deepEqual(
-        mirrored.prepare("SELECT op_id, COUNT(*) AS n FROM event GROUP BY op_id HAVING n > 1").all(),
-        [],
-        "the resumed replay applied every canonical op exactly once",
-      );
-    } finally {
-      mirrored.close();
-    }
-    assert.equal(eventRows(ledgerPath), centerRevision, "no canonical event was lost across the cut");
-    assert.equal(mirrorPosition(ledgerPath).sequence, centerSequence, "the mirror log equals the center head");
-    assert.deepEqual(stagedFiles(resumed.mirrorRoot), [], "the successful replay left no staging debris");
-  },
-);
+  } finally {
+    mirrored.close();
+  }
+  assert.equal(eventRows(ledgerPath), centerRevision, "no canonical event was lost across the cut");
+  assert.equal(mirrorPosition(ledgerPath).sequence, centerSequence, "the mirror log equals the center head");
+  assert.deepEqual(stagedFiles(resumed.mirrorRoot), [], "the successful replay left no staging debris");
+};
 
 /** The published replica generation id; a re-backup installs a new one. */
 function readReplicaGenerationId(mirrorRoot: string): string {

@@ -1,8 +1,8 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import { type TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { sha256Text, type AgentDefinitionSnapshot } from "@harness-anything/kernel";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
@@ -44,7 +44,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-test("Fleet repository sync", async (suite) => {
+export const case_1: CaseFn = async (suite) => {
   // Event replay starts before the lease is taken. All later cases use the same
   // execution and replica, with distinct document paths and request ids.
   const fixture = await fleetFixture(suite, ["tasks/task-fleet-fleet"], [], "local", undefined, undefined, false);
@@ -796,4 +796,4 @@ test("Fleet repository sync", async (suite) => {
       assert.equal(prompt.split("Owner answer to worker escalation").length - 1, 1);
     },
   );
-});
+};

@@ -28,6 +28,7 @@ import {
   writeFleetEdgeConfig,
 } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { waitForFleetPublication } from "./fleet-store.fixture.ts";
+import * as fleetCenterUploadHardeningCases from "./fleet-center-upload-hardening.cases.ts";
 
 function evidence(receipt: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(String(receipt.evidence));
@@ -961,4 +962,66 @@ test(
     assert.equal(((replayed.dispatches as Record<string, unknown>[]) ?? [])[0]?.outcome, "already_dispatched");
     assert.equal(launchCount, 1);
   },
+);
+
+// Consolidated from fleet-center-upload-hardening.integration.test.ts
+test(
+  "upload begin and chunk require the node owner's repository-read grant",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_1,
+);
+test(
+  "a chunk may never write past the declared upload size",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_2,
+);
+test(
+  "upload declarations above the wire bound are invalid frames",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_3,
+);
+test(
+  "one node cannot hold more than its share of active uploads across sessions",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_4,
+);
+test(
+  "an unauthenticated connection is cut after the hello window",
+  { timeout: 15_000 },
+  fleetCenterUploadHardeningCases.case_5,
+);
+test(
+  "rotating the claimed node id cannot refill the hello failure budget",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_6,
+);
+test(
+  "a third party's failed hellos do not lock a node out from another source",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_7,
+);
+test(
+  "completed uploads release recovery capacity while finish replay remains idempotent",
+  { timeout: 60_000 },
+  fleetCenterUploadHardeningCases.case_8,
+);
+test(
+  "startup heals 64 historical completed records and preserves an interrupted durable prefix",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_9,
+);
+test(
+  "recovery window errors and center status name receiving and staged occupancy",
+  { timeout: 30_000 },
+  fleetCenterUploadHardeningCases.case_10,
+);
+test(
+  "a retried command stages the same claim identity and replays at the center",
+  { timeout: 60_000 },
+  fleetCenterUploadHardeningCases.case_11,
+);
+test(
+  "each attempt-scoped publish keeps its own claim for identical bytes",
+  { timeout: 60_000 },
+  fleetCenterUploadHardeningCases.case_12,
 );
