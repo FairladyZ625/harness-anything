@@ -3445,6 +3445,251 @@
         "value": "packages/daemon/test/queued-authorization-current-cut.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/orphan-runtime-recovery.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/rbac-external-credentials.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/remote-proxy.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/rbac-health-cli.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/remote-proxy.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/read-cost-observability.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/read-stopgap-performance.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/receipt-no-write-settlement.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-old-data-copy-gate.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/registry-wal-restart.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/sqlite-repo-cell.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/relation-action.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/rejection-next-actions.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/replica-generation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/replication-core.integration.test.ts (all 11 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/replication-stream.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/replication-core.integration.test.ts (all 11 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/report-size-limit.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-old-data-copy-gate.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/repository-base-ref.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts (all 3 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/resident-ceo-event-cursor.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/resident-ceo-delegation.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/retired-settings-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts (all 3 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/review-consent.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/review-independence-diagnostics.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/review-dispatch-failure-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/review-independence-diagnostics.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/review-waiver-notice.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/review-independence-diagnostics.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/schedule-actions.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-fleet-agent-claim.integration.test.ts (all 21 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/scheduler-attached-wakeup.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-builtin-executor.test.ts (all 5 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/schedules-gui-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/schedule-builtin-executor.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/session-identity-writes.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/remote-proxy.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/settings-entity-initialization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts (all 8 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/snapshot-pack-wire.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/read-stopgap-performance.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/snapshot-resume.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/read-stopgap-performance.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/sqlite-shadow.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/sqlite-repo-cell.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/squad-action.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/vertical-preset-decoupling.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/stacked-task-start.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/todo.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/stalled-review-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/review-independence-diagnostics.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/storage-migration-action.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/sqlite-repo-cell.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/stream-reconnect-bound.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/remote-proxy.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/studio-capabilities.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/vertical-preset-decoupling.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/temp-fixture-cleanup.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/sqlite-repo-cell.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/temp-fixture-storage-cleanup.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/sqlite-repo-cell.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/terminal-awaits-retirement.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/terminal-host.integration.test.ts (all 8 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/terminal-relay.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/terminal-host.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/token-usage-detail-multi-center.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/worker-catalog-reads.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/transport-shutdown.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/remote-proxy.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/unix-socket-path.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/socket-owner-boundary.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/verification-receipt-witness.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-old-data-copy-gate.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/vertical-declaration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/vertical-preset-decoupling.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/vertical-script-actions.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/vertical-preset-decoupling.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/wait-handoff-successor.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/worker-catalog-reads.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/windows-process-group.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/socket-owner-boundary.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/work-create-edge-forward.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/todo.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/work-decision-create.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/todo.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/work-task-list-cli.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/todo.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/workspace-scope-read.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/socket-owner-boundary.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/workspace-text-port.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/socket-owner-boundary.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/worktree-ledger-link.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/socket-owner-boundary.integration.test.ts (all 18 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/worktree-private-readset.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/socket-owner-boundary.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/daemon/test/write-queue-external-calls.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/terminal-host.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
       }
     ],
     "overBudgetFiles": []
