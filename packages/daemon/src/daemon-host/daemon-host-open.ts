@@ -31,6 +31,7 @@ import {
 import { openRuntimeZombieReaper, reapLocalZombieSessions } from "./runtime-zombie-reaper.ts";
 /** @daemon-transport-authority Host composition and RepoCell ownership. */
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
   enforceRepoStorageBackend,
@@ -198,6 +199,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   };
   // Daemon-close lifetime: parked waits and in-flight edge forwarding/retry stop here.
   const closeController = new AbortController();
+  const daemonInstanceId = randomUUID();
   const skillEvalProduction = openSkillEvalProduction({
     userRoot: input.userRoot,
     ...input.skillEval,
@@ -1688,6 +1690,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       });
       const refreshEdgeReplicaStatus = (): void => refreshRepoReplicaStatus(repo.repoId);
       const task = runFleetReplicaSync({
+        daemonInstanceId,
         readAccessToken,
         hostname: config.host,
         port: config.port,
