@@ -1795,6 +1795,111 @@
         "value": "packages/daemon/test/task-write-id-prefix.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/doc-path-round-trip.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-b.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/doc-sync-artifact-opaque.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/doc-sync-slice-a.test.ts, doc-sync-slice-a-artifacts-upgrades.test.ts, and doc-sync-slice-b.test.ts; all 18 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-consumer-contract.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-action-explain-contract.integration.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-kind-content-declared.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-content-lifecycle.integration.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-kind-lifecycle.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-content-lifecycle.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-kind-write-resolution.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-content-lifecycle.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-read-fold-scan.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-action-explain-contract.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-rematerialize.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-action-explain-contract.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/entity-write-conflicts.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-durability-recovery.integration.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-bootstrap-owner-person.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-bootstrap-worktree-setup.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-cell-lock-release.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-cell-lock.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts; all 7 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-cell-settings.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-bootstrap-configure-only.test.ts; all 9 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-read-isolation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-cell-latch-recovery.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-read-p99.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-cell-latch-recovery.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/repo-read-replica-pin.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/repo-cell-latch-recovery.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/submit-publication-review.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-pre-write.integration.test.ts; all 10 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/submit-review-cli.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-old-data-copy-gate.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/submit-review-dispatch.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-risk-manifest.integration.test.ts; all 18 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/submit-task-worktree-documents.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/submit-old-data-copy-gate.integration.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
       }
     ],
     "overBudgetFiles": []
