@@ -143,6 +143,33 @@ describe("等待耗时与执行耗时", () => {
     expect(board).toContain("repo.agentRuntime.sessions.await");
     expect(board).not.toContain("text-status-blocked");
   });
+
+  it("将 wait:true 的 repo.events.read 归入 waits 而不污染慢操作排行或分位，同步慢读仍入 ops", () => {
+    const stats = statsFor([
+      {
+        event: "request",
+        transport: "fleet-tls",
+        method: "repo.events.read",
+        command: "repo.events.read",
+        at: "2026-12-15T01:00:00.000Z",
+        durationMs: 25_050,
+        wait: true,
+      },
+      {
+        event: "request",
+        transport: "fleet-tls",
+        method: "repo.events.read",
+        command: "repo.events.read",
+        at: "2026-12-15T01:00:30.000Z",
+        durationMs: 1_850,
+      },
+    ]);
+    expect(stats.waits).toMatchObject([{ command: "repo.events.read", count: 1, maxMs: 25_050 }]);
+    expect(stats.ops).toMatchObject([{ command: "repo.events.read", count: 1, maxMs: 1_850 }]);
+    expect(stats.p50Ms).toBe(1_850);
+    expect(stats.p95Ms).toBe(1_850);
+    expect(stats.maxMs).toBe(1_850);
+  });
 });
 
 it.each(["zh-CN", "en-US"] as const)(

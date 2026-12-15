@@ -9,6 +9,7 @@ import {
   observeDaemonOperation,
 } from "../daemon-operation.ts";
 import { commandClassForAction, commandDescriptorForAction } from "../protocol/daemon-protocol.contract.ts";
+import { isDaemonWaitRequest } from "../protocol/json-rpc-dispatch-support.ts";
 import { createFleetDeliveryDrain } from "../../fleet-sync/fleet/center-delivery-drain.ts";
 import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS, ResourceBudgetExceeded } from "./resource-budget.ts";
 import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-environment-io.ts";
@@ -1784,7 +1785,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     if (!scope) return runHandle();
     const startedAt = Date.now(),
       method = "method" in frame ? String(frame.method) : frame.schema,
-      repoId = "repoId" in frame ? String(frame.repoId) : null;
+      repoId = "repoId" in frame ? String(frame.repoId) : null,
+      wait = isDaemonWaitRequest(method, "payload" in frame ? frame.payload : undefined);
     let recorded = false,
       replyBytes = 0,
       businessOk = true,
@@ -1801,6 +1803,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         repoId,
         actor: `node:${nodeId}`,
         nodeId,
+        wait,
         frameReceivedAt: startedAt,
         handlerStartedAt: startedAt,
         repliedAt,
