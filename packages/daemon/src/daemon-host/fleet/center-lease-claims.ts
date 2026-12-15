@@ -1,5 +1,5 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { consumeKnownError, sha256Bytes } from "@harness-anything/kernel";
 
@@ -64,11 +64,16 @@ export function claimGeneration(context: Pick<FleetLeaseClaimsContext, "claimGen
  * Unfinished uploads are never reclaimed here, including a rename interrupted before persistence.
  */
 export function reclaimConsumedClaims(context: FleetLeaseClaimsContext, repoId: string): void {
+  const staged: [string, Upload][] = [];
+  for (const entry of Object.entries(context.state.uploads)) {
+    if (entry[1].repoId === repoId && entry[1].descriptor) staged.push(entry);
+  }
+  if (staged.length === 0) return;
+  const claimsDir = context.safeLocal(repoId, "doc-sync-claims");
+  const existingClaims = existsSync(claimsDir) ? new Set(readdirSync(claimsDir)) : new Set<string>();
   let released = false;
-  for (const [uploadId, upload] of Object.entries(context.state.uploads)) {
-    if (upload.repoId !== repoId || !upload.descriptor) continue;
-    const claim = path.join(context.safeLocal(repoId, "doc-sync-claims"), path.basename(upload.descriptor.ref));
-    if (existsSync(claim)) continue;
+  for (const [uploadId, upload] of staged) {
+    if (!upload.descriptor || existingClaims.has(path.basename(upload.descriptor.ref))) continue;
     delete context.state.uploads[uploadId];
     if (context.claimGenerations) delete context.claimGenerations[uploadId];
     released = true;
@@ -216,25 +221,29 @@ export function discardOwnedClaims(
   }[],
   expectedGenerations?: ReadonlyMap<string, number>,
 ): void {
+  if (changes.length === 0) return;
+  const targetRefs = new Set(changes.map((change) => change.candidate.ref));
+  let claimsDir: string | null | undefined;
   let released = false;
   for (const [uploadId, upload] of Object.entries(context.state.uploads)) {
     if (
       upload.nodeId !== nodeId ||
       upload.repoId !== repoId ||
       !upload.descriptor ||
-      !changes.some((change) => change.candidate.ref === upload.descriptor?.ref)
+      !targetRefs.has(upload.descriptor.ref)
     )
       continue;
     if (expectedGenerations?.has(uploadId) && claimGeneration(context, uploadId) !== expectedGenerations.get(uploadId))
       continue;
     try {
-      const claim = path.join(
-        context.safeLocal(upload.repoId, "doc-sync-claims"),
-        path.basename(upload.descriptor.ref),
-      );
-      if (existsSync(claim)) /* @gate-identity state-store/document.fleet-claim-cleanup */ unlinkSync(claim);
+      if (claimsDir === undefined) claimsDir = context.safeLocal(repoId, "doc-sync-claims");
+      if (claimsDir !== null) {
+        const claim = path.join(claimsDir, path.basename(upload.descriptor.ref));
+        if (existsSync(claim)) /* @gate-identity state-store/document.fleet-claim-cleanup */ unlinkSync(claim);
+      }
     } catch (error) {
       consumeKnownError(error);
+      if (claimsDir === undefined) claimsDir = null;
     }
     try {
       const part = context.uploadPath(uploadId, upload);
