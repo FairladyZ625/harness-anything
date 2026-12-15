@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAutoPollCache } from "../src/daemon-host/node-auto-dispatch.ts";
 import type { RepoCellStatus } from "../src/daemon-host/repo-cell-types.ts";
-import { trackPollEligibility } from "../src/daemon-host/repo-cell-write-poll.ts";
+import type { CanonicalEventStore } from "@harness-anything/kernel";
+import { guardRepoCellWriteStore } from "../src/daemon-host/repo-cell-write-authorization.ts";
+import { pollStatus } from "../src/daemon-host/repo-cell-write-poll.ts";
 
 const heartbeat = {
   schema: "agent-runtime-event/v1",
@@ -15,18 +17,18 @@ const kb = { schema: "kb-document-event/v1", type: "kb_document_upserted", paylo
 
 function openPollFixture() {
   let revision = 10;
-  const tracker = trackPollEligibility(() => ({
+  const store = {
     append: ({ event }) => {
       if (event.opId === "reject") throw new Error("append failed");
       return { event, revision: event.workspaceRevision } as never;
     },
-    appendRejection: () => assert.fail(),
-    pruneReplicationLog: () => assert.fail(),
-  }));
-  const open = () => tracker.canonicalWriter!({ writerFence: () => assert.fail() });
-  const writer = open();
+  } as CanonicalEventStore;
+  let writer = guardRepoCellWriteStore(store, "repo");
+  const open = () => {
+    writer = guardRepoCellWriteStore(store, "repo");
+  };
   const status = (overrides: Partial<RepoCellStatus> = {}) =>
-    tracker.publish({
+    pollStatus(writer, {
       repoId: "repo",
       mode: "remote-center",
       state: "attached",

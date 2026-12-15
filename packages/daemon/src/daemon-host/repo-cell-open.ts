@@ -85,7 +85,7 @@ import { reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
 import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-runtime.ts";
 
 import { withWriterEpochFenceDescriptor } from "@harness-anything/storage";
-import { trackPollEligibility } from "./repo-cell-write-poll.ts";
+import { pollStatus } from "./repo-cell-write-poll.ts";
 import { repoCellLatchedMessage } from "./repo-cell-latched-message.ts";
 import { backupRepo, drillRepoBackup } from "./repo-all-purge.ts";
 import { makeRepoCellFleetBackup } from "./repo-cell-fleet-backup.ts";
@@ -101,13 +101,11 @@ export async function openRepoWriterCell(
   input: RepoCellOpenInput,
   lock: Awaited<ReturnType<typeof acquireWorkspaceLock>>,
 ): Promise<Omit<RepoCell, "terminal">> {
-  const polls = trackPollEligibility(input.canonicalWriter);
   const resolvedUserRoot = input.userRoot ?? input.runtimeDaemonRoute?.userRoot;
   input = {
     ...input,
     ...(resolvedUserRoot === undefined ? {} : { userRoot: resolvedUserRoot }),
     storage: nodeMaterializationStorage(input),
-    canonicalWriter: polls.canonicalWriter,
   };
   const rootDir = input.rootDir,
     mode = input.mode ?? "local",
@@ -1199,9 +1197,9 @@ export async function openRepoWriterCell(
   };
   const api = createRepoCellApi(apiContext),
     status = api.status;
+  Object.defineProperty(api, "status", { value: () => pollStatus(store, status()) });
   api.liveRuntimeActivity = (runtimeSessionId: string) => runtimeSpawner.runtimeHandleActivity(runtimeSessionId);
   return Object.assign(api, {
-    status: () => polls.publish(status()),
     backup,
     pruneReplicationLog,
     fleetBackup: makeRepoCellFleetBackup(apiContext, input.storage),

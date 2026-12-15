@@ -5,6 +5,7 @@ import { nodeMaterializationStorage } from "./node-materialization-settings.ts";
 import { readRuntimeCanAttach } from "./agent-runtime-read.ts";
 import { readCanonicalEventPage, taskListQueryFromPayload } from "@harness-anything/application/queries";
 import {
+  leaseIsEffective,
   type CanonicalEventReadRequest,
   type TaskClaimScope,
   type TaskProjection,
@@ -783,13 +784,16 @@ export function makeRepoReadRuntime(
           const page = projection.list(options);
           for (const { snapshot } of page.rows) {
             const lease = snapshot.lease;
-            if (lease && lease.phase !== "orphaned" && lease.phase !== "released")
+            if (lease && leaseIsEffective(lease))
               leaseExpiresAtMs = Math.min(leaseExpiresAtMs, Date.parse(lease.expiresAt));
           }
           return page;
         };
+        const timedProjection = new Proxy(projection, {
+          get: (target, property, receiver) => (property === "list" ? list : Reflect.get(target, property, receiver)),
+        });
         const basis = {
-          ...readNodeAutoClaimTaskBasisFromProjection(Object.create(projection, { list: { value: list } }), basisQuery),
+          ...readNodeAutoClaimTaskBasisFromProjection(timedProjection, basisQuery),
           leaseExpiresAtMs,
         };
         if (cacheKey !== null && basis.candidates.status === "ready")
