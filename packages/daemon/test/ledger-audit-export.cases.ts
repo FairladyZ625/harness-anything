@@ -1,11 +1,11 @@
-// harness-test-tier: integration
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
 import {
   createAuditChainAccumulator,
   reviewDigest,
@@ -39,7 +39,6 @@ import { actor, evidence, initRepo } from "./task-surface.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 type Cell = Awaited<ReturnType<typeof openRepoCell>>;
-
 const binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
 const reviewerBinding = withPolicyGroup(
   {
@@ -51,7 +50,6 @@ const reviewerBinding = withPolicyGroup(
   },
   "maintainer",
 );
-
 async function withCell(
   name: string,
   clock: () => string,
@@ -78,8 +76,7 @@ async function withCell(
     removeTempRepository(rootDir);
   }
 }
-
-test("ledger-audit-export paginates canonical events, enforces cursor bounds & revision contiguity, and bounds UTC date reads", async () => {
+export const case_1: CaseFn = async () => {
   let currentTime = "2026-11-20T10:00:00.000Z";
   await withCell(
     "export-pages",
@@ -254,9 +251,8 @@ test("ledger-audit-export paginates canonical events, enforces cursor bounds & r
       assert.equal(gapExport.code, "audit_revision_gap");
     },
   );
-});
-
-test("task-delivery-certificate exports verifiable native, external-resolution, and sibling-resolution certificates and rejects non-done", async () => {
+};
+export const case_2: CaseFn = async () => {
   await withCell(
     "delivery-cert",
     () => "2026-11-21T08:00:00.000Z",
@@ -561,9 +557,8 @@ test("task-delivery-certificate exports verifiable native, external-resolution, 
       }
     },
   );
-});
-
-test("DM-04 & DM-05: historical imported done task and non-normalized review/consent timestamps verify across hot read and cold rebuild", async () => {
+};
+export const case_3: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-audit-dm04-dm05-"));
   try {
     execFileSync("git", ["init", "-q"], { cwd: rootDir });
@@ -791,9 +786,8 @@ test("DM-04 & DM-05: historical imported done task and non-normalized review/con
   } finally {
     removeTempRepository(rootDir);
   }
-});
-
-test("DM-06: readAuditExportPage records effectiveFromRevision, capped effectiveToRevision, and cursorTruncated on --cursor date windows", async () => {
+};
+export const case_4: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-audit-dm06-cursor-"));
   try {
     initRepo(rootDir);
@@ -1090,4 +1084,4 @@ test("DM-06: readAuditExportPage records effectiveFromRevision, capped effective
   } finally {
     removeTempRepository(rootDir);
   }
-});
+};
