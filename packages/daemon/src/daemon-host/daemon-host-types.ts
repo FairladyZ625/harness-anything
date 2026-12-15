@@ -310,7 +310,9 @@ export interface DaemonHost {
     ) => Promise<Record<string, unknown>>;
     readonly edgeRuntime: (payload: JsonObject, auth: DaemonAuthenticationContext) => Promise<Record<string, unknown>>;
   };
-  readonly status: () => {
+  /** Read a live attachment without assembling the daemon-wide registry, build and projection cuts. */
+  status(query: { readonly attachment: string }): { readonly repos: readonly RepoCellStatus[] };
+  status(): {
     readonly daemonId: string;
     readonly pid: number;
     readonly startedAt: string;

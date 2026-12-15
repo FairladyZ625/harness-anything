@@ -259,10 +259,14 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     }
     return retention;
   };
+  const attachedRoot = (repoId: string) =>
+    options.host
+      .status({ attachment: repoId })
+      .repos.find((repo) => repo.repoId === repoId && repo.state === "attached")?.rootDir;
   const repoRoot = (repoId: string) => {
-    const found = options.host.status().repos.find((repo) => repo.repoId === repoId && repo.state === "attached");
-    if (!found) throw new FleetFault("repo_unavailable", `Repo ${repoId} is unavailable.`, true);
-    return found.rootDir;
+    const root = attachedRoot(repoId);
+    if (root === undefined) throw new FleetFault("repo_unavailable", `Repo ${repoId} is unavailable.`, true);
+    return root;
   };
   const readReplicationHead = (repoId: string) => {
     const shared = wakeHub.peekStore(repoId);
@@ -373,11 +377,10 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   ): void => pinCachedBackupRetention(cached, (pos) => retentionFor(cached.repoId).pin(pos), position);
   const inspectCachedBackup = (cached: CachedBackup, activeStore?: ReturnType<typeof openFleetStorage>) => {
     const { repoId } = cached;
-    const repo = activeStore
-      ? null
-      : options.host.status().repos.find((row) => row.repoId === repoId && row.state === "attached");
+    const rootDir = activeStore ? undefined : attachedRoot(repoId);
     const store =
-      activeStore ?? (repo && openFleetStorage({ rootDir: repo.rootDir, repoId, storage: options.storage?.[repoId] }));
+      activeStore ??
+      (rootDir === undefined ? undefined : openFleetStorage({ rootDir, repoId, storage: options.storage?.[repoId] }));
     if (!store) return { head: null, available: true };
     try {
       const head = store.replicationPosition();
@@ -1011,13 +1014,9 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     }
   };
   const versionWarnings = new Map<string, string>();
-  // Every frame after the hello belongs to one TLS session, and that session's hello named the
-  // interactive client Identity minted its human token under. Carrying it here means each branch
-  // inherits the session's client instead of re-deriving one per frame (the center audits `azp`).
   const nodeContext = async (nodeId: string, repoId: string, accessToken?: string) => {
-    const node = { nodeId, repoId, accessToken };
     repoRoot(repoId);
-    return node;
+    return { nodeId, repoId, accessToken };
   };
   const assertFrameEpoch = (repoId: string, provided: number): void => {
     const current = currentEpochFor(repoId);

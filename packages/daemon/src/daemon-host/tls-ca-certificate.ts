@@ -47,9 +47,13 @@ export function rootCaFromCertificateChain(value: string, now = Date.now()): str
   return root.toString();
 }
 
+// Node caches and freezes these two stores for the lifetime of this isolate.
+// Share their immutable union, including across per-frame authority adapters.
+let roots: readonly string[] | undefined;
+
 /** Node's "default" bundle includes NODE_EXTRA_CA_CERTS; keep edge login on bundled and OS roots only. */
 export function systemCaCertificates(): readonly string[] {
-  return [...new Set([...getCACertificates("bundled"), ...getCACertificates("system")])];
+  return (roots ??= Object.freeze([...new Set([...getCACertificates("bundled"), ...getCACertificates("system")])]));
 }
 
 /** RFC 6066 forbids IP literals in TLS SNI; tunnelled IP targets verify X.509 iPAddress SANs directly. */

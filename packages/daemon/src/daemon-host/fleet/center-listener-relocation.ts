@@ -72,6 +72,11 @@ export function readListenerCenterRelocated(
   return fence;
 }
 
+function throwIfCenterMoved(options: FleetCenterOptions, repoId: string, control = false): void {
+  const moved = readListenerCenterRelocated(options, repoId, control);
+  if (moved) throw centerMovedFleetFault(moved);
+}
+
 export function readListenerCenterMigrating(
   options: FleetCenterOptions,
   repoId: string | undefined,
@@ -122,8 +127,7 @@ export function openCenterRelocationEpochs(
     acquireWriterEpoch =
       options.writerEpochLease ??
       ((repoId: string) => {
-        const moved = readListenerCenterRelocated(options, repoId);
-        if (moved) throw centerMovedFleetFault(moved);
+        throwIfCenterMoved(options, repoId);
         if (readListenerCenterMigrating(options, repoId)) throw centerMigratingFleetFault(repoId);
         const rootDir = options.host?.status?.().repos.find((repo) => repo.repoId === repoId)?.rootDir;
         return writerEpoch.acquire(repoId, readLedgerWriterEpoch(repoId, rootDir, options.storage?.[repoId]));
@@ -140,8 +144,7 @@ export function openCenterRelocationEpochs(
   // advances the shared state. Reading the latest row here would let a stale
   // process silently adopt its successor's epoch and defeat fencing.
   const ownedEpochFor = (repoId: string) => {
-      const moved = readListenerCenterRelocated(options, repoId);
-      if (moved) throw centerMovedFleetFault(moved);
+      throwIfCenterMoved(options, repoId);
       const owned = ownedEpochs.get(repoId);
       if (owned) return owned;
       const acquired = acquireWriterEpoch(repoId);
@@ -175,16 +178,15 @@ export function createCenterNodePrincipals(input: {
 }) {
   const { options, nodeGate, writerEpoch, ownedEpochFor } = input;
   // dec_E610E1D99A39003886D1B5EE7C CH1: device admission and per-request person are independent.
-  const readerAuth = async (
-      node: { nodeId: string; repoId: string; accessToken?: string },
-      forSwitchoverControl = false,
-      connectionSignal?: AbortSignal,
-    ) => {
-      const moved = readListenerCenterRelocated(options, node.repoId, forSwitchoverControl);
-      if (moved) throw centerMovedFleetFault(moved);
+  type Node = { nodeId: string; repoId: string; accessToken?: string };
+  const readOwner = async (node: Node, control: boolean) => {
+      throwIfCenterMoved(options, node.repoId, control);
       nodeGate.assertOpen(node.nodeId);
       const personId = await options.nodeOwner(node.nodeId);
       if (!personId) throw new FleetFault("node_owner_unregistered", `Node ${node.nodeId} has no registered owner.`);
+      return personId;
+    },
+    bindHuman = async (node: Node, personId: string, connectionSignal?: AbortSignal) => {
       if (!node.accessToken || !options.verifyHuman)
         throw new FleetFault("authentication_required", "Sign in on this device before using Fleet.");
       try {
@@ -205,8 +207,10 @@ export function createCenterNodePrincipals(input: {
         throw error;
       }
     },
+    readerAuth = async (node: Node, control = false, connectionSignal?: AbortSignal) =>
+      bindHuman(node, await readOwner(node, control), connectionSignal),
     principalAuth = async (
-      node: { nodeId: string; repoId: string; accessToken?: string },
+      node: Node,
       accessToken?: string,
       executionCredential?: string,
       connectionSignal?: AbortSignal,
@@ -231,7 +235,7 @@ export function createCenterNodePrincipals(input: {
       return { ...principal, executionCredential, executionPrincipal };
     },
     writerAuth = async (
-      node: { nodeId: string; repoId: string; accessToken?: string },
+      node: Node,
       accessToken?: string,
       executionCredential?: string,
       connectionSignal?: AbortSignal,
@@ -258,34 +262,8 @@ export function createCenterNodePrincipals(input: {
         },
       };
     },
-    // The one repository admission port: verified request identity plus that person's grant on this
-    // repository (dec_66CE6F92 — a cross-cutting responsibility has a single implementation that
-    // callers reuse instead of copying).
-    repoAdmission = async (
-      node: { nodeId: string; repoId: string; accessToken?: string },
-      target?: TaskReadAuthorizationTarget,
-      forSwitchoverControl = false,
-    ) => {
-      const principal = await readerAuth(node, forSwitchoverControl),
-        decision = await options.host.authorize(node.repoId, "repository-read", principal, target);
-      if (decision.outcome !== "allowed")
-        throw new FleetFault(
-          "authorization_denied",
-          target?.opaqueDenial ? "Access denied." : "The request user may not read this repository.",
-        );
-      return principal;
-    },
-    replicaAdmission = async (
-      node: { nodeId: string; repoId: string; accessToken?: string },
-      target?: TaskReadAuthorizationTarget,
-      forSwitchoverControl = false,
-    ) => {
-      const moved = readListenerCenterRelocated(options, node.repoId, forSwitchoverControl);
-      if (moved) throw centerMovedFleetFault(moved);
-      nodeGate.assertOpen(node.nodeId);
-      if (!options.verifyReplica) return repoAdmission(node, target, forSwitchoverControl);
-      const personId = await options.nodeOwner(node.nodeId);
-      if (!personId) throw new FleetFault("node_owner_unregistered", `Node ${node.nodeId} has no registered owner.`);
+    verifyReplica = async (node: Node, personId: string) => {
+      if (!options.verifyReplica) return null;
       let machine: DaemonAuthenticationContext | null;
       try {
         machine = await options.verifyReplica({
@@ -308,7 +286,7 @@ export function createCenterNodePrincipals(input: {
         }
         throw error;
       }
-      if (!machine) return repoAdmission(node, target, forSwitchoverControl);
+      if (!machine) return null;
       const principal = machine.fleetReplicaPrincipal;
       if (
         !principal ||
@@ -317,18 +295,43 @@ export function createCenterNodePrincipals(input: {
         principal.expiresAt <= Date.now()
       )
         throw new FleetFault("fleet_replica_credential_rejected", "The Fleet replica credential was rejected.");
-      nodeGate.assertOpen(node.nodeId);
-      const decision = await options.host.authorize(node.repoId, "repository-read", machine, target);
+      return machine;
+    },
+    // dec_66CE6F92: a single owner observation per frame. Both credential paths
+    // still require a live repository decision, including on replica fallback.
+    admitRead = async (
+      node: Node,
+      target: TaskReadAuthorizationTarget | undefined,
+      control: boolean,
+      replica: boolean,
+    ) => {
+      const personId = await readOwner(node, control),
+        machine = replica ? await verifyReplica(node, personId) : null;
+      if (replica) {
+        throwIfCenterMoved(options, node.repoId, control);
+        nodeGate.assertOpen(node.nodeId);
+      }
+      const principal = machine ?? (await bindHuman(node, personId)),
+        decision = await options.host.authorize(node.repoId, "repository-read", principal, target);
       if (decision.outcome !== "allowed")
         throw new FleetFault(
           "authorization_denied",
-          target?.opaqueDenial ? "Access denied." : "The node owner may not read this repository.",
+          target?.opaqueDenial
+            ? "Access denied."
+            : machine
+              ? "The node owner may not read this repository."
+              : "The request user may not read this repository.",
         );
-      return machine;
+      nodeGate.assertOpen(node.nodeId);
+      return principal;
     },
+    repoAdmission = (node: Node, target?: TaskReadAuthorizationTarget, control = false) =>
+      admitRead(node, target, control, false),
+    replicaAdmission = (node: Node, target?: TaskReadAuthorizationTarget, control = false) =>
+      admitRead(node, target, control, true),
     // F8: Target TLS switchover mutations (activate / invalidate / slots.stage) MUST require a verified
     // human session authorized for the admin `daemon-fleet-center-switch` policy, never replica-read.
-    switchoverAdminAdmission = async (node: { nodeId: string; repoId: string; accessToken?: string }) => {
+    switchoverAdminAdmission = async (node: Node) => {
       const principal = await readerAuth(node, true);
       const decision = await options.host.authorize(node.repoId, "daemon-fleet-center-switch", principal);
       if (decision.outcome !== "allowed")
