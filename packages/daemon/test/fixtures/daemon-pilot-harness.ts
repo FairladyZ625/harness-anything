@@ -364,15 +364,30 @@ export async function openResidentCeoDaemonHarness(options: ResidentCeoDaemonHar
     ...options.hostOptions,
   });
 
+  const trackedClosers: (() => Promise<void> | void)[] = [];
   let closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
+    const errors: unknown[] = [];
     try {
-      await host.close();
+      for (const closer of trackedClosers.splice(0).reverse()) {
+        try {
+          await closer();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      try {
+        await host.close();
+      } catch (error) {
+        errors.push(error);
+      }
     } finally {
       removeTempRepository(parent);
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, "ResidentCeoDaemonHarness teardown failed");
   };
   if (options.t) options.t.after(close);
 
@@ -423,6 +438,9 @@ export async function openResidentCeoDaemonHarness(options: ResidentCeoDaemonHar
     host,
     signInAuth,
     ceoFor,
+    track: (closer: () => Promise<void> | void) => {
+      trackedClosers.push(closer);
+    },
     close,
   };
 }

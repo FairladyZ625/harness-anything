@@ -26,6 +26,7 @@ export interface DirLockOptions {
   readonly waitMs?: number;
   readonly pollMs?: number;
   readonly emptyGraceMs?: number;
+  readonly beforeStagingWrite?: () => void;
 }
 
 interface LockOwnerRecord {
@@ -254,10 +255,13 @@ export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, opti
   const stagingPath = path.join(lockDir, `staging-${token}.json`);
 
   for (;;) {
+    let createdLockDir = false;
     try {
       mkdirSync(lockDir, { recursive: false, mode: 0o700 });
+      createdLockDir = true;
       let finalized = false;
       try {
+        options.beforeStagingWrite?.();
         writeFileSync(stagingPath, JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }), {
           mode: 0o600,
         });
@@ -271,7 +275,17 @@ export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, opti
       }
       break;
     } catch (error) {
-      if (errnoCode(error) !== "EEXIST") throw error;
+      const code = errnoCode(error);
+      if (createdLockDir && code === "ENOENT") {
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `Timed out after ${waitMs}ms waiting for PostgreSQL template lock ${lockDir} (lock directory reclaimed during acquisition).`,
+          );
+        }
+        await sleepSyncOrAsync(pollMs);
+        continue;
+      }
+      if (code !== "EEXIST") throw error;
       const outcome = tryReclaimContendedLock(lockDir, emptyGraceMs);
       if (outcome.action === "retry") continue;
       if (Date.now() >= deadline) {
