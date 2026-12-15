@@ -1,14 +1,14 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { makeTaskProjection } from "../../src/projection/rebuildable-task-projection.ts";
 import { TASK_INDEX_TABLES_SQL } from "../../src/projection/projection-tables.ts";
 import {
   createFactProjectionTables,
-  searchFactRowsPage,
-  readFactAnchorRows,
   type FactProjectionRow,
+  readFactAnchorRows,
+  searchFactRowsPage,
 } from "../../src/projection/fact-event-projection.ts";
 import {
   deriveRelationId,
@@ -22,15 +22,36 @@ import {
   type TaskRelationQuery,
 } from "../../src/projection/task-query-projection.ts";
 import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
-import type { CanonicalEventV1, DocEventV1 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
+import {
+  type CanonicalEventV1,
+  type DocEventV1,
+  serializePersistedCanonicalEvent,
+} from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import type { TaskEventV1 } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import type { TaskV2 } from "@harness-anything/kernel/internal/domain/task.ts";
-import { serializePersistedCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { OPAQUE_TEXTUAL_POLICY_ID } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { taskLifecycleWritePlan } from "@harness-anything/kernel/internal/domain/task-lifecycle-publication.ts";
 import { withTempStoreAsync } from "./helpers.ts";
 import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
+import {
+  compileScheduleDefinitionEvent,
+  compileScheduleDeletedEvent,
+  compileScheduleRunEvent,
+} from "@harness-anything/kernel/internal/domain/schedule-event.ts";
+import { compileEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
+import { createScheduleV1, type ScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
+import { taskProjectionSchemaVersion } from "../../src/projection/projection-schema.ts";
+import { type CanonicalWriteBundle, makeTaskEventStore } from "../../src/store/task-event-store.ts";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { compileSettingsChangedEvent } from "@harness-anything/kernel/internal/domain/settings-event.ts";
+import {
+  readSettingsFacet,
+  repositorySettings,
+  type SettingsV1,
+  writeRepositorySettingsFacet,
+} from "@harness-anything/kernel/internal/domain/settings.ts";
 
 const actor = { principal: { personId: "person-query" }, executor: null } as const;
 
@@ -1121,4 +1142,380 @@ test("a relation read with a fixed endpoint searches only that endpoint's edges,
       ["task/chain-29>task/chain-30", "task/chain-30>task/chain-31"],
     ],
   );
+});
+
+describe("schedule-projection", () => {
+  // Consolidated from packages/storage/test/store/schedule-projection.test.ts
+
+  const actor = { principal: { personId: "person-schedule" }, executor: null } as const;
+
+  test("Schedule definition and run view share one canonical stream and rebuild exactly", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      initRepo(rootDir);
+      const eventStore = makeTaskEventStore({ repoId: "schedule-projection", rootDir }),
+        projection = makeTaskProjection({ rootDir, eventStore }),
+        schedule = baseSchedule(),
+        active = {
+          occurrenceId: "occurrence-1",
+          kind: "scheduled" as const,
+          scheduledFor: "2026-08-26T10:30:00.000Z",
+          claimedAt: "2026-08-26T10:30:01.000Z",
+          nodeId: "edge-a",
+          claimFence: "revision-2",
+          attemptIndex: 0,
+        },
+        created = compileScheduleDefinitionEvent(input(1, "schedule_created", schedule)),
+        claimed = compileScheduleRunEvent(
+          input(2, "schedule_occurrence_claimed", {
+            ...schedule,
+            status: { ...schedule.status, automaticEvaluatedThrough: active.scheduledFor, activeRun: active },
+          }),
+        ),
+        dispatched = compileScheduleRunEvent(
+          input(3, "schedule_occurrence_dispatched", {
+            ...schedule,
+            status: {
+              ...schedule.status,
+              automaticEvaluatedThrough: active.scheduledFor,
+              activeRun: { ...active, dispatchId: "dispatch-1", runtimeSessionId: "runtime-session-1" },
+            },
+          }),
+        ),
+        settledSchedule: ScheduleV1 = {
+          ...schedule,
+          status: {
+            ...schedule.status,
+            automaticEvaluatedThrough: active.scheduledFor,
+            activeRun: null,
+            lastRun: {
+              occurrenceId: active.occurrenceId,
+              scheduledFor: active.scheduledFor,
+              endedAt: "2026-08-26T10:31:00.000Z",
+              outcome: "succeeded",
+              nodeId: active.nodeId,
+              claimFence: active.claimFence,
+              attemptIndex: active.attemptIndex,
+              dispatchId: "dispatch-1",
+              runtimeSessionId: "runtime-session-1",
+            },
+          },
+        },
+        settled = compileScheduleRunEvent(input(4, "schedule_run_settled", settledSchedule));
+
+      for (const bundle of [created, claimed, dispatched, settled] as readonly CanonicalWriteBundle[]) {
+        eventStore.append(bundle);
+        assert.deepEqual(projection.apply(bundle.event, bundle.plan).metrics, {
+          storeTransactions: 1,
+          reducedItems: 1,
+        });
+      }
+
+      // Version 42 installs task metadata & execution order expression indexes in place.
+      assert.equal(taskProjectionSchemaVersion, 42);
+      assert.equal(projection.readCut().status, "ready");
+      const definition = projection.readDocument("schedules/schedule-heartbeat.json").document,
+        row = projection.getEntity("schedule", "schedule-heartbeat"),
+        digest = projection.readStateDigest();
+      assert.ok(definition);
+      assert.equal(definition.body, created.blobs[0].body);
+      assert.equal(Object.hasOwn(JSON.parse(definition.body) as object, "status"), false);
+      assert.deepEqual(row?.value, settledSchedule);
+      assert.deepEqual(
+        row === null
+          ? null
+          : { kind: row.kind, id: row.id, ownerId: row.ownerId, workspaceRevision: row.workspaceRevision },
+        { kind: "schedule", id: "schedule-heartbeat", ownerId: null, workspaceRevision: 4 },
+      );
+
+      const rebuilt = projection.rebuild();
+      assert.equal(rebuilt.watermark, 4);
+      assert.deepEqual(projection.readDocument("schedules/schedule-heartbeat.json").document, definition);
+      assert.deepEqual(projection.getEntity("schedule", "schedule-heartbeat"), row);
+      assert.equal(projection.readStateDigest(), digest);
+      assert.equal(eventStore.read().revision, 4);
+
+      const pin = compileEntityPinEvent({
+        entityRef: "schedule/schedule-heartbeat",
+        pinned: true,
+        opId: "schedule-pin",
+        eventId: "schedule-pin-event",
+        workspaceRevision: 5,
+        actor,
+        source: "local",
+        occurredAt: "2026-08-26T10:32:00.000Z",
+      });
+      eventStore.append(pin);
+      projection.apply(pin.event, pin.plan);
+      assert.equal(projection.listPinnedEntities().length, 1);
+      assert.equal(projection.listPinnedEntities(actor.principal.personId).length, 1);
+
+      const deleted = compileScheduleDeletedEvent({
+        ...input(6, "schedule_deleted", settledSchedule),
+        baseBlobSha256: created.blobs[0].sha256,
+        reason: "No longer required",
+      });
+      eventStore.append(deleted);
+      projection.apply(deleted.event, deleted.plan);
+      assert.equal(projection.readDocument("schedules/schedule-heartbeat.json").document, null);
+      assert.equal(projection.getEntity("schedule", "schedule-heartbeat"), null);
+      assert.deepEqual(projection.listPinnedEntities(), []);
+      assert.deepEqual(projection.listPinnedEntities(actor.principal.personId), []);
+      assert.deepEqual(
+        eventStore.read().events.map(({ type }) => type),
+        [
+          "schedule_created",
+          "schedule_occurrence_claimed",
+          "schedule_occurrence_dispatched",
+          "schedule_run_settled",
+          "entity_pinned",
+          "schedule_deleted",
+        ],
+      );
+      const rebuiltAfterDelete = projection.rebuild();
+      assert.equal(rebuiltAfterDelete.watermark, 6);
+      assert.equal(projection.readDocument("schedules/schedule-heartbeat.json").document, null);
+      assert.equal(projection.getEntity("schedule", "schedule-heartbeat"), null);
+      assert.deepEqual(projection.listPinnedEntities(), []);
+      assert.deepEqual(projection.listPinnedEntities(actor.principal.personId), []);
+    });
+  });
+
+  function baseSchedule(): ScheduleV1 {
+    return createScheduleV1({
+      scheduleId: "schedule-heartbeat",
+      name: "Repository heartbeat",
+      mode: "detect",
+      spec: {
+        trigger: { kind: "interval", everyMs: 1_800_000, anchorAt: "2026-08-26T10:00:00.000Z" },
+        target: { kind: "agent", agentId: "codex" },
+        mission: "Check repository health.",
+      },
+      actor,
+      occurredAt: "2026-08-26T10:00:00.000Z",
+    });
+  }
+
+  function input<T extends string>(revision: number, type: T, schedule: ScheduleV1) {
+    return {
+      type,
+      schedule,
+      eventId: `event-schedule-${revision}`,
+      opId: `op-schedule-${revision}`,
+      workspaceRevision: revision,
+      actor,
+      source: "local" as const,
+      occurredAt: `2026-08-26T10:${String(revision).padStart(2, "0")}:00.000Z`,
+    };
+  }
+
+  function initRepo(rootDir: string): void {
+    git(rootDir, "init", "--quiet");
+    git(rootDir, "config", "user.name", "Schedule Projection Test");
+    git(rootDir, "config", "user.email", "schedule-projection@example.invalid");
+    git(rootDir, "commit", "--allow-empty", "--quiet", "-m", "fixture base");
+  }
+
+  function git(rootDir: string, ...args: readonly string[]): string {
+    return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  }
+});
+
+describe("settings-projection", () => {
+  // Consolidated from packages/storage/test/store/settings-projection.test.ts
+
+  const actor = { principal: { personId: "person-settings" }, executor: null } as const;
+  const rebuildTitle =
+    "Settings publication commits harness.yaml and cold rebuild restores its entity and document projections";
+
+  test(rebuildTitle, async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const original = initRepo(rootDir),
+        eventStore = makeTaskEventStore({ repoId: "settings-projection", rootDir }),
+        projection = makeTaskProjection({ rootDir, eventStore }),
+        settings = {
+          ...readSettingsFacet(original),
+          defaultPreset: "strict-task",
+          reviewIndependence: "principal" as const,
+          locale: "zh-CN" as const,
+        },
+        candidate = writeRepositorySettingsFacet(original, settings),
+        bundle = compileSettingsChangedEvent({
+          settings,
+          baseDocumentBody: original,
+          candidateDocumentBody: candidate,
+          eventId: "event-settings-1",
+          opId: "op-settings-1",
+          workspaceRevision: 1,
+          actor,
+          source: "local",
+          occurredAt: "2026-08-27T01:00:00.000Z",
+        });
+
+      try {
+        eventStore.append(bundle);
+        projection.apply(bundle.event, bundle.plan);
+        await eventStore.settlePendingMaterialization();
+        assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), candidate);
+        assert.deepEqual(projection.getEntity("settings", "repository")?.value, repositorySettings(settings));
+        assert.equal(projection.readDocument("harness.yaml").document?.body, candidate);
+
+        const liveRow = projection.getEntity("settings", "repository"),
+          liveDocument = projection.readDocument("harness.yaml").document;
+        projection.close();
+        const cold = makeTaskProjection({
+          rootDir,
+          eventStore,
+          projectionPath: path.join(rootDir, ".harness/cache/settings-cold.sqlite"),
+        });
+        try {
+          assert.equal(cold.rebuild().watermark, 1);
+          assert.deepEqual(cold.getEntity("settings", "repository"), liveRow);
+          assert.deepEqual(cold.readDocument("harness.yaml").document, liveDocument);
+        } finally {
+          cold.close();
+        }
+      } finally {
+        projection.close();
+        await eventStore.drain();
+      }
+    });
+  });
+
+  test("Settings publication rejects a candidate that also mutates layout, WIP, or probe bytes", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const original = initRepo(rootDir),
+        eventStore = makeTaskEventStore({ repoId: "settings-ownership", rootDir }),
+        settings = { ...readSettingsFacet(original), locale: "zh-CN" } as SettingsV1,
+        ownedCandidate = writeRepositorySettingsFacet(original, settings),
+        trespassing = ownedCandidate
+          .replace("authoredRoot: harness", "authoredRoot: elsewhere")
+          .replace("wipLimit: 60", "wipLimit: 1")
+          .replace("enabled: true", "enabled: false"),
+        bundle = compileSettingsChangedEvent({
+          settings,
+          baseDocumentBody: original,
+          candidateDocumentBody: trespassing,
+          eventId: "event-settings-trespass",
+          opId: "op-settings-trespass",
+          workspaceRevision: 1,
+          actor,
+          source: "local",
+          occurredAt: "2026-08-27T01:00:00.000Z",
+        });
+
+      try {
+        assert.throws(() => eventStore.append(bundle), /exact harness\.yaml claim and write plan/u);
+        assert.equal(eventStore.read().revision, 0);
+        assert.equal(eventStore.readCommandOutcome(bundle.event.opId), null);
+        assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), original);
+      } finally {
+        await eventStore.drain();
+      }
+    });
+  });
+
+  test("Settings replacement accepts a declared authored base and rejects one the worktree moved past", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const original = initRepo(rootDir),
+        store = makeTaskEventStore({ repoId: "settings-canonical-base", rootDir }),
+        settings = { ...readSettingsFacet(original), locale: "zh-CN" } as SettingsV1,
+        candidate = writeRepositorySettingsFacet(original, settings),
+        first = compileSettingsChangedEvent({
+          settings,
+          baseDocumentBody: original,
+          candidateDocumentBody: candidate,
+          eventId: "settings-first",
+          opId: "settings-first",
+          workspaceRevision: 1,
+          actor,
+          source: "local",
+          occurredAt: "2026-08-27T01:00:00.000Z",
+        });
+      try {
+        store.append(first);
+        assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), original);
+        assert.equal(store.append(first).revision, 1, "an exact accepted replay bypasses obsolete base checks");
+        const edited = original.replace("wipLimit: 60", "wipLimit: 1"),
+          authoredCandidate = writeRepositorySettingsFacet(edited, settings),
+          authored = compileSettingsChangedEvent({
+            settings,
+            baseDocumentBody: edited,
+            candidateDocumentBody: authoredCandidate,
+            eventId: "settings-authored",
+            opId: "settings-authored",
+            workspaceRevision: 2,
+            actor,
+            source: "local",
+            occurredAt: "2026-08-27T01:01:00.000Z",
+          });
+        writeFileSync(path.join(rootDir, "harness/harness.yaml"), edited);
+        assert.equal(
+          store.append(authored).revision,
+          2,
+          "a Settings event may declare the live authored bytes as its base",
+        );
+        await store.settlePendingMaterialization();
+        assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), authoredCandidate);
+        const stale = compileSettingsChangedEvent({
+          settings,
+          baseDocumentBody: edited,
+          candidateDocumentBody: authoredCandidate,
+          eventId: "settings-stale",
+          opId: "settings-stale",
+          workspaceRevision: 3,
+          actor,
+          source: "local",
+          occurredAt: "2026-08-27T01:02:00.000Z",
+        });
+        assert.throws(
+          () => store.append(stale),
+          (error: unknown) => (error as { code?: string }).code === "revision_conflict",
+        );
+        assert.equal(store.read().revision, 2);
+        assert.equal(store.readCommandOutcome(stale.event.opId), null);
+        assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), authoredCandidate);
+      } finally {
+        await store.drain();
+      }
+    });
+  });
+
+  function initRepo(rootDir: string): string {
+    const body = [
+      "schema: harness-anything/v1",
+      "name: fixture",
+      "layout:",
+      "  authoredRoot: harness",
+      "  localRoot: .harness",
+      "  contextRoot: harness/context",
+      "  governanceRoot: harness/governance",
+      "settings:",
+      "  defaultVertical: software/coding",
+      "  defaultPreset: standard-task",
+      "  defaultProfile: baseline",
+      "  locale: en-US",
+      "  tasks:",
+      "    wipLimit: 60",
+      "  e2eProbe:",
+      "    enabled: true",
+      "  scaffolds:",
+      "    task: governance/task-scaffold.json",
+      "    repository: governance/repository-scaffold.json",
+      "",
+    ].join("\n");
+    mkdirSync(path.join(rootDir, "harness"), { recursive: true });
+    writeFileSync(path.join(rootDir, "harness/harness.yaml"), body);
+    git(rootDir, "init", "--quiet");
+    git(rootDir, "config", "user.name", "Settings Projection Test");
+    git(rootDir, "config", "user.email", "settings-projection@example.invalid");
+    git(rootDir, "config", "gc.auto", "0");
+    git(rootDir, "config", "maintenance.auto", "false");
+    git(rootDir, "add", "harness/harness.yaml");
+    git(rootDir, "commit", "--quiet", "-m", "fixture base");
+    return body;
+  }
+
+  function git(rootDir: string, ...args: readonly string[]): string {
+    return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  }
 });

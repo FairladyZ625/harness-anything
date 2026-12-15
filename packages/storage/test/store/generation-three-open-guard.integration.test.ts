@@ -1,12 +1,21 @@
 // harness-test-tier: integration
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { taskProjectionSchemaVersion } from "../../src/projection/projection-schema.ts";
 import {
@@ -17,10 +26,30 @@ import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import {
   activateEmptyCanonicalGeneration,
   openSqliteEventStore,
+  resolveActiveGeneration,
+  type SqliteEventStore,
   sqliteLedgerPath,
 } from "../../src/store/sqlite-event-store.ts";
-import { serializePersistedCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
-import { eventAt, initRepo } from "./task-event-store.fixtures.ts";
+import {
+  type CanonicalEventV1,
+  serializePersistedCanonicalEvent,
+} from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
+import { eventAt, git, initRepo } from "./task-event-store.fixtures.ts";
+import { localRuntimeStateFileSystem as files } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
+import {
+  type GenerationThreeActivation,
+  publishGenerationThreeActivation,
+} from "../../src/store/generation-three-activation.ts";
+import { execFileSync } from "node:child_process";
+import { makeTaskEventReader } from "../../src/index.ts";
+import { generationThreeUpgradeStatus } from "../../src/store/generation-three-selection.ts";
+import { taskLifecycleWritePlan } from "@harness-anything/kernel/internal/domain/task-lifecycle-publication.ts";
+import { compileEntityUpsert } from "@harness-anything/kernel/internal/domain/entity-event-compile.ts";
+import { ownedContentForDeclarationEvent } from "@harness-anything/kernel/internal/domain/entity-event.ts";
+import { readCertifiedGitFollower } from "../../src/store/task-event-store-factory.ts";
+import { makeSqliteTaskEventStoreWithGitFollower as makeSqliteTaskEventStore } from "../../src/store/sqlite-git-outbox-publisher.ts";
+import { legacyAgentCommand } from "./legacy-agent-declaration.fixture.ts";
+import { withTempStoreAsync } from "./helpers.ts";
 
 const repoId = "generation-three-open-guard",
   fence = { repoId, holder: "writer", epoch: 1 };
@@ -493,4 +522,358 @@ test("a projection cache that already scanned accepted history still blocks empt
       /Unsupported legacy generation|incomplete generation 3/u.test(error.message),
   );
   assert.equal(existsSync(sqliteLedgerPath(rootDir, 3)), false);
+});
+
+describe("generation-three-activation", () => {
+  // Consolidated from packages/storage/test/store/generation-three-activation.test.ts
+
+  const certificate: GenerationThreeActivation = {
+    schema: "generation-activation/v3",
+    repoId: "certificate-fixture",
+    generation: 3,
+    sourceCut: { repoId: "certificate-fixture", generation: 2, revision: 4, headDigest: `sha256:${"a".repeat(64)}` },
+    importedPrefixRevision: 4,
+    acceptedCut: { repoId: "certificate-fixture", revision: 5, headDigest: `sha256:${"b".repeat(64)}` },
+  };
+
+  for (const interrupt of ["during-write", "before-link", "after-link", "after-directory-sync", "none"] as const) {
+    test(`activation exposes complete bytes only, including interruption ${interrupt}`, () => {
+      const root = mkdtempSync(path.join(tmpdir(), "ha-gen3-certificate-"));
+      const finalPath = `${sqliteLedgerPath(root, 3)}.activation.json`;
+      mkdirSync(path.dirname(finalPath), { recursive: true });
+      const create = files.createExclusiveText,
+        link = files.linkExclusive,
+        sync = files.syncDirectory;
+      const seen: string[] = [];
+      try {
+        files.createExclusiveText = (file, bytes, sync) => {
+          if (interrupt === "during-write") {
+            create(file, bytes.slice(0, Math.floor(bytes.length / 2)), sync);
+            seen.push("during-write");
+            throw new Error("injected-during-write");
+          }
+          return create(file, bytes, sync);
+        };
+        files.linkExclusive = (temporary, final) => {
+          assert.equal(path.dirname(temporary), path.dirname(final));
+          assert.equal(existsSync(final), false);
+          assert.deepEqual(JSON.parse(readFileSync(temporary, "utf8")), certificate);
+          seen.push("before-link");
+          if (interrupt === "before-link") throw new Error("injected-before-link");
+          link(temporary, final);
+          assert.deepEqual(JSON.parse(readFileSync(final, "utf8")), certificate);
+          seen.push("after-link");
+          if (interrupt === "after-link") throw new Error("injected-after-link");
+        };
+        files.syncDirectory = (directory) => {
+          sync(directory);
+          seen.push("after-directory-sync");
+          if (interrupt === "after-directory-sync") throw new Error("injected-after-directory-sync");
+        };
+        if (interrupt === "none") publishGenerationThreeActivation(root, certificate);
+        else
+          assert.throws(() => publishGenerationThreeActivation(root, certificate), new RegExp(`injected-${interrupt}`));
+        assert.equal(existsSync(finalPath), !["during-write", "before-link"].includes(interrupt));
+        if (existsSync(finalPath)) assert.deepEqual(JSON.parse(readFileSync(finalPath, "utf8")), certificate);
+        assert.deepEqual(
+          seen,
+          interrupt === "during-write"
+            ? ["during-write"]
+            : ["before-link", "after-link", "after-directory-sync"].slice(
+                0,
+                interrupt === "before-link" ? 1 : interrupt === "after-link" ? 2 : 3,
+              ),
+        );
+        files.createExclusiveText = create;
+        files.linkExclusive = link;
+        files.syncDirectory = sync;
+        if (["during-write", "before-link"].includes(interrupt)) publishGenerationThreeActivation(root, certificate);
+        assert.throws(() => publishGenerationThreeActivation(root, { ...certificate, repoId: "different" }), {
+          code: "EEXIST",
+        });
+        assert.deepEqual(JSON.parse(readFileSync(finalPath, "utf8")), certificate);
+      } finally {
+        files.createExclusiveText = create;
+        files.linkExclusive = link;
+        files.syncDirectory = sync;
+        removeTempRepository(root);
+      }
+    });
+  }
+});
+
+describe("native-generation-init", () => {
+  // Consolidated from packages/storage/test/store/native-generation-init.integration.test.ts
+
+  const repoId = "native-generation-init";
+
+  test("a truly empty repository is born on generation 3 and accepts its first write there", async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-native-generation-"));
+    initRepo(rootDir);
+    assert.equal(generationThreeUpgradeStatus({ rootInput: rootDir, repoId }), "empty");
+    const store = makeTaskEventStore({ repoId, rootDir, activationPreflight: activateEmptyCanonicalGeneration });
+    try {
+      assert.equal(generationThreeUpgradeStatus({ rootInput: rootDir, repoId }), "active");
+      assert.equal(resolveActiveGeneration({ rootInput: rootDir, repoId }), 3);
+      assert.equal(store.ledgerMetadata().generation, 3);
+      assert.equal(existsSync(sqliteLedgerPath(rootDir, 1)), false);
+      assert.equal(existsSync(sqliteLedgerPath(rootDir, 3)), true);
+      assert.equal(existsSync(`${sqliteLedgerPath(rootDir, 3)}.activation.json`), true);
+      store.append({ event: eventAt(1), plan: taskLifecycleWritePlan(eventAt(1)), blobs: [] });
+      assert.equal(store.read().revision, 1);
+      assert.equal(store.canonicalRef, "sqlite:generation-3");
+      await store.drain();
+      const reader = makeTaskEventReader({ repoId, rootDir });
+      try {
+        assert.equal(reader.ledgerMetadata().generation, 3);
+        assert.equal(reader.read().revision, 1);
+      } finally {
+        await reader.drain();
+      }
+    } finally {
+      removeTempRepository(rootDir);
+    }
+  });
+
+  test("an existing generation 1 ledger is not mistaken for an empty repository", () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-native-generation-"));
+    initRepo(rootDir);
+    const legacy = openSqliteEventStore({ repoId, rootInput: rootDir, generation: 1 });
+    legacy.close();
+    try {
+      assert.equal(generationThreeUpgradeStatus({ rootInput: rootDir, repoId }), "incomplete");
+      assert.throws(
+        () => resolveActiveGeneration({ rootInput: rootDir, repoId }),
+        /Unsupported legacy generation|incomplete generation 3/u,
+      );
+      assert.throws(
+        () => activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId }),
+        /Unsupported legacy generation|incomplete generation 3/u,
+      );
+      assert.equal(existsSync(sqliteLedgerPath(rootDir, 3)), false);
+      assert.equal(existsSync(sqliteLedgerPath(rootDir, 1)), true);
+    } finally {
+      removeTempRepository(rootDir);
+    }
+  });
+
+  for (const previousGeneration of [1, 2]) {
+    test(`restart republishes generation ${previousGeneration} follower at the same revision and exposes same-generation corruption`, async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "ha-gen3-follower-"));
+      initRepo(rootDir);
+      const initial = makeTaskEventStore({ repoId, rootDir });
+      try {
+        initial.append({ event: eventAt(1), plan: taskLifecycleWritePlan(eventAt(1)), blobs: [] });
+        await initial.drain();
+        assert.throws(() => makeTaskEventStore({ repoId, rootDir, generation: 2 }), /require generation 3/);
+        assert.throws(() => makeTaskEventReader({ repoId, rootDir, generation: 1 }), /require generation 3/);
+        const manifestPath = path.join(rootDir, "harness/events/segments/manifest.json");
+        const prior = JSON.parse(readFileSync(manifestPath, "utf8"));
+        writeFileSync(manifestPath, `${JSON.stringify({ ...prior, generation: previousGeneration })}\n`);
+        execFileSync("git", ["-C", rootDir, "add", "harness/events/segments/manifest.json"]);
+        execFileSync("git", ["-C", rootDir, "commit", "-qm", "old follower fixture"]);
+        const restarted = makeTaskEventStore({ repoId, rootDir });
+        try {
+          assert.equal(restarted.materialize().status, "visible");
+          assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).generation, 3);
+          assert.equal(restarted.read().revision, 1);
+        } finally {
+          await restarted.drain();
+        }
+        const damaged = JSON.parse(readFileSync(manifestPath, "utf8"));
+        damaged.cut.headDigest = `sha256:${"f".repeat(64)}`;
+        writeFileSync(manifestPath, `${JSON.stringify(damaged)}\n`);
+        const corrupt = makeTaskEventStore({ repoId, rootDir });
+        try {
+          assert.throws(() => corrupt.materialize(), /Git follower manifest cut differs from SQLite/);
+          assert.equal(JSON.parse(readFileSync(manifestPath, "utf8")).cut.headDigest, damaged.cut.headDigest);
+        } finally {
+          await corrupt.drain();
+        }
+      } finally {
+        await initial.drain();
+        removeTempRepository(rootDir);
+      }
+    });
+  }
+});
+
+describe("legacy-entity-declaration-follower", () => {
+  // Consolidated from packages/storage/test/store/legacy-entity-declaration-follower.integration.test.ts
+
+  const repoId = "legacy-entity-declaration",
+    fence = { repoId, holder: "legacy-import", epoch: 1 } as const;
+
+  function agentUpsert() {
+    return compileEntityUpsert({
+      eventId: "event-legacy-agent",
+      opId: "op-legacy-agent",
+      workspaceRevision: 1,
+      actor: { principal: { personId: "person_synthetic" }, executor: null },
+      source: "local",
+      occurredAt: "2026-09-10T00:00:00.000Z",
+      entityKind: "agent",
+      entity: {
+        schema: "agent-declaration/v1",
+        id: "synthetic-worker",
+        name: "Synthetic Worker",
+        instructions: "Synthetic fixture agent.",
+        runtimes: [{ type: "claude" }],
+      },
+    });
+  }
+
+  test("an offline generation-1 conversion holding a pre-manifest entity declaration still certifies its Git follower", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-legacy-entity-")),
+      databasePath = sqliteLedgerPath(rootDir, 1),
+      current = agentUpsert(),
+      blob = current.blobs[0]!,
+      // The shape an agent declaration was accepted with before the owned-content manifest existed: the payload
+      // states its declaration claim and nothing else. `validateClaim` still admits that shape when parsing
+      // history, so a ledger holding one has to stay readable — materializing it is how the repository opens.
+      { ownedContent, ...legacyPayload } = current.event.payload,
+      legacyEvent = { ...current.event, payload: legacyPayload } as unknown as CanonicalEventV1;
+    t.after(() => removeTempRepository(rootDir));
+    initRepo(rootDir);
+    // The recovered manifest is the one the writer of that same claim recorded, not a fresh reading of today's
+    // registry: a derived manifest that differed here would be describing a different event.
+    assert.deepEqual(ownedContentForDeclarationEvent(legacyEvent as never), ownedContent);
+    const imported = openSqliteEventStore({ repoId, generation: 1, databasePath });
+    imported.claimWriter(fence);
+    imported.appendCommand({
+      fence,
+      intent: { opId: legacyEvent.opId, intentDigest: `sha256:${"a".repeat(64)}`, summary: legacyEvent.type },
+      events: [legacyEvent],
+      blobs: [blob],
+    });
+    imported.close();
+
+    const store = makeSqliteTaskEventStore({ repoId, rootDir, generation: 1 });
+    try {
+      await store.settlePendingMaterialization?.("legacy entity declaration");
+      assert.equal(store.followerStatus().git.status, "verified");
+      assert.equal(store.followerStatus().worktree.status, "verified");
+    } finally {
+      await store.drain();
+    }
+    const reader = openSqliteEventStore({ repoId, generation: 1, databasePath, readOnly: true });
+    try {
+      const follower = readCertifiedGitFollower({ rootInput: rootDir, repoId, store: reader });
+      assert.equal(follower.cut.revision, 1);
+      assert.deepEqual(
+        follower.documents.map(({ path: target }) => target),
+        ["agents/synthetic-worker.json"],
+      );
+    } finally {
+      reader.close();
+    }
+    assert.equal(readFileSync(path.join(rootDir, "harness/agents/synthetic-worker.json"), "utf8"), String(blob.body));
+    assert.equal(git(rootDir, "status", "--short", "--untracked-files=all", "--", "harness"), "");
+  });
+});
+
+describe("legacy-shape-agent-declaration-window", () => {
+  // Consolidated from packages/storage/test/store/legacy-shape-agent-declaration-window.integration.test.ts
+
+  const repoId = "legacy-agent-window",
+    fence = { repoId, holder: "legacy-window-fixture", epoch: 1 } as const,
+    actor = { principal: { personId: "person_synthetic" }, executor: null } as const;
+
+  /** Current-shape declarations ride the ordinary compile path; the raw command append below only
+   * keeps one writer fence for the whole ledger, exactly like the production single writer. */
+  function appendCurrentShapeAgent(writer: SqliteEventStore, input: Parameters<typeof compileEntityUpsert>[0]): void {
+    const bundle = compileEntityUpsert(input);
+    writer.appendCommand({
+      fence,
+      intent: { opId: input.opId, intentDigest: `sha256:${"b".repeat(64)}`, summary: bundle.event.type },
+      events: [bundle.event as unknown as CanonicalEventV1],
+      blobs: [...bundle.blobs],
+    });
+  }
+
+  function openWindowLedger(rootDir: string, legacyWorker: boolean): SqliteEventStore {
+    activateEmptyCanonicalGeneration({ repoId, rootInput: rootDir });
+    const writer = openSqliteEventStore({ repoId, rootInput: rootDir });
+    writer.claimWriter(fence);
+    if (legacyWorker) writer.appendCommand({ fence, ...legacyAgentCommand("op-legacy-agent", "legacy-worker", 1) });
+    return writer;
+  }
+
+  test("replaying a pre-runtimes agent declaration degrades that row instead of failing the rebuild", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      initRepo(rootDir);
+      const writer = openWindowLedger(rootDir, true);
+      appendCurrentShapeAgent(writer, {
+        eventId: "event-current-sibling",
+        opId: "op-current-sibling",
+        workspaceRevision: 2,
+        actor,
+        source: "local",
+        occurredAt: "2026-09-18T00:10:00.000Z",
+        entityKind: "agent",
+        entity: {
+          schema: "agent-declaration/v1",
+          id: "current-sibling",
+          name: "Current Sibling",
+          instructions: "Current-shape fixture agent.",
+          runtimes: [{ type: "claude" }],
+        },
+      });
+      writer.close();
+      const eventStore = makeTaskEventStore({ repoId, rootDir }),
+        projection = makeTaskProjection({ rootDir, eventStore });
+      // The window assertion: opening the ledger (projection catch-up over the full log) must not
+      // throw on the legacy declaration; that row degrades, the sibling stays current.
+      projection.catchUp?.();
+      const rows = projection.listEntities("agent");
+      assert.equal(rows.length, 2);
+      assert.equal(rows.find((row) => row.id === "legacy-worker")?.freshness, "unknown");
+      const current = rows.find((row) => row.id === "current-sibling");
+      assert.equal(current?.freshness, "current");
+      assert.deepEqual((current?.value as { readonly runtimes: readonly unknown[] }).runtimes, [{ type: "claude" }]);
+      projection.close();
+      await eventStore.drain();
+    });
+  });
+
+  test("reinstalling the legacy agent with the current shape restores its projection row", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      initRepo(rootDir);
+      const writer = openWindowLedger(rootDir, true);
+      writer.close();
+      const eventStore = makeTaskEventStore({ repoId, rootDir }),
+        projection = makeTaskProjection({ rootDir, eventStore });
+      projection.catchUp?.();
+      const reinstall = openWindowLedger(rootDir, false);
+      appendCurrentShapeAgent(reinstall, {
+        eventId: "event-legacy-agent-reinstall",
+        opId: "op-legacy-agent-reinstall",
+        workspaceRevision: 2,
+        actor,
+        source: "local",
+        occurredAt: "2026-09-18T00:20:00.000Z",
+        entityKind: "agent",
+        entity: {
+          schema: "agent-declaration/v1",
+          id: "legacy-worker",
+          name: "Legacy Worker",
+          instructions: "Legacy fixture agent, rewritten to the current shape.",
+          runtimes: [
+            { type: "zcode", model: "GLM-5.3" },
+            { type: "claude", model: "GLM-5.3[1m]" },
+          ],
+        },
+      });
+      reinstall.close();
+      projection.catchUp?.();
+      const row = projection.getEntity("agent", "legacy-worker");
+      assert.equal(row?.freshness, "current");
+      assert.deepEqual((row?.value as { readonly runtimes: readonly unknown[] }).runtimes, [
+        { type: "zcode", model: "GLM-5.3" },
+        { type: "claude", model: "GLM-5.3[1m]" },
+      ]);
+      projection.close();
+      await eventStore.drain();
+    });
+  });
 });
