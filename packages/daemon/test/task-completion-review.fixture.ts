@@ -679,6 +679,7 @@ export async function fixture(
       });
       assert.equal(response.outcome, "applied", JSON.stringify(response));
     }
+    await cell.settlePendingMaterialization("submit fixture preparation");
     writeFileSync(
       path.join(root, "harness", packagePath, "closeout.md"),
       `# Closeout\n\n## Summary\n\nReviewed delivery ${delivery}\n\n## Verification\n\nREADME bytes checked.\n\n` +
@@ -708,6 +709,7 @@ export async function fixture(
     roundExecutionId = executionId,
     binding: typeof owner = owner,
   ) => {
+    await cell.settlePendingMaterialization("amend submit fixture preparation");
     writeFileSync(
       path.join(root, "harness", packagePath, "closeout.md"),
       `# Closeout\n\n## Summary\n\n${note} ${delivery}\n\n## Verification\n\nREADME bytes checked.\n\n` +
@@ -859,6 +861,7 @@ export async function fixture(
         ).outcome,
         "applied",
       );
+      await cell.settlePendingMaterialization("submit extra task fixture preparation");
       writeFileSync(
         path.join(root, "harness", extraPackage, "closeout.md"),
         `# Closeout\n\n## Summary\n\nReviewed delivery ${git(root, "rev-parse", "HEAD")}\n\n## Verification\n\nREADME bytes checked.\n\n` +

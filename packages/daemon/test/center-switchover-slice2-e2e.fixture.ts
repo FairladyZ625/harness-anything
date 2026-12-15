@@ -22,6 +22,7 @@ import {
 } from "@harness-anything/storage";
 import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import {
   fleetEdgeConfigPath,
@@ -576,6 +577,8 @@ export async function runSwitchoverSlice2Mode1E2e(t: TestContext): Promise<void>
     const oldPortA = nodeA.center.port;
     edgeB.rpc.close();
     await edgeB.host.close();
+    const edgeBMirror = applyFleetMirrorCut(edgeB.viewRoot, repoId, edgeB.edgeRoot, "pull", { viewId: "node-one" });
+    assert.notEqual(edgeBMirror.outcome, "pull_blocked", JSON.stringify(edgeBMirror));
     await nodeA.center.close();
     await nodeA.closeHost(nodeA.host);
     alignSourceReplicationSlotsForSwitchover(nodeA.stateRoot, nodeA.writerEpochStateRoot);
@@ -632,6 +635,7 @@ export async function runSwitchoverSlice2Mode1E2e(t: TestContext): Promise<void>
               oidc: createIdentitySession(edgeB.edgeUser, { fetch: nodeA.owners.keycloak.fetch }),
             });
             await hostBAsCenter.attachmentsSettled();
+            await hostBAsCenter.settleMaterialization(repoId, "Mode 1 switchover target activation");
             centerB = await listenFleetTls({
               host: hostBAsCenter,
               stateRoot: path.join(edgeB.edgeUser, "fleet"),
@@ -1217,6 +1221,8 @@ export async function runSwitchoverSlice2Mode2E2e(t: TestContext): Promise<void>
     const oldPortA = nodeA.center.port;
     edgeB.rpc.close();
     await edgeB.host.close();
+    const edgeBMirror = applyFleetMirrorCut(edgeB.viewRoot, repoId, edgeB.edgeRoot, "pull", { viewId: "node-one" });
+    assert.notEqual(edgeBMirror.outcome, "pull_blocked", JSON.stringify(edgeBMirror));
     await nodeA.center.close();
     await nodeA.closeHost(nodeA.host);
     // Shut down oldLoginProxy BEFORE cutover finishes so Edge C CANNOT authenticate via A's login proxy!
@@ -1276,6 +1282,7 @@ export async function runSwitchoverSlice2Mode2E2e(t: TestContext): Promise<void>
               oidc: createIdentitySession(edgeB.edgeUser, { fetch: ownersB.keycloak.fetch }),
             });
             await hostBAsCenter.attachmentsSettled();
+            await hostBAsCenter.settleMaterialization(repoId, "Mode 2 switchover target activation");
             centerB = await listenFleetTls({
               host: hostBAsCenter,
               stateRoot: path.join(edgeB.edgeUser, "fleet"),
