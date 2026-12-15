@@ -28,6 +28,28 @@ import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 
+function dispatchText(root: string, dispatchId: string): string {
+  const stream = readDispatchStream(root, dispatchId);
+  return stream ? [stream.header, ...stream.records].map((record) => JSON.stringify(record)).join("\n") : "";
+}
+
+async function stopFixtureGroup(child: ReturnType<typeof spawn>): Promise<void> {
+  if (!child.pid) return;
+  const exited =
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+    }
+  }
+  child.kill("SIGKILL");
+  await exited;
+}
+
 const definition: AgentDefinitionSnapshot = {
   schema: "agent-definition-snapshot/v1",
   configVersion: 1,
