@@ -49,6 +49,7 @@ import { tmpdir } from "node:os";
 import { serializePersistedCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { compileEntityDocumentRematerialization } from "@harness-anything/kernel/internal/domain/entity-document-event.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
+import { createRelationGraphProjectionCases } from "./terminal-materialization.relation-graph.cases.ts";
 
 test("SQLite terminal documents retain canonical holds and unlock incrementally", async () => {
   await withTempStoreAsync(async (rootDir) => {
@@ -1017,5 +1018,60 @@ describe("entity-document-rematerialize", () => {
       await replayStore.drain();
       removeTempRepository(rootDir);
     }
+  });
+});
+
+// --- Wave 15 consolidated suites ---
+describe("relation-graph-projection", () => {
+  const cases = createRelationGraphProjectionCases();
+  test("cold Decision migration reads action bindings in inline and block scopes", cases.case0);
+  test("equal legacy Fact ids in documents and events both reach deterministic migration re-keying", cases.case1);
+  test("legacy relation type normalization remains in the migration reader", cases.case2);
+  describe("relation-graph-projection-decision-readiness", () => {
+    test("SQLite retries a rolled-back v38 Decision expansion and preserves the reviewed prose", cases.case3);
+    test(
+      "SQLite upgrades a pre-terminal-materialization v38 cache lacking materialization_hold and document_history in place",
+      cases.case4,
+    );
+    test("Decision readiness is commit-bound and ignores uncommitted worktree guesses", cases.case5);
+    test("Decision readiness batches canonical Git reads across the ledger", cases.case6);
+    test(
+      "Decision readiness preserves scope, sorted paths and Git log order with non-monotonic commit times",
+      cases.case7,
+    );
+    test(
+      "A newer clock after a complete path block still updates drift without changing the first observation",
+      cases.case8,
+    );
+    test("Decision readiness projects 800 decisions and 60,000 history paths in under 100 ms CPU time", cases.case9);
+    test(
+      "Replay accepts a document today's renderer no longer reproduces, as long as its content hash matches the signed claim",
+      cases.case10,
+    );
+    test("Decision projection requires an exact plan, consent pin, and document base", cases.case11);
+    test("Decision projection preserves authored option and claim order across two-digit ids", cases.case12);
+  });
+  describe("relation-cycle-rebuild", () => {
+    test("projection rebuild reports a typed cycle issue without changing the replayed ledger", cases.case13);
+    test("projection rebuild reports no issues for an acyclic relation graph", cases.case14);
+  });
+  describe("relation-depends-on-freshness", () => {
+    test(
+      "depends-on freshness follows target presence; blocking keeps consuming it across target versions",
+      cases.case15,
+    );
+  });
+  describe("relation-derives-freshness", () => {
+    test("derives freshness follows the source decision, not the target task version", cases.case16);
+  });
+  describe("relation-freshness-materialization", () => {
+    test(
+      "relation freshness is stored at the write cut and recomputed only for the changed endpoint's relations",
+      cases.case17,
+    );
+    test(
+      "a restarted writer settles freshness a previous build left missing or behind before serving reads",
+      cases.case18,
+    );
   });
 });

@@ -5,12 +5,13 @@ import { once } from "node:events";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { daemonBuildStamp, readDistBuildId } from "../../packages/daemon/src/daemon-host/build-identity.ts";
 import { requestDaemonJsonRpcAt } from "../../packages/daemon/src/daemon-host/client/local-json-rpc-client.ts";
 import { currentDaemonProtocolVersion } from "../../packages/daemon/src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { prepareE2EProbeGui, resolveE2EProbeElectronForTest } from "../e2e-probe.mjs";
 import { startGuiResidentDaemonFixture } from "../../packages/gui/test-support/resident-daemon.mjs";
+import { createTaskReworkCases } from "../fixtures/driver.task-rework.cases.mjs";
 
 const workspaceRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -463,3 +464,9 @@ test(
     assert.equal(ipc.count, ipc.entries.length);
   },
 );
+
+// --- Wave 15 consolidated suites ---
+describe("task-rework", () => {
+  const cases = createTaskReworkCases();
+  test("the real hidden task page arranges one round and shows the actual failure receipt", cases.meta0, cases.case0);
+});

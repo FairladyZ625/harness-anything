@@ -68,6 +68,7 @@ import {
   searchFactRowsPage,
 } from "../../src/projection/fact-event-projection.ts";
 import { createRelationGraphProjectionTables } from "../../src/projection/relation-graph-projection.ts";
+import { createGitOutboxIndexCases } from "./historical-doc-claims.git-outbox.cases.ts";
 
 const fixtureRoot = path.resolve(import.meta.dirname, "../../../kernel/fixtures/historical-doc-claims"),
   pdfPath =
@@ -862,5 +863,57 @@ describe("fact-fts-performance", () => {
       p95_100k = measure(100_000);
     context.diagnostic(`fact liveness p95: 10k=${p95_10k.toFixed(3)}ms 100k=${p95_100k.toFixed(3)}ms`);
     assert.ok(p95_100k <= p95_10k * 2 + 1, "liveness cost grew with unrelated active edges");
+  });
+});
+
+// --- Wave 15 consolidated suites ---
+describe("git-outbox-index", () => {
+  const cases = createGitOutboxIndexCases();
+  test("Git outbox keeps a certified checkout clean through selective removal, repair and later appends", cases.case0);
+  test("attach repairs the index after the ref advances and the publisher exits before indexing", cases.case1);
+  test("attach recovers a retirement already in Git while its preimage is still on disk", cases.case2);
+  test("a warm outbox cut uses the same Git operations with thousands of unrelated index entries", cases.case3);
+  test(
+    "attach settles a relocated symlinked ledger repo whose stale published_commit_sha is absent",
+    cases.meta0,
+    cases.case4,
+  );
+  test(
+    "attach recovers a relocated root-commit ledger when disk lags behind Git without parent^",
+    cases.meta1,
+    cases.case5,
+  );
+  describe("host-git-outbox", () => {
+    test("SQLite acceptance spawns no Git and host recovery publishes the durable outbox exactly once", cases.case6);
+    test("an old writer epoch cannot publish or acknowledge a pending Git outbox", cases.case7);
+    test("host publication resumes after the accepting process exits without draining", cases.case8);
+    test("delegated acceptance rejects an unfrozen write plan before sending it to the Writer", cases.case9);
+    test("delegated acceptance validates corrupted content at the authoritative storage boundary", cases.case10);
+    test("acknowledging an older Git cut retains newer canonical outbox baselines", cases.case11);
+  });
+  describe("git-path-admission", () => {
+    test("Git's real index agrees with the portable Git metadata restrictions", cases.case12);
+    test("invalid preceding document rejects the whole bundle before event, blob or outcome writes", cases.case13);
+  });
+  describe("local-version-control-settlement", () => {
+    test("visible reclaims dead markers of both families in the directory it writes", cases.case14);
+    test("a rejected owner cannot replace, delete, create directories or regress the index", cases.case15);
+    test("changesFingerprint reads the worktree without rewriting the Git index", cases.case16);
+  });
+  describe("canonical-factory", () => {
+    test("SQLite synchronous factories satisfy the shared canonical lifecycle contract", cases.case17);
+    test("SQLite writer epoch factories preserve append fencing", cases.case18);
+    test(
+      "SQLite readEventWindow handles sub-ms truncation, ±23:59 offsets, equal endpoints, sparse gaps, and readTaskImportedEvent",
+      cases.case19,
+    );
+    test(
+      "SQLite readEventWindow sparse date-window pagination skips intervening non-matching revisions in O(matching page)",
+      cases.case20,
+    );
+    test(
+      "SQLite readEventWindow handles narrow intra-day, >32-day wide windows, and non-monotonic timestamps in revision ASC order",
+      cases.case21,
+    );
   });
 });

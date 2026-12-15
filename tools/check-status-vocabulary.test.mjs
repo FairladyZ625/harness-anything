@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import {
   buildStateStoreIndex,
   checkDaemonProjectionFreshness,
@@ -26,6 +26,7 @@ import {
 } from "./gate-allowlists/status-vocabulary-baseline.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
 import { entityKindContracts } from "../packages/kernel/src/domain/entity-kind-registry.ts";
+import { createCheckPackagePolicyCases } from "./fixtures/check-status-vocabulary.package-policy.cases.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const GUI_MODEL = "packages/gui/src/renderer/model/types.ts";
@@ -874,4 +875,20 @@ test("daemon protocol/gui/home modules have no status vocabulary debt", () => {
 test("status vocabulary baseline and unowned register are permanently empty", () => {
   assert.deepEqual(statusVocabularyBaseline, []);
   assert.deepEqual(statusVocabularyUnownedRegister, []);
+});
+
+// --- Wave 15 consolidated suites ---
+describe("check-package-policy", () => {
+  const cases = createCheckPackagePolicyCases();
+  test("package policy accepts the approved CLI and daemon npm publish set", cases.case0);
+  test("package policy accepts a daemon that remains private", cases.case1);
+  test("package policy derives a newly public workspace from its manifest instead of a second list", cases.case2);
+  test("package policy keeps a private workspace out of the npm publish set", cases.case3);
+  test("package policy rejects a public workspace that depends on a private workspace", cases.case4);
+  test("package policy accepts GUI in the approved npm publish set", cases.case5);
+  test("package policy rejects a public GUI without publish metadata", cases.case6);
+  test("package policy rejects a public daemon without its independent bin", cases.case7);
+  test("package policy rejects a public workspace without publish metadata", cases.case8);
+  test("package policy rejects a public storage workspace whose version drifts", cases.case9);
+  test("package policy rejects a package left in exports rewrite state", cases.case10);
 });

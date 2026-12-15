@@ -5,10 +5,11 @@
 // 断言两面:阴性(旧取法确实命中页头说明,缺陷可复现)与阳性(梯度取节标题且把它对齐到顶部)。
 import assert from "node:assert/strict";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { insertHeadingAfter } from "./fixtures/insert-heading.mjs";
 import { prepareE2EProbeGui, resolveE2EProbeElectronForTest } from "../e2e-probe.mjs";
 import { resolveScrollTarget, scrollTargetToTop } from "./capture-scroll.mjs";
+import { createCaptureElementCases } from "../fixtures/capture-scroll.capture-element.cases.mjs";
 
 const workspaceRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -139,3 +140,9 @@ test(
     }
   },
 );
+
+// --- Wave 15 consolidated suites ---
+describe("capture-element", () => {
+  const cases = createCaptureElementCases();
+  test("element capture frames the target and refuses invisible or off-screen targets", cases.meta0, cases.case0);
+});

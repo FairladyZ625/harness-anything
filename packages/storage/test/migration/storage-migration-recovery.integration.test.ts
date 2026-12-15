@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { migrateStorage } from "../../src/migration/engine.ts";
 import { openSqliteMigrationEndpoint } from "../../src/migration/sqlite-endpoint.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
@@ -15,6 +15,11 @@ import {
   storageMigrationVersions,
 } from "../../src/migration/manifest.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
+import { createStorageMigrationAuthorizationCases } from "./storage-migration-recovery.authorization.cases.ts";
+import { createStorageMigrationFreezeCases } from "./storage-migration-recovery.freeze.cases.ts";
+import { createStorageMigrationOpenCases } from "./storage-migration-recovery.open.cases.ts";
+import { createStorageMigrationRepositoryFenceCases } from "./storage-migration-recovery.repository-fence.cases.ts";
+import { createStorageMigrationCases } from "./storage-migration-recovery.migration.cases.ts";
 
 const scope = { tenantId: "migration-tenant", projectId: "migration-project", policyEpoch: 0, readers: [] },
   repoId = "migration";
@@ -319,4 +324,56 @@ test("configuration cannot select a permanently retired source for a fresh migra
     await third.close();
     await f.close();
   }
+});
+
+// --- Wave 15 consolidated suites ---
+describe("storage-migration-authorization", () => {
+  const cases = createStorageMigrationAuthorizationCases();
+  test(
+    "real PG: session_user grant prevents claims/run-id spoofing and grants expire; three lossy rollbacks fail before freeze",
+    cases.case0,
+  );
+});
+
+describe("storage-migration-freeze", () => {
+  const cases = createStorageMigrationFreezeCases();
+  for (const entry of cases.loop0) {
+    test(entry.title, entry.fn);
+  }
+  test("settled awaiting_ruling and waiting_backoff dispatch groups do not block cold storage migration", cases.case0);
+  test(
+    "SQLite auditMigrationProjection avoids duplicate document/event scans on actual while still catching drift",
+    cases.case1,
+  );
+});
+
+describe("storage-migration-open", () => {
+  const cases = createStorageMigrationOpenCases();
+  test("openStorageMigrationEndpoint prefers authorityConnectionString over pooled connectionString", cases.case0);
+  test(
+    "real PostgreSQL: SQLite->PG migration handles historical proposed migration-import decision missing review arrays",
+    cases.case1,
+  );
+  test(
+    "real PostgreSQL: rebuildPgProjectionStream refreshes decision search once per decision and matches incremental replay 100%",
+    cases.case2,
+  );
+  test(
+    "real PostgreSQL: preset_snapshot_upgraded updates task snapshots across migration, streaming rebuild, and incremental replay",
+    cases.case3,
+  );
+  test("Step 3 pre-populates default_summary_json and loadPgMigrationManifest fast-skips on resume", cases.case4);
+});
+
+describe("storage-migration-repository-fence", () => {
+  const cases = createStorageMigrationRepositoryFenceCases();
+  test("real PostgreSQL repository migration fence covers new tuples", cases.case0);
+});
+
+describe("storage-migration", () => {
+  const cases = createStorageMigrationCases();
+  test(
+    "real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cut and projection; old authority rejects",
+    cases.case0,
+  );
 });

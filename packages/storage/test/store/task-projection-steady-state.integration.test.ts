@@ -33,6 +33,11 @@ import {
 } from "@harness-anything/kernel";
 import { validateTaskProgressEvent } from "@harness-anything/kernel/internal/domain/task-progress-event.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
+import { createTaskProjectionRebuildCases } from "./task-projection-steady-state.rebuild.cases.ts";
+import { createProjectionDdlRebuildCases } from "./task-projection-steady-state.ddl-rebuild.cases.ts";
+import { createTaskQueryProjectionCases } from "./task-projection-steady-state.query.cases.ts";
+import { createStatementCacheLifetimeCases } from "./task-projection-steady-state.statement-cache.cases.mjs";
+import { createProjectionDifferentialPropertyCases } from "./task-projection-steady-state.differential-property.cases.ts";
 
 // The replica-sequence family (full-model match, schema-34 rebuild, interrupted upgrade resume)
 // retired with projection/replica-sequence.ts and projection/read-model.ts (dec_9284BD61); the
@@ -1234,4 +1239,124 @@ describe("task-progress-store", () => {
   function code(error: unknown): string | undefined {
     return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
   }
+});
+
+// --- Wave 15 consolidated suites ---
+describe("task-projection-rebuild", () => {
+  const cases = createTaskProjectionRebuildCases();
+  test("cold rebuild reads a real ledger containing all four retired event shapes", cases.case0);
+  test("cold rebuild replays retired code/doc events that claimed their anchor file", cases.case1);
+  test("task/doc reducers share one SQLite transaction and L2 rebuild restores exact document bytes", cases.case2);
+  test("cold rebuild replays a null-base create over an earlier document claim", cases.case3);
+  test("replay still rejects a non-null document base that does not match the prior claim", cases.case4);
+  test("query-only reader sessions keep one completed projection cut while the writer advances", cases.case5);
+  test("document retirement rejects a base derived from worktree drift instead of projection state", cases.case6);
+  test("headless direct apply retains its ahead cache and refuses reopen or rebuild", cases.case7);
+  test("closing a projection through a filesystem alias releases every handle on its database", cases.case8);
+  test("cold projection reuses one batch tree scan and its verified blob prefetch", cases.case9);
+  test("event batches are revision ordered even when the Git tree is hash ordered", cases.case10);
+  test("projection rebuild crosses a missing workspace revision after the source scan completes", cases.case11);
+  test("cold replay still rejects a missing claimed blob after batch verification", cases.case12);
+  test("cold rebuild replaces the projection database and accepts a larger bounded replay window", cases.case13);
+  test("migration-sized catch-up reduces 5k events in bounded projection transactions", cases.case14);
+  test("a fresh projection stays query-only until explicit catch-up prefetches staged content", cases.case15);
+  test("replica basis returns one exact L2 manifest and only post-cut applied events", cases.case16);
+  test("a migration policy upgrade replays identically in cold rebuild", cases.case17);
+  test("migration truth-gap archives remain queryable after a cold projection rebuild", cases.case18);
+  test("replica replay indexes future events, degrades unknown entities and rebuilds a newer cache", cases.case19);
+  test("replica seed hydration retains an unknown schema event byte-for-byte", cases.case20);
+});
+
+describe("projection-ddl-rebuild", () => {
+  const cases = createProjectionDdlRebuildCases();
+  test("ordinary projection mount installs the workspace census before summary reads", cases.case0);
+  test("a projection schema bump discards pre-first-class Fact DDL before replay", cases.case1);
+  test("explicit projection rebuild replaces stale DDL even when its version claims to be current", cases.case2);
+  test("previous projection DDL is replaced on reopen and hot reads use their indexes", cases.case3);
+  test("an owner adds the relation owner index to a current-version cache in place", cases.case4);
+  test("a cache built before the task-list event indexes gains them in place without a replay", cases.case5);
+  test(
+    "submission lookup survives later lifecycle events and adds its point-read index to an existing cache",
+    cases.case6,
+  );
+  describe("projection-cache-continuity", () => {
+    test("a real SQLite event gap blocks schema rebuild and preserves the cache bytes", cases.case7);
+    test("schema mismatch continuity validation reports monotonic progress before deleting the old cache", cases.case8);
+    test(
+      "discardDatabase retries transient Windows EPERM and EBUSY failures when removing task.sqlite",
+      cases.meta0,
+      cases.case9,
+    );
+  });
+  describe("projection-identity-binding", () => {
+    test("projection cache identity mismatch is explicit and rebuild remains available", cases.case10);
+    test("the fact graph cannot cross a same-revision ledger identity", cases.case11);
+    test("a cache ahead of a replacement source history is retained and rejected", cases.case12);
+    test("the owner verifies the schema per connection and the ledger identity per operation", cases.case13);
+  });
+  describe("projection-rebuild-progress", () => {
+    test("explicit rebuild reports per-round progress like catch-up", cases.case14);
+    test("explicit rebuild without a progress callback still completes", cases.case15);
+    test("batched and coalesced replay has the same projection bytes as event-at-a-time apply", cases.case16);
+  });
+  describe("versioned-projection-rollback", () => {
+    test(
+      "legacy unversioned cache/task.sqlite smoothly seeds cache/task.v<N>.sqlite without full replay",
+      cases.case17,
+    );
+    test(
+      "vN binary mounts cache/task.vN.sqlite without ProjectionSchemaMismatchError when v(N+1) coexists after rollback",
+      cases.case18,
+    );
+    test("negative control: coexisting v(N+1) projection still fails closed if L1 ledger lost events", cases.case19);
+    test(
+      "versioned projection retention preserves N, N-1, >N, and legacy while safely pruning unlocked <=N-2",
+      cases.case20,
+    );
+  });
+});
+
+describe("task-query-projection", () => {
+  const cases = createTaskQueryProjectionCases();
+  test("narrow task list pages concatenate to the unparameterized result and keep it byte-identical", cases.case0);
+  test("cold replay accepts a sibling-resolution completion after a legacy dispatch artifact write", cases.case1);
+  test("catch-up reports every bounded round and keeps an omitted progress callback as a no-op", cases.case2);
+  test("catch-up does not report rounds whose projection watermark stays fixed", cases.case3);
+  test("catch-up resumes source scanning after the applied watermark", cases.case4);
+  test("async catch-up yields the event loop between bounded rounds", cases.case5);
+  test("task runtime batch reads up to 500 ids without a variable SQLite IN list", cases.case6);
+  test("historical task relation events replay into the Relation projection and survive a cold rebuild", cases.case7);
+  test("relation page rows carry their own updated_at with no event_index rows beside them", cases.case8);
+  test("entity pages cover the entity's sub-refs without widening to other entities", cases.case9);
+  test("relation neighborhood fails closed at the depth boundary", cases.case10);
+  test("unparameterized list stays byte-identical across reopen after the schema bump", cases.case11);
+  test("fact search pages concatenate to the full result, honor windows, and keep liveness exact", cases.case12);
+  test("fact search liveness reads only supersedes edges, however many facts and edges exist", cases.case13);
+  test(
+    "a relation read with a fixed endpoint searches only that endpoint's edges, however many other edges exist",
+    cases.case14,
+  );
+  describe("schedule-projection", () => {
+    test("Schedule definition and run view share one canonical stream and rebuild exactly", cases.case15);
+  });
+  describe("settings-projection", () => {
+    test(cases.meta0, cases.case16);
+    test("Settings publication rejects a candidate that also mutates layout, WIP, or probe bytes", cases.case17);
+    test("Settings replacement accepts a declared authored base and rejects one the worktree moved past", cases.case18);
+  });
+});
+
+describe("statement-cache-lifetime", () => {
+  const cases = createStatementCacheLifetimeCases();
+  test("a live projection connection reuses its prepared statement across garbage collection", cases.case0);
+  for (const entry of cases.loop0) {
+    test(entry.title, entry.fn);
+  }
+});
+
+describe("projection-differential-property", () => {
+  const cases = createProjectionDifferentialPropertyCases();
+  test("SQLite detects a corrupted review history and shrinks the revision drift to one", cases.case0);
+  test("SQLite incremental catch-up equals cold replay across interleaved streams and batch boundaries", cases.case1);
+  test("PostgreSQL live and rebuilt scopes agree across all audited projection rows", cases.case2);
 });

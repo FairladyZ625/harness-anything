@@ -1,24 +1,27 @@
-// harness-test-tier: integration
+// Consolidated test case bodies from tools/release-installation.integration.test.mjs (Wave 15).
+// Zero test()/describe() calls live here; 100% of registrations stay in the host test file.
 import assert from "node:assert/strict";
-import test from "node:test";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runReleaseCommand } from "./release-installation.mjs";
-import { updateTestCenter } from "./test-center-update.mjs";
-const execute = promisify(execFile);
+import { runReleaseCommand } from "../release-installation.mjs";
+import { updateTestCenter } from "../test-center-update.mjs";
 
-// The process controller is a fixture; npm, Git archives, export materialization, locks,
-// state, pointer replacement and updater calls are real. The real-daemon campaign lives
-// under tools/stress and is explicitly selected for release qualification.
-test(
-  "release commands preserve the predecessor across failure, rollback and main updates",
-  {
+export function createReleaseInstallationCases() {
+  let case0;
+  let meta0;
+
+  const execute = promisify(execFile);
+
+  // The process controller is a fixture; npm, Git archives, export materialization, locks,
+  // state, pointer replacement and updater calls are real. The real-daemon campaign lives
+  // under tools/stress and is explicitly selected for release qualification.
+  meta0 = {
     skip: process.platform === "win32" ? "requires POSIX atomic directory-symbolic-link replacement semantics" : false,
-  },
-  async () => {
+  };
+  case0 = async () => {
     const parent = mkdtempSync(path.join(tmpdir(), "ha-release-commands-")),
       repository = path.join(parent, "source"),
       root = path.join(parent, "installed"),
@@ -156,5 +159,7 @@ else receipt={ok:true,pid:42,build:{loadedBuildId:running.commit},repos:[{rootDi
     } finally {
       rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
-  },
-);
+  };
+
+  return { case0, meta0 };
+}

@@ -5,8 +5,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
+import { createCheckDomainJudgmentSingleDefinitionCases } from "./fixtures/check-supply-chain.domain-judgment.cases.mjs";
 
 const scriptPath = path.resolve(import.meta.dirname, "check-supply-chain.mjs");
 const policyModulePath = path.resolve(
@@ -858,3 +859,42 @@ function writeFile(root, relativePath, body) {
   mkdirSync(path.dirname(absolute), { recursive: true });
   writeFileSync(absolute, `${body.trimEnd()}\n`, "utf8");
 }
+
+// --- Wave 15 consolidated suites ---
+describe("check-domain-judgment-single-definition", () => {
+  const cases = createCheckDomainJudgmentSingleDefinitionCases();
+  test("domain judgment single-definition gate accepts the repository", cases.case0);
+  test("positive fixture: a renderer readiness definition is refused", cases.case1);
+  test("positive fixture: startability, query validation, and status vocabulary copies are refused", cases.case2);
+  test("positive fixture: daemon start preview and CLI cancellation eligibility copies are refused", cases.case3);
+  test("positive fixture: adoption cannot gate recovery on the local process table", cases.case4);
+  test("positive fixture: a second bilingual closeout judgment in daemon or renderer is refused", cases.case5);
+  test("positive fixture: a daemon reading task_plan and deciding readiness itself is refused", cases.case6);
+  test("positive fixture: a local plan read handed to the kernel judgment is still refused", cases.case7);
+  test("negative fixture: the kernel judgment over a projection body passes", cases.case8);
+  test("positive fixture: a second authored-document readiness definition is refused", cases.case9);
+  test("positive fixture: direct authored reads are refused regardless of verdict shape", cases.case10);
+  test("positive fixture: an authored task artifact read through a workspace wrapper is refused", cases.case11);
+  test("a direct authored read is reported without a readiness heuristic", cases.case12);
+  test("positive fixture: a daemon copy of the review reverify judgment is refused", cases.case13);
+  test("dispatch observation boundary rejects admission and terminal judgments but accepts observations", cases.case14);
+  test("dispatch observation boundary refuses even a matching nonempty baseline", cases.case15);
+  for (const entry of cases.loop0) {
+    test(entry.title, entry.fn);
+  }
+  for (const entry of cases.loop1) {
+    test(entry.title, entry.fn);
+  }
+  test("dispatch local flow preserves producers, stop proof, raw spool and dated protocol output", cases.case16);
+  test("positive fixture: a second forwarding intent judgment is refused", cases.case17);
+  test("registry judgments enforce canonical definitions, consumers and equivalent edge judgments", cases.case18);
+  test("Decision acceptance and relation admission copies are refused through the production registry", cases.case19);
+  test("registered coverage rules refuse SQL liveness and renamed coverage algorithms", cases.case20);
+  test("registered Fact admission refuses copied definitions and archive eligibility", cases.case21);
+  test("active writer admission is a canonical judgment with every live consumer", cases.case22);
+  test("queryPayloadValidation and receiptAcceptance are canonical judgments with live daemon consumers", cases.case23);
+  test(
+    "S2h converged review, decision-independence, submitted-cut, and rework-cut judgments enforce single-source authority",
+    cases.case24,
+  );
+});

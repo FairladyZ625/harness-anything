@@ -5,7 +5,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import test from "node:test";
+import test, { after, before, describe } from "node:test";
+import { createReleaseInstallationCases } from "./fixtures/check-runtime-release-readiness.release-installation.cases.mjs";
+import { createQuickstartDemoCases } from "./fixtures/check-runtime-release-readiness.quickstart-demo.cases.mjs";
+import { createOldDataCopyEvidenceCases } from "./fixtures/check-runtime-release-readiness.old-data-copy.cases.mjs";
 
 const scriptPath = path.resolve(import.meta.dirname, "check-runtime-release-readiness.mjs");
 
@@ -282,4 +285,64 @@ test("runtime release readiness rejects a runtime kind missing continuation and 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /unverified-kind/u);
   });
+});
+
+// --- Wave 15 consolidated suites ---
+describe("release-installation", () => {
+  const cases = createReleaseInstallationCases();
+  test("release commands preserve the predecessor across failure, rollback and main updates", cases.meta0, cases.case0);
+});
+
+describe("old-data-copy-evidence", () => {
+  const cases = createOldDataCopyEvidenceCases();
+  test("build SHA uses a plain archive without changing the repository's worktree registry", cases.case0);
+  test("pure helpers: receipt parsing strips injections, rss parsing, source derivation, tree-copy flags", cases.case1);
+  test("temp cleanup removes only expired, dead-owner ha-oldcopy roots", cases.case2);
+  test("timeout abort removes its owned temp root before exiting non-zero", cases.case3);
+  test("copy layout: the source harness.yaml decides the local root, not a default literal", cases.case4);
+  test("snapshot: the harness clone carries objects and config, not the authored tree", cases.case5);
+  test("one command: snapshot, isolated daemon attach, reads, cold rebuild, receipt, cleanup", cases.case6);
+  test("one command: medium submission records missing local auth and still cold-rebuilds the copy", cases.case7);
+  test("dist plan: a marker that disagrees with HEAD forces a rebuild; a current one is trusted", cases.case8);
+  test("SIGTERM/SIGINT mid-copy: temp copy deleted, non-zero exit, no ok receipt", cases.meta0, cases.case9);
+  test("empty-ledger copy: raw failure in the receipt, non-zero exit, cleanup still runs", cases.case10);
+  test("native copyTree and copyFilesIntoDirectory work without external cp (win32 path)", cases.case11);
+  test("snapshot and one-command work when harness/ is a plain edge directory without nested .git", cases.case12);
+  test(
+    "remote-edge workspace resolves fleet-basebackup/v3 replica store without leaking fleet-edge.json",
+    cases.case13,
+  );
+  test(
+    "workspace link isolation detects external Windows worktree junctions and mirrors local workspace links",
+    cases.case14,
+  );
+  test(
+    "snapshotRepository writes schema-valid nodeTaskMaterializationPolicy=none without mutating source",
+    cases.case15,
+  );
+  test(
+    "temp-root option parsing, cleanupTempRoot boundary guard, and CAS hard-linking in snapshotRepository",
+    cases.case16,
+  );
+  test(
+    "fleet-basebackup/v4 pointer validation fails closed on unknown schema, corrupt pointer, mismatch, or missing v3 activation",
+    cases.case17,
+  );
+  test(
+    "fleet-basebackup/v4 remote-edge without activation.json and with deferred cold blobs passes full evidence and submit gate, while missing hot blobs fail closed",
+    cases.case18,
+  );
+  test(
+    "remote-edge resolveSourceDataRoot and snapshotRepository succeed when fleet-edge.json is unreadable or EPERM-blocked",
+    cases.case19,
+  );
+});
+
+describe("quickstart-demo", () => {
+  const cases = createQuickstartDemoCases();
+  before(cases.setup);
+  after(cases.teardown);
+  test("quickstart demo runs daemon init to task to event-backed Fact show", cases.case0);
+  test("quickstart demo fails closed when a middle step is deliberately broken", cases.case1);
+  test("quickstart without a Keycloak session gives bootstrap guidance before init", cases.case2);
 });

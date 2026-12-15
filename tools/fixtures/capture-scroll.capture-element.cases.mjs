@@ -1,28 +1,27 @@
-// harness-test-tier: integration
-// 元素取景截图工具的阴性/阳性对照(任务验收契约):
-//   阴性——不在视口内 / display:none / 选择器无匹配:非零退出等价(抛错)、不落图;
-//   阳性——正常元素:出图且 clip 内含该元素(PNG 尺寸 ≈ clip)。
+// Consolidated test case bodies from tools/gui-e2e/capture-element.integration.test.mjs (Wave 15).
+// Zero test()/describe() calls live here; 100% of registrations stay in the host test file.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
 import { resolveE2EProbeElectronForTest } from "../e2e-probe.mjs";
 import { startGuiResidentDaemonFixture } from "../../packages/gui/test-support/resident-daemon.mjs";
-import { runElementCaptureSession } from "./capture-element.mjs";
+import { runElementCaptureSession } from "../gui-e2e/capture-element.mjs";
 
-const workspaceRoot = path.resolve(import.meta.dirname, "../..");
+export function createCaptureElementCases() {
+  let case0;
+  let meta0;
 
-function readPngSize(file) {
-  const buffer = readFileSync(file);
-  assert.equal(buffer.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${file} is not a PNG`);
-  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
-}
+  const workspaceRoot = path.resolve(import.meta.dirname, "../..");
 
-test(
-  "element capture frames the target and refuses invisible or off-screen targets",
-  { timeout: 300_000 },
-  async (t) => {
+  function readPngSize(file) {
+    const buffer = readFileSync(file);
+    assert.equal(buffer.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${file} is not a PNG`);
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  }
+
+  meta0 = { timeout: 300_000 };
+  case0 = async (t) => {
     const runtime = resolveE2EProbeElectronForTest(workspaceRoot);
     if (!runtime.available) {
       t.skip(runtime.reason);
@@ -112,5 +111,7 @@ test(
         assert.ok(appShot.elementPx[0] > 100, "sidebar must have real width");
       },
     );
-  },
-);
+  };
+
+  return { case0, meta0 };
+}
