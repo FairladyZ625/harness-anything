@@ -1,5 +1,10 @@
 // harness-test-tier: integration
-import { waitForArrival, watchDirectoryArrival, watchFileArrival } from "../../../tools/fixtures/event-arrival.ts";
+import {
+  waitForArrival,
+  waitForDurableValue,
+  watchDirectoryArrival,
+  watchFileArrival,
+} from "../../../tools/fixtures/event-arrival.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -240,13 +245,13 @@ test("edge execution requires a device session after logout without center confi
     };
     const rpc = (method: string, params: JsonObject) =>
       requestDaemonJsonRpcAt(daemon.endpoint, method, params, 1000, 30_000);
-    await waitForArrival(async () => {
+    await waitForDurableValue(async () => {
       const status = await rpc("daemon.status", {});
       assert.notEqual(status.ok, false, JSON.stringify(status));
       const row = (status.repos as JsonObject[])?.find((repo) => repo.repoId === repoId);
       assert.notEqual(row?.state, "unavailable", JSON.stringify(status));
       return row?.state === "attached" ? true : null;
-    }, watchDirectoryArrival(f.root));
+    });
     const created = await rpc("daemon.runtimeInstance.create", {
       payload: {
         instanceId: "edge-worker",
@@ -338,6 +343,13 @@ test("edge execution requires a device session after logout without center confi
     await daemon.stop();
     daemon = await startDaemon(daemonOptions);
     assert.ok("stop" in daemon);
+    await waitForDurableValue(async () => {
+      const status = await rpc("daemon.status", {});
+      assert.notEqual(status.ok, false, JSON.stringify(status));
+      const row = (status.repos as JsonObject[])?.find((repo) => repo.repoId === repoId);
+      assert.notEqual(row?.state, "unavailable", JSON.stringify(status));
+      return row?.state === "attached" ? true : null;
+    });
     assert.equal((await cli(["task", "show", taskId])).code, "authentication_required");
     // dec_F01770FD0DCF72683B7C4C7A47: task credentials do not replace a signed-in device.
     approveDeviceAgain(userRoot, config.nodeId, initialDeviceSession);
@@ -575,10 +587,10 @@ test("edge execution requires a device session after logout without center confi
       await reviewDaemon.stop();
       await firstCleanup();
     };
-    await waitForArrival(async () => {
+    await waitForDurableValue(async () => {
       const status = await reviewRpc("daemon.status", {});
       return (status.repos as JsonObject[])?.some((row) => row.state === "attached") ? true : null;
-    }, watchDirectoryArrival(f.root));
+    });
     assert.equal(
       (
         await reviewRpc("daemon.runtimeInstance.create", {
@@ -980,13 +992,6 @@ test("edge execution requires a device session after logout without center confi
     signInAt(path.join(f.root, "user"), "person-owner");
     assert.ok((await show()).reviews.some((review) => review.reviewId === `review-${reviewDispatch}`));
     t.diagnostic("Fresh S2 reviewer read, fixed receipt and honest stopped settlement passed after logout.");
-    // A relayed command whose worker host is gone reports the transport failure of its fixed relay:
-    // it neither starts a daemon nor falls back to the edge user socket. (Callback relay uses POSIX Unix sockets.)
-    if (env.HARNESS_DAEMON_RELAY === "1") {
-      const relayedAfter = await cli(["task", "progress", "append", taskId, "--text", "After settlement."]);
-      assert.equal(relayedAfter.code, "daemon_unavailable", JSON.stringify(relayedAfter));
-      assert.match(JSON.stringify(relayedAfter), /connect ENOENT \/tmp\/harness-anything-\d+\/r-[a-f0-9]{24}\.sock/u);
-    }
     // Canonical terminal visibility precedes local identity retirement. Pending evidence remains
     // observable until the real archive completes; credential expiry cannot satisfy this premise.
     t.diagnostic(`Settlement archive receipts: ${JSON.stringify(f.runtimeArchiveReceipts)}`);
@@ -1001,6 +1006,17 @@ test("edge execution requires a device session after logout without center confi
     );
     assert.equal(retired.evidenceSidecar, "stored");
     assert.equal(retired.evidenceSummary, "stored");
+    // A relayed command whose worker host is gone reports the transport failure of its fixed relay:
+    // it neither starts a daemon nor falls back to the edge user socket. (Callback relay uses POSIX Unix sockets.)
+    if (env.HARNESS_DAEMON_RELAY === "1") {
+      if (env.HARNESS_DAEMON_ENDPOINT) {
+        const relayEndpoint = env.HARNESS_DAEMON_ENDPOINT;
+        await waitForArrival(() => (existsSync(relayEndpoint) ? null : true), watchFileArrival(relayEndpoint));
+      }
+      const relayedAfter = await cli(["task", "progress", "append", taskId, "--text", "After settlement."]);
+      assert.equal(relayedAfter.code, "daemon_unavailable", JSON.stringify(relayedAfter));
+      assert.match(JSON.stringify(relayedAfter), /connect ENOENT \/tmp\/harness-anything-\d+\/r-[a-f0-9]{24}\.sock/u);
+    }
     // The unexpired credential is absent from the edge's live identity carrier.
     const directAfter = await spawnCli(
       ["--root", worktree, "--json", "task", "progress", "append", taskId, "--text", "After settlement."],

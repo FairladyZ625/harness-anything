@@ -48,19 +48,19 @@ export function probeLocalDaemonStatus(
       const newline = buffer.indexOf("\n");
       if (newline === -1) return;
       const line = buffer.slice(0, newline);
-      void Promise.resolve(line)
-        .then((raw) => {
-          const parsed = JSON.parse(raw) as { result?: unknown; error?: { message?: string } };
-          if (parsed.error) throw new Error(parsed.error.message ?? "daemon.status rejected");
-          if (parsed.result && typeof parsed.result === "object" && !Array.isArray(parsed.result)) {
-            return parsed.result as Record<string, unknown>;
-          }
-          throw new Error("Invalid daemon.status response");
-        })
-        .then(
-          (result) => finish(null, result),
-          (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))),
-        );
+      let parsed: { result?: unknown; error?: { message?: string } };
+      try {
+        parsed = JSON.parse(line) as { result?: unknown; error?: { message?: string } };
+      } catch (error: unknown) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+        return error;
+      }
+      if (parsed.error) finish(new Error(parsed.error.message ?? "daemon.status rejected"));
+      else if (parsed.result && typeof parsed.result === "object" && !Array.isArray(parsed.result)) {
+        finish(null, parsed.result as Record<string, unknown>);
+      } else {
+        finish(new Error("Invalid daemon.status response"));
+      }
     });
     socket.on("end", () => finish(new Error("daemon.status socket closed before response")));
   });

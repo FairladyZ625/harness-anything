@@ -313,6 +313,7 @@ export async function runCenterSwitchoverRediscoveryPositiveTest(t: TestContext)
       port,
       bind: "127.0.0.1",
       replicaDiskQuotaBytes: 64 * 1024 * 1024,
+      replicationSnapshotWarmEnabled: false,
       authenticate: (id, credential) => credential === `secret-${id}`,
       nodeOwner: h.owners.nodeOwner,
       verifyHuman: h.owners.verifyHuman,
