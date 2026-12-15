@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import test from "node:test";
-import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync, readdirSync } from "node:fs";
+import test, { describe } from "node:test";
+import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync, readdirSync, mkdtempSync } from "node:fs";
 import path from "node:path";
 import {
   livingDeliverableProtocol,
@@ -23,8 +23,31 @@ import {
   seedTask,
   workerWorktreeBoundary,
   published,
+  cli,
+  writeIdentity,
 } from "./runtime-cli.fixtures.ts";
 import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
+import {
+  assert as __m1_assert,
+  git,
+  path as __m1_path,
+  publishedInProcess as __m1_published,
+  realizedTaskPlan as __m1_realizedTaskPlan,
+  registerInProcess as register,
+  runInProcess as __m1_run,
+  runMaybeInProcess,
+  setup,
+  statusOfInProcess as statusOf,
+  writeFileSync as __m1_writeFileSync,
+} from "./daemon-autostart-cli.fixture.ts";
+import { writeProviderExecutable } from "../../daemon/test/fixtures/runtime-stub.ts";
+import { safePath } from "@harness-anything/daemon/internal/protocol/daemon-protocol.contract";
+import { runCommandThroughDaemon } from "../src/daemon/client.ts";
+import { waitForValue } from "../../../tools/fixtures/wait-for-condition.ts";
+import os from "node:os";
+import { parseTaskArtifactRunInvocation, runTaskArtifactCommand } from "../src/cli-task-artifact-run.ts";
+import { parseThinCommand } from "../src/cli/thin-command.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test(
   "CLI task plan, mission, risk advice, and assignment journeys share a daemon",
@@ -648,3 +671,565 @@ test(
     assert.equal(derivedText.includes("Review precisely."), true);
   },
 );
+
+describe("task-contract-migration-lifecycle", () => {
+  const assert = __m1_assert;
+  const path = __m1_path;
+  const published = __m1_published;
+  const realizedTaskPlan = __m1_realizedTaskPlan;
+  const run = __m1_run;
+  const writeFileSync = __m1_writeFileSync;
+
+  test("submitted contract migration continues through the CLI without losing historical execution", async () => {
+    const fixture = setup(),
+      taskId = "task-contract-lifecycle";
+    const cli = (...args: string[]) => run(fixture.root, fixture.userRoot, args);
+    const show = async () => JSON.parse(String((await cli("task", "show", taskId)).evidence));
+    assert.equal((await cli("daemon", "start", "--service")).ok, true);
+    await register(fixture.root, fixture.userRoot, "contract-lifecycle");
+    const created = await cli(
+      "task",
+      "create",
+      "--id",
+      taskId,
+      "--admin",
+      "--title",
+      "Contract lifecycle",
+      "--preset",
+      "standard-task",
+      "--risk-tier",
+      "low",
+    );
+    await published(fixture.root, fixture.userRoot, created);
+    const packagePath = String(created.workspacePackagePath);
+    writeFileSync(path.join(fixture.root, packagePath, "task_plan.md"), realizedTaskPlan("Contract lifecycle"));
+    assert.equal((await cli("doc", "sync", "--submit", "--task", taskId)).outcome, "applied");
+    assert.equal((await cli("task", "start", taskId, "--execution-id", "execution-original")).outcome, "applied");
+    const deliveryRoot = path.join(fixture.root, ".worktrees", taskId);
+    writeFileSync(path.join(deliveryRoot, "README.md"), "# Contract lifecycle implementation\n");
+    git(deliveryRoot, "add", "README.md");
+    git(deliveryRoot, "commit", "--quiet", "-m", "fix: contract lifecycle fixture");
+    const sha = git(deliveryRoot, "rev-parse", "HEAD");
+    writeFileSync(
+      path.join(fixture.root, packagePath, "closeout.md"),
+      `# Closeout\n\n## Summary\n\nImplemented contract lifecycle at ${sha}.\n\n## Verification\n\nCLI lifecycle assertions passed.\n\n## Residual Risk\n\nNone observed.\n\n## Same Mechanism Elsewhere\n\nIteration changes retain historical executions.\n`,
+    );
+    assert.equal((await cli("task", "submit", taskId, "--execution-id", "execution-original")).outcome, "applied");
+    const before = await show();
+    assert.equal(before.task.status, "submitted");
+    assert.equal(before.executions.length, 1);
+    const migrate = (...mode: string[]) =>
+      cli("task", "contract", "migrate", "--task", taskId, "--to-preset", "docs-task", ...mode);
+    assert.equal((await migrate("--dry-run")).outcome, "pending");
+    assert.deepEqual(await show(), before, "dry-run must leave the lifecycle unchanged");
+    assert.equal((await migrate("--apply")).outcome, "applied");
+    const migrated = await show();
+    assert.equal(migrated.task.iteration, before.task.iteration + 1);
+    assert.equal(migrated.task.status, "submitted");
+    assert.equal(migrated.lease, null);
+    assert.equal(
+      migrated.executions.some((execution: { iteration: number }) => execution.iteration === migrated.task.iteration),
+      false,
+    );
+    assert.deepEqual(migrated.executions, before.executions);
+    assert.deepEqual(migrated.reviews, before.reviews);
+    assert.equal(migrated.completionNext.action, `ha task start ${taskId}`);
+    const started = await cli("task", "start", taskId, "--execution-id", "execution-new-contract");
+    assert.equal(started.outcome, "applied", JSON.stringify(started));
+    assert.equal((await show()).task.status, "active");
+    mkdirSync(path.join(fixture.root, packagePath, "artifacts"), { recursive: true });
+    writeFileSync(
+      path.join(fixture.root, packagePath, "artifacts", "iteration-two.md"),
+      "# Contract migration deliverable\n\nThe new contract has a deliverable.\n",
+    );
+    assert.equal((await cli("doc", "sync", "--submit", "--task", taskId)).outcome, "applied");
+    assert.equal((await cli("task", "submit", taskId, "--execution-id", "execution-new-contract")).outcome, "applied");
+    const after = await show();
+    assert.equal(after.task.status, "done");
+    assert.equal(after.lease, null);
+    assert.equal(after.completionNext, null);
+    assert.equal(after.executions.length, 2);
+    assert.deepEqual(after.executions[0], before.executions[0]);
+    assert.equal(after.executions[1].executionId, "execution-new-contract");
+    assert.equal(after.executions[1].state, "accepted");
+    assert.equal(after.executions[1].submission.commitSha, null);
+    assert.deepEqual(after.reviews, before.reviews);
+  });
+
+  test("cancelled task reinstates to planned through the CLI and daemon", async () => {
+    const fixture = setup(),
+      taskId = "task-reinstate";
+
+    assert.equal((await run(fixture.root, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+    await register(fixture.root, fixture.userRoot, "reinstate");
+    assert.equal(
+      (await run(fixture.root, fixture.userRoot, ["task", "create", "--id", taskId, "--admin", "--title", "Reinstate"]))
+        .outcome,
+      "applied",
+    );
+    assert.equal(
+      (
+        await run(fixture.root, fixture.userRoot, [
+          "task",
+          "transition",
+          taskId,
+          "cancelled",
+          "--force",
+          "--reason",
+          "Erroneous batch cleanup",
+        ])
+      ).outcome,
+      "applied",
+    );
+    assert.equal(await statusOf(fixture.root, fixture.userRoot, taskId), "cancelled");
+
+    // A reinstate without the auditable reason is refused by the CLI before it can reach the daemon.
+    const bare = await runMaybeInProcess(fixture.root, fixture.userRoot, ["task", "transition", taskId, "planned"]);
+    assert.equal(bare.status, 2, `${bare.stderr}\n${bare.stdout}`);
+    const bareReceipt = JSON.parse(bare.stdout) as { ok: boolean; error?: { code: string } };
+    assert.equal(bareReceipt.ok, false);
+    assert.equal(bareReceipt.error?.code, "missing_field");
+
+    const reinstated = await run(fixture.root, fixture.userRoot, [
+      "task",
+      "transition",
+      taskId,
+      "planned",
+      "--reason",
+      "Owner adjudicated rollback of the batch cancellation",
+    ]);
+    assert.equal(reinstated.outcome, "applied", JSON.stringify(reinstated));
+    assert.equal(await statusOf(fixture.root, fixture.userRoot, taskId), "planned");
+  });
+});
+
+describe("task-escalation", () => {
+  test("a worker escalation blocks its task until the owner answers and resumes with that answer", async (context) => {
+    const fixture = await createRuntimeFixture(context),
+      { parent, root, env } = fixture,
+      task = await seedTask(root, env, "worker-escalation"),
+      answer = "Keep the original ownership boundary; the owner will handle the shared host change.",
+      question = "May this worker change the shared host lifecycle?";
+    writeProviderExecutable(
+      path.join(parent, "bin", "codex"),
+      [
+        'const childProcess = require("node:child_process");',
+        'const fs = require("node:fs");',
+        "const args = process.argv.slice(2);",
+        'if (args[0] === "--version") { console.log("codex 0.0.0-runtime-cli-fixture"); process.exit(0); }',
+        'if (args[0] === "login" && args[1] === "status") process.exit(0);',
+        'const prompt = fs.readFileSync(0, "utf8");',
+        `fs.writeFileSync(${JSON.stringify(path.join(parent, "observed-worker-prompt.md"))}, prompt);`,
+        `if (prompt.includes(${JSON.stringify(answer)})) { console.log(JSON.stringify({ type: "thread.started", thread_id: "provider-after-ruling" })); console.log(JSON.stringify({ type: "item.completed", item: { id: "answered", type: "agent_message", text: "owner-answer-injected" } })); console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } })); process.exit(0); }`,
+        `const cli = ${JSON.stringify(cli)}, taskId = prompt.match(/^Canonical Task ID: (\\S+)$/mu)?.[1];`,
+        'if (!taskId) { process.stderr.write("dispatch task id missing"); process.exit(7); }',
+        'const run = (argv, env = process.env) => { const result = childProcess.spawnSync(process.execPath, [cli, "--root", process.cwd(), "--json", ...argv], { encoding: "utf8", env }); const receipt = result.stdout.trim() ? JSON.parse(result.stdout) : {}; return { status: result.status, code: receipt.code ?? null }; };',
+        "const noCredentialEnv = { ...process.env }; delete noCredentialEnv.HARNESS_EXECUTION_CREDENTIAL;",
+        'const relayed = process.env.HARNESS_DAEMON_RELAY === "1";',
+        `const noCredential = relayed ? run(["task", "show", taskId], noCredentialEnv) : run(["task", "escalate", taskId, "--question", ${JSON.stringify(question)}], noCredentialEnv);`,
+        `const otherTask = run(["task", "escalate", "task-outside-dispatch", "--question", ${JSON.stringify(question)}]);`,
+        `const escalated = run(["task", "escalate", taskId, "--question", ${JSON.stringify(question)}, "--option", "Keep boundary", "--option", "Expand scope", "--recommend", "Keep boundary", "--reason", "The shared host file is outside this dispatch."]);`,
+        'const credentialProbe = relayed ? noCredential.status === 0 : noCredential.code === "execution_credential_rejected";',
+        'if (!credentialProbe || otherTask.code !== "execution_credential_rejected" || escalated.status !== 0) { process.stderr.write("credential probe failed: " + JSON.stringify({ relayed, noCredential, otherTask, escalated })); process.exit(8); }',
+        "const answered = prompt.includes(" + JSON.stringify("Owner answer to worker escalation") + ");",
+        `const expectedAnswer = ${JSON.stringify(answer)};`,
+        "const injected = prompt.includes(expectedAnswer);",
+        'const conclusion = injected ? "owner-answer-injected" : answered ? "answer-missing" : "worker-escalated:" + JSON.stringify({ noCredential, otherTask });',
+        'console.log(JSON.stringify({ type: "thread.started", thread_id: "provider-escalation" }));',
+        'console.log(JSON.stringify({ type: "item.completed", item: { id: "message", type: "agent_message", text: conclusion } }));',
+        'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }));',
+      ].join("\n"),
+    );
+
+    await installIdentities(parent, root, env);
+    await run(root, env, ["task", "start", task.taskId, "--execution-id", task.executionId]);
+    const first = await runMaybe(root, env, [
+      "agent",
+      "run",
+      "terra",
+      "--cwd",
+      ".",
+      "--task",
+      task.taskId,
+      "--prompt",
+      "escalate now",
+      "--no-stream",
+    ]);
+    assert.equal(first.status, 1, `${first.stderr}\n${JSON.stringify(first.receipt)}`);
+    const firstSpawn = first.receipt.spawn as Record<string, unknown>;
+    assert.equal(typeof firstSpawn.dispatchId, "string", JSON.stringify(first.receipt));
+    const dispatchId = String(firstSpawn.dispatchId),
+      dispatches = (await runMaybe(root, env, ["task", "dispatches", task.taskId])).receipt.dispatches as Array<
+        Record<string, unknown>
+      >,
+      firstDispatch = dispatches.find((row) => row.dispatchId === dispatchId);
+    assert.equal(firstDispatch?.classification, "awaiting_ruling", JSON.stringify(firstDispatch));
+    assert.equal(dispatches.length, 1, "an escalation must settle as waiting, without automatic re-dispatch");
+    assert.deepEqual(firstDispatch?.ruling, {
+      question,
+      options: ["Keep boundary", "Expand scope"],
+      path: `${task.packagePath}/artifacts/rulings/${dispatchId}.md`,
+    });
+    assert.equal(firstDispatch?.reason, question);
+    const shownWhileBlocked = await run(root, env, ["task", "show", task.taskId]);
+    assert.equal(JSON.parse(String(shownWhileBlocked.evidence)).task.status, "blocked");
+
+    const agenda = await run(root, env, ["agenda"]),
+      agendaRows = (agenda.awaitingRuling ?? []) as Array<Record<string, unknown>>,
+      agendaRow = agendaRows.find((row) => row.dispatchId === dispatchId);
+    assert.equal(agendaRow?.question, question, JSON.stringify(agenda));
+    assert.deepEqual(agendaRow?.options, ["Keep boundary", "Expand scope"]);
+    assert.match(String(agenda.summary), /待你处理/u);
+    assert.ok(String(agenda.summary).includes(`ha task escalation resolve ${task.taskId} --dispatch-id ${dispatchId}`));
+
+    const rulingPath = path.join(root, task.packagePath, "artifacts", "rulings", `${dispatchId}.md`),
+      resolutionSource = path.join(parent, "owner-resolution.json");
+    writeFileSync(rulingPath, "");
+    await run(root, env, [
+      "doc",
+      "sync",
+      "--submit",
+      "--path",
+      `${task.packagePath}/artifacts/rulings/${dispatchId}.md`,
+    ]);
+    writeFileSync(
+      resolutionSource,
+      JSON.stringify({
+        schema: "worker-escalation-resolution/v1",
+        dispatchId,
+        taskId: task.taskId,
+        answer,
+        answeredAt: "2026-11-02T00:00:00.000Z",
+      }),
+    );
+    await run(root, env, [
+      "task",
+      "artifact",
+      "add",
+      task.taskId,
+      "--source",
+      resolutionSource,
+      "--destination",
+      `artifacts/rulings/${dispatchId}.resolution.md`,
+    ]);
+    await run(root, env, [
+      "task",
+      "escalation",
+      "resolve",
+      task.taskId,
+      "--dispatch-id",
+      dispatchId,
+      "--answer",
+      answer,
+    ]);
+    const shownAfterResolution = await run(root, env, ["task", "show", task.taskId]);
+    const unblocked = JSON.parse(String(shownAfterResolution.evidence));
+    assert.equal(unblocked.task.status, "active");
+    const readSetAfter = await run(root, env, ["task", "read-set", task.taskId]);
+    assert.ok(String(readSetAfter.evidence).includes(answer), JSON.stringify(readSetAfter));
+    const next = await runMaybe(root, env, [
+      "agent",
+      "run",
+      "terra",
+      "--cwd",
+      ".",
+      "--task",
+      task.taskId,
+      "--recover-dispatch",
+      dispatchId,
+      "--execution-id",
+      task.executionId,
+      "--expected-version",
+      String(unblocked.revision),
+      "--idempotency-key",
+      "continue-after-ruling",
+      "--prompt",
+      "continue",
+      "--no-stream",
+    ]);
+    assert.equal(next.status, 1, `${next.stderr}\n${JSON.stringify(next.receipt)}`);
+    const nextDispatchId = String((next.receipt.spawn as Record<string, unknown>).dispatchId);
+    assert.notEqual(nextDispatchId, dispatchId);
+    assert.ok(
+      (await readPublishedDispatch(path.join(parent, "observed-worker-prompt.md"))).includes(answer),
+      "the next worker process must receive the owner's ruling answer",
+    );
+    const afterFreshWorker = await run(root, env, ["task", "show", task.taskId]);
+    assert.notEqual(
+      JSON.parse(String(afterFreshWorker.evidence)).task.status,
+      "blocked",
+      "an answered worker must not ask the same question again",
+    );
+
+    assert.match(
+      await readPublishedDispatch(path.join(task.artifactRoot, "missions", `${nextDispatchId}.md`)),
+      new RegExp(`Owner answer to worker escalation ${dispatchId}: ${answer}`, "u"),
+    );
+  });
+
+  test(
+    "Daemon request contracts receive executor attribution only on declared surfaces",
+    { timeout: 300_000 },
+    async (context) => {
+      const fixture = await createRuntimeFixture(context);
+      const { root, env } = fixture;
+      const { taskId, executionId } = await seedTask(root, env, "executor");
+      await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+      // #1572: with HARNESS_ACTOR declared, the daemon request log is the server-side proof that executor
+      // attribution still arrives — inside the action for repo.task.run writes (task start) and at payload
+      // level for preset methods (task create) — while nothing is ever rejected for an undeclared executor.
+      // Request logging runs asynchronously after the JSON-RPC reply is written, so wait for the task-start row.
+      const requestLogPath = path.join(root, ".harness", "requests", "requests.jsonl");
+      const requests = await waitForValue(() => {
+        if (!existsSync(requestLogPath)) return null;
+        const lines = readFileSync(requestLogPath, "utf8").trim().split("\n").filter(Boolean);
+        const parsed: Array<Record<string, unknown>> = [];
+        for (const line of lines) {
+          try {
+            parsed.push(JSON.parse(line) as Record<string, unknown>);
+          } catch {
+            return null;
+          }
+        }
+        return parsed.some((entry) => entry.method === "repo.task.run" && entry.command === "task-start")
+          ? parsed
+          : null;
+      }, "daemon request log task-start entry");
+      assert.deepEqual(
+        requests.find((entry) => entry.method === "repo.task.run" && entry.command === "task-start")?.executor,
+        { kind: "agent", id: "runtime-cli-test" },
+      );
+      assert.deepEqual(requests.find((entry) => entry.method === "repo.task.create")?.executor, {
+        kind: "agent",
+        id: "runtime-cli-test",
+      });
+      assert.equal(
+        requests.some((entry) => entry.code === "invalid_request"),
+        false,
+        JSON.stringify(requests.filter((entry) => entry.code === "invalid_request")),
+      );
+      // A contracted read method with no CLI argv (repo.tasks.documents.list declares a closed payload
+      // without executor) stands in for "the next new command": with an explicit HARNESS_ACTOR, injection
+      // must follow the daemon-declared surface, so the real daemon accepts the request instead of
+      // rejecting an undeclared executor.
+      const probe = await runCommandThroughDaemon(
+        {
+          rootDir: safePath(root),
+          repoId: "runtime-cli",
+          json: true,
+          method: "repo.tasks.documents.list",
+          action: { kind: "task-documents-list", taskId },
+        },
+        undefined,
+        { env: { ...env, HARNESS_ACTOR: "agent:injection-probe" } },
+      );
+      assert.equal(probe.ok, true, JSON.stringify(probe));
+    },
+  );
+
+  test(
+    "CLI installs identities, updates squads and assembles wildcard worker prompts",
+    { timeout: 300_000 },
+    async (context) => {
+      const fixture = await createRuntimeFixture(context);
+      const { parent, root, env } = fixture;
+      const { squadSource } = await installIdentities(parent, root, env);
+      const agents = JSON.parse(String((await run(root, env, ["agent", "list"])).evidence)) as {
+          agents: Array<{ id: string }>;
+        },
+        squads = JSON.parse(String((await run(root, env, ["squad", "list"])).evidence)) as {
+          squads: Array<{ id: string }>;
+        };
+      assert.deepEqual(
+        agents.agents.map(({ id }) => id),
+        ["any-worker", "fable", "opencode-worker", "outsider", "terra"],
+      );
+      assert.deepEqual(
+        squads.squads.map(({ id }) => id),
+        ["core-squad"],
+      );
+      writeIdentity(squadSource, {
+        id: "core-squad",
+        title: "Core Squad",
+        kind: "squad",
+        squad: {
+          id: "core-squad",
+          name: "Core Squad",
+          leader: "fable",
+          workers: ["terra", "opencode-worker"],
+          leaderTurnBudget: 8,
+          roster: "# Core Squad\n\nFable delegates; humans edited this roster.",
+        },
+      });
+      await run(root, env, ["squad", "install", "--source", squadSource]);
+      const squad = JSON.parse(String((await run(root, env, ["squad", "inspect", "core-squad"])).evidence)) as {
+        squad: { roster: string };
+      };
+      assert.match(squad.squad.roster, /humans edited/u);
+      const { taskId, executionId } = await seedTask(root, env, "identity");
+      await run(root, env, ["task", "start", taskId, "--execution-id", executionId]);
+      // The wildcard worker completes its provider turn but delivers nothing on the task, so the
+      // dispatch settles unknown and the no-stream wait exits 1 (F-4C182EEE).
+      const wildcard = await runMaybe(root, env, [
+        "agent",
+        "run",
+        "any-worker",
+        "--prompt",
+        "wildcard prompt",
+        "--cwd",
+        ".",
+        "--task",
+        taskId,
+        "--no-stream",
+      ]);
+      assert.equal(wildcard.status, 1, `${wildcard.stderr}\n${JSON.stringify(wildcard.receipt)}`);
+      const wildcardText = String((wildcard.receipt.result as Record<string, unknown>).text);
+      assert.ok(
+        wildcardText.startsWith(
+          "final:# Agent Identity: Any Worker (any-worker)\n\nUse any compatible runtime.\n\n# Harness Execution Discipline",
+        ),
+        wildcardText,
+      );
+      assert.match(wildcardText, /# Worker Role/u);
+      const wildcardDispatchId = String((wildcard.receipt.spawn as Record<string, unknown>).dispatchId);
+      assert.ok(
+        wildcardText.endsWith(
+          `# Assigned Mission\n${taskPlanSection(realizedPlan("identity"))}\n\n${taskQueryGuidance(taskId)}\n\n${renderedRulingContract(wildcardDispatchId)}\n\n${workerWorktreeBoundary}\n\n本任务的提交将由评审员 closeout-reviewer 审查（内置默认）。提交即自动派评审；预算未耗尽时 changes_requested 会回到本轮返工并携带评审报告，预算耗尽后由业主使用 ha task rework <task-id> --reason <why> 退回。\n\n${livingDeliverableProtocol("baseline")!}\n\n${taskPrPublicationNote}\n\nwildcard prompt` +
+            `\n\nTask ${taskId} is not submitted: the worker exited without a submitted delivery. ` +
+            `Recover the stopped worker with: ha agent run any-worker --task ${taskId} ` +
+            `--recover-dispatch ${wildcardDispatchId} --execution-id ${executionId} ` +
+            "--expected-version <revision> --idempotency-key <key>",
+        ),
+        wildcardText,
+      );
+      assert.ok(
+        wildcardText.indexOf("# Worker Role") < wildcardText.indexOf("prompt://review") &&
+          wildcardText.indexOf("prompt://review") < wildcardText.indexOf("# Standard Task") &&
+          wildcardText.indexOf("# Standard Task") < wildcardText.indexOf("# Mission"),
+        "the role prompt, declared prompts, and preset must reach the real CLI dispatch in declaration order",
+      );
+    },
+  );
+});
+
+describe("task-artifact-run", () => {
+  test("progress append remains text-only and cannot execute or freeze a command", () => {
+    const progress = parseThinCommand(["task", "progress", "append", "task-proof", "--text", "zero hits"]);
+    assert.equal(progress.ok, true);
+    if (progress.ok)
+      assert.deepEqual(progress.command.action, {
+        kind: "task-progress-append",
+        taskId: "task-proof",
+        text: "zero hits",
+        evidence: [],
+      });
+  });
+
+  test("task artifact add --run publishes the same-run transcript and preserves child exit", async (t) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "ha-task-evidence-")),
+      invocation = parseTaskArtifactRunInvocation(
+        [
+          "--root",
+          root,
+          "task",
+          "artifact",
+          "add",
+          "task-proof",
+          "--run",
+          "--",
+          process.execPath,
+          "-e",
+          "process.stdout.write('zero hits\\n'); process.stderr.write('detail\\n'); process.exit(7)",
+        ],
+        root,
+      );
+    t.after(() => removeTempRepository(root));
+    assert.ok(invocation);
+    let transcript: Record<string, unknown> | undefined;
+    const receipt = await runTaskArtifactCommand(invocation, undefined, async (command) => {
+      assert.equal(command.pathCoordinate, "task-artifact");
+      assert.equal(Object.hasOwn(command.action, "pathCoordinate"), false);
+      transcript = JSON.parse(String(command.action.content));
+      assert.equal(command.action.source, undefined);
+      return { ok: true, outcome: "applied", destination: command.action.destination };
+    });
+    assert.equal(receipt.exitCode, 7);
+    assert.equal(receipt.childExitCode, 7);
+    assert.deepEqual(transcript?.command, invocation.command);
+    assert.equal(transcript?.cwd, process.cwd());
+    assert.equal(transcript?.stdout, "zero hits\n");
+    assert.equal(transcript?.stderr, "detail\n");
+    assert.equal(transcript?.exitCode, 7);
+    // The raw bytes exist once, as text the write boundary's scrubber can read. A base64 twin would
+    // carry the same secret past a text scrubber, and nothing consumes it.
+    for (const field of ["stdoutBase64", "stderrBase64"])
+      assert.equal(Object.hasOwn(transcript ?? {}, field), false, `${field} must not duplicate raw output`);
+    assert.match(String(receipt.evidencePath), /^artifacts\/evidence\/command-.*\.json$/u);
+  });
+
+  test("task artifact add --run uses task-local coordinates for its generated destination", async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "ha-task-evidence-coordinate-"));
+    try {
+      const invocation = parseTaskArtifactRunInvocation(
+        ["task", "artifact", "add", "task-proof", "--run", "--", process.execPath, "-e", "process.stdout.write('ok')"],
+        root,
+      );
+      assert.ok(invocation);
+      const receipt = await runTaskArtifactCommand(invocation, undefined, async (command) => {
+        assert.equal(command.pathCoordinate, "task-artifact");
+        assert.equal(command.action.destination?.startsWith("artifacts/evidence/"), true);
+        return { ok: true, outcome: "applied", destination: command.action.destination };
+      });
+      assert.equal(receipt.ok, true);
+    } finally {
+      removeTempRepository(root);
+    }
+  });
+
+  test("task artifact add selects exactly one input source", () => {
+    assert.equal(parseTaskArtifactRunInvocation(["task", "artifact", "add", "task-proof", "--run"]), null);
+    assert.equal(parseTaskArtifactRunInvocation(["task", "artifact", "add", "task-proof", "--run", "--"]), null);
+    assert.equal(
+      parseTaskArtifactRunInvocation([
+        "task",
+        "artifact",
+        "add",
+        "task-proof",
+        "--source",
+        "proof.txt",
+        "--run",
+        "--",
+        "true",
+      ]),
+      null,
+    );
+    assert.equal(parseThinCommand(["task", "artifact", "add", "task-proof", "--run"]).ok, false);
+    assert.equal(parseThinCommand(["task", "artifact", "add", "task-proof", "--source", "proof.txt"]).ok, false);
+    assert.equal(
+      parseThinCommand([
+        "task",
+        "artifact",
+        "add",
+        "task-proof",
+        "--source",
+        "proof.txt",
+        "--destination",
+        "artifacts/proof.txt",
+      ]).ok,
+      true,
+    );
+    assert.equal(
+      parseTaskArtifactRunInvocation([
+        "task",
+        "artifact",
+        "add",
+        "task-proof",
+        "--run",
+        "--destination=artifacts/evidence/proof.json",
+        "--",
+        "true",
+      ])?.destination,
+      "artifacts/evidence/proof.json",
+    );
+  });
+});

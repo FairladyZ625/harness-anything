@@ -3,12 +3,12 @@ import { fixtureDaemonHello } from "../../daemon/test/fixtures/daemon-hello.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { EventEmitter, once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import net, { connect, createServer } from "node:net";
+import os, { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/client/local-daemon-target";
 import { detachedProcessOptions } from "@harness-anything/daemon/internal/process-port";
 import {
@@ -18,6 +18,23 @@ import {
 import { runGuiLaunch, type GuiLaunchDependencies } from "../src/cli/gui-launch.ts";
 import { emit } from "../src/index.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { makeTaskEventReader } from "@harness-anything/storage";
+import {
+  git,
+  gitLedgerWriter,
+  residentCliFixture,
+  run,
+  runMaybe,
+  setup,
+  stop,
+  trackLedgerReaders,
+} from "./daemon-multi-repo-lifecycle-cli.fixtures.ts";
+import { createInterface } from "node:readline";
+import { requestDaemonShutdownAt } from "@harness-anything/daemon/internal/client/local-json-rpc-shutdown";
+import { daemonPidPath, daemonSingletonLockPath } from "@harness-anything/daemon/internal/daemon-singleton";
+import { currentDaemonProtocolVersion } from "@harness-anything/daemon/internal/protocol/version";
+import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
+import { cliCapabilities } from "../src/cli/thin-command-help.ts";
 
 const cli = path.resolve("packages/cli/src/index.ts");
 
@@ -972,3 +989,630 @@ function spawnCli(
     child.on("close", (status) => resolve({ status, stdout: stdout.trim(), stderr: stderr.trim() }));
   });
 }
+
+describe("daemon-multi-repo-lifecycle-cli-overlays", () => {
+  const resident = residentCliFixture();
+
+  test("U-12 Configure-Verify failure keeps the canonical publication and returns an honest partial receipt", async (t) => {
+    const fixture = await resident.setup(t),
+      ledgerReaders = trackLedgerReaders(),
+      configPath = path.join(fixture.alpha, "harness/harness.yaml"),
+      overlayPath = path.join(fixture.alpha, "harness/governance/task-scaffold.json");
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      writeFileSync(
+        configPath,
+        "layout:\n  authoredRoot: harness\nsettings:\n  defaultVertical: software/coding\n  defaultPreset: standard-task\n  defaultProfile: baseline\n  locale: en-US\n  scaffolds:\n    task: governance/task-scaffold.json\n    repository: governance/repository-scaffold.json\n",
+      );
+      mkdirSync(path.dirname(overlayPath), { recursive: true });
+      writeFileSync(overlayPath, "{}\n");
+      git(fixture.alpha, "add", "harness");
+      git(fixture.alpha, "commit", "--quiet", "-m", "invalid task overlay");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const before = git(fixture.alpha, "rev-parse", "HEAD"),
+        result = await runMaybe(fixture.alpha, fixture.userRoot, [
+          "init",
+          "--repo-id",
+          fixture.repoId,
+          "--person-id",
+          "owner",
+          "--display-name",
+          "Owner",
+        ]),
+        ledgerRoot = path.join(fixture.alpha, "harness");
+      assert.notEqual(result.status, 0);
+      assert.equal(result.receipt.outcome, "partial");
+      assert.equal((result.receipt.error as { code?: string }).code, "configure_verify_failed");
+      assert.match(String((result.receipt.error as { hint?: string }).hint), /^init Configure-Verify smoke failed:/u);
+      assert.equal((result.receipt.publication as { ok: boolean }).ok, true);
+      assert.match(String(result.receipt.commit), /^[0-9a-f]{40}$/u);
+      assert.equal(git(fixture.alpha, "rev-parse", "HEAD"), before);
+      assert.equal((result.receipt.created as string[]).length > 0, true);
+      assert.match(String(result.receipt.next), /daemon status/u);
+      const stream = ledgerReaders.open(fixture.alpha, fixture.repoId).read();
+      assert.equal(
+        git(ledgerRoot, "ls-tree", "-r", "--name-only", "HEAD")
+          .split("\n")
+          .some((target) => target.startsWith("tasks/")),
+        false,
+      );
+      // Settings, vertical, scaffold documents, and the two remaining builtin schedules.
+      assert.equal(stream.revision, 5);
+      assert.equal(stream.events[0]?.schema, "settings-event/v1");
+      assert.equal(stream.events[1]?.schema, "vertical-declaration-event/v1");
+      assert.equal(stream.events[2]?.schema, "doc-event/v1");
+    } finally {
+      await resident.release(fixture.root);
+      await ledgerReaders.drain();
+      removeTempRepository(fixture.root);
+    }
+  });
+
+  test("existing c606 pair upgrades additively and explicit name is the only config byte change", async (t) => {
+    const fixture = await resident.setup(t);
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      const configPath = path.join(fixture.alpha, "harness/harness.yaml"),
+        peoplePath = path.join(fixture.alpha, "harness/people.yaml"),
+        originalConfig = readFileSync(configPath, "utf8"),
+        originalPeople = readFileSync(peoplePath, "utf8");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const additive = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        fixture.repoId,
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+      ]);
+      assert.equal(additive.outcome, "applied");
+      assert.deepEqual(additive.updated, []);
+      assert.equal((additive.created as string[]).includes("harness/harness.yaml"), false);
+      assert.equal((additive.created as string[]).includes("harness/people.yaml"), false);
+      assert.equal(readFileSync(configPath, "utf8"), originalConfig);
+      assert.equal(readFileSync(peoplePath, "utf8"), originalPeople);
+      const named = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        fixture.repoId,
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+        "--name",
+        "Alpha Project",
+      ]);
+      assert.equal(named.outcome, "applied");
+      assert.deepEqual(named.created, []);
+      assert.deepEqual(named.updated, ["harness/harness.yaml#name"]);
+      assert.equal(readFileSync(configPath, "utf8"), `name: "Alpha Project"\n${originalConfig}`);
+      assert.equal(readFileSync(peoplePath, "utf8"), originalPeople);
+      const same = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        fixture.repoId,
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+        "--name",
+        "Alpha Project",
+      ]);
+      assert.equal(same.outcome, "noop");
+      assert.deepEqual(same.created, []);
+      assert.deepEqual(same.updated, []);
+      assert.equal(same.commit, null);
+      assert.equal(readFileSync(configPath, "utf8"), `name: "Alpha Project"\n${originalConfig}`);
+      const renamed = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        fixture.repoId,
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+        "--name",
+        "Renamed",
+      ]);
+      assert.deepEqual(renamed.updated, ["harness/harness.yaml#name"]);
+      assert.equal(readFileSync(configPath, "utf8"), `name: "Renamed"\n${originalConfig}`);
+    } finally {
+      await resident.release(fixture.root);
+      removeTempRepository(fixture.root);
+    }
+  });
+
+  test("an existing config without a legacy people file initializes through Keycloak", async (t) => {
+    const fixture = await resident.setupEmpty(t, "partial");
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      mkdirSync(path.join(fixture.repo, "harness"));
+      const configPath = path.join(fixture.repo, "harness/harness.yaml"),
+        config = "layout:\n  authoredRoot: harness\n";
+      writeFileSync(configPath, config);
+      assert.equal((await run(fixture.repo, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const initialized = await run(fixture.repo, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        "partial",
+        "--display-name",
+        "Owner",
+      ]);
+      assert.equal(initialized.ok, true);
+      assert.equal(readFileSync(configPath, "utf8"), config);
+      assert.equal(existsSync(path.join(fixture.repo, "harness/people.yaml")), false);
+      assert.equal(existsSync(path.join(fixture.repo, "harness/context")), true);
+    } finally {
+      await resident.release(fixture.root);
+      removeTempRepository(fixture.root);
+    }
+  });
+
+  test("existing architecture assets remain byte-owned and a half model is not completed", async (t) => {
+    const fixture = await resident.setup(t);
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      const architectureRoot = path.join(fixture.alpha, "harness/context/architecture"),
+        readme = "# Project Architecture\n\nProject-owned without builtin anchors.\n",
+        manifest = '{"schema":"project-architecture/v1"}\n',
+        nodes = '{"nodes":["owned"]}\n';
+      mkdirSync(path.join(architectureRoot, "model"), { recursive: true });
+      writeFileSync(path.join(architectureRoot, "README.md"), readme);
+      writeFileSync(path.join(architectureRoot, "manifest.json"), manifest);
+      writeFileSync(path.join(architectureRoot, "model/nodes.json"), nodes);
+      git(fixture.alpha, "add", "harness/context/architecture");
+      git(fixture.alpha, "commit", "--quiet", "-m", "partial architecture");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const initialized = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        fixture.repoId,
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+      ]);
+      assert.equal(readFileSync(path.join(architectureRoot, "README.md"), "utf8"), readme);
+      assert.equal(readFileSync(path.join(architectureRoot, "manifest.json"), "utf8"), manifest);
+      assert.equal(readFileSync(path.join(architectureRoot, "model/nodes.json"), "utf8"), nodes);
+      assert.equal(existsSync(path.join(architectureRoot, "model/edges.json")), false);
+      assert.equal(existsSync(path.join(architectureRoot, "view")), false);
+      assert.equal((initialized.preserved as string[]).includes("harness/context/architecture/README.md"), true);
+      assert.equal((initialized.drifted as string[]).includes("harness/context/architecture/README.md"), true);
+    } finally {
+      await resident.release(fixture.root);
+      removeTempRepository(fixture.root);
+    }
+  });
+
+  test("repository overlay is additive, preserves authored prose, and rejects an invalid plan before publication", async (t) => {
+    const fixture = await setup(t);
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      const custom = "# Existing Context\n\nOwned by the project.\n",
+        customAgents = "# Existing Agents\n\nProject-owned.\n",
+        customClaude = "# Existing Claude\n\nProject-owned.\n",
+        config =
+          "layout:\n  authoredRoot: harness\nsettings:\n  scaffolds:\n    task: governance/task-scaffold.json\n    repository: governance-repository-scaffold.json\n",
+        people = readFileSync(path.join(fixture.alpha, "harness/people.yaml"), "utf8");
+      mkdirSync(path.join(fixture.alpha, "harness/context"), { recursive: true });
+      writeFileSync(path.join(fixture.alpha, "harness/context/README.md"), custom);
+      writeFileSync(path.join(fixture.alpha, "AGENTS.md"), customAgents);
+      writeFileSync(path.join(fixture.alpha, "CLAUDE.md"), customClaude);
+      writeFileSync(
+        path.join(fixture.alpha, "harness/templates-architecture.md"),
+        "# Architecture\n\n## Purpose\n\nCustom.\n\n## Opt-in Boundary\n\nNo model.\n",
+      );
+      writeFileSync(
+        path.join(fixture.alpha, "harness/templates-project.md"),
+        "# Project\n\n## Project Notes\n\nCustom.\n",
+      );
+      writeFileSync(
+        path.join(fixture.alpha, "harness/governance-repository-scaffold.json"),
+        `${JSON.stringify({ schema: "repository-scaffold/v1", replaceTemplate: [{ slot: "repository.context.architecture", template: "templates-architecture.md" }], addDocument: [{ slot: "repository.context.project", path: "harness/context/project.md", template: "templates-project.md", requiredAnchors: ["## Project Notes"] }] })}\n`,
+      );
+      writeFileSync(path.join(fixture.alpha, "harness/harness.yaml"), config);
+      git(fixture.alpha, "add", "harness", "AGENTS.md", "CLAUDE.md");
+      git(fixture.alpha, "commit", "--quiet", "-m", "repository overlay");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const before = git(fixture.alpha, "rev-parse", "HEAD"),
+        initialized = await run(fixture.alpha, fixture.userRoot, [
+          "init",
+          "--repo-id",
+          "alpha",
+          "--person-id",
+          "owner",
+          "--display-name",
+          "Owner",
+        ]);
+      assert.equal(initialized.outcome, "applied");
+      assert.equal(readFileSync(path.join(fixture.alpha, "harness/harness.yaml"), "utf8"), config);
+      assert.equal(readFileSync(path.join(fixture.alpha, "harness/people.yaml"), "utf8"), people);
+      assert.equal(readFileSync(path.join(fixture.alpha, "harness/context/README.md"), "utf8"), custom);
+      assert.equal(readFileSync(path.join(fixture.alpha, "AGENTS.md"), "utf8"), customAgents);
+      assert.equal(readFileSync(path.join(fixture.alpha, "CLAUDE.md"), "utf8"), customClaude);
+      for (const target of ["harness/context/README.md", "AGENTS.md", "CLAUDE.md"])
+        assert.equal((initialized.drifted as string[]).includes(target), true, target);
+      assert.equal(
+        readFileSync(path.join(fixture.alpha, "harness/context/architecture/README.md"), "utf8").includes("Custom."),
+        true,
+      );
+      assert.equal(
+        readFileSync(path.join(fixture.alpha, "harness/context/project.md"), "utf8").includes("Project Notes"),
+        true,
+      );
+      assert.match(String((initialized.plan as { projectOverlayDigest?: string }).projectOverlayDigest), /^sha256:/u);
+      const stream = makeTaskEventReader({
+        rootDir: fixture.alpha,
+        repoId: "alpha",
+      }).read();
+      // Settings, vertical, scaffold documents, and the two remaining builtin schedules.
+      assert.equal(stream.revision, 5);
+      assert.equal(stream.events[0]?.schema, "settings-event/v1");
+      assert.equal(stream.events[1]?.schema, "vertical-declaration-event/v1");
+      assert.equal(stream.events[2]?.schema, "doc-event/v1");
+      assert.equal(
+        stream.events[0]?.schema === "settings-event/v1"
+          ? stream.events[0].payload.settings.scaffolds.repository
+          : null,
+        "governance-repository-scaffold.json",
+      );
+      assert.notEqual(initialized.commit, before);
+      await stop(fixture.alpha, fixture.userRoot);
+      const invalid = await setup(t);
+      t.after(() => removeTempRepository(invalid.root));
+      writeFileSync(
+        path.join(invalid.alpha, "harness/harness.yaml"),
+        "layout:\n  authoredRoot: harness\nsettings:\n  scaffolds:\n    task: governance/task-scaffold.json\n    repository: invalid.json\n",
+      );
+      writeFileSync(path.join(invalid.alpha, "harness/invalid.json"), "{}\n");
+      git(invalid.alpha, "add", "harness");
+      git(invalid.alpha, "commit", "--quiet", "-m", "invalid overlay");
+      assert.equal((await run(invalid.alpha, invalid.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const invalidHead = git(invalid.alpha, "rev-parse", "HEAD"),
+        invalidStatus = git(invalid.alpha, "status", "--porcelain"),
+        rejected = await runMaybe(invalid.alpha, invalid.userRoot, [
+          "init",
+          "--repo-id",
+          "alpha",
+          "--person-id",
+          "owner",
+          "--display-name",
+          "Owner",
+        ]);
+      assert.notEqual(rejected.status, 0);
+      assert.equal((rejected.receipt.error as { code?: string }).code, "invalid_repository_scaffold");
+      assert.equal(git(invalid.alpha, "rev-parse", "HEAD"), invalidHead);
+      assert.equal(git(invalid.alpha, "status", "--porcelain"), invalidStatus);
+      assert.equal(existsSync(path.join(invalid.alpha, "harness/context")), false);
+      await stop(invalid.alpha, invalid.userRoot);
+      removeTempRepository(invalid.root);
+    } finally {
+      await stop(fixture.alpha, fixture.userRoot);
+      removeTempRepository(fixture.root);
+    }
+  });
+
+  test("a changed overlay path leaves the prior authored document and reports it as governance drift", async (t) => {
+    const fixture = await setup(t);
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      const config =
+          "layout:\n  authoredRoot: harness\nsettings:\n  scaffolds:\n    task: governance/task-scaffold.json\n    repository: governance/repository-scaffold.json\n",
+        overlayPath = path.join(fixture.alpha, "harness/governance/repository-scaffold.json"),
+        templatePath = path.join(fixture.alpha, "harness/project-notes.md"),
+        overlay = (target: string) =>
+          `${JSON.stringify({ schema: "repository-scaffold/v1", replaceTemplate: [], addDocument: [{ slot: "repository.context.project", path: target, template: "project-notes.md", requiredAnchors: ["## Project Notes"] }] })}\n`;
+      mkdirSync(path.dirname(overlayPath), { recursive: true });
+      writeFileSync(path.join(fixture.alpha, "harness/harness.yaml"), config);
+      writeFileSync(templatePath, "# Project\n\n## Project Notes\n\nOwned.\n");
+      writeFileSync(overlayPath, overlay("harness/context/old-project.md"));
+      git(fixture.alpha, "add", "harness");
+      git(fixture.alpha, "commit", "--quiet", "-m", "add project document");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const first = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        "alpha",
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+      ]);
+      assert.equal((first.created as string[]).includes("harness/context/old-project.md"), true);
+      const oldBody = readFileSync(path.join(fixture.alpha, "harness/context/old-project.md"), "utf8"),
+        ledgerRoot = path.join(fixture.alpha, "harness");
+      await stop(fixture.alpha, fixture.userRoot);
+      writeFileSync(overlayPath, overlay("harness/context/new-project.md"));
+      git(ledgerRoot, "add", "governance/repository-scaffold.json");
+      // Constructing the out-of-band overlay change means committing inside the
+      // ledger repository itself; the fixture plays that writer via the marker.
+      gitLedgerWriter(ledgerRoot, "commit", "--quiet", "-m", "change project document path");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const changed = await run(fixture.alpha, fixture.userRoot, [
+        "init",
+        "--repo-id",
+        "alpha",
+        "--person-id",
+        "owner",
+        "--display-name",
+        "Owner",
+      ]);
+      assert.deepEqual(changed.created, ["harness/context/new-project.md"]);
+      assert.equal((changed.drifted as string[]).includes("harness/context/old-project.md"), true);
+      assert.match(String(changed.next), /governance/iu);
+      assert.equal(readFileSync(path.join(fixture.alpha, "harness/context/old-project.md"), "utf8"), oldBody);
+      assert.equal(readFileSync(path.join(fixture.alpha, "harness/context/new-project.md"), "utf8"), oldBody);
+    } finally {
+      await stop(fixture.alpha, fixture.userRoot);
+      removeTempRepository(fixture.root);
+    }
+  });
+
+  test("old-only standards fail closed before repository scaffold publication", async (t) => {
+    const fixture = await resident.setup(t);
+    t.after(() => removeTempRepository(fixture.root));
+    try {
+      mkdirSync(path.join(fixture.alpha, "harness/standards"), {
+        recursive: true,
+      });
+      writeFileSync(path.join(fixture.alpha, "harness/standards/README.md"), "# Legacy standards\n");
+      git(fixture.alpha, "add", "harness/standards");
+      git(fixture.alpha, "commit", "--quiet", "-m", "legacy standards");
+      assert.equal((await run(fixture.alpha, fixture.userRoot, ["daemon", "start", "--service"])).ok, true);
+      const before = git(fixture.alpha, "rev-parse", "HEAD"),
+        status = git(fixture.alpha, "status", "--porcelain"),
+        rejected = await runMaybe(fixture.alpha, fixture.userRoot, [
+          "init",
+          "--repo-id",
+          fixture.repoId,
+          "--person-id",
+          "owner",
+          "--display-name",
+          "Owner",
+        ]);
+      assert.notEqual(rejected.status, 0);
+      const error = rejected.receipt.error as { code?: string };
+      assert.equal(error.code, "standards_migration_required");
+      assert.equal(git(fixture.alpha, "rev-parse", "HEAD"), before);
+      assert.equal(git(fixture.alpha, "status", "--porcelain"), status);
+      assert.equal(existsSync(path.join(fixture.alpha, "harness/governance")), false);
+      assert.equal(existsSync(path.join(fixture.alpha, "harness/context")), false);
+    } finally {
+      await resident.release(fixture.root);
+      removeTempRepository(fixture.root);
+    }
+  });
+});
+
+describe("environment-release-skew", () => {
+  // A failed hello must dominate every later side effect, including host control fallbacks.
+  async function fixture(stopOk: boolean) {
+    const parent = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-release-skew-repro-"))),
+      userRoot = path.join(parent, "user"),
+      daemonId = "release-skew-repro",
+      endpoint = localUserDaemonEndpoint(userRoot, daemonId),
+      methods: string[] = [],
+      sockets = new Set<net.Socket>();
+    if (process.platform !== "win32") mkdirSync(path.dirname(endpoint), { recursive: true, mode: 0o700 });
+    mkdirSync(userRoot, { recursive: true });
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      const lines = createInterface({ input: socket });
+      lines.on("line", (line) => {
+        const request = JSON.parse(line) as { id: number; method: string };
+        methods.push(request.method);
+        const result =
+          request.method === "protocol.hello"
+            ? stopOk
+              ? {
+                  ok: true,
+                  protocolVersion: { major: currentDaemonProtocolVersion.major + 1, minor: 0 },
+                  build: { commit: "other-release" },
+                }
+              : fixtureDaemonHello()
+            : stopOk
+              ? { ok: true }
+              : { ok: false, code: "incompatible_protocol_version", error: { hint: "Use the center release CLI." } };
+        socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result })}\n`);
+      });
+    });
+    server.listen(endpoint);
+    await once(server, "listening");
+    return {
+      parent,
+      userRoot,
+      daemonId,
+      endpoint,
+      methods,
+      close: async () => {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+        removeTempRepository(parent);
+      },
+    };
+  }
+
+  test("version-skewed shutdown must reject before sending daemon.stop", { timeout: 20_000 }, async () => {
+    const f = await fixture(true);
+    try {
+      let failure: unknown;
+      try {
+        await requestDaemonShutdownAt(f.endpoint, 2_000);
+      } catch (error) {
+        failure = error;
+      }
+      console.log(JSON.stringify({ observedMethods: f.methods, rejected: failure !== undefined }));
+      assert.deepEqual(f.methods, ["protocol.hello"], "An out-of-window daemon must not receive daemon.stop.");
+      assert.ok(failure, "The out-of-window daemon must produce an actionable mismatch error.");
+    } finally {
+      await f.close();
+    }
+  });
+
+  for (const force of [false, true])
+    test(
+      force
+        ? "daemon stop --force must surface hello version refusal without marking or signalling the daemon"
+        : "daemon stop must surface version refusal without marking or signalling the daemon",
+      { timeout: 20_000 },
+      async () => {
+        const f = await fixture(force),
+          signalMarker = path.join(f.parent, "signalled");
+        // This is a test-owned dummy process, not a host service or a real daemon.
+        const target = spawn(
+          process.execPath,
+          [
+            "--input-type=module",
+            "-e",
+            "import {writeFileSync} from 'node:fs'; process.on('SIGTERM',()=>{writeFileSync(process.argv[1],'SIGTERM');process.exit(0)}); console.log('ready'); setInterval(()=>{},1000);",
+            signalMarker,
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        try {
+          await once(target.stdout!, "data");
+          writeFileSync(daemonPidPath(f.userRoot, f.daemonId), `${target.pid}\n`);
+          writeFileSync(daemonSingletonLockPath(f.userRoot, f.daemonId), `${target.pid}\n`);
+          const env = { ...process.env };
+          for (const key of Object.keys(env)) if (key.startsWith("HARNESS_")) delete env[key];
+          if (fixtureDaemonHello().build.commit) env.HARNESS_BUILD_COMMIT = fixtureDaemonHello().build.commit!;
+          env.HARNESS_DAEMON_USER_ROOT = f.userRoot;
+          env.HARNESS_DAEMON_ID = f.daemonId;
+          const {
+            status: exitCode,
+            stdout,
+            stderr,
+          } = await runCliInProcessWithOptions({
+            argv: [
+              "daemon",
+              "stop",
+              ...(force ? ["--force"] : []),
+              "--user-root",
+              f.userRoot,
+              "--daemon-id",
+              f.daemonId,
+              "--root",
+              f.parent,
+              "--json",
+            ],
+            env,
+            replaceEnv: true,
+          });
+          const stoppedMarker = daemonPidPath(f.userRoot, f.daemonId).replace(/\.pid$/u, ".stopped");
+          const observed = {
+            exitCode,
+            stdout,
+            stderr,
+            signalSent: existsSync(signalMarker),
+            stoppedMarker: existsSync(stoppedMarker),
+            methods: f.methods,
+          };
+          console.log(JSON.stringify(observed));
+          assert.equal(observed.signalSent, false, JSON.stringify(observed));
+          assert.equal(observed.stoppedMarker, false, JSON.stringify(observed));
+          assert.notEqual(exitCode, 0, stdout);
+          assert.match(stdout, /incompatible_protocol_version/u);
+          assert.deepEqual(
+            f.methods,
+            force ? ["protocol.hello"] : ["protocol.hello", "daemon.stop"],
+            "A refusal must prevent every subsequent stop path.",
+          );
+        } finally {
+          if (target.exitCode === null && target.signalCode === null) {
+            const exited = once(target, "exit");
+            target.kill("SIGKILL");
+            await exited;
+          }
+          await f.close();
+        }
+      },
+    );
+
+  test("ordinary CLI requests preserve protocol mismatch as their error code", async () => {
+    const f = await fixture(true);
+    try {
+      writeFileSync(
+        path.join(f.userRoot, "registry.json"),
+        JSON.stringify({
+          schema: "harness-daemon-registry/v2",
+          connections: [{ id: "local", kind: "local", displayName: "Test", state: "enabled" }],
+          repos: [
+            {
+              repoId: "release-skew",
+              canonicalRoot: f.parent,
+              displayName: "Release skew",
+              authoredBranch: "main",
+              mode: "local",
+              connectionId: "local",
+              state: "enabled",
+              registeredAt: "2026-11-03T00:00:00.000Z",
+            },
+          ],
+        }),
+      );
+      mkdirSync(path.join(f.parent, "harness"));
+      writeFileSync(
+        path.join(f.parent, "harness/harness.yaml"),
+        "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+      );
+      const env = { ...process.env };
+      for (const key of Object.keys(env)) if (key.startsWith("HARNESS_")) delete env[key];
+      Object.assign(env, { HARNESS_DAEMON_USER_ROOT: f.userRoot, HARNESS_DAEMON_ID: f.daemonId });
+      const { status, stdout, stderr } = await runCliInProcessWithOptions({
+        argv: ["--root", f.parent, "task", "list", "--json"],
+        env,
+        replaceEnv: true,
+      });
+      assert.equal(status, 1, stderr + stdout);
+      assert.equal(JSON.parse(stdout).code, "incompatible_protocol_version", stdout);
+      assert.deepEqual(f.methods, ["protocol.hello"]);
+    } finally {
+      await f.close();
+    }
+  });
+});
+
+describe("proof-render", () => {
+  const root = path.resolve(import.meta.dirname, "../../..");
+  const fixturePath = path.join(
+    root,
+    "packages/preset/assets/software-coding/presets/live-acceptance/samples/live-acceptance-proof/positive.json",
+  );
+
+  test("ha proof render compiles verified captures as a deterministic single-file CLI command", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "ha-proof-render-"));
+    try {
+      const workspace = path.join(directory, "workspace");
+      mkdirSync(path.join(workspace, "artifacts/screenshots"), { recursive: true });
+      const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as { artifacts: Record<string, unknown> };
+      writeFileSync(
+        path.join(workspace, "artifacts/live-proof-manifest.json"),
+        JSON.stringify(fixture.artifacts["artifacts/live-proof-manifest.json"]),
+      );
+      for (const [artifact, content] of Object.entries(fixture.artifacts))
+        if (artifact.endsWith(".svg")) writeFileSync(path.join(workspace, artifact), String(content));
+      const argv = ["proof", "render", "--manifest", "artifacts/live-proof-manifest.json", "--json"];
+      const run = async (): Promise<string> => {
+        const result = await runCliInProcessWithOptions({ argv, cwd: workspace });
+        assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+        return result.stdout;
+      };
+      const first = JSON.parse(await run()) as { ok: boolean; output: string };
+      const firstHtml = readFileSync(first.output, "utf8");
+      const second = JSON.parse(await run()) as { ok: boolean; output: string };
+      assert.equal(first.ok, true);
+      assert.equal(
+        createHash("sha256").update(firstHtml).digest("hex"),
+        createHash("sha256").update(readFileSync(second.output)).digest("hex"),
+      );
+      assert.equal((firstHtml.match(/data:image\/svg\+xml;base64,/gu) ?? []).length, 2);
+      assert.ok(cliCapabilities.proof?.includes("proof-render"));
+      assert.ok(cliCapabilities.proof?.includes("proof-selfcheck"));
+    } finally {
+      removeTempRepository(directory);
+    }
+  });
+});
