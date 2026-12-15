@@ -52,7 +52,8 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
       "diagnostics",
     );
   let closed = false,
-    heartbeatDelayMax = 0;
+    heartbeatDelayMax = 0,
+    pendingSample: ReturnType<typeof setImmediate> | null = null;
   const stallWindows: EventLoopStallWindow[] = [];
   const send = (message: object): void => {
     if (!closed) worker.postMessage(message);
@@ -105,6 +106,8 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
   let previousCpu = process.cpuUsage(),
     previousSampleNs = process.hrtime.bigint();
   const sampleMetrics = (): void => {
+    pendingSample = null;
+    if (closed) return;
     memoryLedger.sample();
     const memory = process.memoryUsage(),
       currentCpu = process.cpuUsage(),
@@ -142,13 +145,20 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
   };
   sampleMetrics();
   const timer = setInterval(pulse, heartbeatMs),
-    metrics = setInterval(() => setImmediate(sampleMetrics), options.metricsIntervalMs ?? 10_000);
+    metrics = setInterval(() => {
+      if (closed || pendingSample) return;
+      pendingSample = setImmediate(sampleMetrics);
+    }, options.metricsIntervalMs ?? 10_000);
   timer.unref();
   metrics.unref();
   const dispose = (): void => {
     closed = true;
     clearInterval(timer);
     clearInterval(metrics);
+    if (pendingSample) {
+      clearImmediate(pendingSample);
+      pendingSample = null;
+    }
     histogram.disable();
     memoryLedger.close();
   };

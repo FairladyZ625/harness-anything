@@ -17,6 +17,7 @@ import {
 import { readDaemonRegistry } from "@harness-anything/kernel";
 import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { readFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
+import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { openDaemonWriterEpochs } from "../src/daemon-host/daemon-host-writer-epoch.ts";
 import {
@@ -483,6 +484,8 @@ export async function runCenterSwitchoverSlice1E2e(t: TestContext): Promise<void
     // Stop edge B's receiver & A's center cleanly right as we cut over (without deleting edgeB's temp root!), then run Switchover A -> B!
     edgeB.rpc.close();
     await edgeB.host.close();
+    const edgeBMirror = applyFleetMirrorCut(edgeB.viewRoot, repoId, edgeB.edgeRoot, "pull", { viewId: nodeBId });
+    assert.notEqual(edgeBMirror.outcome, "pull_blocked", JSON.stringify(edgeBMirror));
     await restartedCenterA.close();
     restartedCenterA = null;
     await restartedHostA.close();
@@ -505,6 +508,7 @@ export async function runCenterSwitchoverSlice1E2e(t: TestContext): Promise<void
             oidc: createIdentitySession(edgeB.edgeUser, { fetch: nodeA.owners.keycloak.fetch }),
           });
           await hostBAsCenter.attachmentsSettled();
+          await hostBAsCenter.settleMaterialization(repoId, "Slice 1 switchover target activation");
           centerB = await listenFleetTls({
             host: hostBAsCenter,
             stateRoot: path.join(edgeB.edgeUser, "fleet"),
@@ -654,6 +658,8 @@ export async function runCenterSwitchoverSlice1E2e(t: TestContext): Promise<void
 
     await hostAAsEdge.close();
     hostAAsEdge = null;
+    const edgeAMirror = applyFleetMirrorCut(nodeAViewRoot, repoId, nodeA.repo, "pull", { viewId: nodeAId });
+    assert.notEqual(edgeAMirror.outcome, "pull_blocked", JSON.stringify(edgeAMirror));
     await centerB!.close();
     centerB = null;
     await hostBAsCenter!.close();
@@ -702,6 +708,7 @@ export async function runCenterSwitchoverSlice1E2e(t: TestContext): Promise<void
           freezeAndDrain: async () => undefined,
           afterTargetActivated: async () => {
             hostAAsCenterAgain = await nodeA.openHost();
+            await hostAAsCenterAgain.settleMaterialization(repoId, "Slice 1 reverse switchover target activation");
             centerAAgain = await nodeA.openCenter(hostAAsCenterAgain);
             portA2 = centerAAgain.port;
           },
