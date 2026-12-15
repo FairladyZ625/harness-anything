@@ -1,7 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,11 +15,9 @@ import {
 import { MIGRATION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/document-policy-ids.ts";
 import type { ArchivedExecutionV0 } from "@harness-anything/kernel/internal/domain/execution.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import {
-  acceptedWorkDecision,
-  openBootstrappedRepoCell as openRepoCell,
-  waitForFixturePublication,
-} from "./repo-settings.fixture.ts";
+import { acceptedWorkDecision, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-golden-cell.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import {
   resolveTaskRootThreshold,
   resolveTaskWipLimit,
@@ -645,13 +642,7 @@ function evidence(receipt: Awaited<ReturnType<Cell["run"]>>): Record<string, unk
 }
 
 function initRepo(rootDir: string): void {
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Task WIP Test");
-  git(rootDir, "config", "user.email", "task-wip@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
-}
-function git(rootDir: string, ...args: readonly string[]): string {
-  return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
 }
 
 test("the served WIP snapshot passes the same protocol validator the GUI client uses, root or no root", async () => {

@@ -1,15 +1,16 @@
 // harness-test-tier: integration
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
 import { makeTaskEventReader } from "@harness-anything/storage";
-
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { waitForFixturePublication, acceptedWorkDecision } from "./repo-settings.fixture.ts";
+import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-golden-cell.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import {
   createMultiVendorHarness,
@@ -17,6 +18,11 @@ import {
   multiVendorReviewerOwner,
 } from "./fixtures/reviewer-cross-vendor-lru.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { fixture, owner, taskId, executionId, reviewerExecutionBinding } from "./task-completion-review.fixture.ts";
+import { readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
+import { createHash } from "node:crypto";
+import { submissionDigest, type AgentRuntimeEventV1, type ReviewV1 } from "@harness-anything/kernel";
+import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-credential.ts";
 
 const RESPONSE_VALIDATOR = "task-lifecycle-review-transitions/respondReview.validate",
   RESPONSE_PROOF = "repo-cell-proof/proofFor.RespondReview";
@@ -26,10 +32,7 @@ function git(rootDir: string, ...args: readonly string[]): string {
 }
 
 function initRepo(rootDir: string): void {
-  git(rootDir, "init", "--quiet");
-  git(rootDir, "config", "user.name", "Respond Review Test");
-  git(rootDir, "config", "user.email", "respond-review@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "--quiet", "-m", "fixture base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
   writeFileSync(path.join(rootDir, "README.md"), "# Lifecycle fixture delivery\n");
   git(rootDir, "add", "README.md");
   git(rootDir, "commit", "--quiet", "-m", "fixture delivery");
@@ -507,3 +510,574 @@ test(
     }
   },
 );
+
+describe("task-rework-instance-resolution", () => {
+  type Receipt = Record<string, unknown>;
+
+  test("a rework agent override resolves the declared runtime kind instead of pinning the previous instance", async () => {
+    const f = await fixture(false, true, false, false, false, {
+      autoSubmit: false,
+      autoProviderSession: true,
+      extraRuntimeKinds: [
+        { instanceId: "agy-li", kindId: "agy", providerId: "google", model: "agy-model" },
+        {
+          instanceId: "deepseek-harness-li",
+          kindId: "deepseek-harness",
+          providerId: "deepseek",
+          model: "deepseek-v4.1-flash",
+        },
+      ],
+    });
+    try {
+      for (const declaration of [
+        {
+          schema: "agent-declaration/v1",
+          id: "agy-worker",
+          name: "Agy worker",
+          instructions: "Implement the first cut on the agy runtime.",
+          runtimes: [{ type: "agy", model: "agy-model" }],
+          role: "worker",
+        },
+        {
+          schema: "agent-declaration/v1",
+          id: "deepseek-worker",
+          name: "DeepSeek worker",
+          instructions: "Implement the returned cut on the declared DeepSeek runtime.",
+          runtimes: [{ type: "deepseek-harness", model: "deepseek-v4.1-flash" }],
+          role: "worker",
+        },
+      ]) {
+        const installed = await f.run({ kind: "agent-install", declaration });
+        assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+      }
+
+      const worker = await f.cell().spawnRuntime(
+        {
+          agentId: "agy-worker",
+          role: "worker",
+          taskId,
+          runtimeInstanceId: "agy-li",
+          model: "agy-model",
+          dispatchKey: "task-rework-kind-source",
+          prompt: "Implement the first cut.",
+        },
+        owner,
+      );
+      assert.equal(worker.outcome, "applied", JSON.stringify(worker));
+      const source = f
+        .events()
+        .find(
+          (event) =>
+            event.type === "runtime_dispatch_requested" && event.payload.dispatchKey === "task-rework-kind-source",
+        );
+      assert.ok(source?.type === "runtime_dispatch_requested");
+      assert.equal(source.payload.agentId, "agy-worker");
+      assert.equal(readDispatchStream(f.root, source.payload.dispatchId)?.header?.instanceId, "agy-li");
+
+      const workerBinding = withPolicyGroup(
+        {
+          actor: {
+            principal: owner.actor.principal,
+            executor: { kind: "agent" as const, id: `runtime-session:${source.payload.runtimeSessionId}` },
+          },
+          source: "local" as const,
+        },
+        "contributor",
+      );
+      assert.equal((await f.submit(executionId, workerBinding)).outcome, "applied");
+
+      const returned = (await f.run({
+        kind: "task-rework",
+        taskId,
+        reason: "Move the returned cut to the agent that declares the DeepSeek runtime.",
+        agentId: "deepseek-worker",
+      })) as Receipt;
+      assert.equal(returned.outcome, "applied", JSON.stringify(returned));
+      assert.equal((returned.continuation as Receipt | undefined)?.outcome, "applied", JSON.stringify(returned));
+
+      const continuation = f
+        .events()
+        .filter(
+          (event) =>
+            event.type === "runtime_dispatch_requested" &&
+            event.payload.taskId === taskId &&
+            event.payload.role !== "reviewer",
+        )
+        .at(-1);
+      assert.equal(continuation?.type, "runtime_dispatch_requested", JSON.stringify(returned));
+      assert.equal(continuation.payload.agentId, "deepseek-worker");
+      const header = readDispatchStream(f.root, continuation.payload.dispatchId)?.header;
+      assert.equal(header?.instanceId, "deepseek-harness-li");
+      assert.equal(header?.kindId, "deepseek-harness");
+      assert.equal(header?.model, "deepseek-v4.1-flash");
+    } finally {
+      await f.close();
+    }
+  });
+
+  test("reviewer dispatches use the same project interception launch port", async () => {
+    const global = { id: "global", pattern: "npm publish" },
+      reviewerRule = { id: "reviewer", agent: "closeout-reviewer", pattern: "git push" },
+      f = await fixture(false, true, false, false, false, {
+        autoSubmit: false,
+        commandInterceptions: [global, reviewerRule],
+      });
+    try {
+      await f.install();
+      await f.submit();
+      assert.deepEqual(f.launches.at(-1)?.commandInterceptions, [global, reviewerRule]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test(
+    "same-task rework preserves instance/model on :resume-fallback and honors explicit manual override",
+    { timeout: 90_000 },
+    async () => {
+      const h = await createMultiVendorHarness(),
+        actorOwner = multiVendorReviewerOwner;
+      try {
+        await h.installAgents();
+
+        // Impl on codex-1 (openai) -> avoids openai -> picks agy-1 (row 0 tie-breaker) R1.
+        const t = await h.createAndImplementTask("task-resume-fallback", "exe-rf-1", "codex-1", "impl-rf-1");
+        await h.submitCut("task-resume-fallback", "exe-rf-1");
+        const rf1 = latestReviewerDispatchFor(h, "task-resume-fallback");
+        assert.equal(rf1.payload.instanceId, "agy-1");
+        await h.recordReviewVerdict(
+          "task-resume-fallback",
+          t.packagePath,
+          "exe-rf-1",
+          rf1.payload.dispatchId,
+          rf1.payload.runtimeSessionId,
+          "changes_requested",
+        );
+        await h.settleLast(rf1.payload.runtimeSessionId, { bindSession: true });
+
+        // Simulate runtime_resume_failed -> :resume-fallback keeps agy-1 & gemini-3.1-pro-high.
+        h.setFailNextResume(true);
+        assert.equal(
+          (
+            await h.cell.run(
+              { kind: "task-start", taskId: "task-resume-fallback", executionId: "exe-rf-2" },
+              actorOwner,
+            )
+          ).outcome,
+          "applied",
+        );
+        await h.submitCut("task-resume-fallback", "exe-rf-2");
+        const rfFallback = latestReviewerDispatchFor(h, "task-resume-fallback");
+        assert.match(rfFallback.payload.dispatchKey, /:resume-fallback$/u);
+        assert.equal(rfFallback.payload.instanceId, "agy-1");
+        assert.equal(rfFallback.payload.definitionSnapshot?.model, "gemini-3.1-pro-high");
+        await h.recordReviewVerdict(
+          "task-resume-fallback",
+          t.packagePath,
+          "exe-rf-2",
+          rfFallback.payload.dispatchId,
+          rfFallback.payload.runtimeSessionId,
+          "changes_requested",
+        );
+        await h.settleLast(rfFallback.payload.runtimeSessionId, { bindSession: false });
+
+        // Explicit manual override (--instance codex-1 --model gpt-5.4) via task-dispatch-review wins over round affinity & avoidVendor.
+        assert.equal(
+          (
+            await h.cell.run(
+              { kind: "task-start", taskId: "task-resume-fallback", executionId: "exe-rf-3" },
+              actorOwner,
+            )
+          ).outcome,
+          "applied",
+        );
+        const maintainer = withPolicyGroup(
+          { actor: { principal: actorOwner.actor.principal, executor: null }, source: "local" },
+          "maintainer",
+        );
+        assert.equal(
+          (
+            await h.cell.run(
+              {
+                kind: "settings-update",
+                roles: { defaultReviewer: "missing-reviewer" },
+                dispatchKey: "defer-auto-review",
+              },
+              maintainer,
+            )
+          ).outcome,
+          "applied",
+        );
+        await h.submitCut("task-resume-fallback", "exe-rf-3");
+        const manual = await h.cell.run(
+          {
+            kind: "task-dispatch-review",
+            taskIds: ["task-resume-fallback"],
+            agentId: "closeout-reviewer",
+            runtimeInstanceId: "codex-1",
+            model: "gpt-5.4",
+          },
+          maintainer,
+        );
+        assert.equal(manual.outcome, "applied", JSON.stringify(manual));
+        const explicitDispatch = latestReviewerDispatchFor(h, "task-resume-fallback");
+        assert.equal(explicitDispatch.payload.instanceId, "codex-1");
+        assert.equal(explicitDispatch.payload.definitionSnapshot?.model, "gpt-5.4");
+        await h.recordReviewVerdict(
+          "task-resume-fallback",
+          t.packagePath,
+          "exe-rf-3",
+          explicitDispatch.payload.dispatchId,
+          explicitDispatch.payload.runtimeSessionId,
+          "approved",
+        );
+        await h.settleLast(explicitDispatch.payload.runtimeSessionId, { bindSession: true });
+      } finally {
+        await h.close();
+      }
+    },
+  );
+});
+
+describe("task-review-settlement-recovery", () => {
+  for (const registeredByWorker of [true, false]) {
+    test(
+      registeredByWorker
+        ? "an explicitly registered review remains the terminal settlement control"
+        : "settlement records a dispatch report through the real Review action before publishing success",
+      { timeout: 20_000 },
+      async () => {
+        const f = await fixture(false, true, false, false, false, {
+          autoSubmit: false,
+          closeoutProfile: "standard",
+        });
+        try {
+          await f.install();
+          await f.submit();
+          const dispatch = f.events().find((event) => event.type === "runtime_dispatch_requested");
+          assert.ok(dispatch?.type === "runtime_dispatch_requested");
+          assert.equal(
+            path.resolve(f.launches[0]!.cwd),
+            path.resolve(f.root, "harness", f.packagePath),
+            "a task-package reviewer without a detached worktree runs in its canonical package",
+          );
+          const { dispatchId, runtimeSessionId } = dispatch.payload,
+            reviewId = `review-${dispatchId}`,
+            packet = `${f.packagePath}/artifacts/reports/${dispatchId}.json`,
+            report = f.reportPath(dispatchId);
+          mkdirSync(path.dirname(report), { recursive: true });
+          writeFileSync(report, "# Review\n\nVerified the submitted execution and its frozen evidence.\n");
+          writeFileSync(
+            path.join(f.root, "harness", packet),
+            JSON.stringify({
+              verdict: "approved",
+              reason: "Verified the submitted execution and its frozen evidence.",
+              evidenceChecked: ["submitted execution", "closeout.md"],
+              findings: [],
+            }),
+          );
+          if (registeredByWorker) {
+            const binding = reviewerExecutionBinding(runtimeSessionId, dispatchId),
+              executionPrincipal = await readRuntimeExecutionPrincipal(
+                await binding.identityAuthorization.center(),
+                dispatchId,
+              );
+            const registered = await f
+              .cell()
+              .run(
+                { kind: "task-review-execution", taskId, executionId, reviewId, fromFile: `harness/${packet}` },
+                { ...binding, executionPrincipal },
+              );
+            assert.equal(registered.outcome, "applied", JSON.stringify(registered));
+          }
+          assert.equal(
+            f.events().filter((event) => event.type === "review_recorded").length,
+            registeredByWorker ? 1 : 0,
+            "the recovery case must begin with physical artifacts and no registered Review",
+          );
+
+          const outcome = await f.settleReview(dispatchId, runtimeSessionId, "Report written.");
+          const terminal = f
+            .events()
+            .find(
+              (event) =>
+                event.type === "runtime_session_outcome_observed" &&
+                event.payload.runtimeSessionId === runtimeSessionId,
+            );
+          assert.ok(terminal?.type === "runtime_session_outcome_observed");
+          assert.equal(outcome, "succeeded", JSON.stringify(terminal.payload));
+          const records = f.events().filter((event) => event.type === "review_recorded");
+          assert.equal(records.length, 1, "settlement must produce one real Review, including when already registered");
+          const recorded = records[0]!;
+          assert.equal(recorded.payload.review.reviewId, reviewId);
+          assert.equal(recorded.payload.review.taskId, taskId);
+          assert.equal(recorded.payload.review.executionId, executionId);
+          assert.equal(recorded.payload.review.actor.executor?.id, `runtime-session:${runtimeSessionId}`);
+          assert.deepEqual(recorded.payload.review.actor.principal, dispatch.actor.principal);
+          const submitted = f.events().find((event) => event.type === "execution_submitted");
+          assert.ok(submitted?.type === "execution_submitted" && submitted.payload.execution.submission);
+          assert.equal(
+            recorded.payload.review.submissionDigest,
+            submissionDigest(submitted.payload.execution.submission),
+          );
+          assert.ok(
+            recorded.workspaceRevision < terminal.workspaceRevision,
+            "Review acceptance precedes terminal success",
+          );
+        } finally {
+          await f.close();
+        }
+      },
+    );
+  }
+
+  test(
+    "settlement rejects an approved packet when every local command fails before recovery",
+    { timeout: 20_000 },
+    async () => {
+      const f = await fixture(false, true, false, false, false, {
+        autoSubmit: false,
+        closeoutProfile: "standard",
+        submitCommit: true,
+        guiDelivery: true,
+        create: { presetId: "standard-task" },
+      });
+      try {
+        await f.install();
+        await f.submit();
+        const dispatch = f.events().find((event) => event.type === "runtime_dispatch_requested");
+        assert.ok(dispatch?.type === "runtime_dispatch_requested");
+        const { dispatchId, runtimeSessionId } = dispatch.payload,
+          snapshotCwd = readDispatchStream(f.root, dispatchId)?.header.cwd,
+          report = f.reportPath(dispatchId),
+          packet = report.replace(/\.md$/u, ".json");
+        assert.ok(snapshotCwd, "review dispatch must record its immutable snapshot cwd");
+        assert.equal(existsSync(snapshotCwd), true, "the snapshot exists while the reviewer is running");
+        mkdirSync(path.dirname(report), { recursive: true });
+        writeFileSync(report, "# Review\n\nApproved packet without successful local evidence.\n");
+        writeFileSync(
+          packet,
+          JSON.stringify({
+            verdict: "approved",
+            reason: "The reviewer claims the submitted execution is acceptable.",
+            evidenceChecked: ["submitted execution", "closeout.md"],
+            findings: [],
+          }),
+        );
+
+        assert.equal(
+          f.events().filter((event) => event.type === "review_recorded").length,
+          0,
+          "the approved packet must not already be registered",
+        );
+        assert.equal(await f.settleReview(dispatchId, runtimeSessionId, "Report written.", null, 1), "failed");
+
+        const terminal = f
+          .events()
+          .find(
+            (event) =>
+              event.type === "runtime_session_outcome_observed" && event.payload.runtimeSessionId === runtimeSessionId,
+          );
+        assert.ok(terminal?.type === "runtime_session_outcome_observed");
+        assert.equal(terminal.payload.outcome, "failed");
+        assert.equal(terminal.payload.attempt?.classification, "gate_red");
+        assert.equal(
+          existsSync(snapshotCwd),
+          false,
+          `a non-provider failure terminal also reclaims the snapshot (cwd=${snapshotCwd}, root=${f.root})`,
+        );
+        assert.equal(
+          f.events().filter((event) => event.type === "review_recorded").length,
+          0,
+          "an approved packet without successful local command evidence must never be persisted",
+        );
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  test("a registered review closes its group and refuses a fallback successor in the same cut", async () => {
+    const f = await fixture(false, true, false, false, false, {
+      autoSubmit: false,
+      closeoutProfile: "standard",
+      providerRoundBackoffBaseSeconds: 300,
+    });
+    try {
+      await f.install();
+      await f.submit();
+      const dispatch = f.events().find((event) => event.type === "runtime_dispatch_requested");
+      assert.ok(dispatch?.type === "runtime_dispatch_requested");
+      const { dispatchId, runtimeSessionId } = dispatch.payload,
+        reviewId = `review-${dispatchId}`,
+        digest = dispatch.payload.reviewTarget?.digest;
+      assert.ok(digest);
+      assert.equal((await f.review(runtimeSessionId, reviewId)).outcome, "applied");
+
+      f.failPending();
+      assert.equal(await f.awaitOutcome(runtimeSessionId), "failed");
+      const lifecycle = await f.cell().readDispatchLifecycle({ by: "dispatch", dispatchIds: [dispatchId] });
+      assert.ok(lifecycle.status === "ready");
+      assert.equal(lifecycle.rows[0]?.policy.groupSettled, true);
+      assert.equal(lifecycle.rows[0]?.policy.successorAdmissible, false);
+      await assert.rejects(
+        () => appendCanonicalReviewSuccessor(f, dispatch, digest, "same-cut"),
+        (error: unknown) => (error as { code?: string }).code === "dispatch_group_busy",
+        "a delivered review must never admit a fallback that repeats its accepted work",
+      );
+    } finally {
+      await f.close();
+    }
+  });
+
+  async function appendCanonicalReviewSuccessor(
+    f: Awaited<ReturnType<typeof fixture>>,
+    predecessor: Extract<AgentRuntimeEventV1, { type: "runtime_dispatch_requested" }>,
+    digest: `sha256:${string}`,
+    label: string,
+  ): Promise<{ readonly dispatchId: string }> {
+    const dispatchKey = `task-review-consent-successor:${label}`,
+      identity = createHash("sha256")
+        .update(`${workspaceId("completion-review")}\0${dispatchKey}`)
+        .digest("hex"),
+      payload = {
+        ...predecessor.payload,
+        dispatchId: `dispatch_${identity.slice(0, 24)}`,
+        runtimeSessionId: `runtime_${identity.slice(24, 48)}`,
+        dispatchKey,
+        attemptGroupId: predecessor.payload.attemptGroupId ?? predecessor.payload.dispatchId,
+        attemptIndex: (predecessor.payload.attemptIndex ?? 0) + 1,
+        reviewTarget: { ...predecessor.payload.reviewTarget!, digest },
+      },
+      receipt = await f.cell().runtimeIngress(
+        {
+          kind: "event",
+          type: "runtime_dispatch_requested",
+          opId: `op-review-successor-${label}`,
+          payload,
+        },
+        owner,
+      );
+    assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    return { dispatchId: payload.dispatchId };
+  }
+
+  test(
+    "settlement cannot take reviewer identity from an artifact's self-reported actor",
+    { timeout: 20_000 },
+    async () => {
+      const f = await fixture(false, true, false, false, false, { autoSubmit: false, closeoutProfile: "standard" });
+      try {
+        await f.install();
+        await f.submit();
+        const dispatch = f.events().find((event) => event.type === "runtime_dispatch_requested");
+        assert.ok(dispatch?.type === "runtime_dispatch_requested");
+        const { dispatchId, runtimeSessionId } = dispatch.payload,
+          report = f.reportPath(dispatchId);
+        mkdirSync(path.dirname(report), { recursive: true });
+        writeFileSync(report, "# Review\n\nReport with a self-reported actor.\n");
+        writeFileSync(
+          report.replace(/\.md$/u, ".json"),
+          JSON.stringify({
+            verdict: "approved",
+            reason: "An artifact cannot nominate its own reviewer identity.",
+            evidenceChecked: ["submitted execution"],
+            findings: [],
+            resolutions: [],
+            actor: { principal: { personId: "another-person" }, executor: null },
+          }),
+        );
+        assert.equal(await f.settleReview(dispatchId, runtimeSessionId, "Report written."), "failed");
+        assert.equal(f.events().filter((event) => event.type === "review_recorded").length, 0);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+});
+
+describe("task-review-decision-coverage", () => {
+  const timeout = process.platform === "win32" ? 120_000 : 60_000;
+
+  for (const scenario of ["unlinked approval", "linked approval", "linked changes requested"] as const) {
+    test(`review-execution Decision coverage: ${scenario}`, { timeout }, async () => {
+      const f = await fixture(false, true, false, false, false, { autoSubmit: false, closeoutProfile: "standard" });
+      try {
+        let clause: string | undefined;
+        if (scenario !== "unlinked approval") {
+          const decisionId = await acceptedWorkDecision(f.cell(), owner, taskId);
+          clause = `decision/${decisionId}/CH1`;
+          const linked = await f.run({
+            kind: "relation-relate",
+            sourceRef: clause,
+            targetRef: `task/${taskId}`,
+            relationType: "derives",
+            rationale: "The fixture task implements the chosen clause.",
+            expectedVersion: 0,
+          });
+          assert.equal(linked.outcome, "applied", JSON.stringify(linked));
+          await waitForFixturePublication(f.cell(), linked.opId, owner);
+        }
+        await f.install();
+        await f.submit();
+        const dispatch = f
+          .events()
+          .findLast((event) => event.type === "runtime_dispatch_requested" && event.payload.role === "reviewer");
+        assert.ok(dispatch?.type === "runtime_dispatch_requested");
+        const { dispatchId, runtimeSessionId } = dispatch.payload,
+          binding = withPolicyGroup(
+            {
+              actor: {
+                principal: owner.actor.principal,
+                executor: { kind: "agent" as const, id: `runtime-session:${runtimeSessionId}` },
+              },
+              source: "local" as const,
+            },
+            "admin",
+          ),
+          reviewId = `review-${dispatchId}`,
+          reportDir = path.join(f.root, "harness", f.packagePath, "artifacts", "reports"),
+          fromFile = path.join(reportDir, `${dispatchId}.json`),
+          rejecting = scenario === "linked changes requested",
+          packet = {
+            verdict: rejecting ? "changes_requested" : "approved",
+            reason: "Inspected the submitted cut.",
+            evidenceChecked: ["closeout.md"],
+            findings: rejecting
+              ? [{ findingId: "F1", blocking: true, text: "Correct a blocking behavior defect." }]
+              : [],
+          },
+          action = { kind: "task-review-execution", taskId, executionId, reviewId, fromFile },
+          record = (checks?: ReviewV1["decisionChecks"]) => {
+            writeFileSync(
+              fromFile,
+              JSON.stringify({ ...packet, ...(checks === undefined ? {} : { decisionChecks: checks }) }),
+            );
+            return f.cell().run(action, binding);
+          };
+        mkdirSync(reportDir, { recursive: true });
+        writeFileSync(path.join(reportDir, `${dispatchId}.md`), "# Review\n\nInspected the submission.\n");
+        const decisionChecks =
+          scenario === "linked approval" && clause !== undefined
+            ? [{ ref: clause, status: "satisfied" as const }]
+            : undefined;
+        if (decisionChecks) {
+          const refused = await record();
+          assert.equal(refused.code, "decision_fulfillment_missing", JSON.stringify(refused));
+          assert.match(JSON.stringify(refused), /decisionChecks/u);
+          assert.ok(JSON.stringify(refused).includes(clause!), JSON.stringify(refused));
+        }
+        const accepted = await record(decisionChecks);
+        assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
+        const shown = await f.run({ kind: "task-show", taskId }),
+          review = (JSON.parse(String(shown.evidence)).reviews as readonly ReviewV1[]).find(
+            (entry) => entry.reviewId === reviewId,
+          );
+        assert.equal(review?.verdict, packet.verdict);
+        assert.deepEqual(review?.decisionChecks, decisionChecks);
+      } finally {
+        await f.close();
+      }
+    });
+  }
+});

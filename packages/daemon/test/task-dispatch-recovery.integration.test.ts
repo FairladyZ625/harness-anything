@@ -17,7 +17,9 @@ import { parseDaemonActionResult } from "../src/daemon-host/protocol/daemon-resu
 import { reapLocalZombieSessions } from "../src/daemon-host/runtime-zombie-reaper.ts";
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { openGoldenBootstrappedRepoCell as openBootstrappedRepoCell } from "./fixtures/task-golden-cell.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -657,11 +659,9 @@ function stopFixtureGroup(child: ReturnType<typeof spawn>): void {
 }
 
 function initRepo(root: string): void {
+  cloneGoldenGitRepo(root, { variant: "basic" });
   mkdirSync(path.join(root, "harness"), { recursive: true });
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args]);
-  git("init", "-q");
-  git("config", "user.name", "Recovery Test");
-  git("config", "user.email", "recovery@example.invalid");
   writeFileSync(
     path.join(root, "harness/harness.yaml"),
     "schema: harness-anything/v1\nname: task-dispatch-recovery\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",

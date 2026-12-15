@@ -1,22 +1,23 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
+import { makeTaskProjection } from "@harness-anything/storage";
+import { makeSqliteTaskEventStore } from "@harness-anything/storage/sqlite";
 import { eventObjectTarget, type AgentRuntimeEventV1, type FrozenWritePlan } from "@harness-anything/kernel";
 import { makeAgentRuntimeReadModel } from "../src/daemon-host/agent-runtime-read.ts";
+import { cloneGoldenGitRepo, cloneGoldenSqliteStoreFiles } from "../../../tools/fixtures/golden-ledger.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("runtime lifecycle cursors stay at the projection cut while the canonical stream is ahead", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-runtime-read-cut-"));
   let projection: ReturnType<typeof makeTaskProjection> | undefined,
-    store: ReturnType<typeof makeTaskEventStore> | undefined;
+    store: ReturnType<typeof makeSqliteTaskEventStore> | undefined;
   try {
-    initRepo(rootDir);
-    store = makeTaskEventStore({ repoId: "runtime-read-cut", rootDir });
+    initRepo(rootDir, "runtime-read-cut");
+    store = makeSqliteTaskEventStore({ repoId: "runtime-read-cut", rootDir, generation: 3 });
     projection = makeTaskProjection({ rootDir, eventStore: store });
     const events = runtimeEvents();
     for (const event of events) store.append({ event, plan: runtimeWritePlan(event), blobs: [] });
@@ -87,10 +88,10 @@ test("runtime lifecycle cursors stay at the projection cut while the canonical s
 test("dispatch short-id resolution uses indexed lookups instead of the dispatch history", async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-runtime-dispatch-id-"));
   let projection: ReturnType<typeof makeTaskProjection> | undefined,
-    store: ReturnType<typeof makeTaskEventStore> | undefined;
+    store: ReturnType<typeof makeSqliteTaskEventStore> | undefined;
   try {
-    initRepo(rootDir);
-    store = makeTaskEventStore({ repoId: "runtime-dispatch-id", rootDir });
+    initRepo(rootDir, "runtime-dispatch-id");
+    store = makeSqliteTaskEventStore({ repoId: "runtime-dispatch-id", rootDir, generation: 3 });
     projection = makeTaskProjection({ rootDir, eventStore: store });
     const events = runtimeEvents();
     for (const event of events) {
@@ -140,10 +141,10 @@ async function overviewDispatchReads(
 ): Promise<{ readonly dispatchEventsRead: number; readonly sessions: number }> {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-runtime-overview-scale-"));
   let projection: ReturnType<typeof makeTaskProjection> | undefined,
-    store: ReturnType<typeof makeTaskEventStore> | undefined;
+    store: ReturnType<typeof makeSqliteTaskEventStore> | undefined;
   try {
-    initRepo(rootDir);
-    store = makeTaskEventStore({ repoId: "runtime-overview-scale", rootDir });
+    initRepo(rootDir, "runtime-overview-scale");
+    store = makeSqliteTaskEventStore({ repoId: "runtime-overview-scale", rootDir, generation: 3 });
     projection = makeTaskProjection({ rootDir, eventStore: store });
     const definition = {
         schema: "agent-definition-snapshot/v1",
@@ -339,9 +340,7 @@ function runtimeWritePlan(event: AgentRuntimeEventV1): FrozenWritePlan {
   }) as FrozenWritePlan;
 }
 
-function initRepo(rootDir: string): void {
-  execFileSync("git", ["-C", rootDir, "init", "-q"]);
-  execFileSync("git", ["-C", rootDir, "config", "user.name", "Runtime Read Cut Test"]);
-  execFileSync("git", ["-C", rootDir, "config", "user.email", "runtime-read-cut@example.invalid"]);
-  execFileSync("git", ["-C", rootDir, "commit", "--allow-empty", "-qm", "base"]);
+function initRepo(rootDir: string, repoId?: string): void {
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
+  if (repoId) cloneGoldenSqliteStoreFiles(rootDir, repoId, { variant: "basic" });
 }
