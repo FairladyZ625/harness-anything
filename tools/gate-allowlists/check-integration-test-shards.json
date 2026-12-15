@@ -2205,6 +2205,246 @@
         "value": "packages/storage/test/postgres/pg-migration-content-compatibility.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/storage/test/postgres/pg-basebackup-sqlite-incremental.integration.test.ts on shared PostgreSQL template cluster fixture; all test cases and assertions preserved 1:1 (see artifacts/case-mapping.md)."
+      },
+      {
+        "value": "packages/storage/test/store/artifact-timeline.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-state-digest.integration.test.ts; all 5 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/canonical-factory.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/git-outbox-index.integration.test.ts; all 5 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/content-blob-range.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/sqlite-event-store.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/decision-directory-materialization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/terminal-materialization.integration.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/dispatch-lifecycle-projection.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/agent-runtime.test.ts; all 5 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/document-admission.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/historical-doc-claims.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/document-metadata.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/historical-doc-claims.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/entity-declaration-index.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/terminal-materialization.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/entity-document-rematerialize.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/terminal-materialization.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/event-shape-warm-projection.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-state-digest.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/fact-fts-performance.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/historical-doc-claims.integration.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/generation-three-activation.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/generation-three-open-guard.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/git-path-admission.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/git-outbox-index.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/historical-write-source.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/historical-doc-claims.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/host-git-outbox.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/git-outbox-index.integration.test.ts; all 6 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/lease-latest-interval.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/runtime-lease-history-replay.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/ledger-backup-stage.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/ledger-backup.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/ledger-maintenance.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/ledger-backup.integration.test.ts; all 11 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/legacy-entity-declaration-follower.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/generation-three-open-guard.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/legacy-shape-agent-declaration-window.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/generation-three-open-guard.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/local-version-control-settlement.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/git-outbox-index.integration.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/native-generation-init.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/generation-three-open-guard.integration.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/ordinary-decision-auto-dematerialize.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/terminal-materialization.integration.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/people-roster-replay.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/runtime-lease-history-replay.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/projection-cache-continuity.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-ddl-rebuild.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/projection-document-digest.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-state-digest.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/projection-identity-binding.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-ddl-rebuild.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/projection-reader-close-contention.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-state-digest.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/projection-rebuild-progress.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-ddl-rebuild.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/query-only-session-reuse.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-state-digest.integration.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/relation-cycle-rebuild.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/relation-graph-projection.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/relation-depends-on-freshness.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/relation-graph-projection.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/relation-derives-freshness.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/relation-graph-projection.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/relation-freshness-materialization.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/relation-graph-projection.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/relation-graph-projection-decision-readiness.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/relation-graph-projection.test.ts; all 10 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/replication-primitives.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/sqlite-event-store.integration.test.ts; all 5 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/runtime-member-index.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/runtime-lease-history-replay.test.ts; all 4 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/runtime-session-page.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/runtime-lease-history-replay.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/runtime-session-unsettled.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/runtime-lease-history-replay.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/schedule-projection.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-query-projection.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/settings-projection.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-query-projection.test.ts; all 3 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/squad-history-replay.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/runtime-lease-history-replay.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/task-bootstrap-store.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-event-store.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/task-event-store-large-outbox.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-event-store.test.ts; all 2 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/task-owned-entity-projection.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-event-store.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/task-progress-store.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-projection-steady-state.integration.test.ts; all 5 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/task-snapshot-normalization.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-event-store.test.ts; all 1 test case(s) preserved 1:1 verbatim."
+      },
+      {
+        "value": "packages/storage/test/store/versioned-projection-rollback.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/projection-ddl-rebuild.test.ts; all 4 test case(s) preserved 1:1 verbatim."
       }
     ],
     "overBudgetFiles": []

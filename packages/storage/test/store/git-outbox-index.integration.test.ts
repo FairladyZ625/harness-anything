@@ -1,28 +1,58 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 import { compileEntityDocumentRematerialization, taskLifecycleWritePlan } from "@harness-anything/kernel";
 import { docSyncWritePlan } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { makeTaskEventStore, makeTaskProjection } from "../../src/index.ts";
 import { readNodeMaterializationDocuments } from "../../src/storage-backend.ts";
-import { localGitProcessCount } from "../../src/store/local-version-control-system.ts";
-import { withTempStoreAsync } from "./helpers.ts";
+import {
+  alignFollowerIndex,
+  localGitProcessCount,
+  localGitWorktreeSettlement,
+} from "../../src/store/local-version-control-system.ts";
+import { withTempStore, withTempStoreAsync } from "./helpers.ts";
 import { taskCreated } from "./relation-graph-projection.fixtures.ts";
-import { docBundle, git, initRepo } from "./task-event-store.fixtures.ts";
+import { docBundle, eventAt, git, initRepo, repoLinkBundle } from "./task-event-store.fixtures.ts";
+import { fileURLToPath } from "node:url";
+import {
+  activateEmptyCanonicalGeneration,
+  makeSqliteTaskEventStore,
+  openSqliteEventStore,
+} from "../../src/sqlite/index.ts";
+import { publishPendingSqliteGitOutbox } from "../../src/store/sqlite-git-outbox-publisher.ts";
+import { openPersistentWriterEpoch } from "../../src/writer-epoch.ts";
+import { gitPathRejectionReason } from "@harness-anything/kernel/internal/domain/git-path.ts";
+import { validateCanonicalWriteBundle } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
+import { DatabaseSync } from "node:sqlite";
+import { assertEntityFactory } from "../entity-factory.assertions.ts";
+import { openEntityStore } from "../../src/store/entity-store.ts";
+import { sqliteLedgerPath } from "../../src/store/sqlite-event-store.ts";
+import { SQLITE_OCCURRED_AT_MS_SQL } from "../../src/store/sqlite-event-window.ts";
+import { makeTaskProjectionReader } from "../../src/projection/rebuildable-task-projection.ts";
+import {
+  assertCanonicalFactoryLifecycle,
+  assertHistoricalDateWindowAndImportParity,
+  buildHistoricalTimestampFixtures,
+  HISTORICAL_TIMESTAMP_CASES,
+} from "../canonical-factory.assertions.ts";
+import { assertWriterEpochFactory } from "../writer-epoch-factory.assertions.ts";
 
 test("Git outbox keeps a certified checkout clean through selective removal, repair and later appends", async () => {
   await withTempStoreAsync(async (rootDir) => {
@@ -394,3 +424,690 @@ test(
     });
   },
 );
+
+describe("host-git-outbox", () => {
+  // Consolidated from packages/storage/test/store/host-git-outbox.integration.test.ts
+
+  // dec_04A9211B073F29F0FC1E1CA573 CH2: authority, restart recovery, and stale-owner negative control.
+  test("SQLite acceptance spawns no Git and host recovery publishes the durable outbox exactly once", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "host-git-outbox-")),
+      repoId = "host-outbox-recovery";
+    t.after(() => removeTempRepository(rootDir));
+    initRepo(rootDir);
+    activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId });
+    const options = { repoId, rootDir },
+      before = git(rootDir, "rev-parse", "HEAD"),
+      event = eventAt(1),
+      store = makeSqliteTaskEventStore(options),
+      processes = localGitProcessCount();
+    const accepted = store.append({ event, plan: taskLifecycleWritePlan(event), blobs: [] });
+    assert.equal(accepted.revision, 1);
+    assert.equal(accepted.commitSha, null);
+    assert.equal(localGitProcessCount(), processes, "canonical acceptance cannot spawn a Git subprocess");
+    assert.equal(store.gitOutboxState!().pendingRevision, 1);
+    assert.equal(store.gitOutboxState!().publishedRevision, 0);
+    assert.equal(git(rootDir, "rev-parse", "HEAD"), before);
+    await store.drain();
+
+    // A fresh publisher has no in-memory append callback or remembered baseline.
+    const published = await publishPendingSqliteGitOutbox(options),
+      head = git(rootDir, "rev-parse", "HEAD");
+    assert.equal(published.followerStatus.git.status, "verified");
+    assert.notEqual(head, before);
+    const repeated = await publishPendingSqliteGitOutbox(options);
+    assert.equal(repeated.followerStatus.git.cut?.revision, 1);
+    assert.equal(git(rootDir, "rev-parse", "HEAD"), head, "recovery replays no duplicate Git commit");
+    const reopened = makeSqliteTaskEventStore(options);
+    try {
+      assert.equal(reopened.readHead()?.revision, 1, "publication does not append a second canonical event");
+      assert.equal(reopened.gitOutboxState!().publishedRevision, 1);
+    } finally {
+      await reopened.drain();
+    }
+  });
+
+  test("an old writer epoch cannot publish or acknowledge a pending Git outbox", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "host-git-outbox-fence-")),
+      repoId = "host-outbox-fence";
+    t.after(() => removeTempRepository(rootDir));
+    initRepo(rootDir);
+    activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId });
+    const epoch = openPersistentWriterEpoch({ stateRoot: path.join(rootDir, "epochs"), holderId: "first" }),
+      first = epoch.acquire(repoId),
+      event = eventAt(1),
+      withAppendFence = <T>(work: () => T) => epoch.withAppendFence(repoId, first.epoch, first.holderId, work),
+      store = makeSqliteTaskEventStore({ repoId, rootDir, writerFence: () => first, withAppendFence });
+    t.after(() => epoch.close());
+    store.append({ event, plan: taskLifecycleWritePlan(event), blobs: [] });
+    await store.drain();
+    const head = git(rootDir, "rev-parse", "HEAD");
+    epoch.acquire(repoId);
+    await assert.rejects(
+      publishPendingSqliteGitOutbox({
+        repoId,
+        rootDir,
+        withFollowerFence: (work) => epoch.withFollowerFence(repoId, first.epoch, first.holderId, work),
+      }),
+    );
+    assert.equal(git(rootDir, "rev-parse", "HEAD"), head, "stale publisher cannot advance the Git ref");
+    const reopened = makeSqliteTaskEventStore({ repoId, rootDir });
+    try {
+      assert.equal(reopened.gitOutboxState!().publishedRevision, 0);
+    } finally {
+      await reopened.drain();
+    }
+  });
+
+  test("host publication resumes after the accepting process exits without draining", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "host-outbox-process-restart-")),
+      repoId = "host-outbox-process-restart";
+    t.after(() => removeTempRepository(rootDir));
+    initRepo(rootDir);
+    activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId });
+    const before = git(rootDir, "rev-parse", "HEAD"),
+      accepted = spawnSync(
+        process.execPath,
+        [
+          "--experimental-strip-types",
+          fileURLToPath(new URL("./host-outbox-accepted.fixture.mjs", import.meta.url)),
+          rootDir,
+          repoId,
+        ],
+        { encoding: "utf8" },
+      );
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(git(rootDir, "rev-parse", "HEAD"), before);
+    const published = await publishPendingSqliteGitOutbox({ rootDir, repoId }),
+      commit = git(rootDir, "rev-parse", "HEAD");
+    assert.equal(published.followerStatus.git.cut?.revision, 1);
+    assert.notEqual(commit, before);
+    await publishPendingSqliteGitOutbox({ rootDir, repoId });
+    assert.equal(git(rootDir, "rev-parse", "HEAD"), commit);
+  });
+
+  test("delegated acceptance rejects an unfrozen write plan before sending it to the Writer", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "host-commit-declaration-")),
+      repoId = "host-commit-declaration";
+    t.after(() => removeTempRepository(rootDir));
+    activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId });
+    const event = eventAt(1),
+      store = makeSqliteTaskEventStore({
+        repoId,
+        rootDir,
+        canonicalWriter: {
+          append: () => assert.fail("invalid declarations cannot cross the commit port"),
+          appendRejection: () => assert.fail("invalid declarations cannot mutate command outcomes"),
+          pruneReplicationLog: () => assert.fail("invalid declarations cannot prune the ledger"),
+        },
+      });
+    try {
+      assert.throws(() => store.append({ event, plan: structuredClone(taskLifecycleWritePlan(event)), blobs: [] }), {
+        code: "invalid_write_plan",
+      });
+      assert.equal(store.readHead(), null);
+    } finally {
+      await store.drain();
+    }
+  });
+
+  test("delegated acceptance validates corrupted content at the authoritative storage boundary", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "host-commit-content-")),
+      repoId = "host-commit-content";
+    t.after(() => removeTempRepository(rootDir));
+    activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId });
+    const writer = makeSqliteTaskEventStore({ repoId, rootDir });
+    let transported = 0;
+    const host = makeSqliteTaskEventStore({
+      repoId,
+      rootDir,
+      canonicalWriter: {
+        ...writer,
+        append: (bundle, preparation) => {
+          transported++;
+          assert.equal(preparation?.authoredRoot, path.join(rootDir, "harness"));
+          return writer.append(bundle, preparation);
+        },
+      },
+    });
+    try {
+      const valid = docBundle(writer, "# Shared\nbody\n", 1, "content-admission", "notes/shared.md");
+      assert.throws(
+        () => host.append({ ...valid, blobs: valid.blobs.map((blob) => ({ ...blob, body: "# Shared\nevil\n" })) }),
+        { code: "invalid_write_plan" },
+      );
+      assert.equal(transported, 1, "content validation must be proven at the real storage boundary");
+      assert.equal(writer.readHead(), null, "rejected bytes cannot produce a canonical event");
+      assert.equal(host.append(valid).revision, 1, "the same declaration with correct bytes remains admissible");
+    } finally {
+      await host.drain();
+      await writer.drain();
+    }
+  });
+
+  // F2: accepting a newer cut while the host publishes must not erase its recovery baseline.
+  test("acknowledging an older Git cut retains newer canonical outbox baselines", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "outbox-baseline-race-")),
+      repoId = "outbox-baseline-race";
+    t.after(() => removeTempRepository(rootDir));
+    activateEmptyCanonicalGeneration({ rootInput: rootDir, repoId });
+    mkdirSync(path.join(rootDir, "harness/context"), { recursive: true });
+    writeFileSync(path.join(rootDir, "harness/context/second.md"), "second");
+    const store = makeSqliteTaskEventStore({ repoId, rootDir }),
+      sqlite = openSqliteEventStore({ repoId, rootInput: rootDir, generation: 3 });
+    try {
+      store.append(docBundle(store, "first", 1, "first", "context/first.md"));
+      store.append(docBundle(store, "second", 2, "second", "context/second.md"));
+      assert.equal(sqlite.gitOutboxState().baselines.has("context/second.md"), true);
+      sqlite.markGitOutboxPublished({ revision: 1, commitSha: null, clearBaselines: true });
+      assert.equal(
+        sqlite.gitOutboxState().baselines.has("context/second.md"),
+        true,
+        "newer durable baseline survives earlier acknowledgement",
+      );
+      assert.equal(sqlite.gitOutboxState().pendingRevision, 2);
+      sqlite.markGitOutboxPublished({ revision: 2, commitSha: null, clearBaselines: true });
+      assert.equal(sqlite.gitOutboxState().baselines.size, 0);
+    } finally {
+      sqlite.close();
+      await store.drain();
+    }
+  });
+});
+
+describe("git-path-admission", () => {
+  // Consolidated from packages/storage/test/store/git-path-admission.test.ts
+
+  // Use update-index --cacheinfo, the publication boundary, without requiring the host filesystem
+  // to create NTFS streams or HFS-aliased filenames. Both protections are explicit, not host config.
+  test("Git's real index agrees with the portable Git metadata restrictions", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-git-path-oracle-"));
+    try {
+      initRepo(root);
+      const oid = execFileSync("git", ["-C", root, "hash-object", "-w", "--stdin"], {
+        input: "target",
+        encoding: "utf8",
+      }).trim();
+      for (const mode of ["100644", "120000"]) {
+        for (const name of [
+          ".git",
+          ".GIT",
+          "git~1",
+          ".git .",
+          ".git:stream",
+          "git~1::$INDEX_ALLOCATION",
+          ".g\u200cit",
+          "\ufeff.git",
+          ".git\u206f",
+          ".github",
+          "foo.git",
+          "git~2",
+          "git~10",
+          ".git.txt",
+          ".git\u200b",
+          ".gitmodules",
+          ".gitmodules .",
+          ".gitmodules:stream",
+          ".git\u200cmodules",
+          "gitmod~1",
+          "gitmod~4",
+          "gitmod~5",
+          "gi7eba~1",
+          "gi7eb~10",
+          "gi~12345",
+          "gi~01234",
+          "gi7eba~10",
+        ]) {
+          for (const logical of [`artifacts/${name}/file`, `artifacts/${name}`]) {
+            const result = spawnSync(
+                "git",
+                [
+                  "-C",
+                  root,
+                  "-c",
+                  "core.protectHFS=true",
+                  "-c",
+                  "core.protectNTFS=true",
+                  "update-index",
+                  "--replace",
+                  "--add",
+                  "--cacheinfo",
+                  mode,
+                  oid,
+                  logical,
+                ],
+                { encoding: "utf8" },
+              ),
+              rejected = gitPathRejectionReason(logical, mode === "120000") !== null;
+            assert.equal(result.error, undefined);
+            const nativeSyntaxRejected =
+              process.platform === "win32" && [".gitmodules .", ".gitmodules:stream"].includes(name);
+            assert.equal(
+              result.status === 0,
+              !(rejected || nativeSyntaxRejected),
+              `${mode} ${JSON.stringify(logical)}: ${result.stderr}`,
+            );
+            if (rejected) assert.match(result.stderr, /Invalid path|invalid path/u);
+          }
+        }
+      }
+      for (const name of ["CONIN$", "CONOUT$.log", "LPT0", "CON .txt", "COM1 .log", "log\t.txt"]) {
+        const logical = `artifacts/${name}`,
+          result = spawnSync(
+            "git",
+            ["-C", root, "-c", "core.protectNTFS=true", "update-index", "--add", "--cacheinfo", "100644", oid, logical],
+            { encoding: "utf8" },
+          );
+        assert.equal(result.error, undefined);
+        assert.equal(result.status === 0, process.platform !== "win32", `${name}: ${result.stderr}`);
+        assert.notEqual(gitPathRejectionReason(logical), null, "portable admission also protects Windows peers");
+      }
+    } finally {
+      removeTempRepository(root);
+    }
+  });
+
+  test("invalid preceding document rejects the whole bundle before event, blob or outcome writes", async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-git-path-bundle-"));
+    initRepo(rootDir);
+    const store = makeTaskEventStore({ rootDir, repoId: "git-path-bundle" });
+    try {
+      const bad = docBundle(store, "# Bad\n", 1, "op-bad-path", "tasks/task/artifacts/.git/HEAD"),
+        good = docBundle(store, "# Good\n", 2, "op-good-path", "tasks/task/artifacts/.github/foo.git"),
+        before = store.readHead();
+      assert.throws(() => store.append({ ...good, preceding: [bad] }), { code: "invalid_write_plan" });
+      assert.deepEqual(store.readHead(), before);
+      for (const bundle of [bad, good]) {
+        assert.equal(store.readEvent(bundle.event.opId), null);
+        assert.equal(store.readCommandOutcome(bundle.event.opId), null);
+        assert.equal(store.readContentBlob(bundle.blobs[0]!.sha256), null);
+      }
+      assert.throws(() => validateCanonicalWriteBundle(repoLinkBundle("context/.gitmodules", "target")), {
+        code: "invalid_write_plan",
+      });
+      // Portable syntax remains the existing write-plan contract: no normalization into another target.
+      for (const target of [
+        "tasks/./file",
+        "tasks/../file",
+        "tasks//file",
+        "tasks/.git:stream/file",
+        "tasks/.git./file",
+      ])
+        assert.throws(
+          () => validateCanonicalWriteBundle(docBundle(store, "# Bad\n", 1, "op-syntax", target)),
+          undefined,
+          target,
+        );
+    } finally {
+      await store.drain();
+      removeTempRepository(rootDir);
+    }
+  });
+});
+
+describe("local-version-control-settlement", () => {
+  // Consolidated from packages/storage/test/store/local-version-control-settlement.test.ts
+
+  function git(repoRoot: string, ...args: readonly string[]): string {
+    return execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf8" }).trim();
+  }
+
+  function ledger(rootDir: string): string {
+    const repoRoot = path.join(rootDir, "ledger");
+    mkdirSync(repoRoot, { recursive: true });
+    git(repoRoot, "init", "--quiet");
+    return repoRoot;
+  }
+
+  /** Plants a leftover settlement marker exactly where a killed writer would have left it. */
+  function plant(directory: string, name: string): string {
+    mkdirSync(directory, { recursive: true });
+    const marker = path.join(directory, name);
+    writeFileSync(marker, "leaked", "utf8");
+    return marker;
+  }
+
+  /** A pid that belonged to a process which has provably exited. */
+  function deadPid(): number {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const { pid } = spawnSync(process.execPath, ["-e", "0"], { stdio: "ignore" });
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return pid;
+      }
+    }
+    throw new Error("could not obtain a pid whose process has exited");
+  }
+
+  test("visible reclaims dead markers of both families in the directory it writes", () => {
+    withTempStore((rootDir) => {
+      const repoRoot = ledger(rootDir),
+        directory = path.join(repoRoot, "tasks", "t1"),
+        pid = deadPid(),
+        settleMarker = plant(directory, `.ha-settle-${pid}-0`),
+        visibleMarker = plant(directory, `.ha-visible-${pid}-3`);
+
+      localGitWorktreeSettlement.visible(repoRoot, [{ target: "tasks/t1/INDEX.md", body: "# t1\n" }]);
+
+      assert.equal(existsSync(settleMarker), false);
+      assert.equal(existsSync(visibleMarker), false);
+      assert.equal(readFileSync(path.join(directory, "INDEX.md"), "utf8"), "# t1\n");
+    });
+  });
+
+  test("a rejected owner cannot replace, delete, create directories or regress the index", () => {
+    withTempStore((rootDir) => {
+      const repoRoot = ledger(rootDir),
+        target = path.join(repoRoot, "state.md"),
+        stale = new Error("stale owner");
+      writeFileSync(target, "old");
+      git(repoRoot, "add", "state.md");
+      git(repoRoot, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message=base");
+      writeFileSync(target, "successor");
+      git(repoRoot, "add", "state.md");
+      git(
+        repoRoot,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "--quiet",
+        "--message=successor",
+      );
+      const before = readFileSync(path.join(repoRoot, ".git/index")),
+        withFence = () => {
+          throw stale;
+        },
+        operations = [
+          () => localGitWorktreeSettlement.visible(repoRoot, [{ target: "state.md", body: "old" }], { withFence }),
+          () => localGitWorktreeSettlement.deleteVisible(repoRoot, ["state.md"], { withFence }),
+          () => localGitWorktreeSettlement.visible(repoRoot, [{ directory: "old-directory" }], { withFence }),
+          () => localGitWorktreeSettlement.retireEmptyDirectories(repoRoot, ["empty"], withFence),
+          () =>
+            alignFollowerIndex(
+              {
+                repoRoot,
+                authoredRef: git(repoRoot, "symbolic-ref", "HEAD"),
+                authoredPrefix: "",
+                previous: "HEAD",
+                head: "HEAD^",
+              },
+              withFence,
+            ),
+        ];
+      mkdirSync(path.join(repoRoot, "empty"));
+      for (const operation of operations) assert.throws(operation, (error) => error === stale);
+      assert.equal(readFileSync(target, "utf8"), "successor");
+      assert.deepEqual(readFileSync(path.join(repoRoot, ".git/index")), before);
+      assert.equal(existsSync(path.join(repoRoot, "empty")), true);
+      assert.equal(existsSync(path.join(repoRoot, "old-directory")), false);
+      assert.deepEqual(
+        readdirSync(repoRoot).filter((name) => name.startsWith(".ha-visible-")),
+        [],
+      );
+    });
+  });
+
+  // A plain `git status` opportunistically writes the refreshed index, so this fingerprint read
+  // overlapping the settlement worker's update-index could overwrite the freshly settled index with
+  // the older snapshot it read (F-B9DAA193). The read must never rewrite the index.
+  test("changesFingerprint reads the worktree without rewriting the Git index", () => {
+    withTempStore((rootDir) => {
+      const repoRoot = ledger(rootDir);
+      writeFileSync(path.join(repoRoot, "tracked.md"), "body\n");
+      git(repoRoot, "add", "tracked.md");
+      git(repoRoot, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--message=base");
+      // Stat-stale the tracked file so an index-writing status has a refresh worth persisting.
+      const stale = new Date(Date.now() - 60_000);
+      utimesSync(path.join(repoRoot, "tracked.md"), stale, stale);
+      const index = path.join(repoRoot, ".git", "index"),
+        before = statSync(index),
+        fingerprint = localGitWorktreeSettlement.changesFingerprint(repoRoot, "."),
+        after = statSync(index);
+      assert.equal(fingerprint, null);
+      assert.equal(
+        `${after.ino}:${after.mtimeMs}`,
+        `${before.ino}:${before.mtimeMs}`,
+        "the fingerprint read must leave the Git index file untouched",
+      );
+    });
+  });
+});
+
+describe("canonical-factory", () => {
+  // Consolidated from packages/storage/test/store/canonical-factory.integration.test.ts
+
+  test("SQLite synchronous factories satisfy the shared canonical lifecycle contract", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const repoId = "sqlite-factory",
+        store = makeTaskEventStore({ rootDir, repoId }),
+        projection = makeTaskProjection({ rootDir, eventStore: store });
+      try {
+        assertCanonicalFactoryLifecycle({
+          store,
+          projection,
+          taskId: "task-factory",
+          executionId: "execution-factory",
+          reader: () => makeTaskProjectionReader({ rootDir }),
+        });
+        assertEntityFactory({
+          store,
+          open: () => openEntityStore(rootDir),
+          withReadSession: (read) => {
+            const reader = makeTaskProjectionReader({ rootDir });
+            try {
+              reader.withSession(() => read());
+            } finally {
+              reader.close();
+            }
+          },
+        });
+      } finally {
+        projection.close();
+        await store.drain();
+      }
+    });
+  });
+
+  test("SQLite writer epoch factories preserve append fencing", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      await assertWriterEpochFactory({ rootDir, repoId: "sqlite-epoch" });
+    });
+  });
+
+  test("SQLite readEventWindow handles sub-ms truncation, ±23:59 offsets, equal endpoints, sparse gaps, and readTaskImportedEvent", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const repoId = "sqlite-dm01-dm04";
+      const baseEvents = Array.from({ length: HISTORICAL_TIMESTAMP_CASES.length }, (_, idx) => {
+        const ev = eventAt(idx + 1);
+        return { ...ev, eventId: `hist-ts-event-${idx + 1}`, opId: `hist-ts-op-${idx + 1}` };
+      });
+      let store = makeTaskEventStore({ rootDir, repoId });
+      for (const ev of baseEvents) {
+        store.append({ event: ev, plan: taskLifecycleWritePlan(ev), blobs: [] });
+      }
+      await store.drain();
+      // Simulate historical persisted rows with sub-ms fractions, ±23:59 offsets, and non-ms UTC timestamps
+      const db = new DatabaseSync(sqliteLedgerPath(rootDir));
+      try {
+        const stmt = db.prepare("UPDATE event SET occurred_at=?, event_json=?, digest=? WHERE revision=?");
+        for (const row of buildHistoricalTimestampFixtures(baseEvents)) {
+          stmt.run(row.occurredAt, row.eventJson, row.digest, row.revision);
+        }
+        // Verify the SQLite planner uses the expression index event_occurred_at_ms_revision (no table scan).
+        const plan = db
+          .prepare(
+            `EXPLAIN QUERY PLAN SELECT (${SQLITE_OCCURRED_AT_MS_SQL}) AS ms, revision FROM event ` +
+              `WHERE (${SQLITE_OCCURRED_AT_MS_SQL})>=? AND (${SQLITE_OCCURRED_AT_MS_SQL})<=? ` +
+              "AND revision>? AND revision<=? " +
+              `ORDER BY (${SQLITE_OCCURRED_AT_MS_SQL}) ASC, revision ASC LIMIT ?`,
+          )
+          .all(Date.parse("2026-11-05T00:00:00.000Z"), Date.parse("2026-11-05T23:59:59.999Z"), 0, 100, 10);
+        assert.match(
+          plan.map((row) => String(row.detail)).join("\n"),
+          /USING COVERING INDEX event_occurred_at_ms_revision/u,
+        );
+      } finally {
+        db.close();
+      }
+      store = makeTaskEventStore({ rootDir, repoId });
+      const projection = makeTaskProjection({ rootDir, eventStore: store });
+      try {
+        projection.rebuild();
+        assertHistoricalDateWindowAndImportParity({
+          store,
+          projection,
+          importedTaskId: "task_sqlite_imported_done",
+        });
+      } finally {
+        projection.close();
+        await store.drain();
+      }
+    });
+  });
+
+  test("SQLite readEventWindow sparse date-window pagination skips intervening non-matching revisions in O(matching page)", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const repoId = "sqlite-dm03-sparse";
+      const store = makeTaskEventStore({ rootDir, repoId });
+      const matchingBefore = 30;
+      const gapSize = 1_500;
+      const matchingAfter = 30;
+      const batch: ReturnType<typeof eventAt>[] = [];
+      for (let rev = 1; rev <= matchingBefore + gapSize + matchingAfter; rev += 1) {
+        const inWindow = rev <= matchingBefore || rev > matchingBefore + gapSize;
+        const ev = eventAt(rev);
+        batch.push({
+          ...ev,
+          occurredAt: inWindow ? "2026-11-05T12:00:00.000Z" : "2026-11-06T12:00:00.000Z",
+        });
+      }
+      for (let offset = 0; offset < batch.length; offset += 100) {
+        const slice = batch.slice(offset, offset + 100).map((event) => ({
+          event,
+          plan: taskLifecycleWritePlan(event),
+          blobs: [] as const,
+        }));
+        const terminal = slice.pop()!;
+        store.append({ ...terminal, preceding: slice });
+      }
+      try {
+        const collected: number[] = [];
+        let afterRevision = 0;
+        let maxRevision: number | undefined;
+        let continuation: string | undefined;
+        let pages = 0;
+        for (;;) {
+          const page = store.readEventWindow!({
+            afterRevision,
+            ...(maxRevision === undefined ? {} : { maxRevision }),
+            ...(continuation === undefined ? {} : { continuation }),
+            after: "2026-11-05T00:00:00.000Z",
+            before: "2026-11-05T23:59:59.999Z",
+            limit: 20,
+          });
+          pages += 1;
+          for (const ev of page.events) collected.push(ev.workspaceRevision);
+          maxRevision = page.windowMaxRevision;
+          continuation = page.continuation;
+          if (page.done) break;
+          afterRevision = page.lastScannedRevision;
+        }
+        assert.equal(pages, 3);
+        assert.equal(collected.length, matchingBefore + matchingAfter);
+        assert.equal(collected[0], 1);
+        assert.equal(collected[matchingBefore - 1], matchingBefore);
+        assert.equal(collected[matchingBefore], matchingBefore + gapSize + 1);
+        assert.equal(collected.at(-1), matchingBefore + gapSize + matchingAfter);
+      } finally {
+        await store.drain();
+      }
+    });
+  });
+
+  test("SQLite readEventWindow handles narrow intra-day, >32-day wide windows, and non-monotonic timestamps in revision ASC order", async () => {
+    await withTempStoreAsync(async (rootDir) => {
+      const repoId = "sqlite-dm03-narrow-wide";
+      const store = makeTaskEventStore({ rootDir, repoId });
+      const baseMs = Date.parse("2026-09-01T10:00:00.000Z");
+      const dayMs = 86_400_000;
+      const allEvents: ReturnType<typeof eventAt>[] = [];
+      let rev = 1;
+      // 40 active UTC days (> 32 days) with interleaved non-matching out-of-window events and non-monotonic timestamps.
+      for (let day = 0; day < 40; day += 1) {
+        // Non-monotonic pair inside each day (rev+1 has earlier timestamp than rev)
+        const dayStart = baseMs + day * dayMs;
+        allEvents.push({
+          ...eventAt(rev),
+          occurredAt: new Date(dayStart + 30_000).toISOString(),
+        });
+        rev += 1;
+        allEvents.push({
+          ...eventAt(rev),
+          occurredAt: new Date(dayStart + 10_000).toISOString(),
+        });
+        rev += 1;
+        // Same-day non-matching events outside the 10:00..10:05 narrow window (at 18:00) + out-of-range events in Nov
+        for (let g = 0; g < 10; g += 1) {
+          allEvents.push({
+            ...eventAt(rev),
+            occurredAt: day === 0 ? "2026-09-01T18:00:00.000Z" : "2026-11-20T12:00:00.000Z",
+          });
+          rev += 1;
+        }
+      }
+      for (let offset = 0; offset < allEvents.length; offset += 100) {
+        const slice = allEvents.slice(offset, offset + 100).map((event) => ({
+          event,
+          plan: taskLifecycleWritePlan(event),
+          blobs: [] as const,
+        }));
+        const terminal = slice.pop()!;
+        store.append({ ...terminal, preceding: slice });
+      }
+      try {
+        // 1) Wide >32-day window across all 40 active days: must return strictly revision ASC order!
+        const wideRevs: number[] = [];
+        let afterRevision = 0;
+        let maxRevision: number | undefined;
+        let continuation: string | undefined;
+        for (;;) {
+          const page = store.readEventWindow!({
+            afterRevision,
+            ...(maxRevision === undefined ? {} : { maxRevision }),
+            ...(continuation === undefined ? {} : { continuation }),
+            after: "2026-09-01T00:00:00.000Z",
+            before: "2026-10-10T23:59:59.999Z",
+            limit: 17,
+          });
+          for (const ev of page.events) wideRevs.push(ev.workspaceRevision);
+          maxRevision = page.windowMaxRevision;
+          continuation = page.continuation;
+          if (page.done) break;
+          afterRevision = page.lastScannedRevision;
+        }
+        // 40 days * 2 matching + 10 same-day 18:00 events on day 0 = 90 events, strictly ascending revision
+        assert.equal(wideRevs.length, 90);
+        for (let i = 1; i < wideRevs.length; i += 1) {
+          assert.ok(wideRevs[i]! > wideRevs[i - 1]!, `expected strictly ascending revisions: ${wideRevs.join(",")}`);
+        }
+
+        // 2) Narrow intra-day window on 2026-09-01 [10:00:00, 10:05:00]: excludes the 10 same-day 18:00 events!
+        const narrow = store.readEventWindow!({
+          afterRevision: 0,
+          after: "2026-09-01T10:00:00.000Z",
+          before: "2026-09-01T10:05:00.000Z",
+          limit: 10,
+        });
+        assert.equal(narrow.done, true);
+        assert.deepEqual(
+          narrow.events.map((e) => e.workspaceRevision),
+          [1, 2],
+        );
+      } finally {
+        await store.drain();
+      }
+    });
+  });
+});
