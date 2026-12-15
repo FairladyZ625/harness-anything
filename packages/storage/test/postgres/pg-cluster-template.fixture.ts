@@ -253,6 +253,14 @@ export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, opti
   const token = randomUUID();
   const ownerPath = path.join(lockDir, `owner-${token}.json`);
   const stagingPath = path.join(lockDir, `staging-${token}.json`);
+  const throwTimeout = (detail: string): never => {
+    throw new Error(`Timed out after ${waitMs}ms waiting for PostgreSQL template lock ${lockDir} (${detail}).`);
+  };
+  const sleepBeforeRetry = async (detail: string): Promise<void> => {
+    if (Date.now() >= deadline) throwTimeout(detail);
+    await sleepSyncOrAsync(pollMs);
+    if (Date.now() >= deadline) throwTimeout(detail);
+  };
 
   for (;;) {
     let createdLockDir = false;
@@ -277,25 +285,18 @@ export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, opti
     } catch (error) {
       const code = errnoCode(error);
       if (createdLockDir && code === "ENOENT") {
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `Timed out after ${waitMs}ms waiting for PostgreSQL template lock ${lockDir} (lock directory reclaimed during acquisition).`,
-          );
-        }
-        await sleepSyncOrAsync(pollMs);
+        await sleepBeforeRetry("lock directory reclaimed during acquisition");
         continue;
       }
       if (code !== "EEXIST") throw error;
       const outcome = tryReclaimContendedLock(lockDir, emptyGraceMs);
-      if (outcome.action === "retry") continue;
-      if (Date.now() >= deadline) {
-        const ownerDetail =
-          outcome.livePid === undefined ? "an unowned lock directory" : `live process ${outcome.livePid}`;
-        throw new Error(
-          `Timed out after ${waitMs}ms waiting for PostgreSQL template lock ${lockDir} (${ownerDetail}).`,
-        );
+      if (outcome.action === "retry") {
+        if (Date.now() >= deadline) throwTimeout("contended lock directory");
+        continue;
       }
-      await sleepSyncOrAsync(pollMs);
+      const ownerDetail =
+        outcome.livePid === undefined ? "an unowned lock directory" : `live process ${outcome.livePid}`;
+      await sleepBeforeRetry(ownerDetail);
     }
   }
   try {

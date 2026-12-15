@@ -460,3 +460,47 @@ test("does not swallow non-ENOENT or mkdirSync ENOENT errors and respects deadli
   assert.ok(attempts >= 1);
   assert.equal(existsSync(lockDir), false);
 });
+
+test("does not acquire the lock on a retry after waitMs expires while still allowing immediate acquisition", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pg-lock-deadline-boundary-"));
+  t.after(() => removeTempRepository(root));
+  const lockDir = path.join(root, "template.lock");
+
+  // Immediate acquisition must still succeed when the directory is initially available, even with waitMs: 0.
+  let immediateEntered = false;
+  await withDirLock(
+    lockDir,
+    async () => {
+      immediateEntered = true;
+    },
+    { waitMs: 0, pollMs: 5, emptyGraceMs: 10 },
+  );
+  assert.equal(immediateEntered, true);
+  assert.equal(existsSync(lockDir), false);
+
+  // Reclaim only on attempt 1 so a second attempt would immediately succeed if executed.
+  // Because pollMs > waitMs, waking from the ENOENT retry backoff crosses deadline and must time out instead of acquiring.
+  let attempts = 0;
+  let enteredAfterDeadline = false;
+  await assert.rejects(
+    withDirLock(
+      lockDir,
+      async () => {
+        enteredAfterDeadline = true;
+      },
+      {
+        waitMs: 50,
+        pollMs: 120,
+        emptyGraceMs: 10,
+        beforeStagingWrite: () => {
+          attempts += 1;
+          if (attempts === 1) rmdirSync(lockDir);
+        },
+      },
+    ),
+    /Timed out after 50ms waiting for PostgreSQL template lock .* \(lock directory reclaimed during acquisition\)\./u,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(enteredAfterDeadline, false);
+  assert.equal(existsSync(lockDir), false);
+});
