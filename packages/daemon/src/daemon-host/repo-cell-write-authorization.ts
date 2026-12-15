@@ -11,6 +11,7 @@ import {
   type CanonicalEventStore,
 } from "@harness-anything/kernel";
 import { isTaskEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events";
+import { observePollCommit } from "./repo-cell-write-poll.ts";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
 import type { RepoCellApiContext, RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 
@@ -131,11 +132,11 @@ export function guardRepoCellWriteStore<Store extends CanonicalEventStore>(
   repoId: string,
   currentCoordinates?: () => WriteCoordinates,
 ): Store {
-  const guarded = {
+  const guarded: Store = {
     ...store,
     append: (bundle: Parameters<CanonicalEventStore["append"]>[0]) => {
       const write = activeWrite.getStore();
-      const persist = () => store.append(bundle);
+      const persist = () => observePollCommit(guarded, bundle, store.append(bundle));
       // Attach, recovery and replication also use this store outside command publication.
       if (write === undefined) return persist();
       if (write.store !== guarded || write.target.repoId !== repoId)

@@ -1,5 +1,5 @@
 import { consumeKnownError } from "@harness-anything/kernel";
-import type { RepoCellStatus } from "./repo-cell-types.ts";
+import type { PollStatus } from "./repo-cell-write-poll.ts";
 import { watermarkCutForStatus } from "./watermark-read-cache.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 
@@ -28,16 +28,17 @@ export function lruSet<V>(cache: Map<string, V>, key: string, value: V, maxEntri
   }
 }
 
-/** Host-owned cache. Only reuse reads bracketed by the same published, fully projected writer cut. */
+/** Host-owned cache. Gate on the real cut before using the writer’s narrower eligibility key. */
 export function createAutoPollCache<T>(empty: (value: T) => boolean) {
   type Entry = { value: T; started: number; until: number };
   const idle = new Map<string, Entry>();
   const loaded = new Map<string, Entry>();
-  return (status: () => RepoCellStatus, scope: string, nowMs: number) => {
-    const keyFor = (state: RepoCellStatus) => {
+  return (status: () => PollStatus, scope: string, nowMs: number) => {
+    const keyFor = (state: PollStatus) => {
       const cut = watermarkCutForStatus(state);
       if (!cut || state.ledgerRevision !== cut.watermark || state.queueDepth !== 0) return null;
-      return JSON.stringify([state.repoId, cut.generation, cut.watermark, scope]);
+      const version = state.pollEligibilityVersion ?? `revision:${cut.watermark}`;
+      return JSON.stringify([state.repoId, cut.generation, version, scope]);
     };
     const state = status();
     const key = keyFor(state);
