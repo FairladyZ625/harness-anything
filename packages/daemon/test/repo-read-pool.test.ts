@@ -1407,13 +1407,25 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
     let watermark = 20;
     let currentNow = "2026-12-13T00:00:00.000Z";
     let listCalls = 0;
+    const slotExpiry = "2026-12-13T00:06:00.000Z";
 
     const projection = {
       readCut: () => ({ status, sourceRevision, watermark }),
       list: (query: { readonly taskIds?: readonly string[]; readonly leaseOnly?: boolean }) => {
         listCalls += 1;
         if (query.leaseOnly) {
-          return { status, sourceRevision, watermark, rows: [], warnings: [], page: { nextCursor: null } };
+          const rows =
+            currentNow < slotExpiry
+              ? [
+                  {
+                    taskId: "other",
+                    snapshot: {
+                      lease: { phase: "held", expiresAt: slotExpiry, source: { kind: "node", nodeId: "node-a" } },
+                    },
+                  },
+                ]
+              : [];
+          return { status, sourceRevision, watermark, rows, warnings: [], page: { nextCursor: null } };
         }
         return {
           status,
@@ -1517,6 +1529,19 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
         candidateTaskIds: ["task_expiring"],
       });
       assert.equal(listCalls, 17);
+      const readSlots = () =>
+        runtime.readNodeAutoClaimTaskBasis({
+          repoId: "repo-basis",
+          nodeId: "node-a",
+          candidateTaskIds: ["task_other"],
+        }).heldTaskIds;
+      assert.deepEqual(readSlots(), ["other"]);
+      currentNow = "2026-12-13T00:05:59.999Z";
+      assert.deepEqual(readSlots(), ["other"]);
+      assert.equal(listCalls, 19);
+      currentNow = slotExpiry;
+      assert.deepEqual(readSlots(), []);
+      assert.equal(listCalls, 21);
     } finally {
       await runtime.close();
     }
@@ -1528,8 +1553,9 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
     let listCalls = 0;
     let watermark = 30;
     let pending = false;
+    let mixed = false;
     const projection = {
-      readCut: () => ({ status: "ready", sourceRevision: 30, watermark: 30 }),
+      readCut: () => assert.fail("list already carries the projection cut"),
       getEntity: () => ({
         value: {
           ...INITIAL_SETTINGS_V1,
@@ -1546,8 +1572,8 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
         };
         return {
           status: pending && status === "active" ? "loading" : "ready",
-          sourceRevision: 30,
-          watermark,
+          sourceRevision: mixed && status === "active" ? 31 : 30,
+          watermark: mixed && status === "active" ? 31 : watermark,
           rows: status === "in_review" ? [{ taskId: "task_review", snapshot }] : [],
           page: { nextCursor: null },
         };
@@ -1576,6 +1602,9 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
       assert.equal(read().revision, null);
       assert.equal(runtime.readNodeAutoDispatchCandidates({ kind: "center-review-fallback" }).revision, 30);
       pending = false;
+      mixed = true;
+      assert.equal(read().revision, null);
+      mixed = false;
       watermark--;
       assert.equal(read().revision, null);
     } finally {
@@ -1587,6 +1616,7 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
     const calls: string[][] = [];
     const projection = {
       readCut: () => ({ status: "ready", sourceRevision: 7, watermark: 7 }),
+      getEntity: () => ({ value: INITIAL_SETTINGS_V1 }),
       readRelationQuery: () => ({ status: "ready", sourceRevision: 7, watermark: 7, rows: [] }),
       readDispatchLifecycle: () => ({
         status: "ready",
@@ -1602,7 +1632,13 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
           status: "ready",
           rows: taskIds.map((taskId) => ({
             taskId,
-            snapshot: { lease: { phase: "held", source: { kind: "node", nodeId: taskId === "own" ? "a" : "b" } } },
+            snapshot: {
+              lease: {
+                phase: "held",
+                expiresAt: "2026-12-13T00:05:00Z",
+                source: { kind: "node", nodeId: taskId === "own" ? "a" : "b" },
+              },
+            },
           })),
         };
       },
@@ -1621,6 +1657,8 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
       const assignments = structuredClone(runtime.readNodeAutoClaimAssignments(binding("person", "a")));
       assert.equal(assignments.length, 0);
       assert.equal(assignments.poll?.revision, 7);
+      assert.equal(assignments.poll?.leaseExpiresAtMs, Date.parse("2026-12-13T00:05:00Z"));
+      assert.deepEqual(assignments.poll?.settings, INITIAL_SETTINGS_V1);
       assert.deepEqual(
         assignments.poll?.heldAttempts.map((row) => row.attempt.task.taskId),
         ["own", "own"],

@@ -282,9 +282,12 @@ export function createDaemonHostRepositoryApi(
         cached = entry.hit?.cell === cell && !signal?.aborted ? entry.hit : undefined;
       if (cached?.basis === null)
         return { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: cached.activeTaskIds };
-      const settings = cached?.settings ?? (await cell.read("repo.settings.read", {}, binding, signal)).settings,
-        assignments: AutoClaimAssignments =
+      const assignments: AutoClaimAssignments =
           cached?.assignments ?? (await cell.readNodeAutoClaimAssignments(binding, signal)),
+        settings =
+          cached?.settings ??
+          assignments.poll?.settings ??
+          (await cell.read("repo.settings.read", {}, binding, signal)).settings,
         deviceSpendLimit = deviceSpendLimitFromSettings(settings.runtime),
         limited = hasDeviceSpendLimit(deviceSpendLimit);
       let basis = cached?.basis;

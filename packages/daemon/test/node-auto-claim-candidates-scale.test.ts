@@ -174,6 +174,7 @@ function buildAutoClaimScaleFixture(options: {
   const poll = {
     now: NOW,
     revision: 100,
+    eligibility: undefined as number | undefined,
     readable: true,
     deviceUsageLimit: 0,
     bindingCalls: 0,
@@ -336,6 +337,7 @@ function buildAutoClaimScaleFixture(options: {
       queueDepth: 0,
       projectionReadable: poll.readable,
       ledgerRevision: poll.revision,
+      pollEligibilityVersion: poll.eligibility,
       projectionWatermark: poll.revision,
     }),
     read: async (method: string, payload: Readonly<Record<string, unknown>> = {}) => {
@@ -1078,6 +1080,33 @@ test("auto-claim hits at 10s after binding, rejects a changed owner and discards
   assert.deepEqual([counts.settingsReads, counts.assignmentsReads, counts.taskBasisReads], [2, 2, 1]);
 });
 
+test("an empty poll rechecks occupied slots at lease expiry without a separate settings request", async () => {
+  const assignments: import("../src/daemon-host/node-auto-claim.ts").AutoClaimAssignments = [];
+  const expiry = "2026-11-29T12:00:10.000Z";
+  assignments.poll = {
+    revision: 100,
+    settings: INITIAL_SETTINGS_V1,
+    heldAttempts: [{ attempt: { task: { taskId: "occupied" } }, policy: { capacity: "held" } }],
+    leaseExpiresAtMs: Date.parse(expiry),
+  };
+  const { api, repoId, poll, counts, fleetAuth } = buildAutoClaimScaleFixture({
+    tasks: [],
+    assignments,
+    activeAttempts: [],
+  });
+  const read = async () => (await api.readNodeAutoClaimCandidates(repoId, fleetAuth)).activeTaskIds;
+  poll.eligibility = 1;
+  assert.deepEqual(await read(), ["occupied"]);
+  poll.revision++;
+  poll.now = "2026-11-29T12:00:09.999Z";
+  assert.deepEqual(await read(), ["occupied"]);
+  assert.equal(counts.assignmentsReads, 1);
+  assignments.poll = { revision: 101, settings: INITIAL_SETTINGS_V1, heldAttempts: [] };
+  poll.now = expiry;
+  assert.deepEqual(await read(), []);
+  assert.deepEqual([counts.settingsReads, counts.assignmentsReads, counts.taskBasisReads], [0, 2, 0]);
+});
+
 test("auto-claim expires at the first assignment boundary and re-evaluates live permissions on hits", async () => {
   const expiry = "2026-11-29T12:00:20.000Z";
   const { api, repoId, poll, counts, fleetAuth } = buildAutoClaimScaleFixture({
@@ -1093,7 +1122,9 @@ test("auto-claim expires at the first assignment boundary and re-evaluates live 
     activeAttempts: [],
   });
   const read = () => api.readNodeAutoClaimCandidates(repoId, fleetAuth);
+  poll.eligibility = 1;
   assert.equal((await read()).candidates.length, 2);
+  poll.revision++;
   poll.now = "2026-11-29T12:00:19.999Z";
   assert.equal((await read()).candidates.length, 2);
   poll.repoTaskStartAllowed = false;

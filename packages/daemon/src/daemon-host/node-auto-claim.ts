@@ -31,6 +31,8 @@ export interface NodeAutoClaimCandidate {
 export type AutoClaimAssignments = readonly RepoCellAutoClaimAssignment[] & {
   poll?: {
     readonly revision: number | null;
+    readonly settings?: SettingsV1;
+    readonly leaseExpiresAtMs?: number;
     readonly heldAttempts: readonly {
       readonly attempt: { readonly task: { readonly taskId: string } };
       readonly policy: {
@@ -57,9 +59,9 @@ export type NodeAutoClaimPoll = {
 export function claimPollExpiry(
   assignments: AutoClaimAssignments,
   nowMs: number,
-  basis?: NodeAutoClaimTaskBasis,
+  basis?: NodeAutoClaimTaskBasis & { readonly leaseExpiresAtMs?: number },
 ): number {
-  let until = Infinity;
+  let until = Math.min(assignments.poll?.leaseExpiresAtMs ?? Infinity, basis?.leaseExpiresAtMs ?? Infinity);
   // Even a non-matching assignment may open up under "startable" when it expires.
   for (const { relation } of assignments) {
     const expiry = Date.parse(parseAssignmentExpiry(relation.rationale) ?? "");

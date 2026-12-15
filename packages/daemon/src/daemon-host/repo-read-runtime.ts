@@ -102,6 +102,7 @@ function heldClaimAttempts(projection: TaskProjectionQueries, repoId: string, no
   const active = readActiveDispatchLifecycleSync((query) => projection.readDispatchLifecycle(query), cellCodedError);
   const taskIds = [...new Set(active.flatMap(({ attempt }) => (attempt.task ? [attempt.task.taskId] : [])))];
   const held = new Set<string>();
+  let leaseExpiresAtMs = Infinity;
   const limit = storageReadPolicy.defaultValue.pageSizes.standard;
   for (let offset = 0; offset < taskIds.length; offset += limit) {
     const page = projection.list({
@@ -111,12 +112,15 @@ function heldClaimAttempts(projection: TaskProjectionQueries, repoId: string, no
     });
     if (page.status !== "ready") throw cellCodedError("projection_pending", "Task lease projection is not ready.");
     for (const { taskId, snapshot } of page.rows) {
-      if (nodeAutoClaimLeaseKey({ repoId, taskId, nodeId, lease: snapshot.lease })) held.add(taskId);
+      if (!nodeAutoClaimLeaseKey({ repoId, taskId, nodeId, lease: snapshot.lease })) continue;
+      held.add(taskId);
+      leaseExpiresAtMs = Math.min(leaseExpiresAtMs, Date.parse(snapshot.lease!.expiresAt));
     }
   }
-  return active.flatMap(({ attempt: { task }, policy: { capacity } }) =>
+  const heldAttempts = active.flatMap(({ attempt: { task }, policy: { capacity } }) =>
     task && held.has(task.taskId) ? [{ attempt: { task: { taskId: task.taskId } }, policy: { capacity } }] : [],
   );
+  return { heldAttempts, leaseExpiresAtMs };
 }
 
 /** Query-only runtime. Created exclusively inside the bounded reader workers. */
@@ -162,10 +166,7 @@ export function makeRepoReadRuntime(
   const now = input.now ?? (() => new Date().toISOString());
   const eventWitnessActorCache = new Map<string, string | null>();
   const autoClaimAssignmentsCache = new Map<string, readonly RepoCellAutoClaimAssignment[]>();
-  const autoClaimTaskBasisCache = new Map<
-    string,
-    { readonly basis: NodeAutoClaimTaskBasis; readonly earliestLeaseExpiryMs: number | null }
-  >();
+  const autoClaimTaskBasisCache = new Map<string, NodeAutoClaimTaskBasis & { readonly leaseExpiresAtMs: number }>();
   const clearReadCaches = (): void => {
     eventWitnessActorCache.clear();
     autoClaimAssignmentsCache.clear();
@@ -692,6 +693,7 @@ export function makeRepoReadRuntime(
           if (input.mode === "remote-edge" || typeof binding?.source !== "object" || binding.source.kind !== "node")
             return assignments;
           const nodeId = binding.source.nodeId;
+          const settings = readRuntime(projection).actionContext.settings.read();
           const empty =
             assignments.length === 0 ||
             selectAutoClaimCandidateTaskIds({
@@ -699,11 +701,14 @@ export function makeRepoReadRuntime(
               nodeId,
               personId: binding.actor.principal.personId,
               now: now(),
-              scope: readRuntime(projection).actionContext.settings.readRepository().fleet.claim
-                .scope as TaskClaimScope,
+              scope: settings.fleet.claim.scope as TaskClaimScope,
             }).length === 0;
           const result: AutoClaimAssignments = [...assignments];
-          result.poll = { revision, heldAttempts: empty ? heldClaimAttempts(projection, input.repoId, nodeId) : [] };
+          result.poll = {
+            revision,
+            settings,
+            ...(empty ? heldClaimAttempts(projection, input.repoId, nodeId) : { heldAttempts: [] }),
+          };
           return result;
         };
         if (cacheKey !== null) {
@@ -769,25 +774,26 @@ export function makeRepoReadRuntime(
         const nowMs = Date.parse(now());
         if (cacheKey !== null) {
           const cached = lruGet(autoClaimTaskBasisCache, cacheKey);
-          if (
-            cached !== undefined &&
-            (cached.earliestLeaseExpiryMs === null || !Number.isFinite(nowMs) || nowMs < cached.earliestLeaseExpiryMs)
-          )
-            return cached.basis;
+          if (cached && nowMs < cached.leaseExpiresAtMs) return cached;
         }
-        const basis = readNodeAutoClaimTaskBasisFromProjection(projection, basisQuery);
-        if (cacheKey !== null && basis.candidates.status === "ready") {
-          let earliestLeaseExpiryMs: number | null = null;
-          for (const row of basis.candidates.rows) {
-            const expiresAt = row.snapshot.lease?.expiresAt;
-            if (typeof expiresAt !== "string") continue;
-            const parsed = Date.parse(expiresAt);
-            if (Number.isFinite(parsed) && (earliestLeaseExpiryMs === null || parsed < earliestLeaseExpiryMs)) {
-              earliestLeaseExpiryMs = parsed;
-            }
+        // The lease-only page also contains occupied slots outside the candidate set.
+        // Retain its deadline while the rows are in hand, without a second lease scan.
+        let leaseExpiresAtMs = Infinity;
+        const list: TaskProjectionQueries["list"] = (options) => {
+          const page = projection.list(options);
+          for (const { snapshot } of page.rows) {
+            const lease = snapshot.lease;
+            if (lease && lease.phase !== "orphaned" && lease.phase !== "released")
+              leaseExpiresAtMs = Math.min(leaseExpiresAtMs, Date.parse(lease.expiresAt));
           }
-          lruSet(autoClaimTaskBasisCache, cacheKey, { basis, earliestLeaseExpiryMs }, MAX_TASK_BASIS_CACHE_ENTRIES);
-        }
+          return page;
+        };
+        const basis = {
+          ...readNodeAutoClaimTaskBasisFromProjection(Object.create(projection, { list: { value: list } }), basisQuery),
+          leaseExpiresAtMs,
+        };
+        if (cacheKey !== null && basis.candidates.status === "ready")
+          lruSet(autoClaimTaskBasisCache, cacheKey, basis, MAX_TASK_BASIS_CACHE_ENTRIES);
         return basis;
       }),
     readHomeSummary: (summaryQuery: RepoHomeSummaryQuery, binding?: RepoCellBinding) => {
@@ -814,11 +820,11 @@ export function makeRepoReadRuntime(
     },
     readNodeAutoDispatchCandidates: (dispatchQuery: NodeAutoDispatchQuery) =>
       query((projection) => {
-        const cut = typeof projection.readCut === "function" ? projection.readCut() : null;
         const nowMs = Date.parse(now());
         const cell = readRuntime(projection).actionContext,
           rows: import("@harness-anything/kernel").TaskProjectionListRow[] = [];
-        let allPagesReady = true;
+        // list already returns the session cut. Every page must confirm the same revision.
+        let revision: number | null | undefined;
         for (const status of dispatchQuery.kind === "center-review-fallback"
           ? (["in_review"] as const)
           : (["in_review", "active"] as const)) {
@@ -832,13 +838,9 @@ export function makeRepoReadRuntime(
               limit: storageReadPolicy.defaultValue.pageSizes.standard,
               ...(cursor ? { cursor } : {}),
             });
-            if (
-              page.status !== "ready" ||
-              page.sourceRevision !== cut?.sourceRevision ||
-              page.watermark !== cut?.watermark
-            ) {
-              allPagesReady = false;
-            }
+            if (revision === undefined) revision = page.sourceRevision;
+            if (page.status !== "ready" || page.sourceRevision !== revision || page.watermark !== revision)
+              revision = null;
             rows.push(...page.rows);
             const next = page.page?.nextCursor;
             if (!next) break;
@@ -882,9 +884,7 @@ export function makeRepoReadRuntime(
             if (window.maxReturns > 0 && endsAt > nowMs) expiresAtMs = Math.min(expiresAtMs, endsAt);
           }
         }
-        const revision =
-          allPagesReady && cut?.status === "ready" && cut.sourceRevision === cut.watermark ? cut.sourceRevision : null;
-        return { candidates, revision, expiresAtMs };
+        return { candidates, revision: revision ?? null, expiresAtMs };
       }),
     observeTail: (
       payload: Parameters<RepoCell["observeTail"]>[0],
