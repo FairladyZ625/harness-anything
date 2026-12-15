@@ -3,7 +3,6 @@ import { runtimeCursor } from "./fixtures/runtime-stream.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import assert from "node:assert/strict";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { execFileSync } from "node:child_process";
 import fs, { mkdtempSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -34,7 +33,9 @@ import {
 import { parseDaemonReadResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
 import { parseDaemonStreamEvent, parseDaemonStreamResult } from "../src/daemon-host/protocol/stream-contract.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { cloneGoldenGitRepo, cloneGoldenSqliteStoreFiles } from "../../../tools/fixtures/golden-ledger.ts";
+import { waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-golden-cell.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
@@ -1083,13 +1084,7 @@ function secretKeys(value: unknown, found: string[] = []): string[] {
   return found;
 }
 function initRepo(rootDir: string): void {
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Runtime B Test");
-  git(rootDir, "config", "user.email", "runtime-b@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
-}
-function git(rootDir: string, ...args: readonly string[]): string {
-  return execFileSync("git", ["-C", rootDir, ...args], { encoding: "utf8" }).trim();
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
 }
 
 test("runtime overview pages at the server before DTO and dispatch expansion", () => {
@@ -1152,10 +1147,8 @@ test("runtime overview pages at the server before DTO and dispatch expansion", (
 
 test("provider output publication does not scale full projection reads with line count", async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-runtime-publish-projection-"));
-  git(rootDir, "init", "-q");
-  git(rootDir, "config", "user.name", "Runtime Projection Test");
-  git(rootDir, "config", "user.email", "runtime-projection@example.invalid");
-  git(rootDir, "commit", "--allow-empty", "-qm", "base");
+  cloneGoldenGitRepo(rootDir, { variant: "basic" });
+  cloneGoldenSqliteStoreFiles(rootDir, "runtime-projection", { variant: "basic" });
 
   const store = makeTaskEventStore({ repoId: "runtime-projection", rootDir });
   const projection = makeTaskProjection({ rootDir, eventStore: store });
@@ -1409,10 +1402,8 @@ function withMissingInstallationRuntime(
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-runtime-missing-installation-"));
   let projection: ReturnType<typeof makeTaskProjection> | undefined;
   try {
-    execFileSync("git", ["-C", rootDir, "init", "-q"]);
-    execFileSync("git", ["-C", rootDir, "config", "user.name", "Runtime Test"]);
-    execFileSync("git", ["-C", rootDir, "config", "user.email", "runtime@example.invalid"]);
-    execFileSync("git", ["-C", rootDir, "commit", "--allow-empty", "-qm", "base"]);
+    cloneGoldenGitRepo(rootDir, { variant: "basic" });
+    cloneGoldenSqliteStoreFiles(rootDir, "runtime-missing-installation", { variant: "basic" });
     const store = makeTaskEventStore({ repoId: "runtime-missing-installation", rootDir });
     projection = makeTaskProjection({ rootDir, eventStore: store });
     const installationId = installationPresent ? "installation-present" : "installation-missing";

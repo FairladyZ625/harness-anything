@@ -13,11 +13,8 @@ import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
-import {
-  acceptedWorkDecision,
-  openBootstrappedRepoCell as openRepoCell,
-  waitForFixturePublication,
-} from "./repo-settings.fixture.ts";
+import { acceptedWorkDecision, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { openGoldenBootstrappedRepoCell as openRepoCell } from "./fixtures/task-golden-cell.ts";
 import { actor, evidence, initRepo } from "./task-surface.fixtures.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";

@@ -1,8 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { cloneGoldenLedgerRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import {
-  activateEmptyCanonicalGeneration,
   createEntityStore,
   makeTaskEventStore,
   openEntityStore,
@@ -140,14 +139,12 @@ function entityAction(input: TestEntityAction): Readonly<Record<string, unknown>
 
 export function initRepo(rootDir: string): void {
   if (existsSync(path.join(rootDir, ".git"))) return;
-  cloneGoldenGitRepo(rootDir, { variant: "basic" });
+  cloneGoldenLedgerRepo(rootDir, "agent-entities", { variant: "basic" });
   // Shared fixture declarations name these skills, so the fixture repo owns both directories.
   for (const skill of ["review", "gui"]) {
     mkdirSync(path.join(rootDir, "harness", "skills", skill), { recursive: true });
     writeFileSync(path.join(rootDir, "harness", "skills", skill, "SKILL.md"), `# ${skill}\n`);
   }
-  // Production reads run against an initialized accepting ledger, even when it is empty.
-  activateEmptyCanonicalGeneration({ repoId: "agent-entities", rootInput: rootDir });
 }
 
 export function writeEntity(

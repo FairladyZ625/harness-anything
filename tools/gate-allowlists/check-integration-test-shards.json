@@ -1650,6 +1650,151 @@
         "value": "packages/daemon/test/center-builtin-schedule.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/center-local-write-entrance.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 4 test cases and assertions preserved verbatim."
+      },
+      {
+        "value": "packages/daemon/test/agent-declaration-resolution-lifecycle.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-declaration-migration.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/agent-declaration-resolution.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-declaration-migration.integration.test.ts; all 6 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/agent-rollback.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-action.integration.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/agent-runtime-quote.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-runtime-instance-auth-probe.integration.test.ts; all 10 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/agent-version-read.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-declaration-migration.integration.test.ts; all 13 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-action-explanation-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-surface-query.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-claimable.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-lifecycle-rpc.integration.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-contract-slot-backfill.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-maintenance-acceptance.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-create-immediate-plan.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-create-plan-file.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-create-preset-hint.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-document-read-sources.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-documents-list.integration.test.ts; all 13 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-external-resolution.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-execution-arrangement.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-list-default-page.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-surface-query.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-preset-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-maintenance-acceptance.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-projection-cache-upgrade.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-lifecycle-rpc.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-query-revision-facet.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-surface-query.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-raw-artifact-consumer-read.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-documents-list.integration.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-read-set.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-surface-query.integration.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-review-decision-coverage.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-respond-review-rework.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-review-settlement-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-respond-review-rework.integration.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-rework-instance-resolution.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-respond-review-rework.integration.test.ts; all 3 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-start-held-lease-preconditions.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-start-plan-readiness.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-supersede-atomic.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-surface.integration.test.ts; all 4 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-witness-rpc.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-lifecycle-rpc.integration.test.ts; all 1 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-worktree-dispatch.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-worktree.test.ts; all 5 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-worktree-legacy-rename.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-worktree.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
+      },
+      {
+        "value": "packages/daemon/test/task-write-id-prefix.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/task-create-pr-body.test.ts; all 2 test case(s) preserved 1:1 on golden-ledger CoW fixtures."
       }
     ],
     "overBudgetFiles": []

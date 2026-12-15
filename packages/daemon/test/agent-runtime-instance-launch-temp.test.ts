@@ -1,10 +1,13 @@
 // harness-test-tier: contract
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { openRuntimeInstanceStore } from "../src/daemon-host/agent-runtime-instances.ts";
+import {
+  openRuntimeInstanceStore,
+  type RuntimeInstallationWitness,
+} from "../src/daemon-host/agent-runtime-instances.ts";
 import { sweepSettledRuntimeTempDirectories } from "../src/daemon-host/runtime-spawn-adoption.ts";
 import { codedAs, observed } from "./agent-runtime-instance-environment.fixture.ts";
 import { lifecycleReadFor } from "./dispatch-lifecycle-read.fixtures.ts";
@@ -393,5 +396,584 @@ test("a repository sweep preserves another repository's live, settled and unregi
       );
   } finally {
     removeTempRepository(userRoot);
+  }
+});
+
+describe("agent-runtime-instance-effort", () => {
+  const observed: RuntimeInstallationWitness = {
+    installationId: "claude-installation-test",
+    kindId: "claude",
+    executablePath: "/opt/runtime-test/claude",
+    version: "2.1.305 (Claude Code)",
+    observedAt: "2026-09-13T00:00:00.000Z",
+  };
+
+  type EffortConfiguration = { readonly configuration: { readonly effort: string | null } };
+  type CodexEffortConfiguration = { readonly configuration: { readonly reasoningEffort: string | null } };
+
+  function installationWitness(kindId: "codex" | "codex-acp" | "agy" | "zcode"): RuntimeInstallationWitness {
+    return {
+      installationId: `${kindId}-installation-test`,
+      kindId,
+      executablePath: `/opt/runtime-test/${kindId}`,
+      version: "1.0.0",
+      observedAt: "2026-09-13T00:00:00.000Z",
+    };
+  }
+
+  test("effort rides the create and update write paths for every kind that declares it", () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-claude-effort-"));
+    try {
+      const store = openRuntimeInstanceStore({
+        userRoot,
+        discover: () => [
+          observed,
+          installationWitness("codex"),
+          installationWitness("agy"),
+          installationWitness("zcode"),
+        ],
+      });
+      const created = store.command({
+        kind: "runtime-instance-create",
+        instanceId: "claude-effort",
+        name: "Claude Effort",
+        kindId: "claude",
+        installationId: observed.installationId,
+        providerId: "anthropic",
+        models: ["claude-fable-5"],
+        claude: { effort: "high" },
+        authMode: "subscription",
+      });
+      assert.equal((created.instance as EffortConfiguration).configuration.effort, "high");
+      // A value replaces the stored preset and leaves the rest of the kind config alone.
+      const replaced = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "claude-effort",
+        effort: "xhigh",
+      });
+      assert.equal((replaced.instance as EffortConfiguration).configuration.effort, "xhigh");
+      // An unrelated update does not touch the stored preset.
+      const renamed = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "claude-effort",
+        name: "Claude Effort Edited",
+      });
+      assert.equal((renamed.instance as EffortConfiguration).configuration.effort, "xhigh");
+      // An explicit empty effort clears back to the provider default.
+      const cleared = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "claude-effort",
+        effort: "",
+      });
+      assert.equal((cleared.instance as EffortConfiguration).configuration.effort, null);
+      // Values outside the create-time vocabulary are rejected by the same validation.
+      assert.throws(
+        () => store.command({ kind: "runtime-instance-update", instanceId: "claude-effort", effort: "ultra" }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+      // The effort write path is declaration-driven: every kind whose catalog entry declares
+      // an effort configuration field can update it under that field's own name.
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "codex-effort",
+        name: "Codex Effort",
+        kindId: "codex",
+        installationId: "codex-installation-test",
+        providerId: "openai",
+        models: ["gpt-5.6-sol"],
+        codex: { reasoningEffort: "high" },
+        authMode: "subscription",
+      });
+      const codexReplaced = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "codex-effort",
+        effort: "xhigh",
+      });
+      assert.equal((codexReplaced.instance as CodexEffortConfiguration).configuration.reasoningEffort, "xhigh");
+      const codexRenamed = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "codex-effort",
+        name: "Codex Effort Edited",
+      });
+      assert.equal(
+        (codexRenamed.instance as CodexEffortConfiguration).configuration.reasoningEffort,
+        "xhigh",
+        "an unrelated update preserves the stored codex effort",
+      );
+      const codexCleared = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "codex-effort",
+        effort: "",
+      });
+      assert.equal((codexCleared.instance as CodexEffortConfiguration).configuration.reasoningEffort, null);
+      assert.throws(
+        () => store.command({ kind: "runtime-instance-update", instanceId: "codex-effort", effort: "ultra" }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "agy-effort",
+        name: "AGY Effort",
+        kindId: "agy",
+        installationId: "agy-installation-test",
+        providerId: "google",
+        models: ["gemini-3.1-pro-low"],
+        agy: { effort: "high" },
+        authMode: "subscription",
+      });
+      const agyReplaced = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "agy-effort",
+        effort: "low",
+      });
+      assert.equal((agyReplaced.instance as EffortConfiguration).configuration.effort, "low");
+      const agyCleared = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "agy-effort",
+        effort: "",
+      });
+      assert.equal((agyCleared.instance as EffortConfiguration).configuration.effort, null);
+      // agy's own vocabulary (low|medium|high|xhigh|max) applies on update just as it does on create.
+      const agyXhigh = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "agy-effort",
+        effort: "xhigh",
+      });
+      assert.equal((agyXhigh.instance as EffortConfiguration).configuration.effort, "xhigh");
+      const agyMax = store.command({
+        kind: "runtime-instance-update",
+        instanceId: "agy-effort",
+        effort: "max",
+      });
+      assert.equal((agyMax.instance as EffortConfiguration).configuration.effort, "max");
+      assert.throws(
+        () => store.command({ kind: "runtime-instance-update", instanceId: "agy-effort", effort: "minimal" }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+      assert.throws(
+        () => store.command({ kind: "runtime-instance-update", instanceId: "agy-effort", effort: "ultra" }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+      // zcode declares no effort field at all, so the update write path rejects it.
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "zcode-effort",
+        name: "ZCode Effort",
+        kindId: "zcode",
+        installationId: "zcode-installation-test",
+        providerId: "zai",
+        models: ["glm-5.3-air"],
+        authMode: "subscription",
+      });
+      assert.throws(
+        () => store.command({ kind: "runtime-instance-update", instanceId: "zcode-effort", effort: "high" }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("stored effort reaches launch flags for agy and config.toml for codex when dispatch sends none", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-effort-launch-"));
+    try {
+      const store = openRuntimeInstanceStore({
+        userRoot,
+        env: { HOME: "/operator/home", PATH: "/bin" },
+        discover: () => [installationWitness("codex"), installationWitness("agy")],
+        resolveCredential: () => "instance-secret",
+        subscriptionReady: () => ({ status: "ready", code: null, hint: null }),
+      });
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "agy-stored-effort",
+        name: "AGY Stored Effort",
+        kindId: "agy",
+        installationId: "agy-installation-test",
+        providerId: "google",
+        models: ["gemini-3.1-pro-low"],
+        agy: { effort: "high" },
+        authMode: "subscription",
+      });
+      // The launch flag is the stored value's only consumption channel, so it rides
+      // every launch even when the dispatch sends no effort of its own.
+      const stored = await store.prepareLaunch("agy-stored-effort", {
+        cwd: "/workspace/repo",
+        prompt: "Stored",
+      });
+      assert.deepEqual(stored.args, [
+        "--output-format",
+        "stream-json",
+        "--print-timeout",
+        "0",
+        "--model",
+        "gemini-3.1-pro-low",
+        "--dangerously-skip-permissions",
+        "--effort",
+        "high",
+      ]);
+      assert.equal(stored.definition.reasoningEffort, "high");
+      // A request-level effort still wins over the stored one, including xhigh and max.
+      const overridden = await store.prepareLaunch("agy-stored-effort", {
+        cwd: "/workspace/repo",
+        prompt: "Override",
+        effort: "xhigh",
+      });
+      assert.equal(overridden.args[overridden.args.indexOf("--effort") + 1], "xhigh");
+      const overriddenMax = await store.prepareLaunch("agy-stored-effort", {
+        cwd: "/workspace/repo",
+        prompt: "Override max",
+        effort: "max",
+      });
+      assert.equal(overriddenMax.args[overriddenMax.args.indexOf("--effort") + 1], "max");
+      await assert.rejects(
+        store.prepareLaunch("agy-stored-effort", {
+          cwd: "/workspace/repo",
+          prompt: "Reject minimal",
+          effort: "minimal",
+        }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+      await assert.rejects(
+        store.prepareLaunch("agy-stored-effort", { cwd: "/workspace/repo", prompt: "Reject ultra", effort: "ultra" }),
+        (error: unknown) => codedAs(error, "invalid_runtime_effort"),
+      );
+      assert.equal(store.read("agy-stored-effort")?.agy.effort, "high");
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "codex-stored-effort",
+        name: "Codex Stored Effort",
+        kindId: "codex",
+        installationId: "codex-installation-test",
+        providerId: "openai",
+        models: ["gpt-5.6-sol"],
+        codex: { reasoningEffort: "high" },
+        authMode: "api-key",
+        credentialRef: "credential:v1:codex-stored-effort",
+      });
+      // codex materializes the stored effort into config.toml instead, so launch args
+      // carry no effort of their own when the dispatch sends none.
+      const codexLaunch = await store.prepareLaunch("codex-stored-effort", {
+        cwd: "/workspace/repo",
+        prompt: "Config only",
+      });
+      assert.equal(codexLaunch.args.includes("model_reasoning_effort"), false);
+      assert.match(
+        readFileSync(path.join(codexLaunch.env.CODEX_HOME!, "config.toml"), "utf8"),
+        /model_reasoning_effort = "high"/u,
+      );
+      assert.equal(codexLaunch.definition.reasoningEffort, "high");
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("Codex instances without a declared effort preserve the provider default", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-codex-default-effort-"));
+    try {
+      const store = openRuntimeInstanceStore({
+        userRoot,
+        env: { HOME: "/operator/home", PATH: "/bin" },
+        discover: () => [installationWitness("codex")],
+        resolveCredential: () => "instance-secret",
+      });
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "codex-default-effort",
+        name: "Codex Default Effort",
+        kindId: "codex",
+        installationId: "codex-installation-test",
+        providerId: "openai",
+        models: ["gpt-5.6-sol"],
+        authMode: "api-key",
+        credentialRef: "credential:v1:codex-default-effort",
+      });
+      const launch = await store.prepareLaunch("codex-default-effort", {
+        cwd: "/workspace/repo",
+        prompt: "Use the instance default.",
+      });
+      assert.equal(launch.definition.reasoningEffort, null);
+      assert.doesNotMatch(
+        readFileSync(path.join(launch.env.CODEX_HOME!, "config.toml"), "utf8"),
+        /model_reasoning_effort/u,
+      );
+      const explicit = await store.prepareLaunch("codex-default-effort", {
+        cwd: "/workspace/repo",
+        prompt: "Use an explicit override.",
+        effort: "low",
+      });
+      assert.equal(explicit.definition.reasoningEffort, "low");
+      assert.ok(explicit.args.includes('model_reasoning_effort="low"'));
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("codex-acp stored and requested effort reach the ACP launch manifest", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-codex-acp-effort-"));
+    try {
+      const store = openRuntimeInstanceStore({
+        userRoot,
+        env: { HOME: "/operator/home", PATH: "/bin" },
+        discover: () => [installationWitness("codex-acp")],
+        resolveCredential: () => "instance-secret",
+      });
+      store.command({
+        kind: "runtime-instance-create",
+        instanceId: "codex-acp-effort",
+        name: "Codex ACP Effort",
+        kindId: "codex-acp",
+        installationId: "codex-acp-installation-test",
+        providerId: "openai",
+        models: ["gpt-5.6-sol"],
+        "codex-acp": { reasoningEffort: "high" },
+        authMode: "api-key",
+        credentialRef: "credential:v1:codex-acp-effort",
+      });
+      const stored = await store.prepareLaunch("codex-acp-effort", {
+          cwd: "/workspace/repo",
+          prompt: "Stored effort",
+        }),
+        overridden = await store.prepareLaunch("codex-acp-effort", {
+          cwd: "/workspace/repo",
+          prompt: "Request effort",
+          effort: "max",
+        });
+      assert.equal(stored.effort, "high");
+      assert.equal(stored.authMode, "api-key");
+      assert.equal(stored.acpApiKey, "instance-secret");
+      assert.equal(JSON.stringify(stored.env).includes("instance-secret"), false);
+      assert.equal(stored.definition.reasoningEffort, "high");
+      assert.equal(overridden.effort, "max");
+      assert.equal(overridden.definition.reasoningEffort, "max");
+      assert.equal(store.read("codex-acp-effort")?.["codex-acp"].reasoningEffort, "high");
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  function codedAs(error: unknown, code: string): boolean {
+    return error instanceof Error && "code" in error && error.code === code;
+  }
+});
+
+describe("agent-runtime-instance-legacy-migration", () => {
+  const observed: RuntimeInstallationWitness = {
+    installationId: "codex-installation-test",
+    kindId: "codex",
+    executablePath: "/opt/runtime-test/codex",
+    version: "0.146.1",
+    observedAt: "2026-08-15T00:00:00.000Z",
+  };
+
+  test("legacy runtime instance records migrate once to schema v2 on read", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-instance-migration-"));
+    try {
+      writeFileSync(
+        path.join(userRoot, "runtime-instances.json"),
+        `${JSON.stringify({ schema: "runtime-instances/v1", instances: [{ schemaVersion: 1, instanceId: "codex-legacy", name: "Legacy", kindId: "codex", installationId: observed.installationId, providerId: "openai", model: "gpt-5.6-sol", auth: { mode: "subscription" } }] })}\n`,
+      );
+      const store = openRuntimeInstanceStore({ userRoot, discover: () => [observed] });
+      assert.deepEqual(store.read("codex-legacy"), {
+        schemaVersion: 2,
+        instanceId: "codex-legacy",
+        name: "Legacy",
+        installationId: observed.installationId,
+        installationIdentity: "path-entry/v1",
+        providerId: "openai",
+        models: ["gpt-5.6-sol"],
+        defaultModel: "gpt-5.6-sol",
+        enabled: true,
+        // dec_DA1602487428A58E8B446ECE38/CH3: existing configurations default to tier 1.
+        tier: 1,
+        credentialSource: "operator",
+        permissionMode: "bypass",
+        isolationState: "operator-environment",
+        auth: { mode: "subscription" },
+        kindId: "codex",
+        codex: {},
+      });
+      assert.equal(
+        JSON.parse(readFileSync(path.join(userRoot, "runtime-instances.json"), "utf8")).instances[0].schemaVersion,
+        2,
+      );
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("one same-kind witness automatically migrates a legacy installation binding once without moving instance state", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-installation-migration-")),
+      target = path.join(userRoot, "runtime-instances.json"),
+      stateRoot = path.join(userRoot, "runtime-instances", "claude-upgrade"),
+      stateMarker = path.join(stateRoot, "state-marker"),
+      current = {
+        installationId: "claude_stable_entry",
+        kindId: "claude" as const,
+        executablePath: "/opt/runtime-test/versions/2.1.240",
+        version: "2.1.305 (Claude Code)",
+        observedAt: "2026-08-23T00:00:00.000Z",
+      };
+    try {
+      mkdirSync(stateRoot, { recursive: true });
+      writeFileSync(stateMarker, "preserved");
+      writeFileSync(
+        target,
+        `${JSON.stringify({ schema: "runtime-instances/v1", instances: [{ schemaVersion: 2, instanceId: "claude-upgrade", name: "Claude Upgrade", kindId: "claude", installationId: "claude_version_2_1_237", providerId: "anthropic", models: ["sonnet"], defaultModel: "sonnet", enabled: true, permissionMode: "bypass", isolationState: "operator-environment", claude: {}, auth: { mode: "subscription" } }] })}\n`,
+      );
+      const store = openRuntimeInstanceStore({
+          userRoot,
+          discover: () => [current],
+          subscriptionReady: () => ({ status: "ready", code: null, hint: null }),
+        }),
+        migrated = store.read("claude-upgrade")!;
+      assert.equal(migrated.installationId, current.installationId);
+      assert.equal(migrated.installationIdentity, "path-entry/v1");
+      assert.deepEqual(migrated.auth, { mode: "subscription" });
+      assert.equal(readFileSync(stateMarker, "utf8"), "preserved");
+      assert.equal(
+        (await store.prepareLaunch("claude-upgrade", { cwd: "/workspace/repo", prompt: "Continue" })).installation
+          .installationId,
+        current.installationId,
+      );
+      const firstMtime = statSync(target).mtimeMs,
+        firstContents = readFileSync(target, "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      store.read("claude-upgrade");
+      assert.equal(readFileSync(target, "utf8"), firstContents);
+      assert.equal(statSync(target).mtimeMs, firstMtime);
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("legacy installation migration refuses zero or multiple same-kind witnesses and gives executable repair commands", async () => {
+    const candidates = [
+      {
+        installationId: "claude_candidate_one",
+        kindId: "claude" as const,
+        executablePath: "/opt/runtime-test/claude-one",
+        version: "2.1.305 (Claude Code)",
+        observedAt: "2026-08-23T00:00:00.000Z",
+      },
+      {
+        installationId: "claude_candidate_two",
+        kindId: "claude" as const,
+        executablePath: "/opt/runtime-test/claude-two",
+        version: "2.1.305 (Claude Code)",
+        observedAt: "2026-08-23T00:00:00.000Z",
+      },
+    ];
+    for (const [name, witnessed] of [
+      ["zero", []],
+      ["multiple", candidates],
+    ] as const) {
+      const userRoot = mkdtempSync(path.join(tmpdir(), `ha-runtime-installation-${name}-`)),
+        target = path.join(userRoot, "runtime-instances.json");
+      try {
+        writeFileSync(
+          target,
+          `${JSON.stringify({ schema: "runtime-instances/v1", instances: [{ schemaVersion: 2, instanceId: `claude-${name}`, name: `Claude ${name}`, kindId: "claude", installationId: "claude_old_version", providerId: "anthropic", models: ["sonnet"], defaultModel: "sonnet", enabled: true, permissionMode: "bypass", isolationState: "operator-environment", claude: {}, auth: { mode: "subscription" } }] })}\n`,
+        );
+        const store = openRuntimeInstanceStore({
+            userRoot,
+            discover: () => witnessed,
+            subscriptionReady: () => ({ status: "ready", code: null, hint: null }),
+          }),
+          config = store.read(`claude-${name}`)!;
+        assert.equal(config.installationId, "claude_old_version");
+        assert.equal(config.installationIdentity, undefined);
+        const readiness = await store.authStatus(`claude-${name}`);
+        assert.equal(readiness.code, "runtime_installation_not_found");
+        await assert.rejects(
+          store.prepareLaunch(`claude-${name}`, { cwd: "/workspace/repo", prompt: "Continue" }),
+          (error: unknown) =>
+            codedAs(error, "runtime_installation_not_found") &&
+            error instanceof Error &&
+            error.message === readiness.hint,
+        );
+        if (name === "zero")
+          assert.match(
+            readiness.hint!,
+            /ha runtime instance list.*ha runtime instance update claude-zero --installation <installation-id>/u,
+          );
+        else {
+          for (const candidate of candidates) {
+            // The version carries its provider frame ("2.1.305 (Claude Code)"), so it is quoted
+            // literally instead of compiled as a pattern.
+            assert.ok(readiness.hint!.includes(`${candidate.installationId} (${candidate.version})`));
+            assert.ok(
+              readiness.hint!.includes(
+                `ha runtime instance update claude-multiple --installation ${candidate.installationId}`,
+              ),
+            );
+          }
+          store.command({
+            kind: "runtime-instance-update",
+            instanceId: "claude-multiple",
+            installationId: candidates[0]!.installationId,
+          });
+          assert.equal(store.read("claude-multiple")!.installationIdentity, "path-entry/v1");
+          assert.equal(
+            (await store.prepareLaunch("claude-multiple", { cwd: "/workspace/repo", prompt: "Continue" })).installation
+              .installationId,
+            candidates[0]!.installationId,
+          );
+        }
+      } finally {
+        removeTempRepository(userRoot);
+      }
+    }
+  });
+
+  test("flat schema v2 runtime config normalizes into its kind section on read", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-instance-v2-migration-"));
+    try {
+      writeFileSync(
+        path.join(userRoot, "runtime-instances.json"),
+        `${JSON.stringify({ schema: "runtime-instances/v1", instances: [{ schemaVersion: 2, instanceId: "codex-flat", name: "Flat", kindId: "codex", installationId: observed.installationId, providerId: "sidecar", models: ["gpt-5.6-sol"], defaultModel: "gpt-5.6-sol", enabled: true, reasoningEffort: "high", baseUrl: "http://127.0.0.1:1/v1", auth: { mode: "subscription" } }] })}\n`,
+      );
+      const store = openRuntimeInstanceStore({ userRoot, discover: () => [observed] }),
+        config = store.read("codex-flat");
+      assert.deepEqual(config?.codex, { reasoningEffort: "high", baseUrl: "http://127.0.0.1:1/v1" });
+      const persisted = JSON.parse(readFileSync(path.join(userRoot, "runtime-instances.json"), "utf8")).instances[0];
+      assert.deepEqual(persisted.codex, config?.codex);
+      assert.equal("reasoningEffort" in persisted, false);
+      assert.equal("baseUrl" in persisted, false);
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("flat Claude effort from schema v2 migrates into Claude configuration", async () => {
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-claude-v2-migration-")),
+      claude = {
+        ...observed,
+        installationId: "claude-installation-test",
+        kindId: "claude" as const,
+        executablePath: "/opt/runtime-test/claude",
+        version: "2.1.305 (Claude Code)",
+      };
+    try {
+      writeFileSync(
+        path.join(userRoot, "runtime-instances.json"),
+        `${JSON.stringify({ schema: "runtime-instances/v1", instances: [{ schemaVersion: 2, instanceId: "claude-flat", name: "Claude Flat", kindId: "claude", installationId: claude.installationId, providerId: "anthropic", models: ["claude-fable-5"], defaultModel: "claude-fable-5", enabled: true, reasoningEffort: "high", baseUrl: "https://gateway.example.test/v1", auth: { mode: "subscription" } }] })}\n`,
+      );
+      const store = openRuntimeInstanceStore({ userRoot, discover: () => [claude] });
+      assert.deepEqual(store.read("claude-flat")?.claude, {
+        effort: "high",
+        baseUrl: "https://gateway.example.test/v1",
+      });
+      const persisted = JSON.parse(readFileSync(path.join(userRoot, "runtime-instances.json"), "utf8")).instances[0];
+      assert.deepEqual(persisted.claude, { effort: "high", baseUrl: "https://gateway.example.test/v1" });
+      assert.equal("reasoningEffort" in persisted, false);
+      assert.equal("codex" in persisted, false);
+    } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  function codedAs(error: unknown, code: string): boolean {
+    return error instanceof Error && "code" in error && error.code === code;
   }
 });

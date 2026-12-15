@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -15,9 +16,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
 import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.ts";
-import { type TaskV2, type WriteReceiptDraft } from "@harness-anything/kernel";
+import type { TaskV2, WriteReceiptDraft, TaskWorktreeBindingV1 } from "@harness-anything/kernel";
 import { readDispatchStageClock, withDispatchStageClock } from "../src/daemon-host/dispatch-stage-clock.ts";
 import {
   applyTaskWorktreeLifecycle,
@@ -40,7 +40,11 @@ import {
   worktreeSetupFailure,
 } from "../src/daemon-host/worktree-setup.ts";
 import { initRepo } from "./task-surface.fixtures.ts";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { prepareDispatchWorktree } from "../src/daemon-host/runtime-resume-admission.ts";
+import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
+import { renameLegacyTaskWorktrees } from "../src/daemon-host/task-worktree-legacy-rename.ts";
 
 const taskId = "task_12345678",
   bindingOf = (id: string) => ({ branch: id, path: `.worktrees/${id}` }),
@@ -971,9 +975,7 @@ function repositoryFixture(t: TestContext): { readonly base: string; readonly ro
     root = path.join(base, "canonical");
   t.after(() => removeTempRepository(base));
   git(base, "init", "--bare", "-q", remote);
-  git(base, "init", "-q", "-b", "main", root);
-  git(root, "config", "user.name", "Worktree Test");
-  git(root, "config", "user.email", "worktree@example.invalid");
+  cloneGoldenGitRepo(root, { variant: "basic" });
   writeFileSync(path.join(root, "README.md"), "base\n");
   writeFileSync(path.join(root, ".gitignore"), "node_modules/\n.worktrees\n");
   git(root, "add", "README.md", ".gitignore");
@@ -986,9 +988,7 @@ function repositoryFixture(t: TestContext): { readonly base: string; readonly ro
 /** Adds a local submodule to the fixture's default branch and publishes that branch. */
 function addSubmodule(fixture: { readonly base: string; readonly root: string }): void {
   const source = path.join(fixture.base, "submodule-source");
-  git(fixture.base, "init", "-q", "-b", "main", source);
-  git(source, "config", "user.name", "Submodule Test");
-  git(source, "config", "user.email", "submodule@example.invalid");
+  cloneGoldenGitRepo(source, { variant: "basic" });
   writeFileSync(path.join(source, "upstream.txt"), "upstream\n");
   git(source, "add", "upstream.txt");
   git(source, "commit", "-qm", "submodule base");
@@ -1197,4 +1197,283 @@ test("review worktree containment and non-git reclaim stay strictly inside .work
   assert.equal(await reclaimReviewWorktree(fixture.root, leafDir), null);
   assert.equal(existsSync(leafDir), false);
   assert.equal(existsSync(workerCheckout.cwd), true);
+});
+
+describe("task-worktree-dispatch", () => {
+  // Issue #4431: a task-bound dispatch must be refused when its required worktree cannot be cut from a Git repository,
+  // even when an earlier explicit start already recorded an execution. A start may answer "no workspace here" without
+  // blocking its lifecycle write, but that answer never authorizes a provider launch.
+
+  const taskId = "task_12345678",
+    binding: TaskWorktreeBindingV1 = { branch: taskId, path: `.worktrees/${taskId}` },
+    repositoryDiff = () => ({ profile: { outputShape: "repository-diff" } });
+
+  test("a task-bound dispatch refuses an unborn repository before launch instead of running at its root", async (t) => {
+    const { root } = unbornRepository(t),
+      task = boundTask("active"),
+      before = readdirSync(root).sort();
+    await assert.rejects(
+      prepareDispatchWorktree({ rootDir: root }, { taskId, prompt: "implement the task" }, () => binding),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, "worktree_base_unavailable");
+        assert.equal((error as Error & { reason?: string }).reason, "unborn");
+        assert.match(error.message, new RegExp(`Task ${taskId}'s worktree \\.worktrees/${taskId}`, "u"));
+        assert.match(error.message, /no resolvable default base commit/u);
+        return true;
+      },
+    );
+    // The refused dispatch creates no checkout and changes nothing at the repository root.
+    assert.equal(existsSync(path.join(root, binding.path)), false);
+    assert.deepEqual(readdirSync(root).sort(), before);
+    // The task readback names the binding but must never report it as materialized: the state is the declared
+    // "bound", not a claim that the missing directory exists.
+    assert.deepEqual(taskWorkspaceView(root, task, "tasks/x", repositoryDiff, null), {
+      kind: "worktree",
+      ...binding,
+      state: "bound",
+    });
+  });
+
+  test("after the first commit the same dispatch materializes the binding and never uses the repository root", async (t) => {
+    const { root } = unbornRepository(t);
+    git(root, "commit", "--allow-empty", "-qm", "first");
+    const checkout = await prepareDispatchWorktree({ rootDir: root }, { taskId }, () => binding);
+    assert.ok(checkout, "a repository with a default-branch commit must give a checkout");
+    assert.notEqual(checkout.cwd, root);
+    assert.equal(checkout.cwd, path.join(root, binding.path));
+    assert.equal(checkout.branch, taskId);
+    assert.equal(checkout.baseRef, "main");
+    assert.equal(git(checkout.cwd, "rev-parse", "HEAD"), git(root, "rev-parse", "main"));
+    assert.equal(taskWorkspaceView(root, boundTask("active"), "tasks/x", repositoryDiff, null)?.state, "materialized");
+  });
+
+  test("a task-bound runtime dispatch refuses a committed detached repository with no default base", async (t) => {
+    const { root } = detachedRepository(t);
+    assert.equal(repositoryBaseRef(root), null);
+    await assert.rejects(
+      prepareDispatchWorktree({ rootDir: root }, { taskId }, () => binding),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, "worktree_base_unavailable");
+        assert.equal((error as Error & { reason?: string }).reason, "detached");
+        assert.match(error.message, /no resolvable default base commit/u);
+        return true;
+      },
+    );
+    assert.equal(existsSync(path.join(root, binding.path)), false);
+  });
+
+  test("a Git-less edge keeps the no-workspace answer instead of a missing-base failure", async (t) => {
+    // dec_BBA713052997C3EF5F5D3DD952 CH3: an edge without Git records no workspace rather than failing.
+    const root = mkdtempSync(path.join(tmpdir(), "ha-task-worktree-dispatch-gitless-"));
+    t.after(() => removeTempRepository(root));
+    assert.equal(await prepareDispatchWorktree({ rootDir: root }, { taskId }, () => binding), null);
+  });
+
+  test("a dispatch after an explicit start still refuses an unborn repository before launch", async (t) => {
+    const { root } = unbornRepository(t),
+      annotate = await prepareTaskStartWorktree(
+        {
+          rootDir: root,
+          readTask: () => boundTask("planned"),
+          readPresetSnapshot: repositoryDiff,
+          readWorktree: noWorktreeSetup,
+        },
+        { kind: "task-start", taskId },
+        "local",
+      );
+    assert.ok(annotate, "a task-bound start must still produce its receipt annotation");
+    const started = annotate({ outcome: "applied", opId: "op-start" });
+    assert.match(String((started as { summary?: unknown }).summary), /reason: unborn/u);
+    // The start recorded no workspace. That answer must not authorize a provider launch later: the dispatch
+    // still refuses rather than letting resolveDispatchCwd fall back to the repository root.
+    await assert.rejects(
+      prepareDispatchWorktree({ rootDir: root }, { taskId }, () => binding),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, "worktree_base_unavailable");
+        assert.equal((error as Error & { reason?: string }).reason, "unborn");
+        return true;
+      },
+    );
+    assert.equal(existsSync(path.join(root, binding.path)), false);
+  });
+
+  function unbornRepository(t: TestContext): { readonly base: string; readonly root: string } {
+    const base = mkdtempSync(path.join(tmpdir(), "ha-task-worktree-dispatch-unborn-")),
+      root = path.join(base, "canonical");
+    t.after(() => removeTempRepository(base));
+    mkdirSync(root);
+    git(base, "init", "-q", "-b", "main", root);
+    git(root, "config", "user.name", "Worktree Dispatch Test");
+    git(root, "config", "user.email", "worktree-dispatch@example.invalid");
+    return { base, root };
+  }
+
+  function detachedRepository(t: TestContext): { readonly base: string; readonly root: string } {
+    const fixture = unbornRepository(t);
+    git(fixture.root, "commit", "--allow-empty", "-qm", "first");
+    git(fixture.root, "checkout", "--quiet", "--detach");
+    return fixture;
+  }
+
+  /** The task whose binding the dispatcher resolves: a repository-diff standard task, still open. */
+  function boundTask(status: TaskV2["status"]): TaskV2 {
+    return {
+      schema: "task/v2",
+      taskId,
+      title: "dispatch worktree",
+      taskClass: "standard",
+      status,
+      graph: {} as TaskV2["graph"],
+      currentNode: "implementation",
+      iteration: 0,
+      createdBy: { principal: { personId: "person-1" }, executor: null },
+      completionGateIds: [],
+      presetSnapshotDigest: `sha256:${"0".repeat(64)}`,
+      pinned: false,
+      metadata: {
+        idempotencyKey: null,
+        parentTaskId: null,
+        workKind: null,
+        riskTier: null,
+        urgency: null,
+        verticalId: "coding",
+        presetId: "standard-task",
+        profileId: "default",
+        moduleKey: null,
+        slug: "dispatch-worktree",
+        surfaces: [],
+        fromLegacyId: null,
+      },
+    };
+  }
+
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  }
+});
+
+describe("task-worktree-legacy-rename", () => {
+  const repositoryDiff = () => ({ profile: { outputShape: "repository-diff" } });
+
+  test("migrate renames an old-name worktree and its branch to the task id, and the task starts there", async (t) => {
+    const fixture = repositoryFixture(t);
+    try {
+      const task = legacyTask("task_0a1b2c3d4e5f60718293a4b5c6"),
+        legacy = path.join(fixture.root, ".worktrees", "renamed-0a1b2c3d");
+      git(fixture.root, "worktree", "add", "-q", "-b", "codex/renamed-0a1b2c3d", legacy, "main");
+      commit(legacy, "work.txt");
+      const head = git(legacy, "rev-parse", "HEAD");
+
+      assert.deepEqual(renameLegacyTaskWorktrees(fixture.root, [task], repositoryDiff, false, []), [
+        { taskId: task.taskId, status: "worktree-rename", from: legacy },
+      ]);
+      assert.equal(existsSync(legacy), true, "a dry run moves nothing");
+
+      assert.deepEqual(renameLegacyTaskWorktrees(fixture.root, [task], repositoryDiff, true, []), [
+        { taskId: task.taskId, status: "worktree-renamed", from: legacy },
+      ]);
+      const renamed = path.join(fixture.root, ".worktrees", task.taskId);
+      assert.equal(existsSync(legacy), false);
+      assert.equal(git(renamed, "branch", "--show-current"), task.taskId);
+      assert.equal(git(renamed, "rev-parse", "HEAD"), head);
+      assert.equal(git(fixture.root, "branch", "--list", "codex/renamed-0a1b2c3d"), "");
+      // The next start finds the renamed checkout in place.
+      const checkout = await checkoutTaskWorktree(
+        fixture.root,
+        task.taskId,
+        { branch: task.taskId, path: `.worktrees/${task.taskId}` },
+        noWorktreeSetup(),
+      );
+      assert.deepEqual(checkout, { cwd: renamed, branch: task.taskId, baseRef: null, setup: { ok: true, ran: [] } });
+      // Nothing is left to rename.
+      assert.deepEqual(renameLegacyTaskWorktrees(fixture.root, [task], repositoryDiff, true, []), []);
+    } finally {
+      removeTempRepository(fixture.base);
+    }
+  });
+
+  test("migrate leaves an old-name worktree with uncommitted work or a live worker in place and says why", (t) => {
+    const fixture = repositoryFixture(t);
+    try {
+      const dirty = legacyTask("task_1111111122222222333333334a", "dirty"),
+        busy = legacyTask("task_5555555566666666777777778b", "busy"),
+        dirtyTree = path.join(fixture.root, ".worktrees", "dirty-11111111"),
+        busyTree = path.join(fixture.root, ".worktrees", "busy-55555555");
+      git(fixture.root, "worktree", "add", "-q", "-b", "codex/dirty-11111111", dirtyTree, "main");
+      writeFileSync(path.join(dirtyTree, "draft.txt"), "draft\n");
+      git(fixture.root, "worktree", "add", "-q", "-b", "codex/busy-55555555", busyTree, "main");
+      const lifecycle = liveDispatch(busyTree);
+
+      assert.deepEqual(renameLegacyTaskWorktrees(fixture.root, [dirty, busy], repositoryDiff, true, lifecycle), [
+        { taskId: dirty.taskId, status: "manual", reason: "worktree_uncommitted_changes", worktree: dirtyTree },
+        { taskId: busy.taskId, status: "manual", reason: "worktree_in_use_by_live_dispatch", worktree: busyTree },
+      ]);
+      assert.equal(existsSync(dirtyTree), true);
+      assert.equal(existsSync(busyTree), true);
+      assert.equal(git(busyTree, "branch", "--show-current"), "codex/busy-55555555");
+    } finally {
+      removeTempRepository(fixture.base);
+    }
+  });
+
+  /** Ownership is canonical; no local process or stream is required. */
+  function liveDispatch(cwd: string) {
+    const event = lifecycleEvent("R", "runtime-legacy", { source: "local", instanceId: "worker" });
+    const read = dispatchLifecycleReadOf(() => [{ ...event, payload: { ...event.payload, cwd } } as never]);
+    const page = read({ by: "active", limit: 100 });
+    assert.equal(page.status, "ready");
+    return page.status === "ready" ? page.rows : [];
+  }
+
+  function legacyTask(taskId: string, slug = "renamed"): TaskV2 {
+    return {
+      schema: "task/v2",
+      taskId,
+      title: "旧名迁移",
+      taskClass: "standard",
+      status: "active",
+      graph: {} as TaskV2["graph"],
+      currentNode: "implementation",
+      iteration: 0,
+      createdBy: { principal: { personId: "person-1" }, executor: null },
+      completionGateIds: [],
+      presetSnapshotDigest: `sha256:${"0".repeat(64)}`,
+      pinned: false,
+      metadata: {
+        idempotencyKey: null,
+        parentTaskId: null,
+        workKind: null,
+        riskTier: null,
+        urgency: null,
+        verticalId: "coding",
+        presetId: "standard-task",
+        profileId: "default",
+        moduleKey: null,
+        slug,
+        surfaces: [],
+        fromLegacyId: null,
+      },
+    };
+  }
+
+  function commit(cwd: string, file: string): void {
+    writeFileSync(path.join(cwd, file), `${file}\n`);
+    git(cwd, "add", file);
+    git(cwd, "commit", "-qm", file);
+  }
+
+  function repositoryFixture(t: TestContext): { readonly base: string; readonly root: string } {
+    const base = mkdtempSync(path.join(tmpdir(), "ha-legacy-worktree-")),
+      root = path.join(base, "canonical");
+    t.after(() => removeTempRepository(base));
+    cloneGoldenGitRepo(root, { variant: "basic" });
+    writeFileSync(path.join(root, ".gitignore"), ".worktrees\n.harness\n");
+    git(root, "add", ".gitignore");
+    git(root, "commit", "-qm", "base");
+    return { base, root };
+  }
+
+  function git(cwd: string, ...args: string[]): string {
+    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  }
 });

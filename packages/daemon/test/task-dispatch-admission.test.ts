@@ -1,9 +1,17 @@
 // harness-test-tier: fast
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import test from "node:test";
 import type { TaskProjection } from "@harness-anything/kernel";
 import { stackOn, stackSnapshot } from "./stacked-dispatch.fixtures.ts";
 import { assertTaskDispatchPrerequisites } from "../src/daemon-host/task-dispatch-admission.ts";
+import {
+  actionForDaemonMethod,
+  commandClassForAction,
+  daemonActionRoutes,
+  parseDaemonRpcParams,
+} from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { policyActionForTarget } from "../src/daemon-host/repo-cell-authorization.ts";
+import { task } from "../src/daemon-host/protocol/daemon-protocol-validate-entities.ts";
 
 const edge = (sourceRef: string, targetRef: string, relationType: "derives" | "depends-on") => ({
   relationId: `rel-${relationType}`,
@@ -344,4 +352,161 @@ test("a done explicit stack still requires its pinned approved cut and active re
       ),
     /stacked dependency/u,
   );
+});
+
+describe("task-pin-gui-protocol", () => {
+  /**
+   * GUI task pin/unpin 与顶层 Entity Pin 共用 durable write path，payload 仍保持闭集。
+   */
+  test("GUI task pin ingress maps onto the Entity Pin action", () => {
+    const pin = parseDaemonRpcParams("repo.task.pin", {
+      repo: { repoId: "alpha" },
+      payload: { taskId: "task_current" },
+    });
+    assert.equal(pin.ok, true);
+    assert.deepEqual(actionForDaemonMethod("repo.task.pin", { taskId: "task_current" }), {
+      kind: "entity-pin",
+      taskId: "task_current",
+    });
+    assert.deepEqual(actionForDaemonMethod("repo.task.unpin", { taskId: "task_current" }), {
+      kind: "entity-unpin",
+      taskId: "task_current",
+    });
+    assert.equal(commandClassForAction("entity-pin"), "repo-write");
+  });
+
+  test("GUI entity unpin ingress maps onto the Entity Pin action by ref", () => {
+    const unpin = parseDaemonRpcParams("repo.entity.unpin", {
+      repo: { repoId: "alpha" },
+      payload: { entityRef: "decision/dec_pin" },
+    });
+    assert.equal(unpin.ok, true);
+    assert.deepEqual(actionForDaemonMethod("repo.entity.unpin", { entityRef: "schedule/sch_1" }), {
+      kind: "entity-unpin",
+      entityRef: "schedule/sch_1",
+    });
+    // 非本仓 EntityRef 的拒绝在 runEntityPinAction 的写入边界;这里锁 GUI 载荷闭集。
+    assert.equal(
+      parseDaemonRpcParams("repo.entity.unpin", {
+        repo: { repoId: "alpha" },
+        payload: { entityRef: "decision/dec_pin", taskId: "task_current" },
+      }).ok,
+      false,
+    );
+    assert.equal(
+      parseDaemonRpcParams("repo.entity.unpin", { repo: { repoId: "alpha" }, payload: { entityRef: "" } }).ok,
+      false,
+    );
+    assert.equal(
+      daemonActionRoutes.some((entry) => entry.method === "repo.entity.unpin"),
+      true,
+    );
+  });
+
+  test("GUI pin ingress stays closed to the renderer", () => {
+    // 声明的 payload 只有 taskId:任何其它 amend 字段在 RPC 校验层就被拒。
+    for (const method of ["repo.task.pin", "repo.task.unpin"]) {
+      const extra = parseDaemonRpcParams(method, {
+        repo: { repoId: "alpha" },
+        payload: { taskId: "task_current", patches: [{ field: "title", value: "smuggled" }] },
+      });
+      assert.equal(extra.ok, false, `${method} must reject an amend patch`);
+      assert.equal(
+        parseDaemonRpcParams(method, { repo: { repoId: "alpha" }, payload: { taskId: "" } }).ok,
+        false,
+        `${method} must reject an empty taskId`,
+      );
+    }
+    assert.equal(
+      daemonActionRoutes.some(({ method }) => method === "repo.task.run"),
+      false,
+      "the generic task action RPC must stay off the GUI bridge",
+    );
+    for (const method of ["repo.task.pin", "repo.task.unpin"])
+      assert.equal(
+        daemonActionRoutes.some((entry) => entry.method === method),
+        true,
+        `${method} must be registered`,
+      );
+  });
+
+  test("EntityRef pin authorization resolves the target kind base action", () => {
+    assert.equal(policyActionForTarget({ kind: "entity-pin" }, "task/task_current"), "task/pin");
+    assert.equal(policyActionForTarget({ kind: "entity-pin" }, "decision/dec_pin"), "decision/pin");
+    assert.equal(policyActionForTarget({ kind: "entity-unpin" }, "schedule/sch-1"), "schedule/unpin");
+  });
+});
+
+describe("task-assignment-gui-protocol", () => {
+  test("assignment GUI aliases keep version and target on the canonical action", () => {
+    for (const target of [{ personId: "person-a" }, { nodeId: "node-a" }, { teamId: "team-a" }]) {
+      const payload = { taskId: "task-a", expectedVersion: 4, ...target };
+      assert.deepEqual(actionForDaemonMethod("repo.task.assign", payload), { kind: "task-assign", ...payload });
+      assert.equal(parseDaemonRpcParams("repo.task.assign", { repo: { repoId: "repo-a" }, payload }).ok, true);
+      assert.equal(
+        parseDaemonRpcParams("repo.task.assign", {
+          repo: { repoId: "repo-a" },
+          payload: { ...payload, principal: "client-person" },
+        }).ok,
+        false,
+      );
+    }
+    assert.equal(
+      parseDaemonRpcParams("repo.task.unassign", { repo: { repoId: "repo-a" }, payload: { taskId: "task-a" } }).ok,
+      false,
+    );
+  });
+
+  test("task read accepts the canonical assignment and rejects malformed assignments", () => {
+    const value = {
+      schema: "task/v2",
+      taskId: "task-a",
+      title: "A",
+      taskClass: "standard",
+      status: "planned",
+      graph: {},
+      currentNode: "implementation",
+      iteration: 1,
+      createdBy: { principal: { personId: "person-a" }, executor: null },
+      completionGateIds: [],
+      presetSnapshotDigest: null,
+      pinned: false,
+    };
+    assert.equal(task(value), true);
+    for (const assignment of [
+      null,
+      { assignee: { kind: "person", personId: "person-a", nodeId: "node-a" }, expiresAt: "2099-01-01T00:00:00.000Z" },
+      { assignee: { kind: "team", teamId: "team-a" }, expiresAt: "2099-01-01T00:00:00.000Z" },
+    ])
+      assert.equal(task({ ...value, assignment }), true);
+    for (const assignment of [
+      {},
+      { assignee: { kind: "node", nodeId: "" }, expiresAt: "2099-01-01T00:00:00.000Z" },
+      { assignee: { kind: "team", teamId: "team-a" }, expiresAt: "bad" },
+    ])
+      assert.equal(task({ ...value, assignment }), false);
+  });
+
+  test("selection and claimable reads never accept a client principal or node", () => {
+    assert.equal(
+      parseDaemonRpcParams("repo.tasks.assignmentDirectory", {
+        repo: { repoId: "repo-a" },
+        payload: { taskId: "task-a" },
+      }).ok,
+      true,
+    );
+    for (const payload of [
+      { taskId: "task-a", nodeId: "node-a" },
+      { taskId: "task-a", personId: "owner" },
+    ])
+      assert.equal(
+        parseDaemonRpcParams("repo.tasks.assignmentDirectory", { repo: { repoId: "repo-a" }, payload }).ok,
+        false,
+      );
+    assert.equal(parseDaemonRpcParams("repo.tasks.claimable", { repo: { repoId: "repo-a" } }).ok, true);
+    assert.equal(
+      parseDaemonRpcParams("repo.tasks.claimable", { repo: { repoId: "repo-a" }, payload: { nodeId: "node-a" } }).ok,
+      false,
+    );
+  });
 });

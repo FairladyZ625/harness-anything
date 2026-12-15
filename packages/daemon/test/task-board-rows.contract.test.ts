@@ -1,7 +1,7 @@
 // harness-test-tier: contract
+import test, { describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { emptyCompletionContract } from "../../kernel/test/domain/completion.fixtures.ts";
-import test from "node:test";
+import { emptyCompletionContract, completionSnapshot } from "../../kernel/test/domain/completion.fixtures.ts";
 import {
   blockingOf,
   closeoutReadiness,
@@ -12,7 +12,31 @@ import {
   taskVisibility,
   type TaskProjection,
   type TaskProjectionListQuery,
+  reduceTaskEvent,
+  type TaskEventV1,
+  type FrozenGateRequirement,
 } from "@harness-anything/kernel";
+import { archiveTasks } from "../src/daemon-host/repo-cell-task-maintenance.ts";
+import type {
+  RepoTaskAction,
+  RepoCellOperationalContext,
+  RepoCellBinding,
+} from "../src/daemon-host/repo-cell-types.ts";
+import {
+  actionForDaemonMethod,
+  interactiveRpcMethods,
+  parseDaemonRpcParams,
+} from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { generatedTaskActionProtocolDeclarations } from "@harness-anything/preset/internal/preset-command-contract";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { lifecycleFixture } from "../../kernel/test/store/task-lifecycle-fixture.ts";
+import { centerWitnessAction, runTaskWitnessAction } from "@harness-anything/application/commands";
+import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+
 type TaskBoardRowInput = Parameters<typeof taskBoardPlacement>[0];
 import { canonicalRoot, validateDaemonTaskSnapshotList } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { makeTaskQueryReadModel } from "../src/daemon-host/task-query-read.ts";
@@ -395,3 +419,293 @@ function taskRow(
     },
   };
 }
+
+describe("task-archive-selection", () => {
+  const binding = { actor: { principal: { personId: "person-owner" }, executor: null }, source: "local" } as const,
+    cellCodedError = (code: string, message: string) => Object.assign(new Error(message), { code }),
+    /** Minimal cell for the selection phase only: `read` throws with the task id
+     * so the selected ids surface through the error, and any attempt to run the
+     * wide query-read assembly would miss the method entirely. */
+    selectionCell = (indexQueries: unknown[], rows: readonly { taskId: string; updatedAt: string }[]) => ({
+      cellCodedError,
+      projection: {
+        readTaskIndex: (query: unknown = {}) => {
+          indexQueries.push(query);
+          return { rows };
+        },
+        read: (taskId: string) => {
+          throw new Error(`SURFACE-READ:${taskId}`);
+        },
+      },
+    }),
+    archive = (cell: ReturnType<typeof selectionCell>, action: Partial<RepoTaskAction>) =>
+      archiveTasks(
+        cell as never,
+        { kind: "task-archive", reason: "Retire", ...action } as RepoTaskAction,
+        binding as never,
+      );
+
+  test("archive selection pushes the status filter into one task index scan", () => {
+    const indexQueries: unknown[] = [],
+      cell = selectionCell(indexQueries, [
+        { taskId: "task_recent", updatedAt: "2026-09-10T00:00:00.000Z" },
+        { taskId: "task_old", updatedAt: "2026-08-01T00:00:00.000Z" },
+      ]);
+
+    assert.throws(
+      () => archive(cell, { filter: "state:done", before: "2026-09-01T00:00:00.000Z" }),
+      /SURFACE-READ:task_old/u,
+    );
+    assert.deepEqual(indexQueries, [{ status: "done" }]);
+  });
+
+  test("archive selection scans unfiltered when no state filter is given", () => {
+    const indexQueries: unknown[] = [],
+      cell = selectionCell(indexQueries, [{ taskId: "task_any", updatedAt: "2026-08-01T00:00:00.000Z" }]);
+
+    assert.throws(() => archive(cell, {}), /SURFACE-READ:task_any/u);
+    assert.deepEqual(indexQueries, [{}]);
+  });
+
+  test("archive selection keeps rejecting non-ISO before bounds", () => {
+    const indexQueries: unknown[] = [],
+      cell = selectionCell(indexQueries, []);
+
+    assert.throws(() => archive(cell, { filter: "state:done", before: "not-a-date" }), /ISO-compatible/u);
+    assert.deepEqual(indexQueries, []);
+  });
+});
+
+describe("task-rework-gui-protocol", () => {
+  test("GUI show/rework facets consume the CLI's generated payload and canonical action", () => {
+    for (const [method, kind] of [
+      ["repo.task.show", "task-show"],
+      ["repo.task.rework", "task-rework"],
+    ] as const) {
+      const facet = interactiveRpcMethods.find((entry) => entry.method === method)!;
+      assert.ok(facet);
+      if (kind === "task-rework") {
+        const fields = generatedTaskActionProtocolDeclarations.find((entry) => entry.id === "rework")!.input.fields;
+        assert.deepEqual(
+          Object.keys((facet.params.fields.payload as { fields: object }).fields).sort(),
+          fields.map((field) => field.field).sort(),
+        );
+      }
+      const payload = {
+        taskId: "task-one",
+        ...(kind === "task-rework"
+          ? {
+              takeover: true,
+              executionId: "execution-one",
+              submissionDigest: `sha256:${"a".repeat(64)}`,
+              reason: "Arrange this round.",
+            }
+          : {}),
+      };
+      assert.deepEqual(actionForDaemonMethod(method, payload), { kind, ...payload });
+      assert.equal(parseDaemonRpcParams(method, { repo: { repoId: "repo-one" }, payload }).ok, true);
+      assert.equal(
+        parseDaemonRpcParams(method, {
+          repo: { repoId: "repo-one" },
+          payload: { ...payload, principal: "pretend-owner" },
+        }).ok,
+        false,
+      );
+    }
+  });
+
+  test("GUI admits task-show metadata and rework outcomes only on their own receipt, preserving transport closure", async () => {
+    const { validateDaemonGuiCommandReceipt } = await import(
+      "../src/daemon-host/protocol/daemon-protocol-validate-results.ts"
+    );
+    const receipt = {
+      schema: "command-receipt/v2",
+      ok: true,
+      command: "task-show",
+      outcome: "applied",
+      opId: "read:task-one",
+      revision: 3,
+      visibility: "center",
+      evidence: "{}",
+      proof: { committedRevision: 3, appliedCut: 3, durable: true, canonicalVisible: true, worktreeVisible: null },
+    };
+    assert.deepEqual(validateDaemonGuiCommandReceipt({ ...receipt, assignmentRevision: 2 }), []);
+    assert.notDeepEqual(validateDaemonGuiCommandReceipt({ ...receipt, assignmentRevision: -1 }), []);
+    assert.notDeepEqual(
+      validateDaemonGuiCommandReceipt({ ...receipt, command: "task-start", assignmentRevision: 2 }),
+      [],
+    );
+    for (const outcome of ["applied", "no_changes", "pending", "indeterminate", "op_rejected"]) {
+      const continued = { ...receipt, command: "task-rework", continuation: { outcome, code: "original-code" } };
+      assert.deepEqual(validateDaemonGuiCommandReceipt(continued), []);
+      assert.notDeepEqual(validateDaemonGuiCommandReceipt({ ...continued, command: "task-start" }), []);
+    }
+    for (const continuation of [null, "applied", { outcome: "succeeded" }])
+      assert.notDeepEqual(validateDaemonGuiCommandReceipt({ ...receipt, command: "task-rework", continuation }), []);
+    assert.notDeepEqual(validateDaemonGuiCommandReceipt({ ...receipt, undeclared: true }), []);
+  });
+
+  // dec_9C43012EBB2754D7112F618F0D and dec_13B7B846B56BFA192533011B91:
+  // aliases expose existing actions without widening their closed transport payload.
+  test("agenda archive, incident dismissal and escalation resolution use canonical actions", () => {
+    for (const [method, kind, payload] of [
+      ["repo.task.archive", "task-archive", { taskIds: ["task-one", "task-two"], reason: "Received" }],
+      [
+        "repo.agentRuntime.incidentDismiss",
+        "runtime-incident-dismiss",
+        { dispatchId: "dispatch-one", reason: "Handled" },
+      ],
+      [
+        "repo.task.escalationResolve",
+        "task-escalation-resolve",
+        { taskId: "task-one", dispatchId: "dispatch-one", answer: "Keep scope" },
+      ],
+    ] as const) {
+      assert.ok(
+        interactiveRpcMethods.some((entry) => entry.method === method),
+        method,
+      );
+      assert.deepEqual(actionForDaemonMethod(method, payload), { kind, ...payload });
+      assert.equal(parseDaemonRpcParams(method, { repo: { repoId: "repo-one" }, payload }).ok, true);
+      for (const bad of [{ ...payload, principal: "pretend-owner" }, {}])
+        assert.equal(parseDaemonRpcParams(method, { repo: { repoId: "repo-one" }, payload: bad }).ok, false);
+    }
+  });
+});
+
+describe("task-witness-binding", () => {
+  const requirement: FrozenGateRequirement = {
+    gateId: "lint",
+    appliesTo: "code",
+    witness: {
+      ...completionSnapshot.completion.sources["research/check"],
+      adapterId: "research/check",
+      adapterOptions: {},
+    },
+  };
+
+  function fixture(t: TestContext) {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-witness-binding-"));
+    const now = "2026-10-18T00:00:00.000Z";
+    t.after(() => removeTempRepository(rootDir));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" }).trim();
+    cloneGoldenGitRepo(rootDir, { variant: "basic" });
+    const commitSha = git("rev-parse", "HEAD");
+    let snapshot = lifecycleFixture({ gates: [requirement], complete: false }).snapshot;
+    snapshot = {
+      ...snapshot,
+      executions: snapshot.executions.map((execution) => ({
+        ...execution,
+        submission: { ...execution.submission!, commitSha },
+      })),
+    };
+    let stale = false,
+      fenceCalls = 0;
+    const events: TaskEventV1[] = [],
+      published: RepoCellBinding[] = [];
+    const binding: RepoCellBinding = {
+      actor: snapshot.task!.createdBy,
+      source: { kind: "node", nodeId: "edge-a" },
+      writerEpoch: 7,
+      writerEpochFence: {
+        schema: "harness-writer-epoch-fence/v1",
+        stateRoot: "/fixture",
+        repoId: "workspace-1",
+        holderId: "center",
+        epoch: 7,
+      },
+      withWriterEpochFence: <T>(operation: () => T): T => {
+        if (stale) throw Object.assign(new Error("stale fixture writer"), { code: "writer_epoch_stale" });
+        fenceCalls += 1;
+        return operation();
+      },
+    };
+    const cell = {
+      rootDir,
+      input: { repoId: "workspace-1" },
+      now: () => now,
+      requiredCellText: (value: unknown) => String(value),
+      cellCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
+      operationId: () => `operation-${snapshot.revision + 1}`,
+      projectionReady: () => true,
+      projection: {
+        read: () => ({ snapshot, packagePath: null }),
+        list: ({ status }: { status: string }) => ({
+          rows: snapshot.task!.status === status ? [{ taskId: snapshot.task!.taskId, snapshot }] : [],
+        }),
+        getEntity: () => ({ value: { status: { activeRun: { claimFence: 9 } } } }),
+        apply: (event: TaskEventV1) => {
+          snapshot = reduceTaskEvent(snapshot, event);
+        },
+      },
+      store: {
+        readHead: () => ({ revision: snapshot.revision }),
+        append: ({ event }: { event: TaskEventV1 }) =>
+          binding.withWriterEpochFence!(() => {
+            events.push(event);
+            return {};
+          }),
+      },
+      publicPublication: () => ({}),
+      receiptProof: () => ({}),
+      lifecycleReceipt: () => ({ outcome: "applied", opId: "fixture", revision: snapshot.revision }),
+      publishGateWitness: (...args: Parameters<RepoCellOperationalContext["publishGateWitness"]>) => {
+        published.push(args[4]);
+        return { outcome: "applied", opId: "witness", revision: snapshot.revision };
+      },
+    } as unknown as RepoCellOperationalContext;
+    const action = {
+      kind: "task-witness-claim",
+      taskId: snapshot.task!.taskId,
+      executionId: snapshot.executions[0]!.executionId,
+      gateId: "lint",
+      [centerWitnessAction]: true,
+    };
+    const sourceBinding: RepoCellBinding = {
+      ...binding,
+      actor: {
+        principal: binding.actor.principal,
+        executor: { kind: "agent", id: "completion-source:research/check" },
+      },
+    };
+    return {
+      cell,
+      binding,
+      sourceBinding,
+      action,
+      events,
+      published,
+      snapshot: () => snapshot,
+      fenceCalls: () => fenceCalls,
+      stale: () => {
+        stale = true;
+      },
+    };
+  }
+
+  for (const existing of [false, true]) {
+    test(`generic gate claims preserve the caller binding for ${existing ? "an existing" : "a new"} claim`, (t) => {
+      const f = fixture(t);
+      if (existing) runTaskWitnessAction(f.cell, f.action, f.sourceBinding);
+      const receipt = runTaskWitnessAction(f.cell, f.action, f.sourceBinding);
+      assert.equal(f.events.length, existing ? 1 : 1);
+      assert.equal(f.events[0]!.source, f.binding.source);
+      assert.equal(f.published.length, 0);
+      assert.equal(receipt.outcome, existing ? "no_changes" : "applied");
+    });
+  }
+
+  test("a rejected writer append cannot record a generic gate claim, and transport cannot claim", (t) => {
+    const f = fixture(t);
+    f.stale();
+    assert.throws(() => runTaskWitnessAction(f.cell, { ...f.action, kind: "task-witness-claim" }, f.sourceBinding), {
+      code: "writer_epoch_stale",
+    });
+    assert.equal(f.events.length, 0);
+    assert.equal(f.snapshot().executions[0]!.gateRuns.length, 0);
+    assert.equal(f.published.length, 0);
+    assert.throws(() => runTaskWitnessAction(f.cell, { ...f.action, [centerWitnessAction]: false }, f.binding), {
+      code: "actor_unauthorized",
+    });
+  });
+});

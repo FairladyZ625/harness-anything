@@ -5,10 +5,17 @@ import { readSubmissionArtifact } from "@harness-anything/application/commands";
 import { fixtureRuntimeProcess, recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { makeTaskEventReader, openSqliteEventStore } from "@harness-anything/storage";
+import { makeTaskEventReader, makeTaskProjection, openSqliteEventStore } from "@harness-anything/storage";
+import {
+  closeSqliteEventStoresUnder,
+  closeTaskProjectionsUnder,
+  makeSqliteTaskEventStore,
+} from "@harness-anything/storage/sqlite";
+import { cloneGoldenGitRepo, cloneGoldenSqliteStoreFiles } from "../../../tools/fixtures/golden-ledger.ts";
+import { checkpointSqliteFilesUnder, copyTreeCow, resetTemplateWriterEpoch } from "./fixtures/task-golden-cell.ts";
 import {
   requireEntityStoreKindContract,
   sha256Text,
@@ -25,8 +32,11 @@ import { RuntimeProcessStartRejected } from "../src/daemon-host/runtime-spawn-pr
 import type { Snapshot } from "../src/daemon-host/repo-cell-types.ts";
 import {
   acceptedWorkDecision,
+  fixtureFence,
   openBootstrappedRepoCell as openRepoCell,
+  openFencedRepoCell,
   setFixtureAgentBinding,
+  settleSettingsEvent,
   waitForFixturePublication,
 } from "./repo-settings.fixture.ts";
 import { policyTestRealm, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
@@ -119,70 +129,139 @@ function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-type ReviewRepoTemplateEntry =
-  | { readonly kind: "dir"; readonly relativePath: string }
-  | { readonly kind: "file"; readonly relativePath: string; readonly bytes: Buffer; readonly mode: number };
+let reviewTemplateBaseDir: string | null = null;
+let cachedReviewGitTemplateDir: string | null = null;
+const cachedReviewBootstrappedTemplates = new Map<string, { readonly dir: string; readonly packagePath: string }>();
+const cachedReviewBootstrappedBuilds = new Map<
+  string,
+  Promise<{ readonly dir: string; readonly packagePath: string }>
+>();
+let reviewTemplateSeq = 0;
+let reviewTemplateExitHookRegistered = false;
 
-let cachedReviewRepoTemplate: readonly ReviewRepoTemplateEntry[] | null = null;
-
-function snapshotDirectory(rootDir: string, relativeDir = ""): ReviewRepoTemplateEntry[] {
-  const currentDir = relativeDir ? path.join(rootDir, relativeDir) : rootDir;
-  const entries: ReviewRepoTemplateEntry[] = [];
-  for (const dirent of readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const relativePath = relativeDir ? path.join(relativeDir, dirent.name) : dirent.name;
-    const fullPath = path.join(rootDir, relativePath);
-    if (dirent.isDirectory()) {
-      entries.push({ kind: "dir", relativePath });
-      entries.push(...snapshotDirectory(rootDir, relativePath));
-    } else if (dirent.isFile()) {
-      entries.push({
-        kind: "file",
-        relativePath,
-        bytes: readFileSync(fullPath),
-        mode: statSync(fullPath).mode,
-      });
-    }
+function cleanupReviewTemplates(): void {
+  if (reviewTemplateBaseDir === null) return;
+  const dir = reviewTemplateBaseDir;
+  reviewTemplateBaseDir = null;
+  cachedReviewGitTemplateDir = null;
+  cachedReviewBootstrappedTemplates.clear();
+  cachedReviewBootstrappedBuilds.clear();
+  try {
+    closeTaskProjectionsUnder(dir);
+    closeSqliteEventStoresUnder(dir);
+    removeTempRepository(dir);
+  } catch {
+    // Best-effort process exit cleanup; runner testTemporaryRoot reclaims tmpdir.
   }
-  return entries;
 }
 
-function getReviewRepoTemplate(): readonly ReviewRepoTemplateEntry[] {
-  if (cachedReviewRepoTemplate) return cachedReviewRepoTemplate;
-  const templateRoot = mkdtempSync(path.join(tmpdir(), "ha-review-git-template-"));
-  try {
-    git(templateRoot, "init", "-q", "--template=", "-b", "main");
-    git(templateRoot, "config", "user.name", "Completion Review Test");
-    git(templateRoot, "config", "user.email", "review@example.invalid");
-    git(templateRoot, "config", "gc.auto", "0");
-    git(templateRoot, "config", "maintenance.auto", "false");
-    git(templateRoot, "commit", "--allow-empty", "-qm", "test: base");
-    git(templateRoot, "update-ref", "refs/remotes/origin/main", git(templateRoot, "rev-parse", "HEAD"));
-    writeFileSync(path.join(templateRoot, "README.md"), "# Reviewed delivery\n");
-    git(templateRoot, "add", "README.md");
-    git(templateRoot, "commit", "-qm", "docs: fixture delivery");
-    const snapshot = Object.freeze(snapshotDirectory(templateRoot));
-    assert.ok(
-      snapshot.some((entry) => entry.kind === "dir" && entry.relativePath === path.join(".git", "objects")),
-      "review repo template snapshot must include .git/objects",
-    );
-    cachedReviewRepoTemplate = snapshot;
-    return snapshot;
-  } finally {
-    removeTempRepository(templateRoot);
+function ensureReviewTemplateBaseDir(): string {
+  if (reviewTemplateBaseDir !== null && existsSync(reviewTemplateBaseDir)) return reviewTemplateBaseDir;
+  reviewTemplateBaseDir = mkdtempSync(path.join(tmpdir(), "ha-review-golden-tpl-"));
+  if (!reviewTemplateExitHookRegistered) {
+    reviewTemplateExitHookRegistered = true;
+    process.once("exit", cleanupReviewTemplates);
   }
+  return reviewTemplateBaseDir;
+}
+
+function ensureReviewGitTemplateDir(): string {
+  if (cachedReviewGitTemplateDir !== null && existsSync(cachedReviewGitTemplateDir)) {
+    return cachedReviewGitTemplateDir;
+  }
+  const templateRoot = path.join(ensureReviewTemplateBaseDir(), "git-base");
+  cloneGoldenGitRepo(templateRoot, { variant: "basic" });
+  git(templateRoot, "config", "user.name", "Completion Review Test");
+  git(templateRoot, "config", "user.email", "review@example.invalid");
+  git(templateRoot, "update-ref", "refs/remotes/origin/main", git(templateRoot, "rev-parse", "HEAD"));
+  writeFileSync(path.join(templateRoot, "README.md"), "# Reviewed delivery\n");
+  git(templateRoot, "add", "README.md");
+  git(templateRoot, "commit", "-qm", "docs: fixture delivery");
+  cachedReviewGitTemplateDir = templateRoot;
+  return templateRoot;
 }
 
 function materializeReviewRepoTemplate(rootDir: string): void {
-  mkdirSync(rootDir, { recursive: true });
-  for (const entry of getReviewRepoTemplate()) {
-    const targetPath = path.join(rootDir, entry.relativePath);
-    if (entry.kind === "dir") {
-      mkdirSync(targetPath, { recursive: true });
-    } else {
-      mkdirSync(path.dirname(targetPath), { recursive: true });
-      writeFileSync(targetPath, entry.bytes, { mode: entry.mode });
+  copyTreeCow(ensureReviewGitTemplateDir(), rootDir);
+}
+
+async function ensureReviewBootstrappedTemplate(
+  repoId: string,
+  harnessYaml: string,
+  preCreatePreset: "docs-task" | "standard-task" | null,
+): Promise<{ readonly dir: string; readonly packagePath: string }> {
+  const key = `${repoId}\0${preCreatePreset ?? "none"}\0${harnessYaml}`;
+  const existing = cachedReviewBootstrappedTemplates.get(key);
+  if (existing !== undefined && existsSync(existing.dir)) return existing;
+  const inflight = cachedReviewBootstrappedBuilds.get(key);
+  if (inflight !== undefined) return inflight;
+
+  const buildPromise = (async () => {
+    const tplDir = path.join(ensureReviewTemplateBaseDir(), `boot-${reviewTemplateSeq++}`);
+    try {
+      materializeReviewRepoTemplate(tplDir);
+      mkdirSync(path.join(tplDir, "harness"), { recursive: true });
+      writeFileSync(path.join(tplDir, "harness", "harness.yaml"), harnessYaml, "utf8");
+      cloneGoldenSqliteStoreFiles(tplDir, repoId, { variant: "basic" });
+      const canonicalTpl = canonicalRoot(tplDir);
+      const writerEpochFence = fixtureFence(
+        repoId,
+        canonicalTpl,
+        path.join(canonicalTpl, ".harness", "fixture-writer-epochs"),
+      );
+      await settleSettingsEvent({ repoId, rootDir: canonicalTpl, writerEpochFence });
+
+      let packagePath = "";
+      if (preCreatePreset !== null) {
+        const cell = await openFencedRepoCell({
+          repoId,
+          rootDir: canonicalTpl,
+          ownerId: "completion-review",
+        });
+        try {
+          const created = await cell.run(
+            {
+              kind: "task-create",
+              taskId,
+              title: "Completion Review",
+              presetId: preCreatePreset,
+            },
+            owner,
+          );
+          assert.equal(created.outcome, "applied", JSON.stringify(created));
+          await waitForFixturePublication(cell, created.opId, owner);
+          packagePath = String((created as Record<string, unknown>).packagePath);
+          await realizeTaskPlanFixture(canonicalTpl, packagePath, (planPath) =>
+            cell.run({ kind: "doc-submit", paths: [planPath] }, owner),
+          );
+          await cell.settlePendingMaterialization("golden review template pre-create");
+        } finally {
+          await cell.close();
+        }
+      } else {
+        const store = makeSqliteTaskEventStore({ repoId, rootDir: canonicalTpl, generation: 3 });
+        const projection = makeTaskProjection({ repoId, rootDir: canonicalTpl, eventStore: store });
+        projection.catchUp();
+      }
+      closeTaskProjectionsUnder(canonicalTpl);
+      closeSqliteEventStoresUnder(canonicalTpl);
+      resetTemplateWriterEpoch(canonicalTpl);
+      checkpointSqliteFilesUnder(path.join(canonicalTpl, ".harness"));
+
+      const entry = { dir: tplDir, packagePath };
+      cachedReviewBootstrappedTemplates.set(key, entry);
+      return entry;
+    } catch (error) {
+      closeTaskProjectionsUnder(tplDir);
+      closeSqliteEventStoresUnder(tplDir);
+      removeTempRepository(tplDir);
+      throw error;
+    } finally {
+      cachedReviewBootstrappedBuilds.delete(key);
     }
-  }
+  })();
+  cachedReviewBootstrappedBuilds.set(key, buildPromise);
+  return buildPromise;
 }
 
 function boundWorktree(root: string): string {
@@ -267,7 +346,40 @@ export async function fixture(
       models: [row.model],
       defaultModel: row.model,
     }));
-  materializeReviewRepoTemplate(root);
+  const harnessConfig = (worktreeSetup?: readonly string[]) =>
+    "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n" +
+    "settings:\n  defaultVertical: software/coding\n  defaultPreset: standard-task\n  defaultProfile: baseline\n" +
+    `  closeout:\n    profile: ${options.closeoutProfile ?? "strict"}\n` +
+    (options.providerMaxRetries === undefined &&
+    options.providerRoundBackoffBaseSeconds === undefined &&
+    options.stallTimeoutMs === undefined &&
+    options.commandInterceptions === undefined
+      ? ""
+      : `  runtime:\n${options.commandInterceptions === undefined ? "" : `    commandInterceptions: ${JSON.stringify(options.commandInterceptions)}\n`}${options.providerMaxRetries === undefined ? "" : `    providerMaxRetries: ${String(options.providerMaxRetries)}\n`}${options.providerRoundBackoffBaseSeconds === undefined ? "" : `    providerRoundBackoffBaseSeconds: ${String(options.providerRoundBackoffBaseSeconds)}\n`}${options.stallTimeoutMs === undefined ? "" : `    stallTimeoutMs: ${String(options.stallTimeoutMs)}\n`}`) +
+    (worktreeSetup?.length
+      ? `  worktree:\n    setup:\n${worktreeSetup.map((step) => `      - ${JSON.stringify(step)}\n`).join("")}`
+      : "");
+  const canUseGoldenBootstrapped = !options.symlinkAuthoredRoot && !options.legacyReviewer && !options.openCell;
+  const canPreCreateTask =
+    canUseGoldenBootstrapped &&
+    !options.now &&
+    !options.identitySession &&
+    !options.authorizationCenter &&
+    !options.create &&
+    !options.worktreeSetup;
+  let packagePath = "";
+  if (canUseGoldenBootstrapped) {
+    const preCreatePreset = canPreCreateTask
+      ? artifactDelivery || hybridDelivery
+        ? "standard-task"
+        : "docs-task"
+      : null;
+    const tpl = await ensureReviewBootstrappedTemplate(repoId, harnessConfig(options.worktreeSetup), preCreatePreset);
+    copyTreeCow(tpl.dir, root);
+    packagePath = tpl.packagePath;
+  } else {
+    materializeReviewRepoTemplate(root);
+  }
   const launches: {
       prompt: string;
       instanceId: string;
@@ -292,7 +404,7 @@ export async function fixture(
     providerSessionStarted = false,
     launchAttempts = 0;
   const open = () =>
-    (options.openCell ?? openRepoCell)({
+    (options.openCell ?? (canUseGoldenBootstrapped ? openFencedRepoCell : openRepoCell))({
       repoId,
       rootDir: canonicalRoot(root),
       ownerId: "completion-review",
@@ -445,51 +557,41 @@ export async function fixture(
         };
       },
     });
-  if (options.symlinkAuthoredRoot) {
-    mkdirSync(options.symlinkAuthoredRoot, { recursive: true });
-    git(options.symlinkAuthoredRoot, "init", "-q", "-b", "main");
-    git(options.symlinkAuthoredRoot, "config", "user.name", "Test");
-    git(options.symlinkAuthoredRoot, "config", "user.email", "test@example.com");
-    git(options.symlinkAuthoredRoot, "commit", "--allow-empty", "-qm", "init ledger");
-    symlinkSync(options.symlinkAuthoredRoot, path.join(root, "harness"), "dir");
-  } else {
-    mkdirSync(path.join(root, "harness"), { recursive: true });
+  if (!canUseGoldenBootstrapped) {
+    if (options.symlinkAuthoredRoot) {
+      mkdirSync(options.symlinkAuthoredRoot, { recursive: true });
+      git(options.symlinkAuthoredRoot, "init", "-q", "-b", "main");
+      git(options.symlinkAuthoredRoot, "config", "user.name", "Test");
+      git(options.symlinkAuthoredRoot, "config", "user.email", "test@example.com");
+      git(options.symlinkAuthoredRoot, "commit", "--allow-empty", "-qm", "init ledger");
+      symlinkSync(options.symlinkAuthoredRoot, path.join(root, "harness"), "dir");
+    } else {
+      mkdirSync(path.join(root, "harness"), { recursive: true });
+    }
+    writeFileSync(path.join(root, "harness", "harness.yaml"), harnessConfig(options.worktreeSetup));
+    if (options.legacyReviewer) appendLegacyReviewerDeclaration(repoId, canonicalRoot(root));
   }
-  const harnessConfig = (worktreeSetup?: readonly string[]) =>
-    "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n" +
-    "settings:\n  defaultVertical: software/coding\n  defaultPreset: standard-task\n  defaultProfile: baseline\n" +
-    `  closeout:\n    profile: ${options.closeoutProfile ?? "strict"}\n` +
-    (options.providerMaxRetries === undefined &&
-    options.providerRoundBackoffBaseSeconds === undefined &&
-    options.stallTimeoutMs === undefined &&
-    options.commandInterceptions === undefined
-      ? ""
-      : `  runtime:\n${options.commandInterceptions === undefined ? "" : `    commandInterceptions: ${JSON.stringify(options.commandInterceptions)}\n`}${options.providerMaxRetries === undefined ? "" : `    providerMaxRetries: ${String(options.providerMaxRetries)}\n`}${options.providerRoundBackoffBaseSeconds === undefined ? "" : `    providerRoundBackoffBaseSeconds: ${String(options.providerRoundBackoffBaseSeconds)}\n`}${options.stallTimeoutMs === undefined ? "" : `    stallTimeoutMs: ${String(options.stallTimeoutMs)}\n`}`) +
-    (worktreeSetup?.length
-      ? `  worktree:\n    setup:\n${worktreeSetup.map((step) => `      - ${JSON.stringify(step)}\n`).join("")}`
-      : "");
-  writeFileSync(path.join(root, "harness", "harness.yaml"), harnessConfig(options.worktreeSetup));
-  if (options.legacyReviewer) appendLegacyReviewerDeclaration(repoId, canonicalRoot(root));
   let cell = await open();
   const run = (action: Parameters<typeof cell.run>[0]) => cell.run(action, owner);
-  let packagePath = "";
   let delivery = git(root, "rev-parse", "HEAD");
   if (!options.symlinkAuthoredRoot) {
-    const createOptions =
-      options.create?.taskClass === "work" && options.create.decisionRef === undefined
-        ? { ...options.create, decisionRef: await acceptedWorkDecision(cell, owner, taskId) }
-        : options.create;
-    const created = await run({
-      kind: "task-create",
-      taskId,
-      title: "Completion Review",
-      presetId: artifactDelivery || hybridDelivery ? "standard-task" : "docs-task",
-      ...createOptions,
-    });
-    assert.equal(created.outcome, "applied", JSON.stringify(created));
-    await waitForFixturePublication(cell, created.opId, owner);
-    packagePath = String((created as Record<string, unknown>).packagePath);
-    await realizeTaskPlanFixture(root, packagePath, (planPath) => run({ kind: "doc-submit", paths: [planPath] }));
+    if (!packagePath) {
+      const createOptions =
+        options.create?.taskClass === "work" && options.create.decisionRef === undefined
+          ? { ...options.create, decisionRef: await acceptedWorkDecision(cell, owner, taskId) }
+          : options.create;
+      const created = await run({
+        kind: "task-create",
+        taskId,
+        title: "Completion Review",
+        presetId: artifactDelivery || hybridDelivery ? "standard-task" : "docs-task",
+        ...createOptions,
+      });
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      await waitForFixturePublication(cell, created.opId, owner);
+      packagePath = String((created as Record<string, unknown>).packagePath);
+      await realizeTaskPlanFixture(root, packagePath, (planPath) => run({ kind: "doc-submit", paths: [planPath] }));
+    }
     assert.equal((await run({ kind: "task-start", taskId, executionId })).outcome, "applied");
     if (options.guiDelivery) {
       await cell.settlePendingMaterialization("GUI fixture delivery");
