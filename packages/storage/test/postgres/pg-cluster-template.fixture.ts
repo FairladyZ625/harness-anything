@@ -26,6 +26,7 @@ export interface DirLockOptions {
   readonly waitMs?: number;
   readonly pollMs?: number;
   readonly emptyGraceMs?: number;
+  readonly beforeStagingWrite?: () => void;
 }
 
 interface LockOwnerRecord {
@@ -252,12 +253,23 @@ export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, opti
   const token = randomUUID();
   const ownerPath = path.join(lockDir, `owner-${token}.json`);
   const stagingPath = path.join(lockDir, `staging-${token}.json`);
+  const throwTimeout = (detail: string): never => {
+    throw new Error(`Timed out after ${waitMs}ms waiting for PostgreSQL template lock ${lockDir} (${detail}).`);
+  };
+  const sleepBeforeRetry = async (detail: string): Promise<void> => {
+    if (Date.now() >= deadline) throwTimeout(detail);
+    await sleepSyncOrAsync(pollMs);
+    if (Date.now() >= deadline) throwTimeout(detail);
+  };
 
   for (;;) {
+    let createdLockDir = false;
     try {
       mkdirSync(lockDir, { recursive: false, mode: 0o700 });
+      createdLockDir = true;
       let finalized = false;
       try {
+        options.beforeStagingWrite?.();
         writeFileSync(stagingPath, JSON.stringify({ pid: process.pid, token, acquiredAt: Date.now() }), {
           mode: 0o600,
         });
@@ -271,17 +283,20 @@ export async function withDirLock<T>(lockDir: string, fn: () => Promise<T>, opti
       }
       break;
     } catch (error) {
-      if (errnoCode(error) !== "EEXIST") throw error;
-      const outcome = tryReclaimContendedLock(lockDir, emptyGraceMs);
-      if (outcome.action === "retry") continue;
-      if (Date.now() >= deadline) {
-        const ownerDetail =
-          outcome.livePid === undefined ? "an unowned lock directory" : `live process ${outcome.livePid}`;
-        throw new Error(
-          `Timed out after ${waitMs}ms waiting for PostgreSQL template lock ${lockDir} (${ownerDetail}).`,
-        );
+      const code = errnoCode(error);
+      if (createdLockDir && code === "ENOENT") {
+        await sleepBeforeRetry("lock directory reclaimed during acquisition");
+        continue;
       }
-      await sleepSyncOrAsync(pollMs);
+      if (code !== "EEXIST") throw error;
+      const outcome = tryReclaimContendedLock(lockDir, emptyGraceMs);
+      if (outcome.action === "retry") {
+        if (Date.now() >= deadline) throwTimeout("contended lock directory");
+        continue;
+      }
+      const ownerDetail =
+        outcome.livePid === undefined ? "an unowned lock directory" : `live process ${outcome.livePid}`;
+      await sleepBeforeRetry(ownerDetail);
     }
   }
   try {

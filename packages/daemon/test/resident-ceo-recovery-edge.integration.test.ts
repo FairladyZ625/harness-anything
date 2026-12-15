@@ -449,7 +449,7 @@ test(
       now: () => new Date(Date.now() + clockOffsetMs).toISOString(),
       runtimeDiscover: () => [h.installation],
     });
-    t.after(() => host.close());
+    h.track(() => host.close());
     await host.attachmentsSettled();
     await registerFixtureRuntimeInstance(host, repoId, auth, {
       instanceId: "codex-provider",
@@ -721,6 +721,13 @@ test(
   { timeout: 120_000 },
   async (t) => {
     const { repoId } = demotedFence;
+    let restartedEdge: Awaited<ReturnType<typeof openDaemonHost>> | undefined;
+    const closeRestartedEdge = async () => {
+      const target = restartedEdge;
+      restartedEdge = undefined;
+      await target?.close();
+    };
+    t.after(closeRestartedEdge);
     const stubDir = mkdtempSync(path.join(tmpdir(), "ha-resident-ceo-edge-stub-"));
     t.after(() => removeTempRepository(stubDir));
     const { installation, codexInstance } = makeEdgeCodexFixture(stubDir);
@@ -883,7 +890,7 @@ test(
       updatedAt: new Date(Date.now() + 5_000).toISOString(),
     }));
 
-    const restartedEdge = await openDaemonHost({
+    restartedEdge = await openDaemonHost({
       daemonId: "edge-daemon",
       userRoot: edge.edgeUser,
       runtimeDiscover: async () => [installation],
@@ -899,68 +906,72 @@ test(
           }),
       }),
     });
-    t.after(() => restartedEdge.close());
-    await restartedEdge.attachmentsSettled();
-    const recoveredSession = (await restartedEdge.awaitRuntimeSessions(
-      repoId,
-      { runtimeSessionIds: [settledWake.lastWake!.runtimeSessionId!], mode: "all" },
-      edgePersonAuth,
-    )) as {
-      readonly session?: { readonly runtimeSessionId?: string };
-      readonly settlement?: { readonly outcome?: string } | null;
-    };
-    assert.equal(recoveredSession.session?.runtimeSessionId, settledWake.lastWake!.runtimeSessionId);
-    assert.equal(recoveredSession.settlement?.outcome, "succeeded");
+    try {
+      await restartedEdge.attachmentsSettled();
+      const recoveredSession = (await restartedEdge.awaitRuntimeSessions(
+        repoId,
+        { runtimeSessionIds: [settledWake.lastWake!.runtimeSessionId!], mode: "all" },
+        edgePersonAuth,
+      )) as {
+        readonly session?: { readonly runtimeSessionId?: string };
+        readonly settlement?: { readonly outcome?: string } | null;
+      };
+      assert.equal(recoveredSession.session?.runtimeSessionId, settledWake.lastWake!.runtimeSessionId);
+      assert.equal(recoveredSession.settlement?.outcome, "succeeded");
 
-    const reconciled = await eventuallyValue(
-      async () => {
-        const status = await ceo(restartedEdge, "status");
-        assert.equal(status.ok, true, JSON.stringify(status));
-        const profile = status.profile as {
-          readonly persistentSessionId: string | null;
-          readonly lastWake: {
-            readonly wakeId: string;
-            readonly status: string;
-            readonly completedAt: string | null;
-            readonly detail: string | null;
-          } | null;
-        };
-        assert.notEqual(profile.lastWake?.status, "failed", JSON.stringify(profile.lastWake));
-        return profile.lastWake?.wakeId === "wake-interrupted-before-restart" && profile.lastWake.status === "succeeded"
-          ? profile
-          : null;
-      },
-      "restarted remote-edge daemon reconciles settled running wake",
-      15_000,
-    );
-    assert.equal(reconciled.persistentSessionId, "edge-ceo-session");
-    assert.ok(reconciled.lastWake?.completedAt, "reconciled wake must record completedAt");
+      const reconciled = await eventuallyValue(
+        async () => {
+          const status = await ceo(restartedEdge!, "status");
+          assert.equal(status.ok, true, JSON.stringify(status));
+          const profile = status.profile as {
+            readonly persistentSessionId: string | null;
+            readonly lastWake: {
+              readonly wakeId: string;
+              readonly status: string;
+              readonly completedAt: string | null;
+              readonly detail: string | null;
+            } | null;
+          };
+          assert.notEqual(profile.lastWake?.status, "failed", JSON.stringify(profile.lastWake));
+          return profile.lastWake?.wakeId === "wake-interrupted-before-restart" &&
+            profile.lastWake.status === "succeeded"
+            ? profile
+            : null;
+        },
+        "restarted remote-edge daemon reconciles settled running wake",
+        15_000,
+      );
+      assert.equal(reconciled.persistentSessionId, "edge-ceo-session");
+      assert.ok(reconciled.lastWake?.completedAt, "reconciled wake must record completedAt");
 
-    const answeredSecond = await eventuallyValue(
-      async () => {
-        const watch = await f.host.run(
-          repoId,
-          { kind: "peer-watch", once: true, replyTo: secondRequest.requestId },
-          localAuthFixture(),
-        );
-        const view = evidence(watch) as { request: PeerRequestV1 };
-        return view.request.state === "ANSWERED" ? view.request : null;
-      },
-      "center observes peer-reply ANSWERED after restart reconciliation",
-      10_000,
-    );
-    assert.equal(answeredSecond.reply?.structuredBody.claim, "recipient answered before Resident CEO recovery");
+      const answeredSecond = await eventuallyValue(
+        async () => {
+          const watch = await f.host.run(
+            repoId,
+            { kind: "peer-watch", once: true, replyTo: secondRequest.requestId },
+            localAuthFixture(),
+          );
+          const view = evidence(watch) as { request: PeerRequestV1 };
+          return view.request.state === "ANSWERED" ? view.request : null;
+        },
+        "center observes peer-reply ANSWERED after restart reconciliation",
+        10_000,
+      );
+      assert.equal(answeredSecond.reply?.structuredBody.claim, "recipient answered before Resident CEO recovery");
 
-    const chatAfterRestart = await ceo(restartedEdge, "chat", { message: "Chat after restart reconciliation" });
-    assert.equal(chatAfterRestart.ok, true, JSON.stringify(chatAfterRestart));
-    assert.equal(chatAfterRestart.response, "edge ceo assessment turn 3");
-    assert.ok(launchedArgs[2]?.includes("resume"), JSON.stringify(launchedArgs[2]));
-    assert.ok(launchedArgs[2]?.includes("edge-ceo-session"), JSON.stringify(launchedArgs[2]));
-    assert.equal((await ceo(restartedEdge, "stop")).ok, true);
-    const status = await ceo(restartedEdge, "status");
-    assert.equal((status.profile as { status: string }).status, "stopped");
-    assert.deepEqual(readCenterSwitchoverFence(edge.edgeUser, repoId), demotedFence);
-    assert.deepEqual(readWriterEpochRetirementSeal(edge.edgeUser, repoId), retirementSeal);
+      const chatAfterRestart = await ceo(restartedEdge, "chat", { message: "Chat after restart reconciliation" });
+      assert.equal(chatAfterRestart.ok, true, JSON.stringify(chatAfterRestart));
+      assert.equal(chatAfterRestart.response, "edge ceo assessment turn 3");
+      assert.ok(launchedArgs[2]?.includes("resume"), JSON.stringify(launchedArgs[2]));
+      assert.ok(launchedArgs[2]?.includes("edge-ceo-session"), JSON.stringify(launchedArgs[2]));
+      assert.equal((await ceo(restartedEdge, "stop")).ok, true);
+      const status = await ceo(restartedEdge, "status");
+      assert.equal((status.profile as { status: string }).status, "stopped");
+      assert.deepEqual(readCenterSwitchoverFence(edge.edgeUser, repoId), demotedFence);
+      assert.deepEqual(readWriterEpochRetirementSeal(edge.edgeUser, repoId), retirementSeal);
+    } finally {
+      await closeRestartedEdge();
+    }
   },
 );
 

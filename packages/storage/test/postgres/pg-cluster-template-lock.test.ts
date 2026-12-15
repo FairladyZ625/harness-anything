@@ -364,3 +364,143 @@ test("persistCachedRuntimeArtifacts and seedCachedRuntimeArtifacts copy installe
   assert.equal(existsSync(path.join(targetRuntime, "java", ".installed")), true);
   assert.equal(existsSync(path.join(targetRuntime, "java", "bin", "java")), true);
 });
+
+test("retries within deadline when empty lock dir is reclaimed between mkdirSync and staging write (ENOENT)", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pg-lock-enoent-retry-"));
+  t.after(() => removeTempRepository(root));
+  const lockDir = path.join(root, "template.lock");
+
+  let reclaimedOnce = false;
+  let entered = false;
+  await withDirLock(
+    lockDir,
+    async () => {
+      entered = true;
+    },
+    {
+      waitMs: 1_000,
+      pollMs: 5,
+      emptyGraceMs: 10,
+      beforeStagingWrite: () => {
+        if (reclaimedOnce) return;
+        reclaimedOnce = true;
+        rmdirSync(lockDir);
+      },
+    },
+  );
+  assert.equal(reclaimedOnce, true);
+  assert.equal(entered, true);
+  assert.equal(existsSync(lockDir), false);
+});
+
+test("does not swallow non-ENOENT or mkdirSync ENOENT errors and respects deadline under repeated lock dir reclaim", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pg-lock-enoent-bounds-"));
+  t.after(() => removeTempRepository(root));
+
+  // Missing parent directory causes mkdirSync itself to throw ENOENT; must fail immediately without entering staging.
+  let stagingEntered = false;
+  await assert.rejects(
+    withDirLock(
+      path.join(root, "missing-parent", "template.lock"),
+      async () => {
+        throw new Error("should not enter when parent directory is missing");
+      },
+      {
+        waitMs: 5_000,
+        pollMs: 50,
+        beforeStagingWrite: () => {
+          stagingEntered = true;
+        },
+      },
+    ),
+    { code: "ENOENT" },
+  );
+  assert.equal(stagingEntered, false);
+
+  // Non-ENOENT filesystem errors during staging must surface and clean up the empty lock directory.
+  const lockDir = path.join(root, "template.lock");
+  await assert.rejects(
+    withDirLock(
+      lockDir,
+      async () => {
+        throw new Error("should not enter on ENOSPC");
+      },
+      {
+        waitMs: 1_000,
+        pollMs: 5,
+        beforeStagingWrite: () => {
+          throw Object.assign(new Error("simulated disk full"), { code: "ENOSPC" });
+        },
+      },
+    ),
+    { code: "ENOSPC" },
+  );
+  assert.equal(existsSync(lockDir), false);
+
+  // Repeated external reclamation must terminate at deadline rather than spinning forever.
+  let attempts = 0;
+  await assert.rejects(
+    withDirLock(
+      lockDir,
+      async () => {
+        throw new Error("should not enter when lock dir is always reclaimed");
+      },
+      {
+        waitMs: 60,
+        pollMs: 10,
+        emptyGraceMs: 10,
+        beforeStagingWrite: () => {
+          attempts += 1;
+          rmdirSync(lockDir);
+        },
+      },
+    ),
+    /Timed out after 60ms waiting for PostgreSQL template lock/u,
+  );
+  assert.ok(attempts >= 1);
+  assert.equal(existsSync(lockDir), false);
+});
+
+test("does not acquire the lock on a retry after waitMs expires while still allowing immediate acquisition", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-pg-lock-deadline-boundary-"));
+  t.after(() => removeTempRepository(root));
+  const lockDir = path.join(root, "template.lock");
+
+  // Immediate acquisition must still succeed when the directory is initially available, even with waitMs: 0.
+  let immediateEntered = false;
+  await withDirLock(
+    lockDir,
+    async () => {
+      immediateEntered = true;
+    },
+    { waitMs: 0, pollMs: 5, emptyGraceMs: 10 },
+  );
+  assert.equal(immediateEntered, true);
+  assert.equal(existsSync(lockDir), false);
+
+  // Reclaim only on attempt 1 so a second attempt would immediately succeed if executed.
+  // Because pollMs > waitMs, waking from the ENOENT retry backoff crosses deadline and must time out instead of acquiring.
+  let attempts = 0;
+  let enteredAfterDeadline = false;
+  await assert.rejects(
+    withDirLock(
+      lockDir,
+      async () => {
+        enteredAfterDeadline = true;
+      },
+      {
+        waitMs: 50,
+        pollMs: 120,
+        emptyGraceMs: 10,
+        beforeStagingWrite: () => {
+          attempts += 1;
+          if (attempts === 1) rmdirSync(lockDir);
+        },
+      },
+    ),
+    /Timed out after 50ms waiting for PostgreSQL template lock .* \(lock directory reclaimed during acquisition\)\./u,
+  );
+  assert.equal(attempts, 1);
+  assert.equal(enteredAfterDeadline, false);
+  assert.equal(existsSync(lockDir), false);
+});
