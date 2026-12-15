@@ -3035,6 +3035,231 @@
         "value": "packages/gui/test/task-rework-gui.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/gui/test/gui-task-create.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 10 integration consolidation, task_628001eea6c8f9998019d5ac28)."
+      },
+      {
+        "value": "packages/daemon/test/access-teams.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/access-admin-authority.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/action-failure-explanation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-action-explain-contract.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/agenda-work-scope.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-surface.test.ts (all 4 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/agent-dispatch-context.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-action.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/agent-entities.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-declaration-migration.integration.test.ts (all 31 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/agent-runtime-instance-auth-probe.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-runtime-read-model.integration.test.ts (all 14 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/agent-scope.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-action.integration.test.ts (all 8 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/amend-review-digest.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/closeout-submit-holder.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/artifact-entity-action.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/archived-submission-artifact-read.integration.test.ts (all 10 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/artifact-only-submit.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/archived-submission-artifact-read.integration.test.ts (all 8 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/artifact-relation-endpoint.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/archived-submission-artifact-read.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/artifacts-gui-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/archived-submission-artifact-read.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/ask-agent-allowlist.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-runtime-read-model.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/ask-agent-conversation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-runtime-read-model.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/authored-wal-doc-sync.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/cloud-writer-shard.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/auto-poll-eligibility.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/backup-legacy-closeout.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/closeout-submit-holder.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/basebackup.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/cloud-writer-shard.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/builtin-sidebar-reads.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-surface.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/bundled-generic-agents.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/agent-declaration-migration.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/canonical-event-subscription.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/cloud-writer-shard.integration.test.ts (all 2 test case(s) and 1 subtest(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/claude-command-interception.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/executor-declaration-candidates.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/closeout-skeleton-submit.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/closeout-submit-holder.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/cloud-writer-native-concurrency.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/cloud-writer-shard.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/codex-callback-sandbox.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/executor-declaration-candidates.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/commitless-completion-gates.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/closeout-submit-holder.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/contained-path.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/executor-declaration-candidates.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/decision-review-independence.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/decision-provider.integration.test.ts (all 11 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/delegated-executor-ledger-ops.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/deleted-worktree-attach.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/edge-task-worktree.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/delivery-baseline-rework.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/closeout-submit-holder.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/device-login-notices.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/access-admin-authority.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/device-management.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/access-admin-authority.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/dispatch-advisory-edge.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/dispatch-archive-retention.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/dispatch-parent-session.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/dispatch-stream-sync-freeze.repro.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/doctor-relation-cycle-read-cost.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-read-cost.integration.test.mjs (all 2 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/edge-binding-health.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/edge-task-worktree.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/edge-replica-read-entries-scale.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/edge-task-worktree.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/edge-task-worktree-reclaim.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/edge-task-worktree.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/entity-durability-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-content-lifecycle.integration.test.ts (all 10 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/event-query.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/entity-action-explain-contract.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/execution-delegation-private.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-consumers.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/explain-collection-scale.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-read-cost.integration.test.mjs (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
       }
     ],
     "overBudgetFiles": []
