@@ -12,6 +12,7 @@ import path from "node:path";
 import { connect, createSecureContext, createServer as createTlsServer } from "node:tls";
 import test, { type TestContext } from "node:test";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
+import { consumeKnownError } from "@harness-anything/kernel";
 import { fleetBaseBackupTrace } from "@harness-anything/storage";
 import { AccessAdminService } from "../src/daemon-host/access-admin-service.ts";
 import {
@@ -39,7 +40,7 @@ import {
   readFleetRepositoryMetadataClient,
   requestFleetEdgeJoinStatusPinned,
 } from "../src/daemon-host/fleet/peer.ts";
-import { waitForFleetReplicaReady } from "../src/daemon-host/fleet/replica-sync.ts";
+import { waitForFleetReplicaReady, waitForFleetReplicaSequence } from "../src/daemon-host/fleet/replica-sync.ts";
 import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { EdgeJoinSshTunnelManager } from "../src/fleet-sync/fleet/edge-join-ssh-tunnel.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -1370,4 +1371,210 @@ test(
   "sync without manual trustAnchors auto-provisions candidate anchors and recovers when old center goes offline or moves",
   { timeout: 180_000 },
   (t) => runCenterSwitchoverRediscoveryPositiveTest(t),
+);
+
+async function listenReplicaStartSpyProxy(t: TestContext, root: string, centerPort: number) {
+  const tlsOptions = {
+      key: readFileSync(path.join(root, "tls.key")),
+      cert: readFileSync(path.join(root, "tls.crt")),
+    },
+    ca = readFileSync(path.join(root, "tls.crt")),
+    starts: Array<{ readonly daemonInstanceId?: string; readonly repoId: string }> = [],
+    startWaiters: Array<{ readonly count: number; readonly resolve: () => void }> = [],
+    activeSockets = new Set<import("node:net").Socket>();
+  let latestReplication: {
+    readonly client: import("node:net").Socket;
+    readonly upstream: import("node:net").Socket;
+    holdClose: boolean;
+    readonly upstreamClosed: Promise<void>;
+  } | null = null;
+  const server = createTlsServer(tlsOptions, (client) => {
+    const upstream = connect({ host: "127.0.0.1", port: centerPort, ca, servername: "localhost" });
+    activeSockets.add(client);
+    activeSockets.add(upstream);
+    const upstreamClosed = new Promise<void>((resolve) => {
+      upstream.once("close", () => {
+        activeSockets.delete(upstream);
+        resolve();
+      });
+    });
+    const session = { client, upstream, holdClose: false, upstreamClosed };
+    let pending = "";
+    client.on("data", (chunk: Buffer) => {
+      if (!upstream.destroyed) upstream.write(chunk);
+      pending += chunk.toString("utf8");
+      for (;;) {
+        const newline = pending.indexOf("\n");
+        if (newline < 0) break;
+        const line = pending.slice(0, newline).trim();
+        pending = pending.slice(newline + 1);
+        if (!line.startsWith("{")) continue;
+        try {
+          const parsed = JSON.parse(line) as { type?: unknown; repoId?: unknown; daemonInstanceId?: unknown };
+          if (parsed.type === "replica.start" && typeof parsed.repoId === "string") {
+            latestReplication = session;
+            starts.push({
+              repoId: parsed.repoId,
+              ...(typeof parsed.daemonInstanceId === "string" ? { daemonInstanceId: parsed.daemonInstanceId } : {}),
+            });
+            for (let i = startWaiters.length - 1; i >= 0; i -= 1) {
+              if (starts.length >= startWaiters[i]!.count) {
+                const [waiter] = startWaiters.splice(i, 1);
+                waiter!.resolve();
+              }
+            }
+          }
+        } catch (error) {
+          consumeKnownError(error);
+        }
+      }
+    });
+    upstream.on("data", (chunk: Buffer) => {
+      if (!client.destroyed) client.write(chunk);
+    });
+    const closeUpstreamIfNotHeld = () => {
+      activeSockets.delete(client);
+      if (!session.holdClose && !upstream.destroyed) upstream.destroy();
+    };
+    client.on("end", closeUpstreamIfNotHeld);
+    client.on("close", closeUpstreamIfNotHeld);
+    client.on("error", closeUpstreamIfNotHeld);
+    upstream.on("error", () => {
+      if (!client.destroyed) client.destroy();
+    });
+    upstream.on("close", () => {
+      if (!client.destroyed) client.destroy();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    for (const socket of activeSockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  return {
+    port: (server.address() as { port: number }).port,
+    starts,
+    waitForStarts: (count: number) =>
+      starts.length >= count
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => startWaiters.push({ count, resolve })),
+    holdCurrentReplicationUpstreamClose: () => {
+      assert.ok(latestReplication, "expected an active replication stream to hold open");
+      latestReplication.holdClose = true;
+      return { upstreamClosed: latestReplication.upstreamClosed };
+    },
+  };
+}
+
+test(
+  "config-triggered replica sync restart reuses daemonInstanceId for immediate takeover while distinct hosts stay mutually exclusive",
+  { timeout: 180_000 },
+  async (t) => {
+    const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+    const proxy = await listenReplicaStartSpyProxy(t, f.root, f.center.port);
+    const e1Failures: Array<{ readonly code?: string; readonly error?: string }> = [];
+    const e1 = await fleetEdgeHostFixture(t, f, {
+      name: "edge-one",
+      centerPort: proxy.port,
+      writeEdgeConfig: false,
+      recordLifecycle: (entry) => {
+        if (entry.event === "replica_sync_failed") {
+          e1Failures.push({
+            code: typeof entry.code === "string" ? entry.code : undefined,
+            error: typeof entry.error === "string" ? entry.error : undefined,
+          });
+        }
+      },
+    });
+    const { schema: _schema, waitTimeoutMs: _wait, ...connection } = e1.config;
+    let rpcId = 200;
+    const edgeSync = async (payload: Record<string, unknown>) => {
+      rpcId += 1;
+      const response = await e1.rpc.handle({
+        jsonrpc: "2.0",
+        id: rpcId,
+        method: "daemon.fleet.edge.sync",
+        params: { payload: { ...payload, workspaceRoot: e1.edgeRoot, timeoutMs: 30_000 } },
+      });
+      assert.ok(response && !Array.isArray(response) && "result" in response, JSON.stringify(response));
+      return response.result as Record<string, unknown>;
+    };
+
+    const first = await edgeSync(connection);
+    assert.equal(first.ok, true, JSON.stringify(first));
+    await proxy.waitForStarts(1);
+    const firstInstanceId = proxy.starts[0]?.daemonInstanceId;
+    assert.equal(typeof firstInstanceId, "string");
+    assert.ok(firstInstanceId && firstInstanceId.length > 0);
+
+    // Keep the outgoing center-side replication socket open across client abort to simulate a
+    // half-open TCP teardown race when config change restarts runFleetReplicaSync.
+    const held = proxy.holdCurrentReplicationUpstreamClose();
+    const second = await edgeSync({ ...connection, quotaBytes: connection.quotaBytes * 2 });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    await proxy.waitForStarts(2);
+    const secondInstanceId = proxy.starts[1]?.daemonInstanceId;
+    assert.equal(
+      secondInstanceId,
+      firstInstanceId,
+      "config-triggered restart within the same openDaemonHost must reuse daemonInstanceId",
+    );
+    await held.upstreamClosed;
+    assert.deepEqual(
+      e1Failures.filter(
+        (entry) =>
+          entry.code === "replica_duplicate_connection" || entry.error?.includes("replica_duplicate_connection"),
+      ),
+      [],
+      "same-host config restart must not trigger replica_duplicate_connection",
+    );
+
+    // A distinct openDaemonHost instance for the same nodeId must allocate a distinct
+    // daemonInstanceId and remain rejected by duplicate-connection protection while e1 is live.
+    let resolveDuplicate!: () => void;
+    const duplicateObserved = new Promise<void>((resolve) => {
+      resolveDuplicate = resolve;
+    });
+    const e2Failures: string[] = [];
+    const e2 = await fleetEdgeHostFixture(t, f, {
+      name: "edge-dup",
+      centerPort: proxy.port,
+      recordLifecycle: (entry) => {
+        if (entry.event === "replica_sync_failed") {
+          const message = String(entry.error ?? "");
+          e2Failures.push(message);
+          if (message.includes("replica_duplicate_connection")) resolveDuplicate();
+        }
+      },
+    });
+    await proxy.waitForStarts(3);
+    const distinctInstanceId = proxy.starts[2]?.daemonInstanceId;
+    assert.equal(typeof distinctInstanceId, "string");
+    assert.notEqual(
+      distinctInstanceId,
+      firstInstanceId,
+      "distinct openDaemonHost instances must send distinct daemonInstanceIds",
+    );
+    await duplicateObserved;
+    assert.ok(
+      e2Failures.some((message) => message.includes("replica_duplicate_connection")),
+      `expected duplicate connection rejection on distinct host, got: ${JSON.stringify(e2Failures)}`,
+    );
+    assert.equal(e2.config.nodeId, e1.config.nodeId);
+
+    const created = await f.command("center-node", {
+      kind: "task-create",
+      taskId: "synced-after-dup",
+      title: "Synced After Dup",
+    });
+    assert.equal(created.outcome, "applied", JSON.stringify(created));
+    const seq = (created as { readonly replicationSequence?: number }).replicationSequence;
+    assert.equal(typeof seq, "number");
+    await waitForFleetReplicaSequence(
+      { viewRoot: e1.viewRoot, repoId: "lease-repo", nodeId: "node-one" },
+      seq!,
+      AbortSignal.timeout(30_000),
+    );
+  },
 );
