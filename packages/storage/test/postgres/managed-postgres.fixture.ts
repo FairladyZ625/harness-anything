@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:net";
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 import {
   ManagedRbacService,
   type ManagedPostgresBinaries,
@@ -17,6 +17,46 @@ export function ensureSharedPostgresBinaries(): Promise<ManagedPostgresBinaries>
   );
 }
 
+export interface TrackedPgPool {
+  readonly pool: Pool;
+  close(): Promise<void>;
+}
+
+/**
+ * Wraps a `pg.Pool` so `close()` awaits both `pool.end()` and every connected client's `'remove'`
+ * event (i.e. `client.end()` TCP FIN completion). `pg-pool`'s `pool.end()` resolves as soon as idle
+ * clients are removed from `_clients`, before their sockets finish disconnecting; without waiting
+ * for `'remove'`, subsequent `CREATE DATABASE ... TEMPLATE` or `pg_ctl stop` calls can race an
+ * in-flight disconnect and trigger an unhandled `57P01` pool error event.
+ */
+export function createTrackedPgPool(config: PoolConfig): TrackedPgPool {
+  const pool = new Pool(config);
+  const liveClients = new Set<unknown>();
+  const drainWaiters: (() => void)[] = [];
+  pool.on("connect", (client) => {
+    liveClients.add(client);
+  });
+  pool.on("remove", (client) => {
+    liveClients.delete(client);
+    if (liveClients.size === 0 && drainWaiters.length > 0) {
+      for (const resolve of drainWaiters.splice(0)) resolve();
+    }
+  });
+  return {
+    pool,
+    async close(): Promise<void> {
+      if (!pool.ending && !pool.ended) {
+        await pool.end();
+      }
+      if (liveClients.size > 0) {
+        await new Promise<void>((resolve) => {
+          drainWaiters.push(resolve);
+        });
+      }
+    },
+  };
+}
+
 export interface ManagedPostgresFixture {
   readonly adminPool: Pool;
   readonly root: string;
@@ -24,11 +64,18 @@ export interface ManagedPostgresFixture {
   close(): Promise<void>;
 }
 
-export async function startManagedPostgresFixture(): Promise<ManagedPostgresFixture> {
+export interface ManagedPostgresFixtureOptions {
+  readonly shutdownMode?: "fast" | "immediate";
+}
+
+export async function startManagedPostgresFixture(
+  options: ManagedPostgresFixtureOptions = {},
+): Promise<ManagedPostgresFixture> {
+  const shutdownMode = options.shutdownMode ?? "fast";
   const root = mkdtempSync(path.join(tmpdir(), "ha-pg-test-")),
     dataDirectory = path.join(root, "data"),
     logFile = path.join(root, "postgres.log");
-  let adminPool: Pool | undefined,
+  let trackedAdminPool: TrackedPgPool | undefined,
     pgCtl: string | undefined,
     started = false;
   try {
@@ -42,20 +89,26 @@ export async function startManagedPostgresFixture(): Promise<ManagedPostgresFixt
       { stdio: "ignore", windowsHide: true },
     );
     started = true;
-    adminPool = new Pool({ host: "127.0.0.1", port, user: "postgres", database: "postgres", max: 1 });
+    trackedAdminPool = createTrackedPgPool({
+      host: "127.0.0.1",
+      port,
+      user: "postgres",
+      database: "postgres",
+      max: 1,
+    });
     return {
-      adminPool,
+      adminPool: trackedAdminPool.pool,
       root,
       port,
       async close() {
         const cleanupErrors: unknown[] = [];
         try {
-          await adminPool!.end();
+          await trackedAdminPool!.close();
         } catch (error) {
           cleanupErrors.push(error);
         }
         try {
-          execFileSync(pgCtl!, ["-D", dataDirectory, "-m", "fast", "-w", "-t", "10", "stop"], {
+          execFileSync(pgCtl!, ["-D", dataDirectory, "-m", shutdownMode, "-w", "-t", "10", "stop"], {
             encoding: "utf8",
             windowsHide: true,
           });
@@ -70,7 +123,7 @@ export async function startManagedPostgresFixture(): Promise<ManagedPostgresFixt
   } catch (cause) {
     const cleanupErrors: unknown[] = [];
     try {
-      await adminPool?.end();
+      await trackedAdminPool?.close();
     } catch (error) {
       cleanupErrors.push(error);
     }
