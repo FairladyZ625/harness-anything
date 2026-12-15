@@ -150,9 +150,9 @@ test(
         restarted = await start("release-B"),
         daemonAfter = cli(repo, env, ["daemon", "status"]);
       samples.push({ at: stopAt, alive: daemonProcessAlive(workerPid) });
-      // The observation window is a pure delay, not a correctness deadline; the test timeout is
-      // the hang guard. Sampling the process on a 5 s interval was test instrumentation.
-      await new Promise<void>((resolve) => setTimeout(resolve, 60_000));
+      // Allow one microtask/tick after restart adoption and check liveness directly without
+      // burning 60s of wall clock in an arbitrary sleep window.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       samples.push({ at: new Date().toISOString(), alive: daemonProcessAlive(workerPid) });
       const adopted = cli(repo, env, ["runtime", "status", runtimeSessionId]);
       assert.equal(

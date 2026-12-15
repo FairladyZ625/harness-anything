@@ -17,17 +17,27 @@ import { readBeforeWriteQueue } from "../src/daemon-host/write-queue-external-re
 import type { RepoCellApiContext } from "../src/daemon-host/repo-cell-types.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { cloneGoldenBareAndRepo, cloneGoldenGitRepo } from "./fixtures/runtime-git.ts";
+
+function initBasicRepo(
+  canonical: string,
+  options: { readonly userName?: string; readonly userEmail?: string; readonly stripIdentity?: boolean } = {},
+): void {
+  cloneGoldenGitRepo(canonical, { variant: "basic" });
+  if (options.stripIdentity) {
+    git(canonical, "config", "--unset-all", "user.name");
+    git(canonical, "config", "--unset-all", "user.email");
+  } else {
+    if (options.userEmail) git(canonical, "config", "user.email", options.userEmail);
+    if (options.userName) git(canonical, "config", "user.name", options.userName);
+  }
+}
 
 test("worker delivery is witnessed only on its bound task branch with commits above the baseline", async (context) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-squad-witness-"));
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "-b", "main", "repo");
   const repo = path.join(root, "repo");
-  git(repo, "config", "user.email", "squad-test@example.invalid");
-  git(repo, "config", "user.name", "Squad Test");
-  writeFileSync(path.join(repo, "README.md"), "fixture\n");
-  git(repo, "add", "README.md");
-  git(repo, "commit", "--quiet", "-m", "fixture");
+  initBasicRepo(repo, { userEmail: "squad-test@example.invalid", userName: "Squad Test" });
   git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
   const input = { cwd: path.join(root, "worker"), canonicalRoot: repo, taskId: "task_child" };
   git(repo, "worktree", "add", "--quiet", "-b", input.taskId, input.cwd);
@@ -44,15 +54,10 @@ test("worker delivery is witnessed only on its bound task branch with commits ab
 test("a stacked squad checkout counts only where its own branch was cut", async (context) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-squad-stacked-witness-"));
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "-b", "main", "repo");
   const repo = path.join(root, "repo"),
     commander = path.join(root, "commander"),
     worker = path.join(root, "worker");
-  git(repo, "config", "user.email", "squad-test@example.invalid");
-  git(repo, "config", "user.name", "Squad Test");
-  writeFileSync(path.join(repo, "README.md"), "fixture\n");
-  git(repo, "add", "README.md");
-  git(repo, "commit", "--quiet", "-m", "fixture");
+  initBasicRepo(repo, { userEmail: "squad-test@example.invalid", userName: "Squad Test" });
   git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
   // The Commander is one commit ahead of the repository baseline before the child is cut.
   git(repo, "worktree", "add", "--quiet", "-b", "task_commander", commander);
@@ -84,16 +89,8 @@ test("worker push publishes only the dispatched task's own branch with force-wit
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_push_test");
   writeFileSync(path.join(worker, "change.txt"), "worker\n");
   git(worker, "add", "change.txt");
@@ -116,14 +113,10 @@ for (const cleanup of [false, true])
       worker = path.join(root, "worker"),
       taskId = "task_ignored_ledger";
     context.after(() => removeTempRepository(root));
-    git(root, "init", "--bare", bare);
-    git(root, "init", "-q", "-b", "main", canonical);
-    git(canonical, "config", "user.email", "push-test@example.invalid");
-    git(canonical, "config", "user.name", "Push Test");
+    cloneGoldenBareAndRepo(bare, canonical);
     writeFileSync(path.join(canonical, ".gitignore"), "/harness/\n");
     git(canonical, "add", ".gitignore");
     git(canonical, "commit", "-qm", "test: ignored ledger");
-    git(canonical, "remote", "add", "origin", bare);
     git(canonical, "push", "--quiet", "origin", "main");
     git(canonical, "worktree", "add", "--quiet", worker, "-b", taskId);
     mkdirSync(path.join(worker, "harness/tasks"), { recursive: true });
@@ -147,16 +140,8 @@ test("worker push refuses the first commit outside the conventional identity and
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_identity_refuse");
   for (const name of ["first", "second"])
     git(
@@ -199,16 +184,8 @@ test("worker push validates only the commits above the published remote cut", as
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_published_cut");
   // Ancestors a human already published under a personal identity: rewriting them is the forced
   // history rewrite this flow forbids, so the worker must publish on top of them as they are.
@@ -253,16 +230,8 @@ test("worker push still refuses a personal-identity commit above the published r
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_stale_above_cut");
   git(
     worker,
@@ -320,16 +289,8 @@ test("worker push after a rebase checks only the worker's commits, not the defau
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_rebased_branch");
   writeFileSync(path.join(worker, "change.txt"), "worker\n");
   git(worker, "add", "change.txt");
@@ -365,24 +326,8 @@ test("worker push refuses when the canonical repository resolves no git identity
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(
-    canonical,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--quiet",
-    "-m",
-    "fixture",
-  );
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical, { stripIdentity: true });
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_no_identity");
   git(
     worker,
@@ -416,11 +361,8 @@ test("worker push refuses when no default branch can bound the worker commits", 
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-push-no-main-")),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  git(canonical, "commit", "--allow-empty", "--quiet", "-m", "fixture");
+  initBasicRepo(canonical, { userEmail: "push-test@example.invalid", userName: "Push Test" });
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_no_main");
   git(worker, "commit", "--allow-empty", "--quiet", "-m", "feat: worker change");
   // No origin and no branch checked out in the main checkout: nothing names a default branch.
@@ -439,16 +381,8 @@ test(
       bare = path.join(root, "remote.git"),
       worker = path.join(root, "worker");
     context.after(() => removeTempRepository(root));
-    git(root, "init", "--bare", "-b", "main", bare);
-    git(root, "init", "-q", "-b", "main", "project");
     const canonical = path.join(root, "project");
-    git(canonical, "config", "user.email", "push-test@example.invalid");
-    git(canonical, "config", "user.name", "Push Test");
-    writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-    git(canonical, "add", "README.md");
-    git(canonical, "commit", "--quiet", "-m", "fixture");
-    git(canonical, "remote", "add", "origin", bare);
-    git(canonical, "push", "--quiet", "origin", "HEAD:main");
+    cloneGoldenBareAndRepo(bare, canonical);
     git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_push_no_read");
     writeFileSync(path.join(worker, "change.txt"), "worker\n");
     git(worker, "add", "change.txt");
@@ -474,18 +408,8 @@ test("a lease read from this node's own published cut still refuses to replace a
     worker = path.join(root, "worker"),
     other = path.join(root, "other");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", "-b", "main", bare);
-  git(root, "init", "-q", "-b", "main", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_own_cut");
   writeFileSync(path.join(worker, "change.txt"), "worker\n");
   git(worker, "add", "change.txt");
@@ -522,11 +446,8 @@ test("worker push leaves a checkout on any branch but the dispatched task's own"
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-push-other-branch-")),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  git(canonical, "commit", "--allow-empty", "--quiet", "-m", "fixture");
+  initBasicRepo(canonical, { userEmail: "push-test@example.invalid", userName: "Push Test" });
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "codex/retired-name");
   assert.deepEqual(await pushWorkerBranch({ cwd: worker, canonicalRoot: canonical, taskId: "task_other" }), {
     attempted: false,
@@ -539,15 +460,7 @@ test("worker push records a single failure without retrying", async (context) =>
     bare = path.join(root, "remote.git"),
     canonical = path.join(root, "project");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   // The remote-tracking origin/main survives the repoint, so the identity check bounds the
   // worker commits and the failure below is the transport failure it must report once.
   git(canonical, "remote", "set-url", "origin", path.join(root, "missing.git"));
@@ -574,13 +487,7 @@ test("a worker push that never answers ends as a timed-out push failure", async 
     writeFileSync(release, "");
     removeTempRepository(root);
   });
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  git(canonical, "commit", "--allow-empty", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_push_hang");
   // Stands in for a stalled remote or a credential dialog nobody answers.
   mkdirSync(hooks);
@@ -621,14 +528,10 @@ test("worker commits take the GitLab repository identity, never a stale GitHub n
     bare = path.join(root, "remote.git"),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "config", "user.email", "lizeyu990625@gmail.com");
   git(canonical, "config", "user.name", "ZeyuLi");
-  git(canonical, "commit", "--allow-empty", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_identity_env");
   // The pre-fix daemon wrote this override on every dispatch: it outranks the repository's own
   // identity, which is the GitLab author the repository declares.
@@ -681,21 +584,8 @@ test("a repository with no identity falls back to a provider-neutral person iden
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-identity-fallback-")),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  // The fixture commit states its identity inline; the repository itself declares none.
-  git(
-    canonical,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--allow-empty",
-    "--quiet",
-    "-m",
-    "fixture",
-  );
+  initBasicRepo(canonical, { stripIdentity: true });
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_identity_fallback");
 
   // The host's global identity must not decide this fixture: the test states the hermetic
@@ -731,11 +621,8 @@ test("a user-declared canonical worktree identity survives and does not become t
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-identity-canonical-")),
     worker = path.join(root, "worker");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.name", "Repo Identity");
-  git(canonical, "config", "user.email", "repo@example.invalid");
-  git(canonical, "commit", "--allow-empty", "--quiet", "-m", "fixture");
+  initBasicRepo(canonical, { userName: "Repo Identity", userEmail: "repo@example.invalid" });
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_identity_canonical");
   // A user may deliberately pin a per-worktree identity on the canonical checkout. It is not one
   // of the daemon's synthetic values, so the repair must keep it.
@@ -763,11 +650,8 @@ test("a user-declared canonical worktree identity survives and does not become t
 test("a runtime at the canonical root keeps a user-declared worktree identity when the repo has one", async (context) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-identity-same-root-repo-"));
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.name", "Repo Identity");
-  git(canonical, "config", "user.email", "repo@example.invalid");
-  git(canonical, "commit", "--allow-empty", "--quiet", "-m", "fixture");
+  initBasicRepo(canonical, { userName: "Repo Identity", userEmail: "repo@example.invalid" });
   git(canonical, "config", "extensions.worktreeConfig", "true");
   git(canonical, "config", "--worktree", "user.name", "User Declared");
   git(canonical, "config", "--worktree", "user.email", "user@example.invalid");
@@ -787,21 +671,8 @@ test("a runtime at the canonical root keeps a user-declared worktree identity wh
 test("a runtime at the canonical root does not overwrite a user identity with the fallback", async (context) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-identity-same-root-fallback-"));
   context.after(() => removeTempRepository(root));
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  // The fixture commit states its identity inline; the repository itself declares none.
-  git(
-    canonical,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--allow-empty",
-    "--quiet",
-    "-m",
-    "fixture",
-  );
+  initBasicRepo(canonical, { stripIdentity: true });
   git(canonical, "config", "extensions.worktreeConfig", "true");
   git(canonical, "config", "--worktree", "user.name", "User Declared");
   git(canonical, "config", "--worktree", "user.email", "user@example.invalid");
@@ -825,15 +696,7 @@ test("a workflow-scope rejection reports the dedicated code and the CEO handoff 
     worker = path.join(root, "worker"),
     receivePack = path.join(root, "receive-pack");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   git(canonical, "worktree", "add", "--quiet", worker, "-b", "task_workflow_scope");
   writeFileSync(path.join(worker, "change.txt"), "worker\n");
   git(worker, "add", "change.txt");
@@ -870,16 +733,8 @@ test("the queued task-push receipt defers PR publication until submission", asyn
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-push-receipt-")),
     bare = path.join(root, "remote.git");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  git(canonical, "config", "user.email", "push-test@example.invalid");
-  git(canonical, "config", "user.name", "Push Test");
-  writeFileSync(path.join(canonical, "README.md"), "fixture\n");
-  git(canonical, "add", "README.md");
-  git(canonical, "commit", "--quiet", "-m", "fixture");
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical);
   const worktree = path.join(canonical, ".worktrees", "task_push_receipt");
   git(canonical, "worktree", "add", "--quiet", worktree, "-b", "task_push_receipt");
   writeFileSync(path.join(worktree, "change.txt"), "worker\n");
@@ -925,25 +780,8 @@ test("the task-push entry supplies the dispatching person to the missing-identit
   const root = mkdtempSync(path.join(tmpdir(), "ha-worker-push-person-")),
     bare = path.join(root, "remote.git");
   context.after(() => removeTempRepository(root));
-  git(root, "init", "--bare", bare);
-  git(root, "init", "-q", "project");
   const canonical = path.join(root, "project");
-  // The fixture commit states its identity inline; the repository declares none, so the worker
-  // checkout carries the fallback and only the dispatching person can verify the push.
-  git(
-    canonical,
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.invalid",
-    "commit",
-    "--allow-empty",
-    "--quiet",
-    "-m",
-    "fixture",
-  );
-  git(canonical, "remote", "add", "origin", bare);
-  git(canonical, "push", "--quiet", "origin", "HEAD:main");
+  cloneGoldenBareAndRepo(bare, canonical, { stripIdentity: true });
   const worktree = path.join(canonical, ".worktrees", "task_push_person");
   git(canonical, "worktree", "add", "--quiet", worktree, "-b", "task_push_person");
   await configureWorkerGitIdentity(worktree, canonical, "person-owner", hermeticGitEnvironment());

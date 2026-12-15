@@ -23,7 +23,7 @@ test(
       create: { presetId: "standard-task" },
       identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
-      providerRoundBackoffBaseSeconds: 1,
+      providerRoundBackoffBaseSeconds: 0,
     });
     try {
       await f.install(null);
@@ -215,7 +215,7 @@ test(
       closeoutProfile: "standard",
       identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
-      providerRoundBackoffBaseSeconds: 1,
+      providerRoundBackoffBaseSeconds: 0,
       symlinkAuthoredRoot: externalHarness,
     });
     try {
@@ -298,7 +298,7 @@ test(
       create: { presetId: "standard-task" },
       identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
-      providerRoundBackoffBaseSeconds: 1,
+      providerRoundBackoffBaseSeconds: 0,
     });
     try {
       await f.install(null);

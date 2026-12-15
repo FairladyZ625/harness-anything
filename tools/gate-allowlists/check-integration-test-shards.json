@@ -1542,6 +1542,56 @@
         "reason": "Decision dec_3F31A2184E7777459444545963/CH5 consolidates legacy gate test into tools/ontology/mutation-parity.test.ts."
       },
       {
+        "value": "packages/daemon/test/runtime-node-load-resume.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-node-load.integration.test.ts; all F2 resume load assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-archive-owner-update.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-review-terminal-recovery.integration.test.ts; all owner-amended/original archive assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-command-interception-dispatch.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-review-terminal-recovery.integration.test.ts; all command interception assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-allowlist-initialization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-prelaunch-selection.integration.test.ts; all allowlist assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-tier-store.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-prelaunch-selection.integration.test.ts; all instance tier persistence assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-temp-writer-bridge.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-exit-proxy.integration.test.ts; all writer bridge reclaim assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-exit-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-exit-proxy.integration.test.ts; all denied settlement and logout claim assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-incident-dismiss.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-dispatch-evidence.integration.test.ts; all incident dismiss assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-spend-cap.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-dispatch-evidence.integration.test.ts; all spend-cap termination assertions preserved 1:1."
+      },
+      {
+        "value": "packages/daemon/test/runtime-handoff-resolved-home.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/runtime-handoff-product.integration.test.ts via shared fixtures/runtime-handoff.ts; resolved provider directory assertions preserved 1:1."
+      },
+      {
         "value": "packages/daemon/test/fleet-host-write-forward.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/fleet-authored-write-forward.integration.test.ts under dec_3F31A2184E7777459444545963/CH6; all 3 test cases and assertions preserved verbatim."

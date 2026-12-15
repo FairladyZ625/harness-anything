@@ -2,7 +2,7 @@
 import { waitForArrival, watchDirectoryArrival, watchFileArrival } from "../../../tools/fixtures/event-arrival.ts";
 import { signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -44,13 +44,60 @@ test(
       userRoot,
       createConvenienceLinks: false,
     });
+    const claudeReleaseFile = path.join(parent, "claude-release");
     const installations = (["claude", "codex"] as const).map((kindId) => {
-        const executablePath = writeProviderStub(
-          path.join(parent, `${kindId}-stub.mjs`),
-          kindId,
-          undefined,
-          kindId === "claude" ? 1_000 : 40,
-        );
+        const executablePath =
+          kindId === "claude"
+            ? writeProviderExecutable(
+                path.join(parent, "claude-stub.mjs"),
+                `import fs from "node:fs";
+const auth = process.argv[2] === "auth" || process.argv[2] === "login";
+if (auth) process.exit(0);
+if (!(process.argv.includes("--output-format") && process.argv.includes("stream-json") && process.argv.includes("--verbose"))) process.exit(9);
+const prompt = fs.readFileSync(0, "utf8");
+if (prompt === "permission-denied") {
+  process.stdout.write([
+    JSON.stringify({ type: "system", subtype: "init", session_id: "claude-provider-session" }),
+    JSON.stringify({ type: "assistant", session_id: "claude-provider-session", message: { content: [{ type: "tool_use", id: "denied-write", name: "Write", input: { file_path: "/tmp/outside", content: "denied" } }] } }),
+    JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: "claude-provider-session", result: "write denied", permission_denials: [{ tool_name: "Write", tool_use_id: "denied-write" }] }),
+  ].join("\\n") + "\\n");
+} else {
+  const emit = (line) => console.log(JSON.stringify(line));
+  emit({ type: "system", subtype: "init", session_id: "claude-provider-session" });
+  emit({
+    type: "assistant",
+    session_id: "claude-provider-session",
+    message: {
+      content: [
+        { type: "text", text: "claude live content" },
+        { type: "tool_use", id: "write-1", name: "Write", input: { file_path: "result.txt", content: "written" } },
+      ],
+    },
+  });
+  const finish = () => {
+    if (!fs.existsSync(${JSON.stringify(claudeReleaseFile)})) return;
+    watcher.close();
+    emit({
+      type: "user",
+      session_id: "claude-provider-session",
+      tool_use_result: { type: "create", filePath: "result.txt" },
+      message: { content: [{ type: "tool_result", tool_use_id: "write-1", content: "created" }] },
+    });
+    emit({
+      type: "result",
+      subtype: "success",
+      is_error: false,
+      session_id: "claude-provider-session",
+      result: "claude final result",
+      permission_denials: [],
+    });
+  };
+  const watcher = fs.watch(${JSON.stringify(parent)}, finish);
+  finish();
+}
+`,
+              )
+            : writeProviderStub(path.join(parent, `${kindId}-stub.mjs`), kindId, undefined, 1);
         return {
           installationId: `installation-${kindId}`,
           kindId,
@@ -120,9 +167,19 @@ test(
           assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
           // Keep Claude active while its first message is already buffered so it covers the attach
           // response's replay path; Codex continues to cover live notifications after attachment.
-          if (kindId === "claude") await new Promise((resolve) => setTimeout(resolve, 2_000));
+          if (kindId === "claude") {
+            await waitForArrival(async () => {
+              const stream = readDispatchStream(root, receipt.dispatchId);
+              return stream?.records.some(
+                (record) => record.kind === "provider_event" && record.event?.type === "assistant",
+              )
+                ? true
+                : null;
+            }, watchDirectoryArrival(parent));
+          }
           const frames: Record<string, unknown>[] = [],
             attached = await rpcAttach(host, auth, repoId, String(receipt.runtimeSessionId), frames);
+          if (kindId === "claude") writeFileSync(claudeReleaseFile, "release\n");
           try {
             await waitForArrival(
               async () =>
