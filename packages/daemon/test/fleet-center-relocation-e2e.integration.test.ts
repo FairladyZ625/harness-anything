@@ -234,6 +234,10 @@ test(
       );
       assert.equal(localMoved.outcome, "op_rejected", JSON.stringify(localMoved));
       assert.equal(localMoved.code, "CENTER_MOVED", JSON.stringify(localMoved));
+      await restartedOldCenter.close();
+      restartedOldCenter = null;
+      await oldCenter.closeHost(restartedOldHost);
+      restartedOldHost = null;
       const imported = await relocateFleetCenter(
         [
           "fleet",
@@ -309,6 +313,7 @@ test(
         port: 0,
         bind: "127.0.0.1",
         replicaDiskQuotaBytes: 64 * 1024 * 1024,
+        replicationSnapshotWarmEnabled: false,
         authenticate: (nodeId, credential) => credential === `secret-${nodeId}`,
         nodeOwner: oldCenter.owners.nodeOwner,
         verifyHuman: oldCenter.owners.verifyHuman,
@@ -476,10 +481,6 @@ test(
       newCenter = null;
       await newHost.close();
       newHost = null;
-      await restartedOldCenter.close();
-      restartedOldCenter = null;
-      await oldCenter.closeHost(restartedOldHost);
-      restartedOldHost = null;
       await forkCenter.close();
       await fork.closeHost(forkHost);
 
