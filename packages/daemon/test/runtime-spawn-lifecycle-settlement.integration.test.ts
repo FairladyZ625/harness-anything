@@ -1,27 +1,32 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
-import { consumeKnownError, type AgentDefinitionSnapshot } from "@harness-anything/kernel";
-import { type RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
-import { appendRuntimeWorkerRecord, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
-import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import test, { describe } from "node:test";
+import { pathToFileURL } from "node:url";
+import { type AgentDefinitionSnapshot, consumeKnownError } from "@harness-anything/kernel";
 import {
+  cmdShellInvocation,
   makeTaskEventReader,
   makeTaskProjection,
   openPersistentWriterEpoch,
   readLedgerWriterEpoch,
   type WriterEpochFenceDescriptor,
 } from "@harness-anything/storage";
-import { launchExitNotification } from "../src/daemon-host/runtime-spawn.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
+import { appendRuntimeWorkerRecord, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
+import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { RuntimeProcessStartRejected } from "../src/daemon-host/runtime-spawn-process.ts";
+import { launchExitNotification } from "../src/daemon-host/runtime-spawn.ts";
+import { git, installation, installationFixture } from "./fixtures/runtime-ingress.ts";
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
+import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
+import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 
 function dispatchText(root: string, dispatchId: string): string {
   const stream = readDispatchStream(root, dispatchId);
@@ -44,8 +49,6 @@ async function stopFixtureGroup(child: ReturnType<typeof spawn>): Promise<void> 
   child.kill("SIGKILL");
   await exited;
 }
-import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const definition: AgentDefinitionSnapshot = {
   schema: "agent-definition-snapshot/v1",
@@ -59,13 +62,6 @@ const definition: AgentDefinitionSnapshot = {
   endpointKind: "custom",
   baseUrlHash: "sha256:289d412cd8961bf0",
   authMode: "api-key",
-};
-const installation: RuntimeInstallationWitness = {
-  installationId: definition.installationId,
-  kindId: definition.kindId,
-  executablePath: "/opt/witnessed/codex",
-  version: "1.0.0",
-  observedAt: "2026-08-14T00:00:00.000Z",
 };
 
 test(
@@ -1686,18 +1682,96 @@ async function eventuallyValue<T>(read: () => T | null | Promise<T | null>, sign
   }
 }
 
-function installationFixture(kindId: "claude" | "codex", executablePath: string): RuntimeInstallationWitness {
-  return {
-    installationId: `installation-${kindId}`,
-    kindId,
-    executablePath,
-    // Each kind reports its own version frame; a Claude witness carrying the Codex version
-    // is below the declared Claude floor and would be refused before launch.
-    version: kindId === "claude" ? "2.1.305 (Claude Code)" : "1.0.0",
-    observedAt: "2026-08-19T00:00:00.000Z",
-  };
-}
+// Consolidated verbatim from packages/daemon/test/runtime-worker-detachment.integration.test.ts
+describe("runtime-worker-detachment", () => {
+  test(
+    "a launcher can exit while its detached runtime host continues",
+    {
+      skip: process.platform === "win32" ? "requires POSIX detached process-group semantics" : false,
+      timeout: 60_000,
+    },
+    async () => {
+      const parent = mkdtempSync(path.join(tmpdir(), "ha-detached-runtime-"));
+      const dispatchId = "dispatch_111111111111111111111111";
+      const streamRoot = path.join(parent, ".harness", "runtime", "dispatches");
+      mkdirSync(streamRoot, { recursive: true });
+      writeFileSync(path.join(streamRoot, `${dispatchId}.jsonl`), "{}\n");
+      const script = path.join(parent, "launcher.mjs");
+      const moduleUrl = pathToFileURL(path.resolve("packages/daemon/src/daemon-host/runtime-spawn-process.ts")).href;
+      writeFileSync(
+        script,
+        `import { launchNative } from ${JSON.stringify(moduleUrl)};\nimport { watch, existsSync } from "node:fs";\nconst ready = ${JSON.stringify(path.join(parent, "provider-ready"))};\nconst runtime = launchNative({ executablePath: process.execPath, args: ["-e", 'process.stdin.resume(); process.stdin.once("end", () => require("fs").writeFileSync(process.argv[1], "ready")); setInterval(() => {}, 1000)', ready], env: process.env, cwd: ${JSON.stringify(parent)}, prompt: "hold" }, { rootDir: ${JSON.stringify(parent)}, dispatchId: ${JSON.stringify(dispatchId)} });\nawait new Promise(resolve => { const watcher = watch(${JSON.stringify(parent)}, () => { if (existsSync(ready)) { watcher.close(); resolve(); } }); if (existsSync(ready)) { watcher.close(); resolve(); } });\nprocess.stdout.write(String(runtime.pid) + "\\n");\n`,
+      );
+      const launcher = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "pipe"] });
+      let workerPid = 0;
+      try {
+        const [chunk] = await once(launcher.stdout!, "data");
+        workerPid = Number(String(chunk).trim());
+        assert.ok(workerPid > 0);
+        const closed = once(launcher, "exit");
+        const [code] = await closed;
+        assert.equal(code, 0);
+        assert.doesNotThrow(() => process.kill(workerPid, 0));
+      } finally {
+        launcher.kill("SIGKILL");
+        if (workerPid) terminateWorker(workerPid);
+        removeTempRepository(parent);
+      }
+    },
+  );
 
-function git(root: string, ...args: string[]): void {
-  execFileSync("git", ["-C", root, ...args]);
-}
+  function terminateWorker(pid: number): void {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+});
+
+// Consolidated verbatim from packages/daemon/test/runtime-spawn-windows-cmd.integration.test.ts
+describe("runtime-spawn-windows-cmd", () => {
+  // The only environment that can adjudicate cmd.exe's two parsing layers (cmd /c plus the
+  // batch %* re-parse inside an npm-style shim) is real Windows; the encoder's contract is
+  // pinned cross-platform in kernel/test/store/cmd-command-line.test.ts.
+  const windowsOnly =
+    process.platform === "win32" ? false : "requires cmd.exe batch argument semantics through a .cmd shim";
+
+  test(
+    "a hostile prompt rides through a .cmd shim verbatim without executing commands",
+    { skip: windowsOnly },
+    async () => {
+      const parent = mkdtempSync(path.join(tmpdir(), "ha-%PATH%-"));
+      try {
+        const received = path.join(parent, "argv.json"),
+          marker = path.join(parent, "injected.txt"),
+          shim = writeProviderExecutable(
+            path.join(parent, "hostile-stub.mjs"),
+            `import { writeFileSync } from "node:fs";\nwriteFileSync(process.env.STUB_ARGV, JSON.stringify(process.argv.slice(2)));\n`,
+          ),
+          // If cmd ever executed part of this argument, `echo` would create the marker file.
+          hostile = `say " & echo pwned > ${marker} & " and %PATH% and ^`,
+          invocation = cmdShellInvocation(shim, ["--prompt", hostile], process.env);
+        assert.equal(invocation.windowsVerbatimArguments, true);
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(invocation.command, invocation.args, {
+            cwd: parent,
+            env: { ...process.env, STUB_ARGV: received },
+            stdio: ["ignore", "ignore", "pipe"],
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+          });
+          child.stderr?.setEncoding("utf8");
+          child.stderr?.on("data", (chunk: string) => process.stderr.write(chunk));
+          child.once("error", reject);
+          child.once("close", () => resolve());
+        });
+        const argv = JSON.parse(readFileSync(received, "utf8")) as string[];
+        assert.deepEqual(argv, ["--prompt", hostile]);
+        assert.equal(existsSync(marker), false, "no part of the prompt may execute as a cmd command");
+      } finally {
+        removeTempRepository(parent);
+      }
+    },
+  );
+});
