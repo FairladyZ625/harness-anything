@@ -134,11 +134,7 @@ import { acquireBaseBackupForRepo, createBaseBackupQueue } from "../../fleet-syn
 import { SNAPSHOT_SLOT_COUNT } from "./basebackup-guard.ts";
 import { createReplicationWakeHub } from "./replication-wakeup.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "./forwarding-intent.ts";
-import {
-  fleetErrorCode,
-  sendCenterMovedReplicaFailure,
-  sendCenterMovedReplicaReject,
-} from "./center-listener-errors.ts";
+import { fleetErrorCode, sendReplicationAuthFault } from "./center-listener-errors.ts";
 import { centerSqliteBaseBackupCacheDirectory } from "./center-sqlite-basebackup-cache.ts";
 import { awaitWithSignal, bindTlsServer, closeFleetListenerResources } from "./center-listener-async.ts";
 import { fleetFrameBusinessOutcome } from "./frame-business-outcome.ts";
@@ -696,29 +692,28 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     control?: ReplicationSessionControl,
   ) => {
     const replicaKeyForNode = { nodeId, repoId: frame.repoId },
-      supportsCenterMovedDetails = frame.capabilities?.includes(CENTER_MOVED_DETAILS_CAPABILITY) ?? false;
+      supportsCenterMovedDetails = frame.capabilities?.includes(CENTER_MOVED_DETAILS_CAPABILITY) ?? false,
+      centerBuildCommit = daemonBuildStamp().commit;
     control?.setPhase("authorizing");
     replicaStatus.recordActivity(replicaKeyForNode, "authorizing");
+    const authFault = (error: unknown, onReject: boolean): Promise<never> =>
+      sendReplicationAuthFault({
+        peer,
+        error,
+        onReject,
+        centerBuildCommit,
+        taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+        includeCenterMovedDetails: supportsCenterMovedDetails,
+        control,
+      });
     let readerProfile: { personId: string; nodeId: string };
     try {
       ({ readerProfile } = await admitReplica(nodeId, frame.repoId, accessToken));
       signal.throwIfAborted();
       nodeAdmission.assertOpen(nodeId);
     } catch (error) {
-      if (error instanceof FleetFault && error.code === "authorization_denied") {
-        await peer.send({ type: "replica.resync", reason: "authorization_denied" });
-        throw error;
-      }
-      await sendCenterMovedReplicaReject({
-        peer,
-        error,
-        centerBuildCommit: daemonBuildStamp().commit,
-        taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
-        includeCenterMovedDetails: supportsCenterMovedDetails,
-      });
-      throw error;
+      return await authFault(error, true);
     }
-    const centerBuildCommit = daemonBuildStamp().commit;
     replicaStatus.recordActivity(replicaKeyForNode, "preparing_replica");
     if ((frame.taskEventShapeVersion ?? 0) < TASK_EVENT_SHAPE_COMPAT_VERSION) {
       const failure = {
@@ -803,10 +798,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           writerEpoch.assert(frame.repoId, owned.epoch, owned.holderId);
           await admitReplica(nodeId, frame.repoId, currentAccessToken);
         } catch (error) {
-          if (error instanceof FleetFault && error.code === "authorization_denied")
-            await peer.send({ type: "replica.resync", reason: "authorization_denied" });
-          await sendCenterMovedReplicaFailure({ peer, error, includeCenterMovedDetails: supportsCenterMovedDetails });
-          throw error;
+          return await authFault(error, false);
         }
       },
       read: async (after: import("@harness-anything/storage").ReplicationPosition) => {
