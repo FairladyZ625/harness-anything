@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import { BroadcastChannel, getEnvironmentData, Worker } from "node:worker_threads";
-import { openDaemonMemoryLedger, labelWorkerMemory } from "../src/writer-cell/daemon-diagnostics-memory.ts";
+import {
+  openDaemonMemoryLedger,
+  observeWorkerMemory,
+  labelWorkerMemory,
+} from "../src/writer-cell/daemon-diagnostics-memory.ts";
 
 test("memory ledger sums isolate heaps and external without adding its arrayBuffers subset", async () => {
   const ledger = openDaemonMemoryLedger(),
@@ -225,3 +229,31 @@ test(
     }
   },
 );
+
+test("closing memory ledger or worker observer makes subsequent sample() a safe no-op", async () => {
+  const ledger = openDaemonMemoryLedger();
+  const channelName = getEnvironmentData("harness-daemon-memory-ledger") as string;
+  const remote = new BroadcastChannel(channelName);
+  const parentChild = fakeWorker(99_999, "repo-writer");
+  const main = { rss: 1, heapTotal: 1, heapUsed: 1, external: 0, arrayBuffers: 0 };
+  try {
+    process.emit("worker", parentChild as unknown as Worker);
+    remote.postMessage({
+      parent: 99_999,
+      isolates: [{ threadId: 99_997, role: "nested-memory", sampledAt: null, heap: null, sampleError: null }],
+    });
+    await until(async () => (ledger.snapshot(main).workers.active === 2 ? true : null));
+  } finally {
+    parentChild.emit("exit", 0);
+    remote.close();
+    ledger.close();
+  }
+  assert.doesNotThrow(() => ledger.sample());
+
+  const nonRoot = observeWorkerMemory(channelName);
+  const child = fakeWorker(99_998, "repo-writer");
+  process.emit("worker", child as unknown as Worker);
+  child.emit("exit", 0);
+  nonRoot.close();
+  assert.doesNotThrow(() => nonRoot.sample());
+});

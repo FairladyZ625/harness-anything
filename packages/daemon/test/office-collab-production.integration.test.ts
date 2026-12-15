@@ -12,6 +12,7 @@ import {
   type AgentDefinitionSnapshot,
 } from "@harness-anything/kernel";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
+import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/event-arrival.ts";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
@@ -28,6 +29,16 @@ import { serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 import { registerBootstrappedDaemonRepo, registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+
+async function waitForRepoAttached(endpoint: string, rootDir: string, repoId: string): Promise<void> {
+  await waitForArrival(async () => {
+    const status = await requestDaemonJsonRpcAt(endpoint, "daemon.status", {}, 1000, 30_000);
+    assert.notEqual(status.ok, false, JSON.stringify(status));
+    const row = (status.repos as JsonObject[])?.find((repo) => repo.repoId === repoId);
+    assert.notEqual(row?.state, "unavailable", JSON.stringify(status));
+    return row?.state === "attached" ? true : null;
+  }, watchDirectoryArrival(rootDir));
+}
 
 test(
   "CLI vertical list enumerates builtin verticals, links to preset list, and office/collab dispatches bundled roles through production daemon and GUI catalog",
@@ -86,6 +97,7 @@ for (const frame of [
       });
     assert.ok("stop" in daemon);
     stop = daemon.stop;
+    await waitForRepoAttached(daemon.endpoint, root, repoId);
 
     const rpc = (method: string, params: JsonObject) =>
         requestDaemonJsonRpcAt(daemon.endpoint, method, params, 1000, 30_000),
@@ -575,6 +587,7 @@ for (const frame of [
       });
       assert.ok("stop" in started);
       stop = started.stop;
+      await waitForRepoAttached(started.endpoint, root, repoId);
       return started;
     };
 
@@ -1026,6 +1039,7 @@ for (const frame of [
       });
     assert.ok("stop" in daemon);
     stop = daemon.stop;
+    await waitForRepoAttached(daemon.endpoint, root, repoId);
 
     const rpc = (method: string, params: JsonObject) =>
         requestDaemonJsonRpcAt(daemon.endpoint, method, params, 1000, 30_000),
@@ -1329,6 +1343,7 @@ for (const frame of [
       });
       assert.ok("stop" in started);
       stop = started.stop;
+      await waitForRepoAttached(started.endpoint, root, repoId);
       return started;
     };
     const cliEnvFor = (endpoint: string) => ({
@@ -1612,6 +1627,7 @@ test(
     });
     assert.ok("stop" in daemon);
     stop = daemon.stop;
+    await waitForRepoAttached(daemon.endpoint, root, repoId);
 
     const rpc = (method: string, params: JsonObject) =>
         requestDaemonJsonRpcAt(daemon.endpoint, method, params, 1000, 30_000),

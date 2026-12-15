@@ -116,6 +116,7 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
     if (channel || !channelName || closed) return;
     channel = new BroadcastChannel(channelName);
     channel.onmessage = ({ data }: { data: Inventory | "sample" }) => {
+      if (closed) return;
       if (data === "sample") {
         if (!isLedgerRoot) refresh();
         return;
@@ -162,7 +163,7 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
         .getHeapStatistics()
         .then(
           (heap) => {
-            if (!children.has(worker)) return;
+            if (closed || !children.has(worker)) return;
             row.heap = {
               heapTotal: heap.total_heap_size,
               heapUsed: heap.used_heap_size,
@@ -173,7 +174,7 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
             sendInventory();
           },
           (error: unknown) => {
-            if (!children.has(worker)) return;
+            if (closed || !children.has(worker)) return;
             row.sampleError = error instanceof Error ? error.message : String(error);
             sendInventory();
           },
@@ -183,6 +184,7 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
     }
   };
   const created = (worker: Worker): void => {
+    if (closed) return;
     if (!isLedgerRoot) attachChannel();
     let churnRole = normalizeWorkerRole(workerRoles.get(worker) ?? worker.threadName),
       exited = false;
@@ -196,15 +198,17 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
     };
     children.set(worker, row);
     workerRoleSync.set(worker, (nextRawRole: string) => {
+      if (closed || exited) return;
       row.role = nextRawRole;
       const nextRole = normalizeWorkerRole(nextRawRole);
-      if (exited || nextRole === churnRole) return;
+      if (nextRole === churnRole) return;
       recordRoleDelta(churnRole, -1, 0);
       recordRoleDelta(nextRole, 1, 0);
       churnRole = nextRole;
       sendInventory();
     });
     worker.once("exit", () => {
+      if (closed) return;
       exited = true;
       recordRoleDelta(churnRole, 0, 1);
       children.delete(worker);
@@ -219,6 +223,7 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
   }
   return {
     sample: () => {
+      if (closed) return;
       if (hasRemoteObserver) channel?.postMessage("sample");
       refresh();
     },
@@ -309,6 +314,7 @@ export function observeWorkerMemory(channelName = getEnvironmentData(channelKey)
       closed = true;
       process.off("worker", created);
       channel?.close();
+      channel = null;
     },
   };
 }
