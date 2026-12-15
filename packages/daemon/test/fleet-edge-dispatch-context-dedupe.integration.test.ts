@@ -163,6 +163,18 @@ test(
     );
     writeFileSync(includedConfig, "");
 
+    // Wait for both center_task_start and the first runtime's exit archive/outcome to settle
+    // before committing directly to fixture.repo, so we never race the center Git follower's HEAD lock.
+    await fixture.host.awaitRuntimeSessions(
+      fixture.subject.repoId,
+      { runtimeSessionIds: [String(first.runtimeSessionId)] },
+      { ...fixture.auth, connectionSignal: t.signal },
+    );
+    await fixture.host.settleMaterialization(
+      fixture.subject.repoId,
+      "settle center_task_start and first runtime publication before advancing center repo",
+    );
+
     // Negative control 2: when a clean edge root checkout is behind origin, consecutive dispatches
     // on the same runtime must still reject tracked edits and untracked files within the 60s TTL.
     writeFileSync(path.join(fixture.repo, "center-advance.txt"), "advance\n");

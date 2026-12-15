@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,16 +11,88 @@ import type { ManagedRbacLifecycleEvent } from "@harness-anything/authorization/
 import { managedShutdownFixture, type ManagedShutdownFixtureOptions } from "./managed-rbac-shutdown.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
-async function availablePort() {
+// Allocate from 20_000..31_999 (below Linux 32768..60999 and macOS/Windows 49152..65535
+// ephemeral ranges) with a pid-seeded advancing cursor, holding all servers in the batch open
+// simultaneously so concurrent test processes cannot steal a port between probe and bind.
+const NON_EPHEMERAL_BASE = 20_000;
+const NON_EPHEMERAL_SPAN = 12_000;
+let nextPortOffset = (process.pid * 131) % NON_EPHEMERAL_SPAN;
+
+let cachedCenterTlsCert: { readonly cert: Buffer; readonly key: Buffer } | null = null;
+
+function writeCachedCenterTlsCert(certFile: string, keyFile: string): void {
+  if (!cachedCenterTlsCert) {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "ha-rbac-tls-cache-"));
+    try {
+      const tmpCert = path.join(tempDir, "test.crt"),
+        tmpKey = path.join(tempDir, "test.key");
+      execFileSync(
+        "openssl",
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-keyout",
+          tmpKey,
+          "-out",
+          tmpCert,
+          "-subj",
+          "/CN=center.example.test",
+          "-days",
+          "1",
+          "-addext",
+          "subjectAltName=DNS:center.example.test,IP:127.0.0.1",
+        ],
+        { stdio: "ignore" },
+      );
+      cachedCenterTlsCert = { cert: readFileSync(tmpCert), key: readFileSync(tmpKey) };
+    } finally {
+      removeTempRepository(tempDir);
+    }
+  }
+  writeFileSync(certFile, cachedCenterTlsCert.cert);
+  writeFileSync(keyFile, cachedCenterTlsCert.key);
+  chmodSync(keyFile, 0o600);
+}
+
+async function tryReservePort(port: number): Promise<ReturnType<typeof createServer> | null> {
   const server = createServer();
-  server.listen(0, "127.0.0.1");
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.once("listening", resolve);
+  return new Promise((resolve) => {
+    const onError = () => {
+      server.removeAllListeners();
+      resolve(null);
+    };
+    server.once("error", onError);
+    server.listen(port, "127.0.0.1", () => {
+      server.removeListener("error", onError);
+      resolve(server);
+    });
   });
-  const { port } = server.address() as { port: number };
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
+}
+
+async function allocateManagedPorts(count: number): Promise<number[]> {
+  const servers: ReturnType<typeof createServer>[] = [],
+    ports: number[] = [];
+  try {
+    let attempts = 0;
+    while (ports.length < count) {
+      if (attempts >= NON_EPHEMERAL_SPAN) throw new Error("Could not allocate enough non-ephemeral loopback ports");
+      const candidate = NON_EPHEMERAL_BASE + (nextPortOffset % NON_EPHEMERAL_SPAN);
+      nextPortOffset = (nextPortOffset + 1) % NON_EPHEMERAL_SPAN;
+      attempts += 1;
+      if (ports.includes(candidate)) continue;
+      const server = await tryReservePort(candidate);
+      if (server) {
+        ports.push(candidate);
+        servers.push(server);
+      }
+    }
+    return ports;
+  } finally {
+    await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  }
 }
 
 async function exchange(port: number) {
@@ -65,39 +137,20 @@ async function createManagedRoot() {
   const root = mkdtempSync(path.join(tmpdir(), "ha-rbac-supervision-")),
     bin = path.join(root, "rbac", "runtime", "postgres", "bin"),
     data = path.join(root, "rbac", "data", "postgres"),
-    healthPort = await availablePort(),
-    listener = {
-      address: "127.0.0.1",
-      hostname: "center.example.test",
-      port: await availablePort(),
-      certificateFile: path.join(root, "test.crt"),
-      certificateKeyFile: path.join(root, "test.key"),
-    };
+    certificateFile = path.join(root, "test.crt"),
+    certificateKeyFile = path.join(root, "test.key");
   mkdirSync(bin, { recursive: true });
   mkdirSync(data, { recursive: true });
   writeFileSync(path.join(bin, process.platform === "win32" ? "postgres.exe" : "postgres"), "fixture");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      listener.certificateKeyFile,
-      "-out",
-      listener.certificateFile,
-      "-subj",
-      "/CN=center.example.test",
-      "-days",
-      "1",
-      "-addext",
-      "subjectAltName=DNS:center.example.test,IP:127.0.0.1",
-    ],
-    { stdio: "ignore" },
-  );
-  chmodSync(listener.certificateKeyFile, 0o600);
+  writeCachedCenterTlsCert(certificateFile, certificateKeyFile);
+  const [healthPort, listenerPort, postgresPort, managementPort] = await allocateManagedPorts(4),
+    listener = {
+      address: "127.0.0.1",
+      hostname: "center.example.test",
+      port: listenerPort,
+      certificateFile,
+      certificateKeyFile,
+    };
   writeFileSync(
     path.join(root, "rbac", "config.json"),
     JSON.stringify({
@@ -105,8 +158,8 @@ async function createManagedRoot() {
       url: `http://127.0.0.1:${healthPort}`,
       realm: "harness",
       clientId: "harness-center",
-      postgresPort: await availablePort(),
-      managementPort: await availablePort(),
+      postgresPort,
+      managementPort,
       listener,
     }),
   );

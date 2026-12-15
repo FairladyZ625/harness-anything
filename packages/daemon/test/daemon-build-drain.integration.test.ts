@@ -239,7 +239,7 @@ test(
       userRoot = path.join(parent, "user"),
       repoId = "bind-before-attach",
       attachmentGate = deferred<void>(),
-      attachmentStarted = deferred<void>();
+      cellOpening = deferred<ReturnType<typeof openBootstrappedRepoCell>>();
     let daemon: RunningDaemon | undefined,
       attachmentReleased = false;
     initializeRepo(rootDir, repoId);
@@ -252,13 +252,22 @@ test(
           userRoot,
           endpoint: localUserDaemonEndpoint(userRoot, repoId),
           openCell: async (input) => {
-            attachmentStarted.resolve();
+            // Open the writer before requesting the write so attachmentGate.resolve() publishes
+            // immediately instead of racing waitForWarming's 5s window under 2-vCPU CI load.
+            const opening = openBootstrappedRepoCell({
+              ...input,
+              onStatus: (status) => {
+                if (attachmentReleased || status.state === "warming") input.onStatus?.(status);
+              },
+            });
+            cellOpening.resolve(opening);
+            const cell = await opening;
             await attachmentGate.promise;
-            return openBootstrappedRepoCell(input);
+            return cell;
           },
         }),
       );
-      await attachmentStarted.promise;
+      await cellOpening.promise;
       const status = await requestDaemonJsonRpcAt(daemon.endpoint, "daemon.status", {}, 2_000, 2_000);
       assert.equal((status.repos as { readonly state: string }[])[0]?.state, "warming");
       assert.match(String(status.summary), /attaching 0\/1/u);
@@ -272,7 +281,8 @@ test(
       await waitForQueuedTaskCreate(daemon.endpoint, repoId, "running", queuedWrite);
       attachmentReleased = true;
       attachmentGate.resolve();
-      assert.equal((await queuedWrite).outcome, "applied");
+      const queuedReceipt = await queuedWrite;
+      assert.equal(queuedReceipt.outcome, "applied", JSON.stringify(queuedReceipt));
 
       const events = readDaemonLifecycleRecords(userRoot, repoId).map((record) => record.event);
       assert.ok(events.indexOf("socket_bound") < events.indexOf("repo_attach_started"), JSON.stringify(events));
@@ -523,7 +533,8 @@ test(
       assert.equal(existsSync(daemon.endpoint), true);
       attachmentReleased = true;
       attachmentGate.resolve();
-      assert.equal((await queuedWrite).outcome, "applied");
+      const queuedReceipt = await queuedWrite;
+      assert.equal(queuedReceipt.outcome, "applied", JSON.stringify(queuedReceipt));
       await superseded.promise;
       assert.equal(readDaemonPid(userRoot, repoId), null);
       assert.equal(existsSync(daemon.endpoint), false);
