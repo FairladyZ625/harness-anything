@@ -1,10 +1,69 @@
 import { consumeKnownError } from "@harness-anything/kernel";
+import type { RepoCellStatus } from "./repo-cell-types.ts";
+import { watermarkCutForStatus } from "./watermark-read-cache.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
+
+const mapDelete = Map.prototype.delete;
+const AUTO_POLL_TTL_MS = 60_000;
+// A thousand idle nodes must not evict one another every polling round. Keep
+// hydrated task snapshots and dispatch payloads on a separate, smaller budget.
+const MAX_EMPTY_POLLS = 2_048;
+const MAX_LOADED_POLLS = 64;
+
+export function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  if (!cache.has(key)) return undefined;
+  const value = cache.get(key)!;
+  mapDelete.call(cache, key);
+  cache.set(key, value);
+  return value;
+}
+
+export function lruSet<V>(cache: Map<string, V>, key: string, value: V, maxEntries: number): void {
+  if (cache.has(key)) mapDelete.call(cache, key);
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    mapDelete.call(cache, oldestKey);
+  }
+}
+
+/** Host-owned cache. Only reuse reads bracketed by the same published, fully projected writer cut. */
+export function createAutoPollCache<T>(empty: (value: T) => boolean) {
+  type Entry = { value: T; started: number; until: number };
+  const idle = new Map<string, Entry>();
+  const loaded = new Map<string, Entry>();
+  return (status: () => RepoCellStatus, scope: string, nowMs: number) => {
+    const keyFor = (state: RepoCellStatus) => {
+      const cut = watermarkCutForStatus(state);
+      if (!cut || state.ledgerRevision !== cut.watermark || state.queueDepth !== 0) return null;
+      return JSON.stringify([state.repoId, cut.generation, cut.watermark, scope]);
+    };
+    const state = status();
+    const key = keyFor(state);
+    const entry = key === null ? undefined : (lruGet(idle, key) ?? lruGet(loaded, key));
+    return {
+      hit: entry && nowMs >= entry.started && nowMs < entry.until ? entry.value : undefined,
+      store(value: T, expiresAtMs: number, revision: number | null) {
+        const until = Math.min(nowMs + AUTO_POLL_TTL_MS, expiresAtMs);
+        if (key === null || !(until > nowMs) || revision !== state.ledgerRevision || key !== keyFor(status())) return;
+        const small = empty(value);
+        mapDelete.call(small ? loaded : idle, key);
+        lruSet(
+          small ? idle : loaded,
+          key,
+          { value, started: nowMs, until },
+          small ? MAX_EMPTY_POLLS : MAX_LOADED_POLLS,
+        );
+      },
+    };
+  };
+}
 
 export type NodeAutoDispatchKind = "review" | "rework";
 
 export type NodeAutoDispatchQuery =
-  | { readonly kind: "node"; readonly nodeId: string }
+  | { readonly kind: "node"; readonly nodeId: string; readonly principalScope?: string }
   | { readonly kind: "center-review-fallback" };
 
 export interface NodeAutoDispatchCandidate {

@@ -1,4 +1,6 @@
-import { consumeKnownError } from "@harness-anything/kernel";
+import { consumeKnownError, parseAssignmentExpiry, type SettingsV1 } from "@harness-anything/kernel";
+import type { NodeAutoClaimTaskBasis } from "./node-auto-claim-basis.ts";
+import type { RepoCell, RepoCellAutoClaimAssignment } from "./repo-cell-types.ts";
 import { observeDaemonOperation } from "./daemon-operation.ts";
 import { randomUUID } from "node:crypto";
 import { readNodeAutoClaimPolicy, type NodeAutoClaimPolicy } from "./node-auto-claim-config.ts";
@@ -23,6 +25,51 @@ export interface NodeAutoClaimAssignment {
 export interface NodeAutoClaimCandidate {
   readonly taskId: string;
   readonly autoAssignment: NodeAutoClaimAssignment | null;
+}
+
+/** Private read-pool metadata. The Fleet reply exposes only candidates and activeTaskIds. */
+export type AutoClaimAssignments = readonly RepoCellAutoClaimAssignment[] & {
+  poll?: {
+    readonly revision: number | null;
+    readonly heldAttempts: readonly {
+      readonly attempt: { readonly task: { readonly taskId: string } };
+      readonly policy: {
+        readonly capacity: import("@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts").DispatchReservationState;
+      };
+    }[];
+  };
+};
+
+// Keep permission decisions, provider handles and credentials out of the cache. A warm poll
+// still resolves the claimant's task-start permissions and current team memberships.
+export type NodeAutoClaimPoll = {
+  readonly cell: RepoCell;
+  readonly activeTaskIds: readonly string[];
+} & (
+  | { readonly basis: null }
+  | {
+      readonly basis: NodeAutoClaimTaskBasis;
+      readonly settings: SettingsV1;
+      readonly assignments: AutoClaimAssignments;
+    }
+);
+
+export function claimPollExpiry(
+  assignments: AutoClaimAssignments,
+  nowMs: number,
+  basis?: NodeAutoClaimTaskBasis,
+): number {
+  let until = Infinity;
+  // Even a non-matching assignment may open up under "startable" when it expires.
+  for (const { relation } of assignments) {
+    const expiry = Date.parse(parseAssignmentExpiry(relation.rationale) ?? "");
+    if (expiry > nowMs) until = Math.min(until, expiry);
+  }
+  for (const row of basis?.candidates.rows ?? []) {
+    const expiry = Date.parse(row.snapshot.lease?.expiresAt ?? "");
+    if (expiry > nowMs) until = Math.min(until, expiry);
+  }
+  return until;
 }
 
 export interface NodeAutoClaimSnapshot {

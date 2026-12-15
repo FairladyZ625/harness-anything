@@ -171,7 +171,14 @@ function buildAutoClaimScaleFixture(options: {
   const nodeId = options.nodeId ?? "node-target";
   const personId = options.personId ?? "person_owner";
   const scope = options.scope ?? "node";
-  const repoTaskStartAllowed = options.repoTaskStartAllowed ?? true;
+  const poll = {
+    now: NOW,
+    revision: 100,
+    readable: true,
+    deviceUsageLimit: 0,
+    bindingCalls: 0,
+    repoTaskStartAllowed: options.repoTaskStartAllowed ?? true,
+  };
   const allowedWorkIds = options.allowedWorkIds ?? new Set<string>();
   const personTeams = options.personTeams ?? {};
 
@@ -218,7 +225,7 @@ function buildAutoClaimScaleFixture(options: {
       readonly resourceAncestors?: readonly { readonly entityRef?: string }[];
     }) => {
       if (input.resource.kind === "repository") {
-        return repoTaskStartAllowed
+        return poll.repoTaskStartAllowed
           ? { outcome: "allowed" as const, reasonCode: "granted" }
           : { outcome: "denied" as const, reasonCode: "authorization_denied" };
       }
@@ -320,7 +327,17 @@ function buildAutoClaimScaleFixture(options: {
   };
 
   const cell = {
-    status: () => ({ repoId, rootDir: "/tmp/scale-repo", mode: "local" as const, state: "attached" as const }),
+    status: () => ({
+      repoId,
+      rootDir: "/tmp/scale-repo",
+      mode: "local",
+      state: "attached",
+      generation: 1,
+      queueDepth: 0,
+      projectionReadable: poll.readable,
+      ledgerRevision: poll.revision,
+      projectionWatermark: poll.revision,
+    }),
     read: async (method: string, payload: Readonly<Record<string, unknown>> = {}) => {
       if (method === "repo.settings.read") {
         counts.settingsReads += 1;
@@ -328,6 +345,7 @@ function buildAutoClaimScaleFixture(options: {
           settings: {
             ...INITIAL_SETTINGS_V1,
             fleet: { ...INITIAL_SETTINGS_V1.fleet, claim: { scope } },
+            runtime: { ...INITIAL_SETTINGS_V1.runtime, deviceUsageLimit: poll.deviceUsageLimit },
           },
         };
       }
@@ -398,8 +416,11 @@ function buildAutoClaimScaleFixture(options: {
 
   const api = createDaemonHostRepositoryApi({
     cells: new Map([[repoId, cell]]),
-    binding: async () => binding,
-    now: () => NOW,
+    binding: async () => {
+      poll.bindingCalls++;
+      return binding;
+    },
+    now: () => poll.now,
     hostCodedError,
     authorizationCenter: centerAuthority,
   } as unknown as DaemonHostApiContext);
@@ -409,7 +430,7 @@ function buildAutoClaimScaleFixture(options: {
     nodePrincipal: { nodeId, personId },
   };
 
-  return { api, cell, counts, fleetAuth, repoId, listFromProjection };
+  return { api, cell, counts, fleetAuth, repoId, listFromProjection, poll };
 }
 
 test("ratchet: readNodeAutoClaimCandidates never calls runtimeContext.read or full repo.tasks.list across 1,200 tasks and 250 active attempts", async () => {
@@ -550,6 +571,7 @@ test("ratchet: empty or unmatched assignments short-circuit task scans and skip 
   const emptyFixture = buildAutoClaimScaleFixture({ tasks, assignments: [], activeAttempts });
   const emptyResult = await emptyFixture.api.readNodeAutoClaimCandidates(emptyFixture.repoId, emptyFixture.fleetAuth);
   assert.deepEqual(emptyResult, { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: [] });
+  assert.equal(emptyFixture.counts.taskBasisReads, 0);
   assert.equal(emptyFixture.counts.runtimeContextReads, 0);
   assert.equal(emptyFixture.counts.tasksListReads, 0);
   assert.equal(emptyFixture.counts.dispatchLifecycleReads, 0);
@@ -571,6 +593,7 @@ test("ratchet: empty or unmatched assignments short-circuit task scans and skip 
     unmatchedFixture.fleetAuth,
   );
   assert.deepEqual(unmatchedResult, { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: [] });
+  assert.equal(unmatchedFixture.counts.taskBasisReads, 0);
   assert.equal(unmatchedFixture.counts.runtimeContextReads, 0);
   assert.equal(unmatchedFixture.counts.tasksListReads, 0);
   assert.equal(unmatchedFixture.counts.dispatchLifecycleReads, 0);
@@ -1016,4 +1039,98 @@ test("excludes depends-on and awaits blocked tasks from auto-claim candidates an
     { repoId: fixture.repoId, nodeId: "node-target", candidateTaskIds: ["task_independent"] },
   );
   assert.deepEqual(pendingRelationsBasis.blockedTaskIds, ["task_independent"]);
+});
+
+test("auto-claim hits at 10s after binding, rejects a changed owner and discards empty results on commit", async () => {
+  const assignments: RepoCellAutoClaimAssignment[] &
+    import("../src/daemon-host/node-auto-claim.ts").AutoClaimAssignments = [];
+  assignments.poll = {
+    revision: 100,
+    heldAttempts: ["occupied", "occupied", "done"].map((taskId) => ({
+      attempt: { task: { taskId } },
+      policy: { capacity: taskId === "done" ? "released" : "held" },
+    })),
+  };
+  const { api, repoId, poll, counts, fleetAuth } = buildAutoClaimScaleFixture({
+    tasks: [{ task: makeTask("task_first") }],
+    assignments,
+    activeAttempts: [],
+  });
+  const read = () => api.readNodeAutoClaimCandidates(repoId, fleetAuth);
+  const first = await read();
+  assert.deepEqual(first.candidates, []);
+  assert.deepEqual(first.activeTaskIds, ["occupied"]);
+  poll.now = "2026-11-29T12:00:10.001Z";
+  assert.deepEqual(await read(), first);
+  assert.equal(poll.bindingCalls, 2);
+  assert.deepEqual([counts.settingsReads, counts.assignmentsReads, counts.taskBasisReads], [1, 1, 0]);
+  for (const auth of [
+    { ...fleetAuth, transportKind: "unix-socket" as const },
+    { ...fleetAuth, nodePrincipal: undefined },
+    { ...fleetAuth, nodePrincipal: { ...fleetAuth.nodePrincipal, personId: "person_wrong" } },
+    { ...fleetAuth, nodePrincipal: { ...fleetAuth.nodePrincipal, nodeId: "node-other" } },
+  ]) {
+    await assert.rejects(api.readNodeAutoClaimCandidates(repoId, auth), { code: "authentication_required" });
+  }
+  assignments.push(makeAssignment({ taskId: "task_first", targetRef: "node/node-target", assignedByPersonId: null }));
+  poll.revision++;
+  assert.equal((await read()).candidates[0]?.taskId, "task_first");
+  assert.deepEqual([counts.settingsReads, counts.assignmentsReads, counts.taskBasisReads], [2, 2, 1]);
+});
+
+test("auto-claim expires at the first assignment boundary and re-evaluates live permissions on hits", async () => {
+  const expiry = "2026-11-29T12:00:20.000Z";
+  const { api, repoId, poll, counts, fleetAuth } = buildAutoClaimScaleFixture({
+    tasks: [{ task: makeTask("task_a") }, { task: makeTask("task_b") }],
+    assignments: ["task_a", "task_b"].map((taskId) =>
+      makeAssignment({
+        taskId,
+        targetRef: "node/node-target",
+        assignedByPersonId: null,
+        expiresAt: taskId === "task_b" ? expiry : EXPIRES_FUTURE,
+      }),
+    ),
+    activeAttempts: [],
+  });
+  const read = () => api.readNodeAutoClaimCandidates(repoId, fleetAuth);
+  assert.equal((await read()).candidates.length, 2);
+  poll.now = "2026-11-29T12:00:19.999Z";
+  assert.equal((await read()).candidates.length, 2);
+  poll.repoTaskStartAllowed = false;
+  await assert.rejects(read(), { code: "authorization_denied" });
+  assert.deepEqual([counts.settingsReads, counts.assignmentsReads, counts.taskBasisReads], [1, 1, 1]);
+  poll.repoTaskStartAllowed = true;
+  poll.now = expiry;
+  assert.deepEqual(
+    (await read()).candidates.map(({ taskId }) => taskId),
+    ["task_a"],
+  );
+  assert.deepEqual([counts.settingsReads, counts.assignmentsReads, counts.taskBasisReads], [2, 2, 2]);
+});
+
+test("auto-claim reopens an empty startable selection at expiry and bypasses spend-limited and unreadable cuts", async () => {
+  const expiry = "2026-11-29T12:00:12.000Z";
+  const { api, repoId, poll, counts, fleetAuth } = buildAutoClaimScaleFixture({
+    scope: "startable",
+    tasks: [{ task: makeTask("task_a") }],
+    assignments: [
+      makeAssignment({ taskId: "task_a", targetRef: "node/other", expiresAt: expiry, assignedByPersonId: null }),
+    ],
+    activeAttempts: [],
+  });
+  const read = () => api.readNodeAutoClaimCandidates(repoId, fleetAuth);
+  assert.deepEqual((await read()).candidates, []);
+  assert.equal(counts.taskBasisReads, 0);
+  poll.now = expiry;
+  assert.equal((await read()).candidates.length, 1);
+  poll.revision++;
+  poll.deviceUsageLimit = 100;
+  await read();
+  await read();
+  assert.equal(counts.taskBasisReads, 3);
+  poll.deviceUsageLimit = 0;
+  poll.readable = false;
+  await read();
+  await read();
+  assert.equal(counts.taskBasisReads, 5);
 });

@@ -21,6 +21,13 @@ import { repositoryReadDescriptor } from "./repository-read-contract.ts";
 import { readFleetOverviewFromHost, type FleetOverviewResult } from "./fleet/fleet-overview-read.ts";
 import { projectReadOnlyFleetOverview } from "./read-only-status-projection.ts";
 import { readClaimableTasks } from "./task-claimable-read.ts";
+import { createAutoPollCache } from "./node-auto-dispatch.ts";
+import {
+  claimPollExpiry,
+  type AutoClaimAssignments,
+  type NodeAutoClaimCandidate,
+  type NodeAutoClaimPoll,
+} from "./node-auto-claim.ts";
 import { selectAutoClaimCandidateTaskIds } from "./node-auto-claim-basis.ts";
 import {
   deviceSpendLimitFromSettings,
@@ -106,6 +113,7 @@ import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { renderReplicaConfirmFailure, renderStuckRuntimeRecoveries } from "./runtime-recovery-watch.ts";
 import { resolveReviewRoutingBinding } from "./review-routing-node-resolution.ts";
 import {
+  deriveWatermarkPrincipalScopeKey,
   isWatermarkCachedReadMethod,
   observeRepoStatusForWatermarkCache,
   readThroughWatermarkCache,
@@ -211,6 +219,9 @@ export function createDaemonHostRepositoryApi(
   | "readNodeAutoClaimCandidates"
   | "readNodeAutoDispatchCandidates"
 > {
+  const claimCache = createAutoPollCache<NodeAutoClaimPoll>(
+    (poll) => poll.basis === null && !poll.activeTaskIds.length,
+  );
   return {
     readDispatchLifecycle: async (repoId, query, auth) => {
       const cell = context.cells.get(repoId),
@@ -244,7 +255,7 @@ export function createDaemonHostRepositoryApi(
       if (!cell.readNodeAutoDispatchCandidates)
         throw context.hostCodedError("repo_unavailable", `Repository ${repoId} cannot read node dispatch candidates.`);
       const candidates = await cell.readNodeAutoDispatchCandidates(
-        { kind: "node", nodeId: nodeId! },
+        { kind: "node", nodeId: nodeId!, principalScope: deriveWatermarkPrincipalScopeKey(auth, binding) },
         auth.connectionSignal,
       );
       return { schema: "node-auto-dispatch-candidates/v1", candidates };
@@ -265,43 +276,67 @@ export function createDaemonHostRepositoryApi(
       if (!cell.readNodeAutoClaimTaskBasis)
         throw context.hostCodedError("repo_unavailable", `Repository ${repoId} cannot read auto-claim task basis.`);
       const signal = auth.connectionSignal,
-        settings = await cell.read("repo.settings.read", {}, binding, signal),
-        assignments = await cell.readNodeAutoClaimAssignments(binding, signal),
         now = context.now(),
-        relations = new Map(assignments.map((row) => [row.relation.sourceRef, row] as const)),
-        candidateTaskIds = selectAutoClaimCandidateTaskIds({
+        nowMs = Date.parse(now),
+        entry = claimCache(cell.status, deriveWatermarkPrincipalScopeKey(auth, binding), nowMs),
+        cached = entry.hit?.cell === cell && !signal?.aborted ? entry.hit : undefined;
+      if (cached?.basis === null)
+        return { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: cached.activeTaskIds };
+      const settings = cached?.settings ?? (await cell.read("repo.settings.read", {}, binding, signal)).settings,
+        assignments: AutoClaimAssignments =
+          cached?.assignments ?? (await cell.readNodeAutoClaimAssignments(binding, signal)),
+        deviceSpendLimit = deviceSpendLimitFromSettings(settings.runtime),
+        limited = hasDeviceSpendLimit(deviceSpendLimit);
+      let basis = cached?.basis;
+      if (!basis) {
+        const candidateTaskIds = selectAutoClaimCandidateTaskIds({
           assignments,
           nodeId,
           personId: binding.actor.principal.personId,
           now,
-          scope: settings.settings.fleet.claim.scope as TaskClaimScope,
-        }),
-        deviceSpendLimit = deviceSpendLimitFromSettings(settings.settings.runtime),
-        basis = await cell.readNodeAutoClaimTaskBasis(
-          {
-            repoId,
-            nodeId,
-            candidateTaskIds,
-            ...(hasDeviceSpendLimit(deviceSpendLimit) ? { deviceSpendLimit } : {}),
-          },
-          signal,
+          scope: settings.fleet.claim.scope as TaskClaimScope,
+        });
+        if (candidateTaskIds.length > 0)
+          basis = await cell.readNodeAutoClaimTaskBasis(
+            { repoId, nodeId, candidateTaskIds, ...(limited ? { deviceSpendLimit } : {}) },
+            signal,
+          );
+      }
+      // Fleet accounts for occupied slots across repos even without new candidates.
+      const activeTaskIds = new Set<string>();
+      if (!cached) {
+        const heldTaskIds = new Set(basis?.heldTaskIds);
+        const active = !basis
+          ? (assignments.poll?.heldAttempts ?? [])
+          : heldTaskIds.size === 0
+            ? []
+            : await readActiveDispatchLifecycle(
+                (query) => cell.readDispatchLifecycle(query, signal),
+                context.hostCodedError,
+              );
+        for (const { attempt, policy } of active) {
+          if (policy.capacity === "released" || !attempt.task) continue;
+          const taskId = attempt.task.taskId;
+          if (!basis || heldTaskIds.has(taskId)) activeTaskIds.add(taskId);
+        }
+      }
+      if (!basis) {
+        const empty = { cell, basis: null, activeTaskIds: [...activeTaskIds] };
+        entry.store(
+          empty,
+          claimPollExpiry(assignments, nowMs),
+          assignments.poll ? assignments.poll.revision : (cell.status().ledgerRevision ?? null),
         );
-      let candidates: {
-        readonly taskId: string;
-        readonly autoAssignment: {
-          readonly taskId: string;
-          readonly workspaceRevision: number | null;
-          readonly expiresAt: string;
-          readonly assignedByPersonId: string | null;
-          readonly assignedByTeamIds: readonly string[];
-        } | null;
-      }[] = [];
+        return { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: empty.activeTaskIds };
+      }
+      let candidates: NodeAutoClaimCandidate[] = [];
+      const relations = new Map(assignments.map((row) => [row.relation.sourceRef, row] as const));
       const parkedActiveTaskIds = new Set(basis.parkedActiveTaskIds ?? []),
         blockedTaskIds = new Set(basis.blockedTaskIds ?? []),
         candidateRows = basis.candidates.rows.filter(
           (row) => !parkedActiveTaskIds.has(row.taskId) && !blockedTaskIds.has(row.taskId),
         );
-      if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || candidateRows.length > 0)) {
+      if (basis.candidates.status !== "ready" || candidateRows.length > 0) {
         let ancestorReaderPromise:
           | Promise<((taskId: string) => TaskAncestorAuthorizationMetadata | null) | undefined>
           | undefined;
@@ -309,7 +344,7 @@ export function createDaemonHostRepositoryApi(
         const claimable = await readClaimableTasks({
           repoId,
           binding,
-          settings: settings.settings,
+          settings,
           now,
           page: async (query) => {
             if (pageDelivered) {
@@ -366,20 +401,13 @@ export function createDaemonHostRepositoryApi(
           );
         }
       }
-      const heldTaskIds = new Set(basis.heldTaskIds);
-      const activeTaskIds = new Set<string>();
-      if (heldTaskIds.size > 0) {
-        const active = await readActiveDispatchLifecycle(
-          (query) => cell.readDispatchLifecycle(query, signal),
-          context.hostCodedError,
-        );
-        for (const { attempt, policy } of active) {
-          if (policy.capacity === "released" || !attempt.task) continue;
-          const taskId = attempt.task.taskId;
-          if (heldTaskIds.has(taskId)) activeTaskIds.add(taskId);
-        }
-      }
-      return { schema: "node-auto-claim-candidates/v2", candidates, activeTaskIds: [...activeTaskIds] };
+      if (cached) return { schema: "node-auto-claim-candidates/v2", candidates, activeTaskIds: cached.activeTaskIds };
+      const poll = { cell, settings, assignments, basis, activeTaskIds: [...activeTaskIds] };
+      const projected =
+        basis.candidates.status === "ready" && basis.candidates.watermark === basis.candidates.sourceRevision;
+      if (projected && !limited && (!assignments.poll || assignments.poll.revision === basis.candidates.sourceRevision))
+        entry.store(poll, claimPollExpiry(assignments, nowMs, basis), basis.candidates.sourceRevision);
+      return { schema: "node-auto-claim-candidates/v2", candidates, activeTaskIds: poll.activeTaskIds };
     },
     bootstrap: async (request, auth) => {
       // Init claims repository ownership for the signed-in person on this machine; a device

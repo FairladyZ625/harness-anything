@@ -8,6 +8,8 @@ import { nodeLocalWriteCommandTopology } from "@harness-anything/preset/internal
 import { acquireRepoStorageLock } from "@harness-anything/storage";
 import { readFleetBackup } from "./repo-cell-fleet-backup.ts";
 import path from "node:path";
+import { createAutoPollCache, type NodeAutoDispatchCandidate } from "./node-auto-dispatch.ts";
+import type { makeRepoReadRuntime } from "./repo-read-runtime.ts";
 import { makeCanonicalEventWait } from "./canonical-event-wait.ts";
 import { makeAgentRuntimeStreamHub } from "./agent-runtime-stream.ts";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
@@ -79,6 +81,7 @@ export async function openRepoCellProxy(
 ): Promise<RepoCell> {
   const lock = await acquireRepoStorageLock(input.storage, () => acquireWorkspaceLock(input.rootDir));
   const eventWait = makeCanonicalEventWait();
+  const dispatchCache = createAutoPollCache<readonly NodeAutoDispatchCandidate[]>((rows) => rows.length === 0);
   let relayRuntimeSignal: NonNullable<RepoCellOpenInput["onRuntimeSignal"]> = () => undefined;
   // Orchestration waiters (runtime batch, agent create, sessions.await) park on these sets; an exit
   // signal or outcome notification re-checks the domain settle predicate. Activity and heartbeat
@@ -592,8 +595,22 @@ export async function openRepoCellProxy(
         processAlive: state.processAlive,
         outputAtMs: state.outputAtMs,
       })),
-    readNodeAutoDispatchCandidates: (dispatchQuery, signal) =>
-      query("readNodeAutoDispatchCandidates", [dispatchQuery], undefined, signal),
+    readNodeAutoDispatchCandidates: async (dispatchQuery, signal) => {
+      const scope =
+        dispatchQuery.kind === "node"
+          ? JSON.stringify([dispatchQuery.nodeId, dispatchQuery.principalScope])
+          : dispatchQuery.kind;
+      const entry = dispatchCache(supervisor.status, scope, input.now ? Date.parse(input.now()) : Date.now());
+      if (entry.hit && !closed && !readerTransition && !signal?.aborted) return entry.hit;
+      const page = await query<ReturnType<ReturnType<typeof makeRepoReadRuntime>["readNodeAutoDispatchCandidates"]>>(
+        "readNodeAutoDispatchCandidates",
+        [dispatchQuery],
+        undefined,
+        signal,
+      );
+      entry.store(page.candidates, page.expiresAtMs, page.revision);
+      return page.candidates;
+    },
     workspaceSummary: () => query("read", ["repo.workspace.summary.read", {}]),
     workspaceScope: (payload) => query("read", ["repo.workspace.scope.read", payload]),
     // File tails already use async I/O with a fixed byte/page budget. Only the ledger
