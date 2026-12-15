@@ -305,6 +305,8 @@ export function postgresEventLedgerSchemaStatements(
       "replication_sequence",
       "bigint CHECK (replication_sequence IS NULL OR replication_sequence >= 0)",
     ),
+    `CREATE INDEX IF NOT EXISTS ha_command_outcomes_last_revision_idx
+    ON ha_command_outcomes (tenant_id,project_id,repo_id,policy_epoch,last_revision) WHERE last_revision IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS ha_command_outcomes_null_seq_idx
     ON ha_command_outcomes (tenant_id,project_id,repo_id) WHERE replication_sequence IS NULL`,
     /* @gate-identity state-store/task.source.storage.src.postgres.event-ledger-schema.postgres-database */ `CREATE TABLE IF NOT EXISTS ha_content_blobs (

@@ -151,6 +151,34 @@ test("version metadata stays outside the closed dispatch read result", async (t)
   assert.doesNotThrow(() => parseDaemonReadResult("repo.task.dispatches", response.result));
   assert.equal(Object.hasOwn(response.result, "versionWarning"), false);
 });
+test("warm Fleet auto dispatch checks only the requested attachment on each TLS frame", async (t) => {
+  const fixture = await fleetFixture(t, [], "standard", false);
+  t.after(() => fixture.close());
+  const status = t.mock.method(fixture.host, "status");
+  t.mock.method(fixture.host, "readNodeAutoDispatchCandidates", async () => ({ ok: true, candidates: [] }));
+  const center = await fixture.center(),
+    peer = await rawPeer(fixture.track, center.port, fixture.cert, fixture.subject.nodeId, "machine-secret"),
+    read = (repoId: string) =>
+      peer.request({
+        schema: "fleet.operational.read/v1",
+        messageId: "candidates-" + repoId,
+        repoId,
+        method: "repo.tasks.autoDispatchCandidates",
+        payload: {},
+      });
+  status.mock.resetCalls();
+  const denied = await read("unknown-repo");
+  assert.equal(denied.schema, "fleet.error/v1");
+  if (denied.schema === "fleet.error/v1") assert.equal(denied.code, "repo_unavailable");
+  const reply = await read(fixture.subject.repoId);
+  assert.equal(reply.schema, "fleet.operational.read.result/v1");
+  assert.deepEqual(
+    status.mock.calls.map((call) => call.arguments),
+    [[{ attachment: "unknown-repo" }], [{ attachment: fixture.subject.repoId }]],
+    "both frames must request only their own live attachment",
+  );
+});
+
 test("previous Fleet edges retain closed dispatch rows; current edges join bounded central lifecycle batches", async (t) => {
   const fixture = await fleetFixture(t, [], "standard", false);
   t.after(() => fixture.close());

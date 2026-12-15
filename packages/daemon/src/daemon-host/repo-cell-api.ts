@@ -1195,21 +1195,23 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       policyAction,
       binding,
       async (authorizedBinding) => {
-        // The writer compares acceptance before and after this request. A failed new admission
-        // reply cannot have launched a provider; an existing dispatch retains its process.
-        const before = action.kind === "event" ? context.store.readEvent(action.opId) : null;
+        // Only a remote launch can need compensation for a failed admission reply.
+        if (
+          action.kind !== "event" ||
+          action.type !== "runtime_dispatch_requested" ||
+          action.dispatchContext?.launchGeneration === undefined ||
+          typeof authorizedBinding.source !== "object" ||
+          authorizedBinding.source.kind !== "node"
+        )
+          return executeRuntimeIngress(authorizedBinding);
+        const before = context.store.readEvent(action.opId);
         try {
           return await executeRuntimeIngress(authorizedBinding);
         } catch (error) {
-          const accepted = action.kind === "event" ? context.store.readEvent(action.opId) : null;
+          const accepted = !before && context.store.readEvent(action.opId);
           if (
-            !before &&
-            typeof authorizedBinding.source === "object" &&
-            authorizedBinding.source.kind === "node" &&
-            action.kind === "event" &&
-            action.type === "runtime_dispatch_requested" &&
-            action.dispatchContext?.launchGeneration !== undefined &&
-            accepted?.schema === "agent-runtime-event/v1" &&
+            accepted &&
+            accepted.schema === "agent-runtime-event/v1" &&
             accepted.type === "runtime_dispatch_requested"
           )
             await settleUnlaunchedRuntimeSession(context.extracted, accepted.payload, action.opId, authorizedBinding);

@@ -367,6 +367,7 @@ describe("host-keycloak-authorization.integration.test.ts", () => {
       { stdio: "ignore" },
     );
     host = await openDaemonHost({ daemonId: "s6-host-auth", userRoot });
+    // The authorized start requires a live cell. Identity checks can finish before recovery.
     await host.attachmentsSettled();
     const request = {
       port: 0,

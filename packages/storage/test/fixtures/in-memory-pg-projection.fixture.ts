@@ -1409,19 +1409,28 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         .map((r) => ({ source_ref: r.source_ref, target_ref: r.target_ref }));
       return { rows, rowCount: rows.length };
     }
-    if (sql.includes("FROM ( SELECT r.* FROM unnest($4::text[]) d(ref)")) {
-      const [t, p, ep, refs, sourceAnchoredTypes] = params as [string, string, number, string[], string[]];
+    if (sql.includes("d(ref,lo,hi,rid) CROSS JOIN LATERAL")) {
+      const [t, p, ep, refs, sourceAnchoredTypes, lo, hi, ids] = params as [
+        string,
+        string,
+        number,
+        string[],
+        string[],
+        string[],
+        string[],
+        (string | null)[],
+      ];
       const srcTypes = new Set(sourceAnchoredTypes);
       const seen = new Map<string, InMemoryRelationRow>();
       for (const r of st.relations.values()) {
         if (r.tenant_id !== t || r.project_id !== p || r.policy_epoch !== ep) continue;
-        for (const d of refs) {
+        for (const [i, d] of refs.entries()) {
           const hit =
             r.target_ref === d ||
-            (r.target_ref >= `${d}/` && r.target_ref < `${d}0`) ||
+            (r.target_ref >= lo[i]! && r.target_ref < hi[i]!) ||
             (srcTypes.has(r.relation_type) &&
-              (r.source_ref === d || (r.source_ref >= `${d}/` && r.source_ref < `${d}0`))) ||
-            (d.startsWith("relation/") && r.relation_id === d.slice(9));
+              (r.source_ref === d || (r.source_ref >= lo[i]! && r.source_ref < hi[i]!))) ||
+            r.relation_id === ids[i];
           if (hit) seen.set(r.relation_id, r);
         }
       }

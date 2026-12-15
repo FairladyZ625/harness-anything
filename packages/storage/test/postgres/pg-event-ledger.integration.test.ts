@@ -27,6 +27,7 @@ import { readPgEventWindow } from "../../src/postgres/pg-event-window.ts";
 import { POSTGRES_EVENT_OCCURRED_MS_SCHEMA_STATEMENTS } from "../../src/postgres/event-ledger-schema.ts";
 import { ensurePgProjectionSchema, grantPgProjectionRuntimeAccess } from "../../src/pg/pg-projection-schema.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
+import { assertReceiptCost } from "./pg-receipt-cost.fixture.ts";
 import { assertDocumentIndex } from "./pg-document-index.fixture.ts";
 import { assertEntityIndexes } from "./pg-entity-index.fixture.ts";
 import {
@@ -67,6 +68,16 @@ describe("pg-event-ledger", () => {
     readers: ["reader-a"],
     policyEpoch: 7,
   };
+
+  test("receipt reads stay bounded under runtime RLS after liveness and task commits", async () => {
+    const fixture = await pgRuntimeFixture();
+    try {
+      await assertReceiptCost(fixture.pool, fixture.adminPool, scope);
+    } finally {
+      await fixture.pool.end();
+      await fixture.close();
+    }
+  });
 
   test("real PG ledger: SQLite byte parity, scoped locks, outcomes, rollback and pooled claims", async (t) => {
     const fixture = await startManagedPostgresFixture(),

@@ -488,6 +488,18 @@ export function createTrackedRepoMaps(): TrackedRepoMaps {
   };
 }
 
+function hostStatus(context: DaemonHostApiContext, full: () => ReturnType<DaemonHost["status"]>): DaemonHost["status"] {
+  function status(): ReturnType<DaemonHost["status"]>;
+  function status(query: { readonly attachment: string }): { readonly repos: readonly RepoCellStatus[] };
+  function status(query?: { readonly attachment: string }) {
+    if (!query) return full();
+    const id = query.attachment,
+      current = context.warming.get(id) ?? context.cells.get(id)?.status();
+    return { repos: current ? [current] : [] };
+  }
+  return status;
+}
+
 export function createDaemonHostLifecycleApi(
   context: DaemonHostApiContext,
 ): Pick<
@@ -528,7 +540,7 @@ export function createDaemonHostLifecycleApi(
   };
 
   return {
-    status: () => {
+    status: hostStatus(context, () => {
       const { entry, ...observedBuild } = context.buildObserver.status(),
         build = {
           ...observedBuild,
@@ -651,7 +663,7 @@ export function createDaemonHostLifecycleApi(
         ...(autoUpgradeSummary ? { edgeAutoUpgrade: autoUpgradeSummary } : {}),
         summary: statusSummary,
       };
-    },
+    }),
     writeQueues: () =>
       [...context.cells.values()]
         .map((cell) => cell.status())

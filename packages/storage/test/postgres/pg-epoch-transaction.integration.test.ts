@@ -1047,6 +1047,7 @@ describe("pg-runtime-ddl-migration", () => {
       const legacySha = sha256Bytes(legacyBody);
       await fixture.adminPool.query(`SET ROLE "${roles.schemaOwner}"`);
       try {
+        await fixture.adminPool.query("DROP INDEX ha_command_outcomes_last_revision_idx");
         await fixture.adminPool.query("DROP TABLE ha_content_blobs");
         await fixture.adminPool.query(`CREATE TABLE ha_content_blobs (
           tenant_id text NOT NULL,
@@ -1146,6 +1147,11 @@ describe("pg-runtime-ddl-migration", () => {
       assert.equal(secondApply.before?.migrationRequired, false);
       assert.equal(secondApply.after?.migrationRequired, false);
 
+      const indexes = await fixture.adminPool.query(
+        `SELECT indexrelid::regclass::text AS name FROM pg_index WHERE indisvalid AND indisready
+           AND indexrelid IN ('ha_command_outcomes_last_revision_idx'::regclass,'ha_command_outcomes_members_gin_idx'::regclass)`,
+      );
+      assert.equal(indexes.rowCount, 2, "online upgrade supports both the current and previous receipt readers");
       const postCheck = await migratePostgresSchema({ connectionString: managementUrl, mode: "check" });
       assert.equal(postCheck.ok, true);
       assert.equal(postCheck.migrationRequired, false);
