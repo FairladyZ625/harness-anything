@@ -3260,6 +3260,191 @@
         "value": "packages/daemon/test/explain-collection-scale.integration.test.mjs",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/dispatch-lifecycle-read-cost.integration.test.mjs (all 1 test case(s) preserved 1:1 under Wave 11 daemon [a-e]* integration consolidation, task_6db32ec8b259d4bb263f0f0400)."
+      },
+      {
+        "value": "packages/daemon/test/fde-vertical-rpc.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fact-archive.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/forwarding-doc-show-execution-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/json-rpc-repocell-lifecycle.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/fresh-repo-default-review.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/orphan-runtime-recovery.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/g1-write-cost-scaling.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/observe-jsonl-tail.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/g38-scoped-observe-tail-bounded.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/observe-tail.integration.test.mjs (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/git-outbox-concurrency.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-supervision.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/git-path-admission.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-supervision.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/graph-view.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fact-archive.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/gui-catalog.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/observe-jsonl-tail.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/gui-s3-resident.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/observe-jsonl-tail.integration.test.ts (all 3 test case(s) and 1 subtest(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/helm-stateless-pg-recovery.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-postgres-orphan.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/hitrate-task-lifecycle.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/orphan-runtime-recovery.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/host-environment-io.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-shutdown.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/host-keycloak-authorization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/oidc-edge-login-trust.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/human-attention-read.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fact-archive.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/init-scaffold-mirror.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/node-materialization-settings.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/json-rpc-contracts.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/json-rpc-repocell-lifecycle.integration.test.ts (all 22 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/json-rpc-parked-wait.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/json-rpc-repocell-lifecycle.integration.test.ts (all 7 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/lease-reservation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/lease-dead-zone-recovery.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/lease-session-handoff.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/lease-dead-zone-recovery.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/ledger-audit-export.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-shutdown.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/ledger-commit-guard.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-shutdown.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/local-daemon-target.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/oidc-edge-login-trust.integration.test.ts (all 22 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/local-root-attach.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/oidc-edge-login-trust.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/local-unary-retry.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/oidc-edge-login-trust.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/managed-rbac-listener-authorization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-process-orphan.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/milestone-lineage.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fact-archive.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/object-sync-pipeline.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/observe-jsonl-tail.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/office-collab-upstream-freshness.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/orphan-runtime-recovery.integration.test.ts (all 5 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/oidc-center-write.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/oidc-edge-login-trust.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/people-actions.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fact-archive.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/person-action.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/fact-archive.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/pg-fleet.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-postgres-orphan.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/pg-repo-cell.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-postgres-orphan.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/pg-task-read-cost.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/observe-tail.integration.test.mjs (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/private-ledger-paths.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/managed-rbac-shutdown.integration.test.ts (all 9 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
+      },
+      {
+        "value": "packages/daemon/test/queued-authorization-current-cut.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/orphan-runtime-recovery.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 12 integration consolidation, task_88c6985b0047e6f2cceee96050)."
       }
     ],
     "overBudgetFiles": []
