@@ -19,7 +19,8 @@ import {
   readTaskRelationNeighborhoodWindow,
 } from "../../src/projection/task-query-projection.ts";
 import { createSharedPgRuntimeCluster } from "./shared-pg-cluster.fixture.ts";
-import { tracedPgReads, explainNodes } from "./pg-explain.fixture.ts";
+import { refreshPgRelationFreshnessForRefs } from "../../src/pg/pg-relation-freshness.ts";
+import { tracedPgReads, explainNodes, pgTableRowsVisited } from "./pg-explain.fixture.ts";
 
 const scope = { tenantId: "bounded", projectId: "relation", policyEpoch: 1, readers: ["one", "two"] };
 const ids = (rows) => rows.map(({ relationId }) => relationId);
@@ -114,6 +115,35 @@ async function observeReaderIndexCommits(f, relationIds) {
     },
   };
 }
+test("freshness indexes seek exact, anchored and relation-id inputs through runtime RLS", async (t) => {
+  const f = await fixture(),
+    plans = [],
+    pool = tracedPgReads(f.pool, plans, (sql) => sql.includes("DISTINCT ON (relation_id)"));
+  t.after(() => f.close());
+  await edge(f.adminPool, "matched", "task/from", "task/to/child");
+  await edge(f.adminPool, "sibling", "task/from", "task/to-backup");
+  await edge(f.adminPool, "derived", "task/from/child", "task/other", { type: "derives" });
+  await f.adminPool.query(
+    `INSERT INTO ha_relations(tenant_id,project_id,policy_epoch,readers,relation_id,
+      source_ref,target_ref,relation_type,relation_state,workspace_revision,value,freshness)
+      SELECT tenant_id,project_id,policy_epoch,readers,'unrelated-'||i,'task/src-'||i,'task/dst-'||i,
+        relation_type,relation_state,1,value,'current' FROM ha_relations CROSS JOIN generate_series(1,6000) i
+      WHERE relation_id='sibling'`,
+  );
+  await f.adminPool.query("ANALYZE ha_relations");
+  const refresh = (refs) => scoped(pool, (client) => refreshPgRelationFreshnessForRefs(client, scope, refs));
+  assert.equal(await refresh(["task/to", "task/from", "relation/matched"]), 2);
+  assert.equal(await refresh(["task/to-backup", "relation/derived"]), 2);
+  assert.equal(await refresh(["runtime-session/absent"]), 0);
+  const visits = plans.map((plan) => pgTableRowsVisited([plan], "ha_relations"));
+  t.diagnostic("RELATION_VISITS " + JSON.stringify(visits));
+  assert.equal(plans.length, 3);
+  assert.ok(
+    visits.every((count) => count < 16),
+    JSON.stringify(visits),
+  );
+});
+
 // F1: LIMIT must bound the index range, including an empty page, rather than only
 // output after filtering a same-reader history prefix. Exercise the real RLS read.
 for (const size of [200, 2000])

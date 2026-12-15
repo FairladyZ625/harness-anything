@@ -251,9 +251,11 @@ export async function executePostgresAppend(
     async (client) => {
       const capabilities = getClientDialectCapabilities(client);
       signal?.throwIfAborted();
-      await client.query("SET LOCAL synchronous_commit = on");
-      await client.query("SET LOCAL statement_timeout = 0");
-      if (capabilities.supportsTransactionDurationGuc) await client.query("SET LOCAL transaction_timeout = 0");
+      await client.query(
+        `SELECT set_config('synchronous_commit','on',true), set_config('statement_timeout','0',true)${
+          capabilities.supportsTransactionDurationGuc ? ", set_config('transaction_timeout','0',true)" : ""
+        }`,
+      );
       const prior = await readOutcome(client, scope, { repoId, opId });
       if (prior) return replayOutcome(client, scope, repoId, prior, intentDigest);
       if (!capabilities.supportsOnConflict) {
@@ -859,13 +861,35 @@ async function readOutcome(
   input: ReadOutcomePayload,
   through?: number,
 ) {
+  // Append and migration partition event revisions into disjoint, contiguous command ranges.
+  // Seek the first range ending at or after this event. Keep membership and confirmation
+  // outside the seek: under FORCE RLS array containment cannot use the GIN index.
+  const match =
+    through === undefined
+      ? "op_id=$4"
+      : `
+       op_id = ANY(ARRAY[$4::text, (
+         SELECT op_id FROM ha_command_outcomes
+         WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND policy_epoch=$6
+           AND last_revision >= (SELECT revision FROM ha_events
+             WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND op_id=$4)
+         ORDER BY last_revision LIMIT 1
+       )])
+       AND (op_id=$4 OR $4=ANY(member_op_ids))
+       AND replication_sequence IS NOT NULL AND replication_sequence<=$5`;
   const row = (
     await client.query<OutcomeRow>(
       `SELECT op_id,status,first_revision,last_revision,intent_digest,intent_summary,rejection_code,replication_sequence,
             to_char(recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS recorded_at,member_op_ids
      FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3
-       AND ${through === undefined ? "op_id=$4" : "(op_id=$4 OR member_op_ids @> ARRAY[$4]::text[]) AND replication_sequence IS NOT NULL AND replication_sequence<=$5"} ORDER BY recorded_at LIMIT 1`,
-      [scope.tenantId, scope.projectId, input.repoId, input.opId, ...(through === undefined ? [] : [through])],
+       AND ${match} ORDER BY recorded_at LIMIT 1`,
+      [
+        scope.tenantId,
+        scope.projectId,
+        input.repoId,
+        input.opId,
+        ...(through === undefined ? [] : [through, scope.policyEpoch]),
+      ],
     )
   ).rows[0];
   return row ?? null;

@@ -205,28 +205,40 @@ async function recomputeAnchoredRelations(
 ): Promise<number> {
   if (refs.length === 0) return 0;
   const capabilities = getClientDialectCapabilities(client),
+    // textcat and substr are not leakproof. Bind the derived keys so every arm
+    // can seek the endpoint indexes below the PostgreSQL row-security barrier.
     affected = capabilities.supportsLateralJoin
       ? await client.query<RelationFreshnessInput>(
           `SELECT DISTINCT ON (relation_id) ${relationInputColumns} FROM (
-             SELECT r.* FROM unnest($4::text[]) d(ref) CROSS JOIN LATERAL (
+             SELECT r.* FROM unnest($4::text[], $6::text[], $7::text[], $8::text[])
+               d(ref,lo,hi,rid) CROSS JOIN LATERAL (
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
                  AND target_ref COLLATE "C" = d.ref
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-                 AND target_ref COLLATE "C" >= d.ref || '/' AND target_ref COLLATE "C" < d.ref || '0'
+                 AND target_ref COLLATE "C" >= d.lo AND target_ref COLLATE "C" < d.hi
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
                  AND source_ref COLLATE "C" = d.ref AND relation_type = ANY($5::text[])
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-                 AND source_ref COLLATE "C" >= d.ref || '/' AND source_ref COLLATE "C" < d.ref || '0'
+                 AND source_ref COLLATE "C" >= d.lo AND source_ref COLLATE "C" < d.hi
                  AND relation_type = ANY($5::text[])
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-                 AND starts_with(d.ref, 'relation/') AND relation_id = substr(d.ref, 10)
+                 AND relation_id = d.rid
              ) r
            ) affected ORDER BY relation_id`,
-          [scope.tenantId, scope.projectId, scope.policyEpoch, refs, sourceAnchoredTypes],
+          [
+            scope.tenantId,
+            scope.projectId,
+            scope.policyEpoch,
+            refs,
+            sourceAnchoredTypes,
+            refs.map((ref) => ref + "/"),
+            refs.map((ref) => ref + "0"),
+            refs.map((ref) => (ref.startsWith("relation/") ? ref.slice("relation/".length) : null)),
+          ],
         )
       : await client.query<RelationFreshnessInput>(
           `WITH d(ref) AS (SELECT unnest($4::text[]))
