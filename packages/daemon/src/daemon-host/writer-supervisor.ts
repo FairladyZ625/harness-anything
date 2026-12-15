@@ -508,7 +508,7 @@ export async function openWriterSupervisor(
           const published = message.status;
           if (published && typeof published === "object") {
             const attaching = published.state === "warming";
-            if ((!settled || !attaching) && !(resuming && attaching)) {
+            if ((!settled || !attaching) && !(resuming && attaching) && !(retiring && published.state === "closed")) {
               status = published;
               statusObservedAt = Date.now();
             }

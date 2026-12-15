@@ -360,11 +360,13 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
               }
             : {}),
           onMaterializationHealthChange: (materialization) => {
+            if (draining) return;
             const status = cell === null ? { ...openingStatus, materialization } : cell.status();
             openingStatus = status;
             postStatus({ kind: "status", status, ...completedLedgerCut(status) });
           },
           onQueueDepthChange: (queueDepth) => {
+            if (draining) return;
             const status = cell === null ? { ...openingStatus, queueDepth } : cell.status();
             openingStatus = status;
             postStatus({ kind: "status", status, ...completedLedgerCut(status) });

@@ -103,6 +103,7 @@ export interface FleetWriteClientOptions extends FleetPeerOptions {
   readonly taskId?: string;
   readonly changes: readonly FleetEdgeChange[];
   readonly baseLedgerSha?: LedgerCutIdentity;
+  readonly onAssigned?: (assigned: Extract<FleetFrameV1, { schema: "fleet.repo.metadata.result/v1" }>) => void;
   readonly executionId?: string | null;
   readonly channel: "collaborator" | "replica";
 }
@@ -235,6 +236,15 @@ function helloRuntimeInstances(
   const instances = typeof source === "function" ? source() : source;
   return instances.map(toAgentRuntimeInstanceView);
 }
+function decodeSynchronousChunk<T>(
+  decode: () => readonly T[],
+): { readonly failed: false; readonly items: readonly T[] } | { readonly failed: true; readonly error: unknown } {
+  try {
+    return { failed: false, items: decode() };
+  } catch (error) {
+    return { failed: true, error };
+  }
+}
 /**
  * One resident replication stream for this node and repository: base backup when needed, then
  * ordered commits until the connection fails or the signal aborts. It never returns normally;
@@ -322,58 +332,64 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
       await new Promise<void>((resolve, reject) => {
         const commandDecoder = new FleetUtf8LineDecoder();
         const onData = (chunk: Buffer) => {
-          void Promise.resolve()
-            .then(() => {
-              for (const line of commandDecoder.push(chunk)) {
-                const frame = parseFleetFrame(line);
-                if (frame.schema === "fleet.error/v1") throw new FleetRemoteError(frame);
-                if (frame.schema !== "fleet.session.ready/v1") continue;
-                const localBuildCommit = daemonBuildStamp().commit;
-                const centerBuildCommit =
-                  typeof frame.centerBuildCommit === "string" && frame.centerBuildCommit.trim().length > 0
-                    ? frame.centerBuildCommit.trim().toLowerCase()
-                    : null;
-                options.onCenterBuildCommit?.(centerBuildCommit);
-                options.onVersionWarning?.(
-                  frame.versionWarning && frame.centerBuildCommit && localBuildCommit
-                    ? {
-                        centerBuildCommit: frame.centerBuildCommit,
-                        localBuildCommit,
-                        upgradeCommand: "ha edge upgrade",
-                        message: frame.versionWarning,
-                      }
-                    : null,
-                );
-                replicationAdmitted = true;
-                socket.off("data", onData);
-                socket.off("close", onClose);
-                socket.on("data", (data: Buffer) => {
-                  void Promise.resolve()
-                    .then(() => {
-                      for (const replicated of decoder.push(data)) {
-                        const waiter = waiters.shift();
-                        if (waiter) waiter.resolve(replicated);
-                        else {
-                          queue.push(replicated);
-                          queuedBytes += queuedFrameBytes(replicated);
-                        }
-                      }
-                      // Stop reading while frames wait: the unread TCP window is what makes the center's
-                      // drain wait, so a base backup flows at the speed this node writes it.
-                      if (queue.length >= queuedFramesHigh || queuedBytes >= queuedBytesHigh) socket.pause();
-                    })
-                    .catch(failReplicationSession);
-                });
-                resolve();
-                return;
+          // Decode synchronously inside the socket "data" handler: Promise microtasks run AFTER
+          // Node's process.nextTick("close"), which otherwise turns socket.end(replica.failure)
+          // into a generic "replication connection closed" before the terminal frame is decoded.
+          const outcome = decodeSynchronousChunk(() => {
+            for (const line of commandDecoder.push(chunk)) {
+              const frame = parseFleetFrame(line);
+              if (frame.schema === "fleet.error/v1") throw new FleetRemoteError(frame);
+              if (frame.schema === "fleet.session.ready/v1") return [frame] as const;
+            }
+            return [] as const;
+          });
+          if (outcome.failed) {
+            socket.off("data", onData);
+            socket.off("close", onClose);
+            failReplicationSession(outcome.error);
+            reject(closed ?? outcome.error);
+            return;
+          }
+          const frame = outcome.items[0];
+          if (!frame) return;
+          const localBuildCommit = daemonBuildStamp().commit;
+          const centerBuildCommit =
+            typeof frame.centerBuildCommit === "string" && frame.centerBuildCommit.trim().length > 0
+              ? frame.centerBuildCommit.trim().toLowerCase()
+              : null;
+          options.onCenterBuildCommit?.(centerBuildCommit);
+          options.onVersionWarning?.(
+            frame.versionWarning && frame.centerBuildCommit && localBuildCommit
+              ? {
+                  centerBuildCommit: frame.centerBuildCommit,
+                  localBuildCommit,
+                  upgradeCommand: "ha edge upgrade",
+                  message: frame.versionWarning,
+                }
+              : null,
+          );
+          replicationAdmitted = true;
+          socket.off("data", onData);
+          socket.off("close", onClose);
+          socket.on("data", (data: Buffer) => {
+            const batch = decodeSynchronousChunk(() => decoder.push(data));
+            if (batch.failed) {
+              failReplicationSession(batch.error);
+              return;
+            }
+            for (const replicated of batch.items) {
+              const waiter = waiters.shift();
+              if (waiter) waiter.resolve(replicated);
+              else {
+                queue.push(replicated);
+                queuedBytes += queuedFrameBytes(replicated);
               }
-            })
-            .catch((error: unknown) => {
-              socket.off("data", onData);
-              socket.off("close", onClose);
-              failReplicationSession(error);
-              reject(closed);
-            });
+            }
+            // Stop reading while frames wait: the unread TCP window is what makes the center's
+            // drain wait, so a base backup flows at the speed this node writes it.
+            if (queue.length >= queuedFramesHigh || queuedBytes >= queuedBytesHigh) socket.pause();
+          });
+          resolve();
         };
         const onClose = () => reject(closed ?? new Error("replication session was not authenticated"));
         socket.on("data", onData);
@@ -485,7 +501,12 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     };
     const replicationPeer: ReplicationPeer = {
       send: async (frame) => {
-        if (closed) throw closed;
+        if (closed) {
+          // Allow the receiver loop to consume an already-buffered terminal failure/reject frame
+          // (such as node_retired) instead of masking it with a generic close error on ACK/write.
+          if (queue.some((queued) => queued.type === "replica.failure" || queued.type === "replica.reject")) return;
+          throw closed;
+        }
         const flushed = socket.write(serializeReplicationWireFrame(frame));
         if (frame.type === "replica.ack") {
           const changedPaths = pendingChangedPaths;
@@ -601,6 +622,7 @@ export async function runFleetWriteClient(options: FleetWriteClientOptions): Pro
     });
     if (assigned.schema !== "fleet.repo.metadata.result/v1" || options.changes.length === 0)
       throw new Error("repository metadata and changes expected");
+    options.onAssigned?.(assigned);
     for (const input of options.changes)
       staged.push({ input, descriptor: await uploadFleetChange(session, options.repoId, input) });
     // Task writes name the current execution; shared prose uses a null

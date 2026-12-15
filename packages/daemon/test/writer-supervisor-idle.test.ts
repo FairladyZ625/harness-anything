@@ -291,3 +291,29 @@ test("hasBuiltinExecutor waits for an in-flight hibernation barrier and queries 
   assert.equal(created.length, 1);
   await supervisor.close();
 });
+
+test("hibernating writer ignores late closed status during drain and retains attached cut", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const old = new Writer(),
+    next = new Writer();
+  old.hibernate = "hold";
+  const { supervisor, created } = await open(old, [next]);
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  await turn();
+  assert.equal(old.controls.length, 1);
+  // A background health/queue callback during close() inside hibernate must not flip attached -> closed.
+  old.emit("message", {
+    schema: "harness-repo-writer-status/v1",
+    kind: "status",
+    status: { ...input, state: "closed", generation: 1, queueDepth: 0 },
+  });
+  old.receipt(old.controls[0]!.requestId, true);
+  await turn();
+  assert.equal(old.terminated, 1);
+  assert.equal(supervisor.status().state, "attached");
+  assert.equal(await supervisor.request("hasBuiltinExecutor", { claimFence: "hibernated" }), false);
+  assert.equal(created.length, 1, "retained attached cut must satisfy hasBuiltinExecutor without spawning");
+  assert.equal(await supervisor.request("run", "wake"), "wake");
+  assert.equal(created.length, 2);
+  await supervisor.close();
+});

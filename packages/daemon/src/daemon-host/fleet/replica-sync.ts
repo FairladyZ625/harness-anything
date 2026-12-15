@@ -378,6 +378,7 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
             onShutdown: (() => void) | undefined,
             onStreamStop: (() => void) | undefined,
             inCallback = false,
+            confirmSucceeded = false,
             stoppedBetweenRuns = false,
             lastFailure: unknown;
           try {
@@ -417,7 +418,7 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
             });
             aborted.catch(consumeKnownError);
             onStreamStop = () => {
-              if (!inCallback) {
+              if (!inCallback && !confirmSucceeded) {
                 stoppedBetweenRuns = true;
                 roundController.abort(options.signal?.reason ?? new Error("replica stream stopped"));
               }
@@ -435,12 +436,14 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
                     samePosition: heartbeatOnly,
                     progress: roundProgress,
                   });
+                  confirmSucceeded = true;
                 } finally {
                   inCallback = false;
                 }
               },
               retryDelay: (settled, failuresSoFar) => {
                 if (settled.ok) return null;
+                if (stoppedBetweenRuns && settled.error === roundController.signal.reason) return null;
                 lastFailure = settled.error;
                 const code =
                   typeof settled.error === "object" && settled.error !== null && "code" in settled.error
