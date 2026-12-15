@@ -24,7 +24,17 @@ test(
     const f = await fleetReplicationFixture(t);
     await f.openCenter();
     const read = () => f.host.read(replicationRepoId, "repo.tasks.list", {}, f.localAuth);
+    const poll = async (method: "readNodeAutoDispatchCandidates" | "readNodeAutoClaimCandidates") => {
+      const before = performance.now();
+      const reply = await f.host[method](replicationRepoId, f.auth);
+      assert.deepEqual(reply.candidates, []);
+      return performance.now() - before;
+    };
     await read();
+    await poll("readNodeAutoDispatchCandidates");
+    await poll("readNodeAutoClaimCandidates");
+    const dispatchMs: number[] = [],
+      claimMs: number[] = [];
     let walScans = 0,
       writes = 0,
       reads = 0,
@@ -93,6 +103,10 @@ test(
       while (!stopped) {
         const before = performance.now();
         await read();
+        if (dispatchMs.length < 100) {
+          dispatchMs.push(await poll("readNodeAutoDispatchCandidates"));
+          claimMs.push(await poll("readNodeAutoClaimCandidates"));
+        }
         longestRead = Math.max(longestRead, performance.now() - before);
         reads++;
         await new Promise<void>((resolve) => setImmediate(resolve));
@@ -124,6 +138,10 @@ test(
       await edge.waitForWhere((event) => event.event === "applied" && event.events !== 0, "business commit applied");
       stopped = true;
       await reader;
+      const median = (values: number[]) => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
+      t.diagnostic(
+        JSON.stringify({ polls: dispatchMs.length, dispatchP50: median(dispatchMs), claimP50: median(claimMs) }),
+      );
       const p99 = lag.percentile(99) / 1e6;
       t.diagnostic(
         JSON.stringify({ p99, elapsed, initialReads, started, depth, walScans, writes, reads, longestRead }),

@@ -6,12 +6,16 @@ import { readRuntimeCanAttach } from "./agent-runtime-read.ts";
 import { readCanonicalEventPage, taskListQueryFromPayload } from "@harness-anything/application/queries";
 import {
   type CanonicalEventReadRequest,
+  type TaskClaimScope,
   type TaskProjection,
   type TaskProjectionQueries,
   type TaskProjectionReader,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
-import { hasDeviceSpendLimit } from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
+import {
+  hasDeviceSpendLimit,
+  submissionCircuitBreakerWindowFromSettings,
+} from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { makeDaemonProjectionReader, makeTaskEventReader } from "@harness-anything/storage";
 import { closeReaderQuietly, isPoisonedReaderError, readerIsClosed, releaseReaderQuietly } from "./pg-reader-poison.ts";
@@ -29,13 +33,16 @@ import type { FleetMirrorView } from "./fleet-edge-mirror.ts";
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
 import { readReplicaHealth } from "../fleet-sync/fleet/replica-health.ts";
 import { readObserveEventTail } from "./observe-tail.ts";
+import { readActiveDispatchLifecycleSync } from "./runtime-dispatch-admission.ts";
+import { nodeAutoClaimLeaseKey, type AutoClaimAssignments } from "./node-auto-claim.ts";
 import { nodeReworkDispatchCandidate } from "./task-return-dispatch.ts";
 import {
   readNodeAutoClaimTaskBasisFromProjection,
+  selectAutoClaimCandidateTaskIds,
   type NodeAutoClaimTaskBasis,
   type NodeAutoClaimTaskBasisQuery,
 } from "./node-auto-claim-basis.ts";
-import type { NodeAutoDispatchCandidate, NodeAutoDispatchQuery } from "./node-auto-dispatch.ts";
+import { lruGet, lruSet, type NodeAutoDispatchQuery } from "./node-auto-dispatch.ts";
 import { nodeReviewDispatchCandidate } from "./task-review-dispatch.ts";
 import { makePersonActionRuntime } from "./person-action-runtime.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
@@ -74,30 +81,9 @@ import { explainAuthenticationRequired } from "./task-action-explanation-read.ts
 import { makeTaskQueryReadModel } from "./task-query-read.ts";
 import { readTaskDeliveryDiffBasis } from "./task-delivery-diff-read.ts";
 
-const mapDelete = Map.prototype.delete;
 const MAX_EVENT_WITNESS_ACTOR_CACHE_ENTRIES = 512;
 const MAX_ASSIGNMENTS_CACHE_ENTRIES = 32;
 const MAX_TASK_BASIS_CACHE_ENTRIES = 64;
-const MAX_AUTO_DISPATCH_CANDIDATES_CACHE_ENTRIES = 64;
-const AUTO_DISPATCH_CANDIDATES_CACHE_TTL_MS = 10_000;
-
-function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
-  if (!cache.has(key)) return undefined;
-  const value = cache.get(key)!;
-  mapDelete.call(cache, key);
-  cache.set(key, value);
-  return value;
-}
-
-function lruSet<V>(cache: Map<string, V>, key: string, value: V, maxEntries: number): void {
-  if (cache.has(key)) mapDelete.call(cache, key);
-  cache.set(key, value);
-  while (cache.size > maxEntries) {
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey === undefined) break;
-    mapDelete.call(cache, oldestKey);
-  }
-}
 
 function bindingScopeKey(binding: RepoCellBinding | undefined): string {
   if (binding === undefined) return "";
@@ -108,6 +94,29 @@ function bindingScopeKey(binding: RepoCellBinding | undefined): string {
     binding.fleetReplicaPrincipal?.nodeId ?? "",
     binding.fleetReplicaPrincipal?.personId ?? "",
   ]);
+}
+
+// Empty assignment selections can still consume a concurrency slot in another repo's
+// scan. Keep that accounting in this same read session. An idle repo hydrates no tasks.
+function heldClaimAttempts(projection: TaskProjectionQueries, repoId: string, nodeId: string) {
+  const active = readActiveDispatchLifecycleSync((query) => projection.readDispatchLifecycle(query), cellCodedError);
+  const taskIds = [...new Set(active.flatMap(({ attempt }) => (attempt.task ? [attempt.task.taskId] : [])))];
+  const held = new Set<string>();
+  const limit = storageReadPolicy.defaultValue.pageSizes.standard;
+  for (let offset = 0; offset < taskIds.length; offset += limit) {
+    const page = projection.list({
+      taskIds: taskIds.slice(offset, offset + limit),
+      presentationStatus: false,
+      decisionRelationsOnly: true,
+    });
+    if (page.status !== "ready") throw cellCodedError("projection_pending", "Task lease projection is not ready.");
+    for (const { taskId, snapshot } of page.rows) {
+      if (nodeAutoClaimLeaseKey({ repoId, taskId, nodeId, lease: snapshot.lease })) held.add(taskId);
+    }
+  }
+  return active.flatMap(({ attempt: { task }, policy: { capacity } }) =>
+    task && held.has(task.taskId) ? [{ attempt: { task: { taskId: task.taskId } }, policy: { capacity } }] : [],
+  );
 }
 
 /** Query-only runtime. Created exclusively inside the bounded reader workers. */
@@ -157,15 +166,10 @@ export function makeRepoReadRuntime(
     string,
     { readonly basis: NodeAutoClaimTaskBasis; readonly earliestLeaseExpiryMs: number | null }
   >();
-  const autoDispatchCandidatesCache = new Map<
-    string,
-    { readonly candidates: readonly NodeAutoDispatchCandidate[]; readonly cachedAtMs: number }
-  >();
   const clearReadCaches = (): void => {
     eventWitnessActorCache.clear();
     autoClaimAssignmentsCache.clear();
     autoClaimTaskBasisCache.clear();
-    autoDispatchCandidatesCache.clear();
   };
   const storageScopeKey = (): string => {
     const scope = input.storage?.scope;
@@ -676,15 +680,35 @@ export function makeRepoReadRuntime(
             return collected.rows;
           }),
     readNodeAutoClaimAssignments: (binding?: RepoCellBinding) => {
-      const readAssignments = (projection: TaskProjectionQueries, cutDigest = "") => {
+      const readAssignments = (projection: TaskProjectionQueries, cutDigest = ""): AutoClaimAssignments => {
         const cut = typeof projection.readCut === "function" ? projection.readCut() : null;
         const scopeKey = storageScopeKey();
         const readersKey = `${scopeKey}\0${cutDigest}\0${bindingScopeKey(binding)}`;
         const cacheKey =
-          cut !== null && cut.status === "ready" ? `${cut.sourceRevision}:${cut.watermark}\0${readersKey}` : null;
+          cut?.status === "ready" && cut.sourceRevision === cut.watermark
+            ? `${cut.sourceRevision}:${cut.watermark}\0${readersKey}`
+            : null;
+        const withPoll = (assignments: readonly RepoCellAutoClaimAssignment[], revision: number | null) => {
+          if (input.mode === "remote-edge" || typeof binding?.source !== "object" || binding.source.kind !== "node")
+            return assignments;
+          const nodeId = binding.source.nodeId;
+          const empty =
+            assignments.length === 0 ||
+            selectAutoClaimCandidateTaskIds({
+              assignments,
+              nodeId,
+              personId: binding.actor.principal.personId,
+              now: now(),
+              scope: readRuntime(projection).actionContext.settings.readRepository().fleet.claim
+                .scope as TaskClaimScope,
+            }).length === 0;
+          const result: AutoClaimAssignments = [...assignments];
+          result.poll = { revision, heldAttempts: empty ? heldClaimAttempts(projection, input.repoId, nodeId) : [] };
+          return result;
+        };
         if (cacheKey !== null) {
           const cached = lruGet(autoClaimAssignmentsCache, cacheKey);
-          if (cached !== undefined) return cached;
+          if (cached !== undefined) return withPoll(cached, cut!.sourceRevision);
         }
         const graph = readAtCut(
           projection,
@@ -720,8 +744,9 @@ export function makeRepoReadRuntime(
         });
         if (cacheKey !== null && (graph.status === undefined || graph.status === "ready")) {
           lruSet(autoClaimAssignmentsCache, cacheKey, assignments, MAX_ASSIGNMENTS_CACHE_ENTRIES);
+          return withPoll(assignments, cut!.sourceRevision);
         }
-        return assignments;
+        return withPoll(assignments, null);
       };
       return input.mode === "remote-edge"
         ? edgeReplicaRead(binding, (projection, frame) => readAssignments(projection, frame.cut.headDigest))
@@ -791,20 +816,6 @@ export function makeRepoReadRuntime(
       query((projection) => {
         const cut = typeof projection.readCut === "function" ? projection.readCut() : null;
         const nowMs = Date.parse(now());
-        const queryKey = dispatchQuery.kind === "node" ? `node:${dispatchQuery.nodeId}` : "center-review-fallback";
-        const cacheKey =
-          cut !== null && cut.status === "ready" && Number.isFinite(nowMs)
-            ? `${cut.sourceRevision}:${cut.watermark}\0${storageScopeKey()}\0${queryKey}`
-            : null;
-        if (cacheKey !== null) {
-          const cached = lruGet(autoDispatchCandidatesCache, cacheKey);
-          if (
-            cached !== undefined &&
-            nowMs >= cached.cachedAtMs &&
-            nowMs - cached.cachedAtMs < AUTO_DISPATCH_CANDIDATES_CACHE_TTL_MS
-          )
-            return cached.candidates;
-        }
         const cell = readRuntime(projection).actionContext,
           rows: import("@harness-anything/kernel").TaskProjectionListRow[] = [];
         let allPagesReady = true;
@@ -821,7 +832,11 @@ export function makeRepoReadRuntime(
               limit: storageReadPolicy.defaultValue.pageSizes.standard,
               ...(cursor ? { cursor } : {}),
             });
-            if (page.status !== "ready" || (cut !== null && page.sourceRevision !== cut.sourceRevision)) {
+            if (
+              page.status !== "ready" ||
+              page.sourceRevision !== cut?.sourceRevision ||
+              page.watermark !== cut?.watermark
+            ) {
               allPagesReady = false;
             }
             rows.push(...page.rows);
@@ -853,15 +868,23 @@ export function makeRepoReadRuntime(
           });
           return rework ? [rework] : [];
         });
-        if (cacheKey !== null && allPagesReady) {
-          lruSet(
-            autoDispatchCandidatesCache,
-            cacheKey,
-            { candidates, cachedAtMs: nowMs },
-            MAX_AUTO_DISPATCH_CANDIDATES_CACHE_ENTRIES,
-          );
+        // A suppressed row can become eligible without a write. The breaker includes the
+        // review at the exact window boundary, so its first excluded millisecond is +1.
+        let expiresAtMs = Infinity;
+        let window: ReturnType<typeof submissionCircuitBreakerWindowFromSettings> | undefined;
+        for (const { snapshot } of rows) {
+          const leaseExpiry = Date.parse(snapshot.lease?.expiresAt ?? "");
+          if (leaseExpiry > nowMs) expiresAtMs = Math.min(expiresAtMs, leaseExpiry);
+          for (const review of snapshot.reviews) {
+            if (review.verdict !== "changes_requested") continue;
+            window ??= submissionCircuitBreakerWindowFromSettings(cell.settings.readRepository().review);
+            const endsAt = Date.parse(review.reviewedAt) + window.windowMs + 1;
+            if (window.maxReturns > 0 && endsAt > nowMs) expiresAtMs = Math.min(expiresAtMs, endsAt);
+          }
         }
-        return candidates;
+        const revision =
+          allPagesReady && cut?.status === "ready" && cut.sourceRevision === cut.watermark ? cut.sourceRevision : null;
+        return { candidates, revision, expiresAtMs };
       }),
     observeTail: (
       payload: Parameters<RepoCell["observeTail"]>[0],

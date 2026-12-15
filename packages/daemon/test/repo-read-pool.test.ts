@@ -18,7 +18,7 @@ import {
   type RepoWriterRequestV1,
   serializeWriterError,
 } from "../src/daemon-host/repo-writer-protocol.ts";
-import type { TaskProjectionReader } from "@harness-anything/kernel";
+import { assignmentRationale, INITIAL_SETTINGS_V1, type TaskProjectionReader } from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { makeRepoReadRuntime } from "../src/daemon-host/repo-read-runtime.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
@@ -1269,7 +1269,7 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
       targetObservedVersion: null,
       currentTargetVersion: null,
       freshness: "current" as const,
-      rationale: JSON.stringify({ expiresAt: "2027-01-01T00:00:00.000Z" }),
+      rationale: assignmentRationale("2027-01-01T00:00:00.000Z"),
       ownerRef: `task/${taskId}`,
       sourcePath: `tasks/${taskId}/INDEX.md`,
       recordIndex: 0,
@@ -1289,6 +1289,8 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
     const openProjectionReader = (): TaskProjectionReader => {
       const projection = {
         readCut: () => ({ status, sourceRevision, watermark }),
+        getEntity: () => ({ value: INITIAL_SETTINGS_V1 }),
+        readDispatchLifecycle: () => ({ status: "ready", rows: [], nextCursor: null }),
         readRelationQuery: () => {
           relationQueries += 1;
           return {
@@ -1325,6 +1327,7 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
       repoId: "repo-cache" as never,
       rootDir: process.cwd() as never,
       mode: "local",
+      now: () => "2026-12-15T00:00:00.000Z",
       storage: { backend: "sqlite", scope: { tenantId: "t1", projectId: "p1", policyEpoch: 1, readers: ["r1"] } },
       openProjectionReader,
     });
@@ -1340,7 +1343,7 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
       assert.equal(relationQueries, 1);
       assert.deepEqual(witnessCalls, [4, 7, 9]);
 
-      // 2. Repeated poll at same sourceRevision + binding is a full cache hit (0 DB queries).
+      // 2. Repeated poll at same sourceRevision + binding is a hit for both the graph and witnesses.
       const second = runtime.readNodeAutoClaimAssignments(bindingA);
       assert.deepEqual(second, first);
       assert.equal(relationQueries, 1);
@@ -1519,68 +1522,110 @@ import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
     }
   });
 
-  test("readNodeAutoDispatchCandidates caches by sourceRevision + queryKey with 10s wall-clock TTL and non-ready bypass", async () => {
-    let status: "ready" | "loading" = "ready";
-    let sourceRevision = 30;
-    let watermark = 30;
-    let currentNowMs = Date.parse("2026-12-13T00:00:00.000Z");
+  test("dispatch workers report only complete cuts and the earliest deadline including suppressed rows", async () => {
+    const start = Date.parse("2026-12-13T00:00:00Z");
+    let now = start;
     let listCalls = 0;
-
+    let watermark = 30;
+    let pending = false;
     const projection = {
-      readCut: () => ({ status, sourceRevision, watermark }),
-      list: () => {
-        listCalls += 1;
-        return { status, sourceRevision, watermark, rows: [], warnings: [], page: { nextCursor: null } };
+      readCut: () => ({ status: "ready", sourceRevision: 30, watermark: 30 }),
+      getEntity: () => ({
+        value: {
+          ...INITIAL_SETTINGS_V1,
+          review: { ...INITIAL_SETTINGS_V1.review, circuitBreakerMaxReturns: 1, circuitBreakerWindowMinutes: 1 },
+        },
+      }),
+      list: ({ status }: { status: string }) => {
+        listCalls++;
+        const snapshot = {
+          task: null,
+          lease: { expiresAt: new Date(start + 21_000).toISOString() },
+          executions: [],
+          reviews: [{ verdict: "changes_requested", reviewedAt: new Date(start - 48_000).toISOString() }],
+        };
+        return {
+          status: pending && status === "active" ? "loading" : "ready",
+          sourceRevision: 30,
+          watermark,
+          rows: status === "in_review" ? [{ taskId: "task_review", snapshot }] : [],
+          page: { nextCursor: null },
+        };
       },
     };
-    const reader: TaskProjectionReader = {
-      path: "memory:dispatch",
-      withSession: <A>(read: (queries: never) => A) => read(projection as never),
-      close: () => undefined,
-    };
-
     const runtime = makeRepoReadRuntime({
-      repoId: "repo-dispatch" as never,
-      rootDir: process.cwd() as never,
+      repoId: "repo-dispatch",
+      rootDir: process.cwd(),
       mode: "local",
-      now: () => new Date(currentNowMs).toISOString(),
-      openProjectionReader: () => reader,
+      now: () => new Date(now).toISOString(),
+      openProjectionReader: () => ({
+        path: "memory:dispatch",
+        withSession: <A>(read: (queries: never) => A) => read(projection as never),
+        close: () => undefined,
+      }),
     });
-
     try {
-      // 1. Cold read for node-a scans in_review + active (2 list calls).
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-a" }), []);
-      assert.equal(listCalls, 2);
+      const read = () => runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-a" });
+      assert.deepEqual(read(), { candidates: [], revision: 30, expiresAtMs: start + 12_001 });
+      now += 12_000;
+      assert.equal(read().expiresAtMs, start + 12_001, "review stays in the inclusive breaker window");
+      now++;
+      assert.equal(read().expiresAtMs, start + 21_000, "the lease is the next deadline");
+      assert.equal(listCalls, 6, "no second cache in a private reader");
+      pending = true;
+      assert.equal(read().revision, null);
+      assert.equal(runtime.readNodeAutoDispatchCandidates({ kind: "center-review-fallback" }).revision, 30);
+      pending = false;
+      watermark--;
+      assert.equal(read().revision, null);
+    } finally {
+      await runtime.close();
+    }
+  });
 
-      // 2. Poll within 10s window (+5s) at same sourceRevision is a cache hit (0 list calls).
-      currentNowMs += 5_000;
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-a" }), []);
-      assert.equal(listCalls, 2);
-
-      // 3. Distinct nodeId isolates cache.
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-b" }), []);
-      assert.equal(listCalls, 4);
-
-      // 4. center-review-fallback isolates cache from node queries (1 list call for in_review).
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "center-review-fallback" }), []);
-      assert.equal(listCalls, 5);
-
-      // 5. Wall-clock TTL expiry at +10,000ms invalidates entry even when sourceRevision is unchanged.
-      currentNowMs += 5_000;
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-a" }), []);
-      assert.equal(listCalls, 7);
-
-      // 6. Advancing sourceRevision immediately invalidates within the TTL window.
-      currentNowMs += 1_000;
-      sourceRevision = 31;
-      watermark = 31;
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-a" }), []);
-      assert.equal(listCalls, 9);
-
-      // 7. Non-ready cut bypasses cache.
-      status = "loading";
-      assert.deepEqual(runtime.readNodeAutoDispatchCandidates({ kind: "node", nodeId: "node-a" }), []);
-      assert.equal(listCalls, 11);
+  test("an empty assignment poll preserves occupied slots and hydrates only active task IDs", async () => {
+    const calls: string[][] = [];
+    const projection = {
+      readCut: () => ({ status: "ready", sourceRevision: 7, watermark: 7 }),
+      readRelationQuery: () => ({ status: "ready", sourceRevision: 7, watermark: 7, rows: [] }),
+      readDispatchLifecycle: () => ({
+        status: "ready",
+        nextCursor: null,
+        rows: ["own", "own", "foreign", "released"].map((taskId) => ({
+          attempt: { task: { taskId } },
+          policy: { capacity: taskId === "released" ? "released" : "held" },
+        })),
+      }),
+      list: ({ taskIds }: { taskIds: string[] }) => {
+        calls.push(taskIds);
+        return {
+          status: "ready",
+          rows: taskIds.map((taskId) => ({
+            taskId,
+            snapshot: { lease: { phase: "held", source: { kind: "node", nodeId: taskId === "own" ? "a" : "b" } } },
+          })),
+        };
+      },
+    };
+    const runtime = makeRepoReadRuntime({
+      repoId: "repo-active",
+      rootDir: process.cwd(),
+      mode: "local",
+      openProjectionReader: () => ({
+        path: "memory:active",
+        withSession: <A>(read: (queries: never) => A) => read(projection as never),
+        close: () => undefined,
+      }),
+    });
+    try {
+      const assignments = structuredClone(runtime.readNodeAutoClaimAssignments(binding("person", "a")));
+      assert.equal(assignments.length, 0);
+      assert.equal(assignments.poll?.revision, 7);
+      assert.deepEqual(
+        assignments.poll?.heldAttempts.map((row) => row.attempt.task.taskId),
+        ["own", "own"],
+      );
+      assert.deepEqual(calls, [["own", "foreign", "released"]]);
     } finally {
       await runtime.close();
     }

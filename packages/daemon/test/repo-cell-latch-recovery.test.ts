@@ -1160,6 +1160,7 @@ import { openGoldenBootstrappedRepoCell } from "./fixtures/task-golden-cell.ts";
             const api = createDaemonHostRepositoryApi({
               cells: new Map([[repoId, cell]]),
               binding: async () => binding,
+              now: () => new Date().toISOString(),
             } as unknown as DaemonHostApiContext);
             const request =
               phase === "dispatch"

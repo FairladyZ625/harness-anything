@@ -24,6 +24,9 @@ import {
   TASK_EVENT_SHAPE_COMPAT_VERSION,
 } from "@harness-anything/kernel";
 import { activateEmptyCanonicalGeneration, openSqliteEventStore } from "@harness-anything/storage";
+import { createDaemonHostRepositoryApi } from "../src/daemon-host/daemon-host-repository-api.ts";
+import { hostCodedError } from "../src/daemon-host/daemon-host-errors.ts";
+import type { DaemonHostApiContext } from "../src/daemon-host/daemon-host-context.ts";
 import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
 import { WRITER_IDLE_TIMEOUT_MS } from "../src/daemon-host/writer-supervisor.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -768,6 +771,142 @@ import { resolveRuntimeInstanceCandidates } from "../src/daemon-host/runtime-spa
       [initialPos.sequence, nextSeq],
       "advancing sequence must invoke pruneReplicationLog with the new floor",
     );
+  });
+
+  test("auto-dispatch caches before read-pool selection, authenticates every hit and follows writer cuts", async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-proxy-poll-"));
+    mkdirSync(path.join(root, "harness"));
+    t.after(() => removeTempRepository(root));
+    let nowMs = Date.parse("2026-12-15T12:00:00Z"),
+      revision = 1,
+      generation = 1,
+      scans = 0,
+      bindings = 0;
+    const now = () => new Date(nowMs).toISOString();
+    const input = { repoId: workspaceId("proxy-poll"), rootDir: canonicalRoot(root), ownerId: "test", now };
+    const writer = new ProxyMockWriter(true);
+    const publish = (overrides: Record<string, unknown> = {}, kind = "status") =>
+      writer.emit("message", {
+        schema: "harness-repo-writer-status/v1",
+        kind,
+        status: {
+          ...input,
+          mode: "local",
+          state: "attached",
+          queueDepth: 0,
+          generation,
+          projectionReadable: true,
+          ledgerRevision: revision,
+          projectionWatermark: revision,
+          ...overrides,
+        },
+      });
+    let beforeReply: (() => void) | undefined;
+    const cell = await openRepoCellProxy(input, {
+      createWriterWorker: () => {
+        queueMicrotask(() => publish({}, "ready"));
+        return writer as unknown as Worker;
+      },
+      createReadWorker: () => {
+        const worker = Object.assign(new EventEmitter(), {
+          ref() {},
+          unref() {},
+          terminate: async () => 0,
+          postMessage(message: RepoWriterRequestV1) {
+            const method = (message.payload as { method: string }).method;
+            let value: unknown;
+            if (method === "readNodeAutoDispatchCandidates") {
+              scans++;
+              value = {
+                candidates: revision === 1 ? [] : [{ taskId: "task_" + revision }],
+                revision,
+                expiresAtMs: nowMs + 60_000,
+              };
+              beforeReply?.();
+            } else assert.equal(method, "closeReader");
+            worker.emit("message", {
+              schema: "harness-repo-writer-receipt/v1",
+              requestId: message.requestId,
+              outcome: "ok",
+              value,
+            });
+          },
+        });
+        queueMicrotask(() =>
+          worker.emit("message", { schema: "harness-repo-writer-status/v1", kind: "attach-progress" }),
+        );
+        return worker as unknown as Worker;
+      },
+    });
+    t.after(() => cell.close());
+    const nodePrincipal = { nodeId: "edge", personId: "owner" };
+    const auth = { transportKind: "fleet-tls" as const, nodePrincipal };
+    let owner = "owner";
+    const api = createDaemonHostRepositoryApi({
+      cells: new Map([[input.repoId, cell]]),
+      binding: async () => {
+        bindings++;
+        return { actor: { principal: { personId: owner }, executor: null }, source: { kind: "node", nodeId: "edge" } };
+      },
+      now,
+      hostCodedError,
+    } as unknown as DaemonHostApiContext);
+    const read = () => api.readNodeAutoDispatchCandidates(input.repoId, auth);
+    const cold = await read();
+    nowMs += 10_000;
+    await read();
+    nowMs += 10_001;
+    await read();
+    assert.equal(scans, 1);
+    assert.deepEqual(cold.candidates, []);
+    assert.equal(bindings, 3);
+    owner = "other";
+    await assert.rejects(read(), { code: "authentication_required" });
+    await assert.rejects(api.readNodeAutoDispatchCandidates(input.repoId, { transportKind: "unix-socket" }), {
+      code: "authentication_required",
+    });
+    assert.equal(scans, 1);
+    owner = "owner";
+    await cell.readNodeAutoDispatchCandidates!({ kind: "center-review-fallback" });
+    await cell.readNodeAutoDispatchCandidates!({ kind: "node", nodeId: "edge-two" });
+    assert.equal(scans, 3);
+    nowMs += 39_999;
+    await read();
+    assert.equal(scans, 4, "TTL is absolute, not renewed by hits");
+
+    revision++;
+    publish();
+    assert.deepEqual((await read()).candidates, [{ taskId: "task_2" }]);
+    assert.equal(scans, 5);
+    generation++;
+    publish();
+    await read();
+    assert.equal(scans, 6);
+    for (const status of [{ projectionWatermark: 1 }, { ledgerRevision: undefined }, { projectionReadable: false }]) {
+      publish(status);
+      await read();
+      await read();
+    }
+    assert.equal(scans, 12);
+    revision++;
+    publish();
+    beforeReply = () => {
+      revision++;
+      publish();
+    };
+    await read();
+    beforeReply = undefined;
+    assert.deepEqual((await read()).candidates, [{ taskId: "task_4" }]);
+    assert.equal(scans, 14, "a completion racing a commit cannot populate the next cut");
+    for (let index = 0; index < 64; index++)
+      await cell.readNodeAutoDispatchCandidates!({ kind: "node", nodeId: "busy-" + index });
+    await read();
+    assert.equal(scans, 79, "the 65th loaded node evicts the oldest entry");
+    await cell.readNodeAutoDispatchCandidates!({ kind: "node", nodeId: "busy-63" });
+    assert.equal(scans, 79, "a recently used node stays warm");
+    nowMs--;
+    await read();
+    assert.equal(scans, 80, "a backward clock step cannot extend a hit");
   });
 }
 
