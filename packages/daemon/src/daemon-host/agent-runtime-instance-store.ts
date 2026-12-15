@@ -17,7 +17,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { userInfo } from "node:os";
 import path from "node:path";
 import {
   consumeKnownError,
@@ -87,10 +86,8 @@ import { runtimeProviderConfig } from "./agent-runtime-instance-types.ts";
 import {
   credentialHint,
   credentialUnavailableHint,
-  isolatedEnvironment,
   launchArgs,
   launchEnvironment,
-  providerSubscriptionReadiness,
   resolveLinkedWorktreeGitRoots,
 } from "./agent-runtime-launch-config.ts";
 import {
@@ -133,6 +130,17 @@ import {
   openRuntimeProviderHealthStore,
   type RuntimeProviderHealthStore,
 } from "../runtime-engine/runtime-provider-health.ts";
+import {
+  accountIdentityChanged,
+  authEnvironmentForInstance,
+  createRuntimeSubscriptionProbeCache,
+  defaultSubscriptionProbeCacheTtlMs,
+  executeSubscriptionProbe,
+  isAgySubscriptionConfig as isAgyAccountConfig,
+  subscriptionAuthStatFingerprint,
+  type RuntimeAuthProbeSnapshot,
+  type RuntimeSubscriptionProbeResult,
+} from "./runtime-subscription-probe-cache.ts";
 
 /** Runtime session ids the spawner mints (`runtime_<24 hex>`). The per-run temp directory joins
  *  this id into a filesystem path that settlement recursively deletes, so the shape is pinned
@@ -159,18 +167,6 @@ export type RuntimeTempReclaimFailure = {
   readonly instanceId: string;
   readonly runtimeSessionId: string;
   readonly error: Error;
-};
-
-type RuntimeSubscriptionProbeResult = {
-  readonly readiness: RuntimeAuthReadiness;
-  readonly availableModels?: readonly string[];
-  readonly modelCatalogReadiness?: RuntimeAuthReadiness;
-};
-type RuntimeAuthProbeSnapshot = {
-  readonly witnessed: readonly RuntimeInstallationWitness[];
-  readonly config: RuntimeInstanceConfig;
-  readonly signal?: AbortSignal;
-  readonly shareInFlight?: boolean;
 };
 
 export function openRuntimeInstanceStore(input: {
@@ -206,10 +202,12 @@ export function openRuntimeInstanceStore(input: {
   /** When true, mutations (create, login/logout completion, readiness-resetting updates) schedule a
    *  one-shot background readiness refresh for the affected enabled instance. Defaults to false. */
   readonly backgroundAuthWarmup?: boolean;
+  /** Test/internal override for subscription launch probe cache TTL in milliseconds. */
+  readonly subscriptionProbeCacheTtlMs?: number;
 }) {
   const dispatchState = createRuntimeInstanceDispatchState();
   const platform = input.platform ?? process.platform,
-    providerHealth = input.providerHealth ?? openRuntimeProviderHealthStore(input.userRoot),
+    rawProviderHealth = input.providerHealth ?? openRuntimeProviderHealthStore(input.userRoot),
     accountProbe = createRuntimeInstanceAccountProbe(platform),
     nowIso = input.now ?? (() => new Date().toISOString()),
     resolveCredential = input.resolveCredential ?? credentialPort(platform).resolve,
@@ -232,6 +230,17 @@ export function openRuntimeInstanceStore(input: {
     >(),
     probeSequences = new Map<string, number>(),
     committedProbeSequences = new Map<string, number>(),
+    subscriptionProbeCache = createRuntimeSubscriptionProbeCache({
+      ttlMs: input.subscriptionProbeCacheTtlMs ?? (input.subscriptionReady ? 0 : defaultSubscriptionProbeCacheTtlMs),
+      platform,
+      readCurrent: readOne,
+      accountRevision,
+      activeAuthSession: hasActiveAuthSession,
+      providerHealth: rawProviderHealth,
+      resolveCopilotToken: (kindId) => resolveCopilotToken(kindId),
+      nowIso,
+    }),
+    providerHealth = subscriptionProbeCache.providerHealth,
     authDeduper = createInFlightProbeDeduper<RuntimeSubscriptionProbeResult>(),
     refreshDeduper = createInFlightProbeDeduper<{
       readonly readiness: RuntimeAuthReadiness;
@@ -310,6 +319,7 @@ export function openRuntimeInstanceStore(input: {
   function bumpAccountRevision(instanceId: string): void {
     accountRevisions.set(instanceId, accountRevision(instanceId) + 1);
     committedProbeSequences.set(instanceId, 0);
+    subscriptionProbeCache.evict(instanceId);
   }
   function nextProbeSequence(instanceId: string): number {
     const next = (probeSequences.get(instanceId) ?? 0) + 1;
@@ -446,16 +456,6 @@ export function openRuntimeInstanceStore(input: {
       );
     return current;
   }
-  function accountIdentityChanged(before: RuntimeInstanceConfig, after: RuntimeInstanceConfig): boolean {
-    return (
-      before.installationId !== after.installationId ||
-      before.credentialSource !== after.credentialSource ||
-      before.auth.mode !== after.auth.mode ||
-      (before.auth.mode === "api-key" &&
-        after.auth.mode === "api-key" &&
-        before.auth.credentialRef !== after.auth.credentialRef)
-    );
-  }
   function clearAccountState(config: RuntimeInstanceConfig): void {
     readiness.delete(config.instanceId);
     providerHealth.clear(config.instanceId);
@@ -472,9 +472,6 @@ export function openRuntimeInstanceStore(input: {
       destination = `${authPath}${suffix}`;
       /* @gate-identity state-store/runtime-instance.store */ rmSync(destination, { force: true });
     }
-  }
-  function isAgyAccountConfig(config: RuntimeInstanceConfig): boolean {
-    return config.kindId === "agy" || runtimeKindForId(config.kindId).executable.credentialCommand === "agy";
   }
   function accountProbeTarget(
     config: RuntimeInstanceConfig,
@@ -702,13 +699,16 @@ export function openRuntimeInstanceStore(input: {
     if (config.auth.mode === "subscription") {
       const startGithubToken = await resolveCopilotToken(config.kindId);
       currentAccountForCut(cut);
-      const startCredentialGen = subscriptionCredentialGeneration(config.kindId, env, startGithubToken);
+      const startCredentialGen = subscriptionCredentialGeneration(config.kindId, env, startGithubToken),
+        startStatFingerprint = subscriptionAuthStatFingerprint(config, env, platform);
+      subscriptionProbeCache.evict(config.instanceId);
       const result = await authDeduper(
         config.instanceId,
         probeDedupKey(config, installation, startCredentialGen),
         snapshot?.signal,
         async (sharedSignal) => {
           const probeSeq = nextProbeSequence(config.instanceId),
+            probeToken = subscriptionProbeCache.beginProbe(config.instanceId),
             probeTarget =
               !input.subscriptionReady && isAgyAccountConfig(config)
                 ? await currentAccountProbeTarget(config, witnessed)
@@ -762,7 +762,7 @@ export function openRuntimeInstanceStore(input: {
                 previousQuota,
               })
             ) {
-              providerHealth.clearQuotaExhausted(latest.instanceId, observedNow);
+              rawProviderHealth.clearQuotaExhausted(latest.instanceId, observedNow);
             }
           };
           // Read-only subscription readiness and quota probe: never falls through to active inference
@@ -809,12 +809,24 @@ export function openRuntimeInstanceStore(input: {
               }
             } else if (accountChanged(current)) {
               persistQuota(current, undefined, cut);
-              providerHealth.clearQuotaExhausted(current.instanceId, nowIso());
+              rawProviderHealth.clearQuotaExhausted(current.instanceId, nowIso());
             }
           }
           if (abortedByCaller()) return probed;
           markProbeCommitted(current.instanceId, probeSeq);
-          return { ...probed, readiness: rememberAuthReadiness(current.instanceId, probed.readiness) };
+          return subscriptionProbeCache.recordVerified({
+            config: current,
+            probeToken,
+            accountCut: cut,
+            installation,
+            witnessed,
+            env,
+            startCredentialGeneration: startCredentialGen,
+            startStatFingerprint,
+            result: { ...probed, readiness: rememberAuthReadiness(current.instanceId, probed.readiness) },
+            aborted: abortedByCaller(),
+            useResolvedCopilotToken: true,
+          });
         },
         snapshot?.shareInFlight === true,
       );
@@ -856,7 +868,9 @@ export function openRuntimeInstanceStore(input: {
       startCredentialGen =
         config.auth.mode === "subscription"
           ? subscriptionCredentialGeneration(config.kindId, env, await resolveCopilotToken(config.kindId))
-          : undefined;
+          : undefined,
+      startStatFingerprint =
+        config.auth.mode === "subscription" ? subscriptionAuthStatFingerprint(config, env, platform) : undefined;
     return refreshDeduper(
       config.instanceId,
       probeDedupKey(config, installation, startCredentialGen),
@@ -891,11 +905,26 @@ export function openRuntimeInstanceStore(input: {
             ),
           };
         }
-        const outcome = await probeAccountCatalog(config, installation!, authEnvironment(config), status, sharedSignal);
+        const catalogProbeToken = subscriptionProbeCache.beginProbe(config.instanceId),
+          outcome = await probeAccountCatalog(config, installation!, authEnvironment(config), status, sharedSignal);
         const current = currentAccountForCut(cut);
         persistAvailableModels(config, outcome.availableModels, cut);
+        const remembered = rememberAuthReadiness(current.instanceId, outcome.readiness);
+        await subscriptionProbeCache.recordVerified({
+          config: current,
+          probeToken: catalogProbeToken,
+          accountCut: cut,
+          installation: installation!,
+          witnessed,
+          env,
+          startCredentialGeneration: startCredentialGen!,
+          startStatFingerprint: startStatFingerprint ?? null,
+          result: { ...outcome, readiness: remembered },
+          aborted: sharedSignal.aborted,
+          useResolvedCopilotToken: true,
+        });
         return {
-          readiness: rememberAuthReadiness(current.instanceId, outcome.readiness),
+          readiness: remembered,
           modelCatalogReadiness: outcome.modelCatalogReadiness!,
         };
       },
@@ -945,6 +974,7 @@ export function openRuntimeInstanceStore(input: {
         mode: 0o700,
       });
     const cut = accountCut(config);
+    subscriptionProbeCache.evict(config.instanceId);
     const credentialInstallation = accountProbeTarget(config, witnessed).installation,
       authEnv = authEnvironment(config),
       args = [...runtimeAuthArgs(config.kindId, action)];
@@ -1056,12 +1086,8 @@ export function openRuntimeInstanceStore(input: {
         config.isolationState === "enforced" && request.runtimeSessionId !== undefined
           ? runtimeTempDirectory(instancesRoot, config.instanceId, request.runtimeSessionId)
           : null,
-      env = launchEnvironment(
-        config,
-        authEnvironment(config, launchTempDirectory ?? undefined),
-        permissionMode,
-        request.commandInterceptions,
-      ),
+      authEnv = authEnvironment(config, launchTempDirectory ?? undefined),
+      env = launchEnvironment(config, authEnv, permissionMode, request.commandInterceptions),
       nativeInterceptionFiles =
         request.commandInterceptions?.length && commandInterceptionNeedsFiles(config.kindId)
           ? compileCommandInterceptionFiles(
@@ -1104,9 +1130,13 @@ export function openRuntimeInstanceStore(input: {
       // credential-shaped names before spawning tools, so its workers do not receive the helper;
       // settlement pushes from the daemon. Other `env` values are already resolved (isolated HOME
       // or the operator environment). A store without a resolver injects nothing and owes no notice.
+      launchGithubToken =
+        resolveGithubToken && config.kindId !== "deepseek-harness"
+          ? await resolveGithubToken(operatorEnvironment)
+          : undefined,
       githubCredentialNotice =
         resolveGithubToken && config.kindId !== "deepseek-harness"
-          ? applyGithubLaunchCredential(env, await resolveGithubToken(operatorEnvironment))
+          ? applyGithubLaunchCredential(env, launchGithubToken ?? null)
           : undefined;
     currentAccountForCut(launchCut);
     // The three auth paths finish through the same per-launch scratch port. No
@@ -1122,7 +1152,15 @@ export function openRuntimeInstanceStore(input: {
       return launch;
     };
     if (config.auth.mode === "subscription") {
-      const probe = await probeSubscription(installation, env, config.isolationState, config, witnessed, true),
+      const probe = await subscriptionProbeCache.probeOrReuse({
+          config,
+          accountCut: launchCut,
+          installation,
+          witnessed,
+          env: authEnv,
+          copilotGithubToken: config.kindId === "copilot" ? launchGithubToken : undefined,
+          runProbe: () => probeSubscription(installation, env, config.isolationState, config, witnessed, true),
+        }),
         readiness = rememberLaunchReadiness(probe.readiness);
       if (readiness.code !== null) throw runtimeInstanceError(readiness.code, readiness.hint!);
       // Authentication keeps its own refusal code. Before returning any launch, admit the
@@ -1620,6 +1658,7 @@ export function openRuntimeInstanceStore(input: {
         }
         if (next.isolationState === "enforced") ensureStateRoot(next);
         persist(read().map((entry) => (entry.instanceId === current.instanceId ? next : entry)));
+        subscriptionProbeCache.evict(next.instanceId);
         const readinessReset = accountChanged || hasInstallation || hasBaseUrl || hasCredential;
         if (hasInstallation || hasBaseUrl || hasCredential) readiness.delete(next.instanceId);
         if (next.enabled && (readinessReset || (!current.enabled && isAuthUnchecked(next.instanceId))))
@@ -1658,6 +1697,7 @@ export function openRuntimeInstanceStore(input: {
       };
       if (action.probe !== true) return show(publicConfig(config, readiness.get(config.instanceId)));
       const cut = accountCut(config);
+      subscriptionProbeCache.evict(config.instanceId);
       return refreshAccount(instanceId, { witnessed: witnessed!, config }).then((result) =>
         show(publicConfig(currentAccountForCut(cut), result.readiness), result.modelCatalogReadiness),
       );
@@ -1896,22 +1936,7 @@ export function openRuntimeInstanceStore(input: {
     }
   }
   function authEnvironment(config: RuntimeInstanceConfig, tempDirectory?: string): NodeJS.ProcessEnv {
-    const env =
-      config.isolationState === "enforced"
-        ? isolatedEnvironment(
-            input.env ?? process.env,
-            path.join(instancesRoot, config.instanceId),
-            config.kindId,
-            platform,
-            tempDirectory,
-          )
-        : { ...(input.env ?? process.env) };
-    if (platform === "darwin" && config.kindId === "claude" && config.isolationState === "operator-environment")
-      env.USER = userInfo().username;
-    const baseUrl = runtimeBaseUrl(config);
-    if (baseUrl && (config.kindId === "claude" || config.providerId === "openai"))
-      env[config.kindId === "claude" ? "ANTHROPIC_BASE_URL" : "OPENAI_BASE_URL"] = baseUrl;
-    return env;
+    return authEnvironmentForInstance({ config, instancesRoot, operatorEnvironment, platform, tempDirectory });
   }
   function rememberAuthReadiness(instanceId: string, state: RuntimeAuthReadiness): RuntimeAuthReadiness {
     readiness.set(instanceId, state);
@@ -1927,43 +1952,20 @@ export function openRuntimeInstanceStore(input: {
     signal?: AbortSignal,
   ): Promise<RuntimeSubscriptionProbeResult> {
     try {
-      if (input.subscriptionReady) return { readiness: await input.subscriptionReady({ installation, env }) };
-      if (config && isAgyAccountConfig(config)) {
-        const target = await currentAccountProbeTarget(config, witnessed),
-          catalog = await accountProbe.probeModels({
-            kindId: target.kindId,
-            executablePath: target.installation.executablePath,
-            env,
-            signal,
-          });
-        return catalog
-          ? {
-              readiness: available(),
-              ...(captureCatalog ? { availableModels: catalog.models } : {}),
-            }
-          : {
-              readiness: unavailable(
-                "runtime_subscription_required",
-                isolationState === "operator-environment"
-                  ? "Provider subscription authentication is unavailable in the operator environment."
-                  : "Provider subscription authentication is unavailable in this instance state root.",
-              ),
-            };
-      }
-      const target = config
-          ? await currentAccountProbeTarget(config, witnessed)
-          : { kindId: installation.kindId, installation },
-        readiness = await providerSubscriptionReadiness(
-          { installation: target.installation, env, isolationState, providerId: config?.providerId },
-          platform,
-        );
-      if (
-        config &&
-        readiness.status === "ready" &&
-        runtimeKindForId(config.kindId).auth.accountModelProbe?.kind === "acp"
-      )
-        return probeAccountCatalog(config, installation, env, readiness, signal);
-      return { readiness };
+      return await executeSubscriptionProbe({
+        installation,
+        env,
+        isolationState,
+        config,
+        witnessed,
+        captureCatalog,
+        signal,
+        platform,
+        subscriptionReady: input.subscriptionReady,
+        currentAccountProbeTarget,
+        accountProbe,
+        probeAccountCatalog,
+      });
     } catch (error) {
       consumeKnownError(error);
       const terminated =

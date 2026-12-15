@@ -257,7 +257,6 @@ test("AGY login, catalog and quota probes, and launch use the same bound install
         [second.installationId, ["models"]],
         [second.installationId, ["-p", "/usage", "--output-format", "json"]],
         [second.installationId, ["-p", "/quota", "--output-format", "json"]],
-        [second.installationId, ["models"]],
       ],
     );
     const boundHome = path.join(userRoot, "runtime-instances", "agy-bound-installation", "home");
@@ -626,16 +625,8 @@ test("AGY account probes persist separate model catalogs and quota cooldowns per
             readonly sshConnection: string | null;
           },
       );
-    assert.equal(traceRows.length, 7);
-    assert.deepEqual(traceRows.map(({ token }) => token).sort(), [
-      "pro",
-      "pro",
-      "pro",
-      "pro",
-      "ultra",
-      "ultra",
-      "ultra",
-    ]);
+    assert.equal(traceRows.length, 6);
+    assert.deepEqual(traceRows.map(({ token }) => token).sort(), ["pro", "pro", "pro", "ultra", "ultra", "ultra"]);
     const instanceHomes = new Set(
       ["agy-ultra", "agy-pro"].map((instanceId) => path.join(userRoot, "runtime-instances", instanceId, "home")),
     );
