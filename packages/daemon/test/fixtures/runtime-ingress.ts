@@ -121,7 +121,7 @@ export function writeProviderStub(
   target: string,
   kindId: "claude" | "codex",
   argsTarget?: string,
-  lineDelayMs = 40,
+  lineDelayMs = 1,
   includeCacheMetrics = false,
 ): string {
   const lines =

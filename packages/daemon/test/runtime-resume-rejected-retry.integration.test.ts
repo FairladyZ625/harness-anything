@@ -15,6 +15,7 @@ import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-sett
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 
 import { grantTestPolicyGroups } from "./keycloak-policy.fixtures.ts";
+import { cloneGoldenGitRepo } from "./fixtures/runtime-git.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("a provider-rejected local resume leaves its source available for another admission", async () => {
@@ -35,13 +36,7 @@ test("a provider-rejected local resume leaves its source available for another a
   const dispatchId = "dispatch_0123456789abcdef01234567";
   let launches = 0;
   try {
-    for (const args of [
-      ["init", "-q"],
-      ["config", "user.name", "Resume Test"],
-      ["config", "user.email", "resume@example.invalid"],
-      ["commit", "--allow-empty", "-qm", "base"],
-    ])
-      execFileSync("git", ["-C", root, ...args]);
+    cloneGoldenGitRepo(root, { variant: "basic" });
     grantTestPolicyGroups(["fixture"], "admin");
     const writer = openDispatchStream(root, {
       dispatchId,

@@ -21,11 +21,11 @@ import {
 } from "../src/daemon-host/dispatch-stream.ts";
 import { purgeRepoCache } from "../src/daemon-host/repo-cache-purge.ts";
 import { publishExit } from "./runtime-spawn-settlement.fixtures.ts";
+import { workerGitGoldenFixture as workerGitFixture } from "./fixtures/runtime-git.ts";
 import {
   fixtureTaskId,
   fixtureArtifacts,
   git,
-  workerGitFixture,
   workerSettlementContext,
   workerSettlementRuntime,
 } from "./runtime-spawn-settlement.fixtures.ts";
