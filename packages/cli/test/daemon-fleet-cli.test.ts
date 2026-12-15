@@ -1,7 +1,10 @@
 // harness-test-tier: integration
 import { fleetMirrorCutFile, locateFleetMirrorView } from "../../daemon/test/replica-catch-up.fixture.ts";
 import { deriveBasePolicyGroups, effectivePolicyGroupScopes } from "@harness-anything/kernel";
-import { localDaemonTargetKey } from "@harness-anything/daemon/internal/client/local-daemon-target";
+import {
+  localDaemonTargetKey,
+  localUserDaemonEndpoint,
+} from "@harness-anything/daemon/internal/client/local-daemon-target";
 import { readFleetEdgeConfig, writeFleetEdgeConfig } from "@harness-anything/daemon/internal/client/fleet-edge-config";
 import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-policy.fixtures.ts";
 import assert from "node:assert/strict";
@@ -20,7 +23,7 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { keycloakRealm, keycloakUrl, signInAt, signOutAt, spawnKeycloak } from "../../daemon/test/keycloak.fixtures.ts";
 import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 import { realizedTaskPlan, sizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
@@ -31,6 +34,14 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
 import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
+import { emit } from "../src/index.ts";
+import {
+  runFleetTaskCommandClient,
+  createJsonRpcProtocolServer,
+  createUnixSocketTransportServer,
+} from "@harness-anything/daemon";
+import { fleetFixture } from "../../daemon/test/fleet-tls-session.fixture.ts";
+import { openResidentCeoDaemonHarness } from "../../daemon/test/fixtures/daemon-pilot-harness.ts";
 
 const cli = path.resolve("packages/cli/src/index.ts"),
   quotaBytes = 64 * 1024 * 1024;
@@ -1428,3 +1439,160 @@ function receiptGit(root: string, ...args: string[]): string {
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
+
+describe("fleet-version-warning", () => {
+  test("a successful Fleet task keeps build skew out of CLI output", { timeout: 30_000 }, async (t) => {
+    const fixture = await fleetFixture(t);
+    t.after(() => fixture.close());
+    const center = await fixture.center(),
+      result = await runFleetTaskCommandClient({
+        readAccessToken: async () => `device-token-${fixture.subject.nodeId}`,
+        port: center.port,
+        ca: fixture.cert,
+        servername: "localhost",
+        nodeId: fixture.subject.nodeId,
+        credential: "machine-secret",
+        repoId: fixture.subject.repoId,
+        buildCommit: "0".repeat(40),
+        opId: "cli-version-warning",
+        taskId: fixture.subject.taskId,
+        action: {
+          kind: "task-progress-append",
+          taskId: fixture.subject.taskId,
+          executionId: fixture.subject.executionId,
+          text: "version warning reaches the CLI",
+        },
+        waitMs: 1_000,
+      });
+    assert.equal(result.outcome, "applied", JSON.stringify(result));
+    const warning = result.receipt?.versionWarning as {
+      readonly centerBuildCommit?: unknown;
+      readonly localBuildCommit?: unknown;
+      readonly upgradeCommand?: unknown;
+    };
+    assert.equal(typeof warning.centerBuildCommit, "string");
+    assert.equal(typeof warning.localBuildCommit, "string");
+    assert.equal(warning.upgradeCommand, "ha edge upgrade");
+    const lines: string[] = [],
+      originalLog = console.log,
+      originalError = console.error;
+    console.log = (line?: unknown) => lines.push(String(line ?? ""));
+    console.error = (line?: unknown) => lines.push(String(line ?? ""));
+    try {
+      emit(
+        {
+          ...(result.receipt as Record<string, unknown>),
+          schema: "command-receipt/v2",
+          command: "task-show",
+          ok: result.outcome === "applied",
+        },
+        false,
+      );
+    } finally {
+      console.log = originalLog;
+      console.error = originalError;
+    }
+    assert.doesNotMatch(lines.join("\n"), /WARNING version mismatch|upgrade with git pull/u);
+  });
+
+  test("an incompatible Fleet protocol failure keeps the upgrade instruction", () => {
+    const lines: string[] = [],
+      originalError = console.error;
+    console.error = (line?: unknown) => lines.push(String(line ?? ""));
+    try {
+      emit(
+        {
+          schema: "command-receipt/v2",
+          command: "fleet-sync",
+          ok: false,
+          code: "protocol_version_unsupported",
+          hint: "The edge protocol is incompatible.",
+        },
+        false,
+      );
+    } finally {
+      console.error = originalError;
+    }
+    assert.match(lines.join("\n"), /protocol_version_unsupported/u);
+    assert.match(lines.join("\n"), /ha edge upgrade/u);
+  });
+});
+
+describe("resident-ceo-delegation", () => {
+  test(
+    "CLI over the local daemon socket submits, retries, inspects and cancels a single delegation",
+    { timeout: 120000 },
+    async () => {
+      const person = "person_owner";
+      const h = await openResidentCeoDaemonHarness({
+        prefix: "ha-ceo-cli-",
+        repoId: "ceo-cli",
+        initialPersonId: person,
+      });
+      const socketPath = localUserDaemonEndpoint(h.userRoot, h.repoId);
+      const transport = createUnixSocketTransportServer({
+        socketPath,
+        daemonId: h.repoId,
+        createProtocolServer: (authContext, emit) =>
+          createJsonRpcProtocolServer({
+            host: h.host,
+            build: { commit: null },
+            authContext,
+            emit,
+            sessionPrincipal: (method, params) => h.host.sessionPrincipal(authContext, method, params),
+          }),
+      });
+      const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("HARNESS_")));
+      const invoke = async (...args: string[]) => {
+        const { status, stdout, stderr } = await runCliInProcessWithOptions({
+          argv: ["--root", h.rootDir, "--json", "ceo", ...args],
+          env: {
+            ...env,
+            HARNESS_DAEMON_USER_ROOT: h.userRoot,
+            HARNESS_DAEMON_ID: h.repoId,
+            HARNESS_DAEMON_ENDPOINT: socketPath,
+            HARNESS_DAEMON_REPO_ID: h.repoId,
+          },
+          replaceEnv: true,
+          timeoutMs: 30000,
+        });
+        assert.equal(status, 0, `${stderr}\n${stdout}`);
+        const result = JSON.parse(stdout);
+        assert.equal(result.ok, true, stdout);
+        return result;
+      };
+      try {
+        const ceo = h.ceoFor(await h.signInAuth(person));
+        await ceo("config", { runtimeInstanceId: "codex-provider", model: "test-model", heartbeatIntervalSec: 0 });
+        await ceo("start");
+        await transport.start();
+        const args = [
+          "--message",
+          "review",
+          "--caller-id",
+          "sender",
+          "--caller-kind",
+          "service",
+          "--idempotency-key",
+          "request",
+        ];
+        const first = await invoke("delegate", ...args);
+        assert.equal(first.deduplicated, false);
+        const retry = await invoke("chat", ...args);
+        assert.equal(retry.deduplicated, true);
+        assert.equal(retry.delegationId, first.delegationId);
+        const id = first.delegationId;
+        const show = await invoke("delegation", "show", id);
+        assert.equal(show.delivery.response, first.response);
+        const list = await invoke("delegations", "--status", "completed", "--limit", "1");
+        assert.equal(list.delegations[0].delegationId, id);
+        assert.equal((await invoke("cancel", "--delegation-id", id)).quiescent, true);
+        assert.equal((await invoke("stop", "--delegation-id", id)).ceoStillRunning, true);
+        assert.equal((await invoke("stop")).profile.status, "stopped");
+      } finally {
+        await transport.stop();
+        await h.close();
+      }
+    },
+  );
+});
