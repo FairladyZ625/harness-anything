@@ -257,3 +257,32 @@ test("closing memory ledger or worker observer makes subsequent sample() a safe 
   nonRoot.close();
   assert.doesNotThrow(() => nonRoot.sample());
 });
+
+test("stack-collector disconnects Inspector session and exits cleanly without terminate() on capture and cancel", async () => {
+  const stackWorkerUrl = new URL("../src/daemon-host/daemon-stack-worker.ts", import.meta.url);
+  for (const mode of ["capture", "cancel"] as const) {
+    const collector = new Worker(stackWorkerUrl, { name: "stack-collector" });
+    const exited = once(collector, "exit");
+    const messaged = once(collector, "message");
+    let settled = false;
+    void messaged.then(() => {
+      settled = true;
+    });
+    if (mode === "cancel") {
+      collector.postMessage({ type: "cancel" });
+    } else {
+      // Keep lightweight JS turns active until Debugger.pause interrupts the main thread.
+      while (!settled) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+    const [reply] = (await messaged) as [{ status: string; stack: unknown[] }];
+    const [code] = (await exited) as [number];
+    assert.equal(code, 0, `${mode} mode expected clean exit code 0, got code=${code}`);
+    if (mode === "cancel") {
+      assert.equal(reply.status, "unavailable_before_deadline");
+    } else {
+      assert.ok(reply.status === "captured" || reply.status.startsWith("unavailable:"), reply.status);
+    }
+  }
+});

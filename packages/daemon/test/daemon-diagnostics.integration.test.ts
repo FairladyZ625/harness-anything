@@ -218,6 +218,29 @@ describe("daemon-diagnostics", () => {
       }
     },
   );
+
+  test(
+    "closing diagnostics mid-javascript stall drains stack-collector and exits cleanly",
+    { timeout: 60_000 },
+    async () => {
+      for (let round = 0; round < 3; round += 1) {
+        const f = await fixture("javascript");
+        let client: Awaited<ReturnType<typeof openDaemonJsonRpcClientAt>> | undefined;
+        try {
+          client = await openDaemonJsonRpcClientAt(f.endpoint, connectWatchdogMs);
+          await until(f.endpoint, (value) => value.metrics !== null);
+          const armed = f.message("armed");
+          await Promise.all([f.send("arm"), armed]);
+          const request = client.request("daemon.status", {});
+          await until(f.endpoint, (value) => value.stalled === true);
+          await request;
+        } finally {
+          client?.close();
+          await f.close();
+        }
+      }
+    },
+  );
 });
 
 // --- Consolidated from daemon-diagnostics-memory.integration.test.ts ---

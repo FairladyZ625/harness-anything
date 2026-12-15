@@ -367,6 +367,7 @@ describe("host-keycloak-authorization.integration.test.ts", () => {
       { stdio: "ignore" },
     );
     host = await openDaemonHost({ daemonId: "s6-host-auth", userRoot });
+    await host.attachmentsSettled();
     const request = {
       port: 0,
       bind: "127.0.0.1",
