@@ -2605,6 +2605,146 @@
         "value": "packages/cli/test/worktree-base-refusal.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/cli/test/task-worktree-lifecycle.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 7 CLI integration consolidation, task_640be3d5c75c2c2d29d017f15a)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-build-drain-recheck.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-build-drift.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-command-attribution.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-conn-log.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-diagnostics-memory.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-diagnostics-overhead.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-diagnostics-trace.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-fleet-observation.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 6 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-main-thread-saturation-slo.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-owner-death.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-service-ca.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-host-keycloak-resume.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-service-start-timeout.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-stack-report.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-diagnostics.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-startup-progress.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-status-closing.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-stop-attach.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-stop-deadline.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-supervised-entry.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-singleton.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/daemon-supervised-supersession.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-host-recovery-attach-budget.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-canonical-store.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-syncrep-routing.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-cut-publication-cost.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-syncrep-routing.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-epoch-sigkill.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/writer-supervisor-memory.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-keycloak-tls.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-host-keycloak-resume.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-open-progress.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-syncrep-routing.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-request-cost.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-syncrep-routing.integration.test.ts (all 3 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-session-authorization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/daemon-host-keycloak-resume.test.ts (all 2 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-supervisor-queue-depth.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/writer-supervisor-memory.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
+      },
+      {
+        "value": "packages/daemon/test/writer-terminal-registry.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/daemon/test/writer-supervisor-memory.integration.test.ts (all 1 test case(s) preserved 1:1 under Wave 9 daemon and writer integration consolidation, task_ae225c59f173e91a7ca5d82f1e)."
       }
     ],
     "overBudgetFiles": []
