@@ -130,6 +130,7 @@ export function withFleetRequestMetrics(
 export interface ReplicationSessionControl {
   readonly setPhase: (phase: ReplicaSyncPhase) => void;
   readonly registerWakeWait: (wake: () => void) => () => void;
+  readonly sendRetirementNotice?: (message?: string) => void;
 }
 
 export interface ReplicationOwnerEntry {
@@ -408,6 +409,11 @@ export async function serve(
     };
   const replicationPeer: ReplicationPeer = {
     send: async (frame) => {
+      if (disconnected.signal.aborted || socket.destroyed || socket.writableEnded || replicationSuperseded) {
+        throw disconnected.signal.reason instanceof Error
+          ? disconnected.signal.reason
+          : new FleetFault("connection_closed", "Replica connection closed", true);
+      }
       const line = serializeReplicationWireFrame(frame);
       if (!socket.write(line)) {
         if (nodeId !== null && replicationRepoId !== null)
@@ -558,6 +564,19 @@ export async function serve(
       }
     }
     if (disconnected.signal.aborted || socket.destroyed) return;
+    const sendRetirementNotice = (message = "Node admission was revoked.") => {
+      if (socket.destroyed || socket.writableEnded || replicationSuperseded) return;
+      replicationSuperseded = true;
+      const normalized = message.length > 0 ? message.slice(0, 512) : "Node admission was revoked.";
+      const error = new FleetFault("node_retired", normalized);
+      const terminal = serializeReplicationFrame({
+        type: "replica.failure",
+        code: error.code,
+        message: error.message,
+      });
+      socket.end(terminal);
+      disconnected.abort(error);
+    };
     const owner: ReplicationOwnerEntry = {
       socket,
       ...(frame.daemonInstanceId === undefined ? {} : { daemonInstanceId: frame.daemonInstanceId }),
@@ -570,18 +589,7 @@ export async function serve(
         disconnected.abort(err);
         socket.destroy(err);
       },
-      sendRetirementNotice: () => {
-        if (socket.destroyed || replicationSuperseded) return;
-        replicationSuperseded = true;
-        const error = new FleetFault("node_retired", "Node admission was revoked.");
-        const terminal = serializeReplicationFrame({
-          type: "replica.failure",
-          code: error.code,
-          message: error.message,
-        });
-        socket.end(terminal);
-        disconnected.abort(error);
-      },
+      sendRetirementNotice: () => sendRetirementNotice(),
       probeLiveness: (timeoutMs) => {
         if (activeReplicationProbe) return activeReplicationProbe;
         activeReplicationProbe = probeOwnerLiveness(timeoutMs).finally(() => {
@@ -623,11 +631,16 @@ export async function serve(
           if (wakeReplicationWait === wake) wakeReplicationWait = null;
         };
       },
+      sendRetirementNotice,
     };
     void options
       .onReplicationStart(node, accessToken, frame, replicationPeer, disconnected.signal, control)
       .catch((error) => {
         if (replicationSuperseded) return;
+        if (error instanceof FleetFault && error.code === "node_retired") {
+          sendRetirementNotice(error.message);
+          return;
+        }
         // A definite admission fault must survive a peer closing while its authority check resolves.
         if (error instanceof FleetFault || (!sessionFailure && !disconnected.signal.aborted))
           recordFailure(error, "replication_failed");

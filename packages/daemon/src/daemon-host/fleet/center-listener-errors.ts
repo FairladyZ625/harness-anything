@@ -1,5 +1,6 @@
 import { centerMovedDetails, type CenterMovedDetails } from "@harness-anything/storage";
 import type { ReplicationPeer } from "../../fleet-sync/fleet/protocol.ts";
+import type { ReplicationSessionControl } from "./center-transport.ts";
 
 export function fleetErrorCode(error: unknown): string | null {
   return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
@@ -63,4 +64,33 @@ export async function sendCenterMovedReplicaFailure(input: {
     message: moved.message,
     ...(input.includeCenterMovedDetails && moved.centerMoved ? { centerMoved: moved.centerMoved } : {}),
   });
+}
+
+/** Flushes the appropriate terminal/resync replication frame for an admission fault and rethrows. */
+export async function sendReplicationAuthFault(input: {
+  readonly peer: ReplicationPeer;
+  readonly error: unknown;
+  readonly onReject: boolean;
+  readonly centerBuildCommit: string | null;
+  readonly taskEventShapeVersion: number;
+  readonly includeCenterMovedDetails: boolean;
+  readonly control?: Pick<ReplicationSessionControl, "sendRetirementNotice">;
+}): Promise<never> {
+  const code = fleetErrorCode(input.error);
+  if (code === "authorization_denied") {
+    await input.peer.send({ type: "replica.resync", reason: "authorization_denied" });
+  } else if (code === "node_retired") {
+    const rawMessage =
+      input.error instanceof Error && input.error.message.length > 0
+        ? input.error.message
+        : "Node admission was revoked.";
+    const message = rawMessage.slice(0, 512);
+    if (input.control?.sendRetirementNotice) input.control.sendRetirementNotice(message);
+    else await input.peer.send({ type: "replica.failure", code: "node_retired", message });
+  } else if (input.onReject) {
+    await sendCenterMovedReplicaReject(input);
+  } else {
+    await sendCenterMovedReplicaFailure(input);
+  }
+  throw input.error;
 }
