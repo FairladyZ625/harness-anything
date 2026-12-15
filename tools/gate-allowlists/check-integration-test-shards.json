@@ -3690,6 +3690,131 @@
         "value": "packages/daemon/test/write-queue-external-calls.integration.test.ts",
         "ref": "dec_3F31A2184E7777459444545963",
         "reason": "Consolidated into packages/daemon/test/terminal-host.integration.test.ts (all 4 test case(s) preserved 1:1 under Wave 13 daemon [r-z]* integration consolidation, task_307619a4e7db61ff334f5b5906)."
+      },
+      {
+        "value": "packages/storage/test/migration/storage-migration-authorization.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/migration/storage-migration-recovery.integration.test.ts (all 1 test case(s) and 14 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/migration/storage-migration-freeze.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/migration/storage-migration-recovery.integration.test.ts (all 3 test case(s) and 9 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/migration/storage-migration-open.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/migration/storage-migration-recovery.integration.test.ts (all 5 test case(s) and 47 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/migration/storage-migration-repository-fence.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/migration/storage-migration-recovery.integration.test.ts (all 1 test case(s) and 12 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/migration/storage-migration.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/migration/storage-migration-recovery.integration.test.ts (all 1 test case(s) and 35 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/projection-differential-property.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-projection-steady-state.integration.test.ts (all 3 test case(s) and 18 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/projection/statement-cache-lifetime.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-projection-steady-state.integration.test.ts (all 2 test case(s) and 8 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/agent-runtime.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/daemon-registry.test.ts (all 19 test case(s) and 169 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/generation-three-open-guard.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/daemon-registry.test.ts (all 21 test case(s) and 78 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/git-outbox-index.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/historical-doc-claims.integration.test.ts (all 22 test case(s) and 115 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/ledger-backup.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/daemon-registry.test.ts (all 24 test case(s) and 127 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/projection-ddl-rebuild.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-projection-steady-state.integration.test.ts (all 21 test case(s) and 130 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/relation-graph-projection.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/terminal-materialization.integration.test.ts (all 19 test case(s) and 80 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/sqlite-event-store.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-event-store.test.ts (all 36 test case(s) and 187 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/task-projection-rebuild.integration.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-projection-steady-state.integration.test.ts (all 21 test case(s) and 111 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/store/task-query-projection.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/task-projection-steady-state.integration.test.ts (all 19 test case(s) and 119 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "packages/storage/test/writer-epoch.test.ts",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into packages/storage/test/store/daemon-registry.test.ts (all 4 test case(s) and 40 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/check-domain-judgment-single-definition.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/check-supply-chain.test.mjs (all 27 test case(s) and 78 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/check-package-policy.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/check-status-vocabulary.test.mjs (all 11 test case(s) and 21 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/gui-e2e/capture-element.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/gui-e2e/capture-scroll.integration.test.mjs (all 1 test case(s) and 12 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/gui-e2e/task-rework.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/gui-e2e/driver.test.mjs (all 1 test case(s) and 4 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/old-data-copy-evidence.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/check-runtime-release-readiness.test.mjs (all 20 test case(s) and 315 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/quickstart-demo.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/check-runtime-release-readiness.test.mjs (all 3 test case(s) and 12 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/release-installation.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/check-runtime-release-readiness.test.mjs (all 1 test case(s) and 24 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
+      },
+      {
+        "value": "tools/soak/daemon-soak-fixture.integration.test.mjs",
+        "ref": "dec_3F31A2184E7777459444545963",
+        "reason": "Consolidated into tools/scale/center-bench.integration.test.mjs (all 1 test case(s) and 6 assertion(s) preserved 1:1 under Wave 15 storage/tools integration consolidation, task_f5ebc867dcd01e1d095422ea09)."
       }
     ],
     "overBudgetFiles": []

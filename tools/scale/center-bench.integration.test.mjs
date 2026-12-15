@@ -5,13 +5,14 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { initRepo } from "../../packages/storage/test/store/task-event-store.fixtures.ts";
 import { seedSettingsEvent } from "../../packages/daemon/test/repo-settings.fixture.ts";
 import { openSqliteEventStore } from "../../packages/storage/src/store/sqlite-event-store.ts";
 import { serializePersistedCanonicalEvent } from "../../packages/kernel/src/domain/doc-sync.contract.ts";
 import { generateCenterLedger, ledgerProfile } from "./center-ledger.mjs";
 import { runCenterBenchmark, defaultTrafficModel } from "./center-bench.mjs";
+import { createDaemonSoakFixtureCases } from "../fixtures/center-bench.daemon-soak-fixture.cases.mjs";
 
 test(
   "same seed generates identical canonical events and objects with the declared counts",
@@ -185,3 +186,12 @@ test(
     }
   },
 );
+
+// --- Wave 15 consolidated suites ---
+describe("daemon-soak-fixture", () => {
+  const cases = createDaemonSoakFixtureCases();
+  test(
+    "scale fixture converts to an attachable generation-3 ledger instead of unconverted legacy history",
+    cases.case0,
+  );
+});

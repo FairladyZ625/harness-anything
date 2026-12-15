@@ -58,6 +58,7 @@ import { deriveRelationId } from "@harness-anything/kernel/internal/domain/entit
 import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixture.ts";
 import { withTempStoreAsync } from "./helpers.ts";
 import { memoryEventStore, reviewEvents } from "./task-owned-entity-projection.fixtures.ts";
+import { createSqliteEventStoreCases } from "./task-event-store.sqlite.cases.ts";
 
 const repoId = "sqlite-canonical-contract";
 const writerFence = () => ({ repoId, holderId: "contract-writer", epoch: 1 });
@@ -1443,5 +1444,65 @@ describe("task-owned-entity-projection", () => {
       );
       rebuilt.close();
     });
+  });
+});
+
+// --- Wave 15 consolidated suites ---
+describe("sqlite-event-store", () => {
+  const cases = createSqliteEventStoreCases();
+  test("mutable SQLite ledger opening requires an explicit repository identity", cases.case0);
+  test("SQLite ledger opening rejects another repository or generation", cases.case1);
+  test("attach migration scan watermarks persist locally without changing the event stream", cases.case2);
+  test("canonical adapter accepts in SQLite before independently verifying the Git follower", cases.case3);
+  test("canonical killpoint between events and outcome rolls back the accepting transaction", cases.case4);
+  test("Git can verify an accepted document while a concurrently edited worktree remains pending", cases.case5);
+  test("certified reopen resumes from the worktree's own manifest without overwriting later user edits", cases.case6);
+  test("certified reopen settles machine-owned snapshots from multiple accepted cuts without new events", cases.case7);
+  test("reopen generated-file reads remain bounded as accepted task history grows", cases.case8);
+  test(
+    "SQLite content admission reuses exact objects after reopen and rejects missing objects atomically",
+    cases.case9,
+  );
+  test("certified Git follower rejects document tampering even when its manifest is intact", cases.case10);
+  test("SQLite Decision append refuses a stale canonical document base before recording an outcome", cases.case11);
+  test("SQLite migration replacement refuses a destination edited after classification", cases.case12);
+  test("SQLite retirement keeps a concurrent local edit while Git verifies the canonical deletion", cases.case13);
+  test("SQLite document admission rejects extra and missing frozen plan targets before acceptance", cases.case14);
+  test("single writer serializes revision allocation and rejects a competing revision", cases.case15);
+  test("a stale holder rolls back before SQLite records an event or outcome", cases.case16);
+  test("opening waits for a concurrent writer lock instead of failing with database is locked", cases.case17);
+  test("SIGKILL after acceptance preserves exact event bytes and the same op_id outcome", cases.case18);
+  test("event, writer takeover, ledger head, and outcome roll back atomically", cases.case19);
+  test("one canonical bundle appends preceding events and its terminal event in one command", cases.case20);
+  test("SIGKILL recovery discards an uncommitted event and writer takeover", cases.case21);
+  test("generation migration is byte-exact, idempotent, and reports a bounded throughput sample", cases.case22);
+  test("generation paths coexist beneath the local store root", cases.case23);
+  test(
+    "certified reopen retires stale legacy index entries without changing unrelated staged or worktree bytes",
+    cases.case24,
+  );
+  test("50k bootstrap is incremental and subsequent canonical bundles append one command each", cases.case25);
+  test("duplicate historical event ids remain readable with earliest-revision semantics", cases.case26);
+  test("document head backfill rejects a ledger whose declared tail event is missing", cases.case27);
+  test("ledger open reports progress while rebuilding historical indexes", cases.case28);
+  test("indexed event queries find sparse matches without decoding unrelated rows", cases.case29);
+  describe("content-blob-range", () => {
+    test("SQLite content blob storage fulfills the shared range-read contract", cases.case30);
+  });
+  describe("replication-primitives", () => {
+    test(
+      "a restored replica recycles backup log rows to its configured retention window without waiting for another commit",
+      cases.case31,
+    );
+    test(
+      "online backup preserves pinned ledger and projection snapshots while another connection commits",
+      cases.case32,
+    );
+    test(
+      "a rejected eventless commit advances replication and reaches a restored replica without changing event revision",
+      cases.case33,
+    );
+    test("replication pages obey a byte budget while one oversized commit remains indivisible", cases.case34);
+    test("streamed replica rows roll back the complete transaction on a late interval failure", cases.case35);
   });
 });
