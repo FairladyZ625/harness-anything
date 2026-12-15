@@ -1,12 +1,26 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
+import fs, {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { syncFile, writeFileDurably, writeFileDurablyFrom } from "@harness-anything/storage";
+import { resolveHarnessLayout, sha256Text } from "@harness-anything/kernel";
+import { isDurableTempFilePath, syncFile, writeFileDurably, writeFileDurablyFrom } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { scanDocCandidates } from "../src/daemon-host/doc-sync-candidate-scanner.ts";
+import { scanFleetMirrorWorktree, type FleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { taskWorktreeCandidateInventory } from "../src/daemon-host/task-worktree-candidates.ts";
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../storage/src");
 
@@ -119,4 +133,238 @@ test("#1586: flushing a file uses a writable handle, which Windows requires", (t
   writeFileDurably(target, new Uint8Array([1, 2, 3]));
   syncFile(target);
   assert.deepEqual([...readFileSync(target)], [1, 2, 3]);
+});
+
+test("isDurableTempFilePath matches durable-file staging names and rejects ordinary .tmp files", () => {
+  const uuid = "8832ab73-5e20-4f24-808f-5bdd9d1e1073";
+  const matched = [
+    `review-edge-cli.md.4692.${uuid}.tmp`,
+    `tasks/task_1/reviews/review-edge-cli.md.4692.${uuid}.tmp`,
+    `tasks/task_1/closeout.md.${uuid}.tmp`,
+    `C:\\workspace\\harness\\tasks\\task_1\\closeout.md.4692.${uuid}.tmp`,
+    `.gitignore.${uuid}.tmp`,
+    `tasks/task_1/closeout.md.4692.${uuid.toUpperCase()}.tmp`,
+  ];
+  for (const sample of matched) {
+    assert.equal(isDurableTempFilePath(sample), true, `expected durable temp match: ${sample}`);
+  }
+
+  const rejected = [
+    "",
+    "notes.tmp",
+    "tasks/task_1/notes.tmp",
+    "tasks/task_1/notes.4692.tmp",
+    `${uuid}.tmp`,
+    `tasks/task_1/${uuid}.tmp`,
+    `.${uuid}.tmp`,
+    `tasks/task_1/.${uuid}.tmp`,
+    `tasks/task_1/closeout.md.not-a-uuid.tmp`,
+    `tasks/task_1/closeout.md.${uuid}.tmp.bak`,
+    `tasks/task_1/closeout.md.${uuid}.tmp/nested.md`,
+    `tasks/task_1/closeout.md.4692.${uuid}.TMP`,
+  ];
+  for (const sample of rejected) {
+    assert.equal(isDurableTempFilePath(sample), false, `expected ordinary path rejection: ${sample}`);
+  }
+});
+
+function withUnlinkAfterReaddir<T>(targetFile: string, fn: () => T): T {
+  const targetDir = path.resolve(path.dirname(targetFile));
+  const originalReaddirSync = fs.readdirSync;
+  let unlinked = false;
+  fs.readdirSync = function racyReaddirSync(dirPath: fs.PathLike, ...rest: unknown[]) {
+    const entries = (originalReaddirSync as (...args: unknown[]) => unknown).call(this, dirPath, ...rest);
+    if (!unlinked && typeof dirPath === "string" && path.resolve(dirPath) === targetDir) {
+      unlinked = true;
+      unlinkSync(targetFile);
+    }
+    return entries as ReturnType<typeof fs.readdirSync>;
+  } as typeof fs.readdirSync;
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    fs.readdirSync = originalReaddirSync;
+    syncBuiltinESMExports();
+  }
+}
+
+test("scanFleetMirrorWorktree skips durable temp files and keeps ordinary .tmp", (t) => {
+  const workspaceRoot = mkdtempSync(path.join(os.tmpdir(), "ha-mirror-durable-tmp-"));
+  t.after(() => removeTempRepository(workspaceRoot));
+  const layout = resolveHarnessLayout(workspaceRoot);
+  const packageDir = path.join(layout.authoredRoot, "tasks", "task_1");
+  const reviewsDir = path.join(packageDir, "reviews");
+  mkdirSync(reviewsDir, { recursive: true });
+  mkdirSync(layout.localRoot, { recursive: true });
+
+  const trackedPath = "tasks/task_1/closeout.md";
+  const trackedBody = "# Closeout\n";
+  const trackedSha = sha256Text(trackedBody);
+  writeFileSync(path.join(layout.authoredRoot, trackedPath), trackedBody);
+  writeFileSync(
+    path.join(reviewsDir, "review-edge-cli.md.4692.8832ab73-5e20-4f24-808f-5bdd9d1e1073.tmp"),
+    "staging with pid\n",
+  );
+  writeFileSync(path.join(packageDir, "closeout.md.8832ab73-5e20-4f24-808f-5bdd9d1e1073.tmp"), "staging without pid\n");
+  writeFileSync(path.join(packageDir, "notes.tmp"), "ordinary user temp\n");
+
+  const view: FleetMirrorView = {
+    repoId: "repo-durable-tmp",
+    viewId: "node-edge",
+    viewDir: path.join(workspaceRoot, ".view"),
+    revision: 1,
+    schemaGeneration: 1,
+    headDigest: `sha256:${sha256Text("rev-1")}`,
+    manifestDigest: "sha256:1:1",
+    ledgerGeneration: 1,
+    readerProfile: null,
+    authorizationShapeDigest: "",
+    entries: new Map([
+      [
+        trackedPath,
+        { sha256: trackedSha, size: Buffer.byteLength(trackedBody), mediaType: "text/markdown", policyId: null },
+      ],
+    ]),
+  };
+
+  const scan = scanFleetMirrorWorktree(view, workspaceRoot);
+  assert.deepEqual(
+    scan.changes.map((change) => change.path),
+    ["tasks/task_1/notes.tmp"],
+  );
+  assert.deepEqual(scan.blocked, []);
+  assert.deepEqual(scan.cleanPaths, [trackedPath]);
+  assert.deepEqual(scan.inapplicablePaths, []);
+});
+
+test("scanFleetMirrorWorktree tolerates concurrent file disappearance without throwing ENOENT", (t) => {
+  const workspaceRoot = mkdtempSync(path.join(os.tmpdir(), "ha-mirror-racy-enoent-"));
+  t.after(() => removeTempRepository(workspaceRoot));
+  const layout = resolveHarnessLayout(workspaceRoot);
+  const reviewsDir = path.join(layout.authoredRoot, "tasks", "task_1", "reviews");
+  mkdirSync(reviewsDir, { recursive: true });
+  mkdirSync(layout.localRoot, { recursive: true });
+
+  const trackedPath = "tasks/task_1/closeout.md";
+  const trackedBody = "# Closeout\n";
+  writeFileSync(path.join(layout.authoredRoot, trackedPath), trackedBody);
+  const transientFile = path.join(reviewsDir, "transient.md");
+  writeFileSync(transientFile, "# Transient\n");
+
+  const view: FleetMirrorView = {
+    repoId: "repo-durable-tmp",
+    viewId: "node-edge",
+    viewDir: path.join(workspaceRoot, ".view"),
+    revision: 1,
+    schemaGeneration: 1,
+    headDigest: `sha256:${sha256Text("rev-1")}`,
+    manifestDigest: "sha256:1:1",
+    ledgerGeneration: 1,
+    readerProfile: null,
+    authorizationShapeDigest: "",
+    entries: new Map([
+      [
+        trackedPath,
+        {
+          sha256: sha256Text(trackedBody),
+          size: Buffer.byteLength(trackedBody),
+          mediaType: "text/markdown",
+          policyId: null,
+        },
+      ],
+    ]),
+  };
+
+  const racyScan = withUnlinkAfterReaddir(transientFile, () => scanFleetMirrorWorktree(view, workspaceRoot));
+  assert.deepEqual(racyScan.changes, []);
+  assert.deepEqual(racyScan.blocked, []);
+  assert.deepEqual(racyScan.cleanPaths, [trackedPath]);
+});
+
+test("scanDocCandidates skips durable temp files, keeps ordinary .tmp, and tolerates concurrent ENOENT", (t) => {
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), "ha-doc-scan-durable-tmp-"));
+  t.after(() => removeTempRepository(rootDir));
+  const layout = resolveHarnessLayout(rootDir);
+  const packageDir = path.join(layout.authoredRoot, "tasks", "task_1");
+  const reviewsDir = path.join(packageDir, "reviews");
+  mkdirSync(reviewsDir, { recursive: true });
+
+  writeFileSync(
+    path.join(reviewsDir, "review-edge-cli.md.4692.8832ab73-5e20-4f24-808f-5bdd9d1e1073.tmp"),
+    "staging with pid\n",
+  );
+  writeFileSync(path.join(packageDir, "closeout.md.8832ab73-5e20-4f24-808f-5bdd9d1e1073.tmp"), "staging without pid\n");
+  writeFileSync(path.join(packageDir, "notes.tmp"), "ordinary user temp\n");
+
+  const store = {
+    currentCut: () => ({ repoId: "repo-durable-tmp", revision: 1, headDigest: `sha256:${sha256Text("rev-1")}` }),
+    ledgerMetadata: () => ({ generation: 1 }),
+    readHead: () => ({ revision: 1 }),
+  };
+  const projection = {
+    read: () => ({ snapshot: { task: { id: "task_1" } }, packagePath: "tasks/task_1" }),
+    readDocument: () => ({ document: null, watermark: 1, sourceRevision: 1 }),
+    taskIdForDocumentPath: () => "task_1",
+    readTaskStatuses: () => ({ rows: [] }),
+    currentLease: () => null,
+    currentLeaseForExecution: () => null,
+    readRuntimeSession: () => null,
+  };
+  const scanInput = {
+    rootDir,
+    workspaceId: "repo-durable-tmp",
+    store: store as never,
+    projection: projection as never,
+    actor: { principal: { personId: "person-owner" }, executor: { kind: "agent", id: "neon" } } as const,
+    source: "local" as const,
+    now: "2026-12-15T00:00:00.000Z",
+    taskId: "task_1",
+    observedGitPaths: null,
+  };
+
+  const scan = scanDocCandidates(scanInput);
+  assert.deepEqual(
+    scan.rows.map((row) => row.path),
+    ["tasks/task_1/notes.tmp"],
+  );
+
+  const transientFile = path.join(packageDir, "transient.md");
+  writeFileSync(transientFile, "# Transient\n");
+  const racyScan = withUnlinkAfterReaddir(transientFile, () => scanDocCandidates(scanInput));
+  assert.equal(
+    racyScan.rows.some((row) => row.path === "tasks/task_1/transient.md" && row.state === "clean"),
+    true,
+  );
+});
+
+test("taskWorktreeCandidateInventory skips durable temp files and tolerates concurrent ENOENT", (t) => {
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), "ha-wt-cand-durable-tmp-"));
+  t.after(() => removeTempRepository(rootDir));
+  const taskRoot = path.join(rootDir, ".worktrees", "task_1");
+  const artifactsDir = path.join(taskRoot, "harness", "tasks", "task_1", "artifacts");
+  mkdirSync(path.join(taskRoot, ".git"), { recursive: true });
+  mkdirSync(artifactsDir, { recursive: true });
+
+  writeFileSync(path.join(artifactsDir, "report.md"), "# Report\n");
+  writeFileSync(
+    path.join(artifactsDir, "report.md.4692.8832ab73-5e20-4f24-808f-5bdd9d1e1073.tmp"),
+    "staging with pid\n",
+  );
+  writeFileSync(path.join(artifactsDir, "report.md.8832ab73-5e20-4f24-808f-5bdd9d1e1073.tmp"), "staging without pid\n");
+  const transientFile = path.join(artifactsDir, "transient.md");
+  writeFileSync(transientFile, "# Transient\n");
+
+  const inventory = withUnlinkAfterReaddir(transientFile, () =>
+    taskWorktreeCandidateInventory(rootDir, taskRoot, "tasks/task_1", {
+      repoId: "repo-durable-tmp",
+      revision: 1,
+      headDigest: `sha256:${sha256Text("rev-1")}`,
+    }),
+  );
+  assert.ok(inventory);
+  assert.deepEqual(
+    inventory.rows.map((row) => row.path),
+    ["tasks/task_1/artifacts/report.md"],
+  );
 });
