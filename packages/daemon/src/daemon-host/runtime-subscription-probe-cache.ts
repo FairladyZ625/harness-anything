@@ -1,4 +1,4 @@
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, statSync, type BigIntStats } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import {
@@ -19,7 +19,7 @@ import type { RuntimeAccountProbe } from "./runtime-instance-account-probe.ts";
 import { runtimeKindForId, runtimeKindIds } from "../runtime-engine/runtime-inventory.ts";
 import type { RuntimeIsolationState } from "../runtime-engine/runtime-permissions.ts";
 import { subscriptionCredentialGeneration } from "./runtime-subscription-quota-probe.ts";
-import type { RuntimeProviderHealth } from "../runtime-engine/runtime-provider-health.ts";
+import type { RuntimeProviderHealth, RuntimeProviderHealthStore } from "../runtime-engine/runtime-provider-health.ts";
 
 export const defaultSubscriptionProbeCacheTtlMs = 60_000;
 
@@ -149,12 +149,32 @@ function nonEmptyEnvValue(value: string | undefined): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
 
-function statEntryToken(targetPath: string, includeDirectoryMtime = true): string {
-  const linkStat = lstatSync(targetPath, { throwIfNoEntry: false, bigint: true });
+function tryStatPath(
+  targetPath: string,
+  followSymlink: boolean,
+): { readonly ok: true; readonly value: BigIntStats | undefined } | { readonly ok: false } {
+  try {
+    return {
+      ok: true,
+      value: followSymlink
+        ? statSync(targetPath, { throwIfNoEntry: false, bigint: true })
+        : lstatSync(targetPath, { throwIfNoEntry: false, bigint: true }),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function statEntryToken(targetPath: string, includeDirectoryMtime = true): string | null {
+  const linkResult = tryStatPath(targetPath, false);
+  if (!linkResult.ok) return null;
+  const linkStat = linkResult.value;
   if (linkStat === undefined) return "absent";
   if (linkStat.isSymbolicLink()) {
     const base = `symlink:${linkStat.ino}:${linkStat.size}:${linkStat.mtimeNs}`;
-    const resolvedStat = statSync(targetPath, { throwIfNoEntry: false, bigint: true });
+    const resolvedResult = tryStatPath(targetPath, true);
+    if (!resolvedResult.ok) return null;
+    const resolvedStat = resolvedResult.value;
     if (resolvedStat === undefined) return `${base}->dangling`;
     const targetKind = resolvedStat.isDirectory() ? "dir" : resolvedStat.isFile() ? "file" : "other";
     return resolvedStat.isDirectory() && !includeDirectoryMtime
@@ -263,7 +283,7 @@ export function subscriptionAuthStatFingerprint(
   config: RuntimeInstanceConfig,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
-): string {
+): string | null {
   const parts: string[] = [
     `kind=${config.kindId}`,
     `provider=${config.providerId}`,
@@ -275,8 +295,11 @@ export function subscriptionAuthStatFingerprint(
     `openaiBase=${env.OPENAI_BASE_URL ?? ""}`,
   ];
   for (const key of authRootEnvKeys) parts.push(`env:${key}=${env[key] ?? ""}`);
-  for (const { targetPath, includeDirectoryMtime } of statTargetPaths(config, env))
-    parts.push(`stat:${targetPath}=${statEntryToken(targetPath, includeDirectoryMtime)}`);
+  for (const { targetPath, includeDirectoryMtime } of statTargetPaths(config, env)) {
+    const token = statEntryToken(targetPath, includeDirectoryMtime);
+    if (token === null) return null;
+    parts.push(`stat:${targetPath}=${token}`);
+  }
   return parts.join("\n");
 }
 
@@ -326,8 +349,15 @@ function probeTargetWitness(
   return candidates.length === 1 ? candidates[0]! : null;
 }
 
+type RuntimeSubscriptionProbeToken = {
+  readonly instanceId: string;
+  readonly invalidationGeneration: number;
+  readonly probeSequence: number;
+};
+
 type ProbeCacheEntry = {
   readonly cachedAtMs: number;
+  readonly probeSequence: number;
   readonly accountCut: RuntimeInstanceAccountCut;
   readonly credentialGeneration: string;
   readonly executablePath: string;
@@ -338,6 +368,7 @@ type ProbeCacheEntry = {
   readonly statFingerprint: string;
   readonly healthFailureStreak: number;
   readonly healthLastFailureAt: string | null;
+  readonly healthLastResetAt: string | null;
   readonly healthUsageUntil: string | null;
   readonly healthUsageObservedAt: string | null;
   readonly result: RuntimeSubscriptionProbeResult;
@@ -353,22 +384,32 @@ function cloneProbeResult(result: RuntimeSubscriptionProbeResult): RuntimeSubscr
   };
 }
 
+function hasProviderHealthFault(health: RuntimeProviderHealth): boolean {
+  return (
+    health.failureStreak > 0 ||
+    health.frozen ||
+    health.cooldownUntil !== null ||
+    health.frozenUntil !== null ||
+    health.lastFailureAt !== null ||
+    (health.quotaExhaustedUntil ?? null) !== null
+  );
+}
+
 function healthMatchesEntry(entry: ProbeCacheEntry, health: RuntimeProviderHealth, nowIso: string): boolean {
   if (projectRuntimeProviderHealth(health, nowIso).status !== "ready") return false;
-  if (health.failureStreak > entry.healthFailureStreak) return false;
+  if (health.failureStreak !== entry.healthFailureStreak) return false;
+  if (health.lastFailureAt !== entry.healthLastFailureAt) return false;
+  if (health.lastResetAt !== entry.healthLastResetAt) return false;
   if (health.lastFailureAt !== null) {
-    if (health.lastFailureAt !== entry.healthLastFailureAt) return false;
     const failureMs = Date.parse(health.lastFailureAt);
     if (Number.isFinite(failureMs) && failureMs >= entry.cachedAtMs) return false;
   }
   const usageUntil = health.quotaExhaustedUntil ?? null,
     usageObservedAt = health.quotaObservedAt ?? null;
-  if (usageUntil !== null) {
-    if (usageUntil !== entry.healthUsageUntil || usageObservedAt !== entry.healthUsageObservedAt) return false;
-    if (usageObservedAt !== null) {
-      const observedMs = Date.parse(usageObservedAt);
-      if (Number.isFinite(observedMs) && observedMs >= entry.cachedAtMs) return false;
-    }
+  if (usageUntil !== entry.healthUsageUntil || usageObservedAt !== entry.healthUsageObservedAt) return false;
+  if (usageUntil !== null && usageObservedAt !== null) {
+    const observedMs = Date.parse(usageObservedAt);
+    if (Number.isFinite(observedMs) && observedMs >= entry.cachedAtMs) return false;
   }
   return true;
 }
@@ -379,15 +420,57 @@ export function createRuntimeSubscriptionProbeCache(options: {
   readonly readCurrent: (instanceId: string) => RuntimeInstanceConfig | null;
   readonly accountRevision: (instanceId: string) => number;
   readonly activeAuthSession: (instanceId: string) => boolean;
-  readonly health: (instanceId: string) => RuntimeProviderHealth;
+  readonly providerHealth: RuntimeProviderHealthStore;
   readonly resolveCopilotToken: (kindId: RuntimeInstanceKind) => Promise<string | null | undefined>;
   readonly nowIso: () => string;
 }) {
   const ttlMs = Number.isFinite(options.ttlMs) && options.ttlMs > 0 ? options.ttlMs : 0;
   const entries: Record<string, ProbeCacheEntry> = {};
+  const invalidationGenerations: Record<string, number> = {};
+  const probeSequences: Record<string, number> = {};
+  const highestCommittedProbeSequences: Record<string, number> = {};
+
+  function currentInvalidationGeneration(instanceId: string): number {
+    return Object.hasOwn(invalidationGenerations, instanceId) ? invalidationGenerations[instanceId]! : 0;
+  }
+
+  function highestCommittedSequence(instanceId: string): number {
+    return Object.hasOwn(highestCommittedProbeSequences, instanceId) ? highestCommittedProbeSequences[instanceId]! : 0;
+  }
 
   function evict(instanceId: string): void {
     Reflect.deleteProperty(entries, instanceId);
+    invalidationGenerations[instanceId] = currentInvalidationGeneration(instanceId) + 1;
+  }
+
+  function beginProbe(instanceId: string): RuntimeSubscriptionProbeToken {
+    const nextSequence = (Object.hasOwn(probeSequences, instanceId) ? probeSequences[instanceId]! : 0) + 1;
+    probeSequences[instanceId] = nextSequence;
+    return {
+      instanceId,
+      invalidationGeneration: currentInvalidationGeneration(instanceId),
+      probeSequence: nextSequence,
+    };
+  }
+
+  function tokenCanCommit(token: RuntimeSubscriptionProbeToken): boolean {
+    return (
+      token.invalidationGeneration === currentInvalidationGeneration(token.instanceId) &&
+      token.probeSequence > highestCommittedSequence(token.instanceId)
+    );
+  }
+
+  function tokenCanInvalidate(token: RuntimeSubscriptionProbeToken): boolean {
+    return (
+      token.invalidationGeneration === currentInvalidationGeneration(token.instanceId) &&
+      token.probeSequence >= highestCommittedSequence(token.instanceId)
+    );
+  }
+
+  function syncHealthyReset(instanceId: string, previousResetAt: string | null, nextResetAt: string | null): void {
+    const entry = Object.hasOwn(entries, instanceId) ? entries[instanceId] : undefined;
+    if (!entry || entry.healthLastResetAt !== previousResetAt) return;
+    entries[instanceId] = { ...entry, healthLastResetAt: nextResetAt };
   }
 
   function pruneExpired(nowMs: number): void {
@@ -403,7 +486,7 @@ export function createRuntimeSubscriptionProbeCache(options: {
     readonly witnessed: readonly RuntimeInstallationWitness[];
     readonly env: NodeJS.ProcessEnv;
     readonly credentialGeneration: string;
-    readonly statFingerprint?: string;
+    readonly statFingerprint?: string | null;
   }): RuntimeSubscriptionProbeResult | null {
     const id = query.config.instanceId;
     if (ttlMs <= 0 || options.activeAuthSession(id)) return null;
@@ -413,7 +496,7 @@ export function createRuntimeSubscriptionProbeCache(options: {
       nowMs = Date.parse(nowIso);
     if (!Number.isFinite(nowMs) || !Number.isFinite(entry.cachedAtMs)) return null;
     if (nowMs < entry.cachedAtMs || nowMs - entry.cachedAtMs > ttlMs) {
-      evict(id);
+      Reflect.deleteProperty(entries, id);
       return null;
     }
     if (!runtimeInstanceAccountCutMatches(query.config, entry.accountCut, options.accountRevision(id))) return null;
@@ -428,9 +511,18 @@ export function createRuntimeSubscriptionProbeCache(options: {
     )
       return null;
     if (entry.isolationState !== query.config.isolationState) return null;
-    if (!healthMatchesEntry(entry, options.health(id), nowIso)) return null;
+    if (!healthMatchesEntry(entry, options.providerHealth.get(id), nowIso)) {
+      evict(id);
+      return null;
+    }
     const fingerprint =
-      query.statFingerprint ?? subscriptionAuthStatFingerprint(query.config, query.env, options.platform);
+      query.statFingerprint !== undefined
+        ? query.statFingerprint
+        : subscriptionAuthStatFingerprint(query.config, query.env, options.platform);
+    if (fingerprint === null) {
+      Reflect.deleteProperty(entries, id);
+      return null;
+    }
     if (entry.statFingerprint !== fingerprint) return null;
     return cloneProbeResult(entry.result);
   }
@@ -442,14 +534,20 @@ export function createRuntimeSubscriptionProbeCache(options: {
     readonly witnessed: readonly RuntimeInstallationWitness[];
     readonly env: NodeJS.ProcessEnv;
     readonly credentialGeneration: string;
-    readonly statFingerprint?: string;
+    readonly statFingerprint?: string | null;
+    readonly probeSequence?: number;
     readonly result: RuntimeSubscriptionProbeResult;
   }): void {
     const id = recordInput.config.instanceId,
       nowIso = options.nowIso(),
-      health = options.health(id);
+      health = options.providerHealth.get(id),
+      fingerprint =
+        recordInput.statFingerprint !== undefined
+          ? recordInput.statFingerprint
+          : subscriptionAuthStatFingerprint(recordInput.config, recordInput.env, options.platform);
     if (
       ttlMs <= 0 ||
+      fingerprint === null ||
       options.activeAuthSession(id) ||
       recordInput.result.readiness.status !== "ready" ||
       recordInput.result.readiness.code !== null ||
@@ -464,9 +562,12 @@ export function createRuntimeSubscriptionProbeCache(options: {
       evict(id);
       return;
     }
+    const sequence = recordInput.probeSequence ?? highestCommittedSequence(id) + 1;
     pruneExpired(nowMs);
+    highestCommittedProbeSequences[id] = Math.max(highestCommittedSequence(id), sequence);
     entries[id] = {
       cachedAtMs: nowMs,
+      probeSequence: sequence,
       accountCut: { ...recordInput.accountCut },
       credentialGeneration: recordInput.credentialGeneration,
       executablePath: recordInput.installation.executablePath,
@@ -474,11 +575,10 @@ export function createRuntimeSubscriptionProbeCache(options: {
       probeExecutablePath: probeTarget.executablePath,
       probeVersion: probeTarget.version,
       isolationState: recordInput.config.isolationState,
-      statFingerprint:
-        recordInput.statFingerprint ??
-        subscriptionAuthStatFingerprint(recordInput.config, recordInput.env, options.platform),
+      statFingerprint: fingerprint,
       healthFailureStreak: health.failureStreak,
       healthLastFailureAt: health.lastFailureAt,
+      healthLastResetAt: health.lastResetAt,
       healthUsageUntil: health.quotaExhaustedUntil ?? null,
       healthUsageObservedAt: health.quotaObservedAt ?? null,
       result: cloneProbeResult(recordInput.result),
@@ -487,6 +587,7 @@ export function createRuntimeSubscriptionProbeCache(options: {
 
   async function recordVerified(input: {
     readonly config: RuntimeInstanceConfig;
+    readonly probeToken: RuntimeSubscriptionProbeToken;
     readonly aborted: boolean;
     readonly result: RuntimeSubscriptionProbeResult;
     readonly accountCut: RuntimeInstanceAccountCut;
@@ -494,10 +595,10 @@ export function createRuntimeSubscriptionProbeCache(options: {
     readonly witnessed: readonly RuntimeInstallationWitness[];
     readonly env: NodeJS.ProcessEnv;
     readonly startCredentialGeneration: string;
-    readonly startStatFingerprint: string;
+    readonly startStatFingerprint: string | null;
     readonly copilotGithubToken?: string | null;
     readonly useResolvedCopilotToken?: boolean;
-  }): Promise<void> {
+  }): Promise<RuntimeSubscriptionProbeResult> {
     const id = input.config.instanceId;
     if (
       input.aborted ||
@@ -505,27 +606,33 @@ export function createRuntimeSubscriptionProbeCache(options: {
       input.result.readiness.code !== null ||
       options.activeAuthSession(id)
     ) {
-      evict(id);
-      return;
+      if (options.activeAuthSession(id) || (!input.aborted && tokenCanInvalidate(input.probeToken))) evict(id);
+      return input.result;
+    }
+    if (input.probeToken.instanceId !== id || !tokenCanCommit(input.probeToken)) return input.result;
+    if (input.startStatFingerprint === null) {
+      Reflect.deleteProperty(entries, id);
+      return input.result;
     }
     const current = options.readCurrent(id);
     if (!current || !runtimeInstanceAccountCutMatches(current, input.accountCut, options.accountRevision(id))) {
       evict(id);
-      return;
+      return input.result;
     }
     const token =
       input.useResolvedCopilotToken === true
         ? await options.resolveCopilotToken(current.kindId)
         : input.copilotGithubToken;
+    if (!tokenCanCommit(input.probeToken)) return input.result;
     const endCredentialGeneration = subscriptionCredentialGeneration(current.kindId, input.env, token);
     if (endCredentialGeneration !== input.startCredentialGeneration) {
       evict(id);
-      return;
+      return input.result;
     }
     const endStatFingerprint = subscriptionAuthStatFingerprint(current, input.env, options.platform);
-    if (endStatFingerprint !== input.startStatFingerprint) {
+    if (endStatFingerprint === null || endStatFingerprint !== input.startStatFingerprint) {
       evict(id);
-      return;
+      return input.result;
     }
     remember({
       config: current,
@@ -535,8 +642,10 @@ export function createRuntimeSubscriptionProbeCache(options: {
       env: input.env,
       credentialGeneration: endCredentialGeneration,
       statFingerprint: endStatFingerprint,
+      probeSequence: input.probeToken.probeSequence,
       result: input.result,
     });
+    return input.result;
   }
 
   async function probeOrReuse(input: {
@@ -554,18 +663,29 @@ export function createRuntimeSubscriptionProbeCache(options: {
         input.copilotGithubToken,
       ),
       startStatFingerprint = subscriptionAuthStatFingerprint(input.config, input.env, options.platform),
-      cached = lookup({
-        config: input.config,
-        installation: input.installation,
-        witnessed: input.witnessed,
-        env: input.env,
-        credentialGeneration: startCredentialGeneration,
-        statFingerprint: startStatFingerprint,
-      });
+      cached =
+        startStatFingerprint === null
+          ? null
+          : lookup({
+              config: input.config,
+              installation: input.installation,
+              witnessed: input.witnessed,
+              env: input.env,
+              credentialGeneration: startCredentialGeneration,
+              statFingerprint: startStatFingerprint,
+            });
     if (cached !== null) return cached;
-    const probe = await input.runProbe();
-    await recordVerified({
+    const probeToken = beginProbe(input.config.instanceId);
+    let probe: RuntimeSubscriptionProbeResult;
+    try {
+      probe = await input.runProbe();
+    } catch (error) {
+      if (tokenCanInvalidate(probeToken)) evict(input.config.instanceId);
+      throw error;
+    }
+    return recordVerified({
       config: input.config,
+      probeToken,
       aborted: false,
       result: probe,
       accountCut: input.accountCut,
@@ -576,8 +696,58 @@ export function createRuntimeSubscriptionProbeCache(options: {
       startStatFingerprint,
       copilotGithubToken: input.copilotGithubToken,
     });
-    return probe;
   }
 
-  return Object.freeze({ lookup, remember, evict, recordVerified, probeOrReuse });
+  const rawHealth = options.providerHealth;
+  const providerHealth: RuntimeProviderHealthStore = Object.freeze({
+    get: rawHealth.get,
+    list: rawHealth.list,
+    reset: (instanceId, at) => {
+      const next = rawHealth.reset(instanceId, at);
+      evict(instanceId);
+      return next;
+    },
+    clear: (instanceId) => {
+      rawHealth.clear(instanceId);
+      evict(instanceId);
+    },
+    recordFailure: (input) => {
+      const next = rawHealth.recordFailure(input);
+      evict(input.instanceId);
+      return next;
+    },
+    recordQuotaExhausted: (input) => {
+      const next = rawHealth.recordQuotaExhausted(input);
+      evict(input.instanceId);
+      return next;
+    },
+    clearQuotaExhausted: (instanceId, at) => {
+      const before = rawHealth.get(instanceId),
+        next = rawHealth.clearQuotaExhausted(instanceId, at);
+      if (
+        (before.quotaExhaustedUntil ?? null) !== null ||
+        (next.quotaObservedAt ?? null) !== (before.quotaObservedAt ?? null)
+      )
+        evict(instanceId);
+      return next;
+    },
+    recordSuccess: (instanceId, attemptStartedAt, successOptions) => {
+      const before = rawHealth.get(instanceId),
+        hadFault = hasProviderHealthFault(before),
+        next = rawHealth.recordSuccess(instanceId, attemptStartedAt, successOptions);
+      if (hadFault) {
+        if (
+          next.lastResetAt !== before.lastResetAt ||
+          (next.quotaExhaustedUntil ?? null) !== (before.quotaExhaustedUntil ?? null) ||
+          (next.quotaObservedAt ?? null) !== (before.quotaObservedAt ?? null)
+        )
+          evict(instanceId);
+      } else if (next.lastResetAt !== before.lastResetAt) {
+        syncHealthyReset(instanceId, before.lastResetAt, next.lastResetAt);
+      }
+      return next;
+    },
+  });
+
+  return Object.freeze({ lookup, remember, evict, beginProbe, recordVerified, probeOrReuse, providerHealth });
 }

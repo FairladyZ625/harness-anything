@@ -6,6 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { openRuntimeInstanceStore } from "../src/daemon-host/agent-runtime-instance-store.ts";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instance-types.ts";
+import { createRuntimeSubscriptionProbeCache } from "../src/daemon-host/runtime-subscription-probe-cache.ts";
+import { openRuntimeProviderHealthStore } from "../src/runtime-engine/runtime-provider-health.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -530,6 +532,407 @@ test("dynamic subscriptionReady test stubs are not bypassed by default cache", a
     await explicitStore.prepareLaunch("codex-explicit", { cwd: root, prompt: "recover 1" });
     await explicitStore.prepareLaunch("codex-explicit", { cwd: root, prompt: "recover 2 hit" });
     assert.equal(explicitCalls, 3, "explicit subscriptionProbeCacheTtlMs caches ready probes");
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test("stale in-flight ready probe does not repopulate cache after show --probe failure, update, or newer failure", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-sub-probe-cache-stale-"));
+  try {
+    const witness: RuntimeInstallationWitness = {
+      installationId: "codex-race",
+      kindId: "codex",
+      executablePath: "/opt/runtime-test/codex",
+      version: "0.170.0",
+      observedAt: "2026-12-15T10:00:00.000Z",
+    };
+    const pending: Array<
+      (result: {
+        readonly status: "ready" | "not-ready";
+        readonly code: string | null;
+        readonly hint: string | null;
+      }) => void
+    > = [];
+    const probeEnteredWaiters: Array<() => void> = [];
+    const waitForPendingCount = (expected: number): Promise<void> =>
+      pending.length >= expected
+        ? Promise.resolve()
+        : new Promise((resolve) => {
+            const check = () => {
+              if (pending.length >= expected) resolve();
+              else probeEnteredWaiters.push(check);
+            };
+            probeEnteredWaiters.push(check);
+          });
+    let mode: "defer" | "fail" | "ready" = "defer",
+      calls = 0;
+    const store = openRuntimeInstanceStore({
+      userRoot: path.join(root, "user"),
+      discover: () => [witness],
+      env: { PATH: process.env.PATH ?? "", HOME: path.join(root, "operator-home") },
+      now: () => "2026-12-15T11:00:00.000Z",
+      subscriptionProbeCacheTtlMs: 60_000,
+      subscriptionReady: () => {
+        calls += 1;
+        if (mode === "defer") {
+          return new Promise((resolve) => {
+            pending.push(resolve);
+            const waiters = probeEnteredWaiters.splice(0, probeEnteredWaiters.length);
+            for (const notify of waiters) notify();
+          });
+        }
+        if (mode === "fail") {
+          return {
+            status: "not-ready",
+            code: "runtime_subscription_required",
+            hint: "Signed out during explicit probe.",
+          };
+        }
+        return { status: "ready", code: null, hint: null };
+      },
+    });
+    store.create({
+      schemaVersion: 2,
+      instanceId: "codex-race",
+      name: "Codex Race",
+      kindId: "codex",
+      installationId: witness.installationId,
+      providerId: "openai",
+      models: ["gpt-6-sol"],
+      defaultModel: "gpt-6-sol",
+      enabled: true,
+      isolationState: "enforced",
+      credentialSource: "operator",
+      codex: {},
+      auth: { mode: "subscription" },
+    });
+
+    // 1. Slow cold launch A starts; show --probe B evicts cache and fails; A then finishes ready.
+    const launchA = store.prepareLaunch("codex-race", { cwd: root, prompt: "cold A" });
+    await waitForPendingCount(1);
+    mode = "fail";
+    const failedShow = await store.command({ kind: "runtime-instance-show", instanceId: "codex-race", probe: true });
+    assert.equal(
+      (failedShow.instance as { readonly authReadiness: { readonly code: string | null } }).authReadiness.code,
+      "runtime_subscription_required",
+    );
+    assert.equal(calls, 2);
+    pending.shift()!({ status: "ready", code: null, hint: null });
+    await launchA;
+
+    // Next launch MUST cold-probe and observe the failure instead of reusing A's stale ready result.
+    await assert.rejects(
+      store.prepareLaunch("codex-race", { cwd: root, prompt: "after stale A vs failed show B" }),
+      (error: unknown) => codedAs(error, "runtime_subscription_required"),
+    );
+    assert.equal(calls, 3, "stale ready launch A must not repopulate cache after show --probe failure");
+
+    // 2. Slow cold launch C starts; non-identity update runs; C then finishes ready.
+    mode = "defer";
+    const launchC = store.prepareLaunch("codex-race", { cwd: root, prompt: "cold C" });
+    await waitForPendingCount(1);
+    await store.command({ kind: "runtime-instance-update", instanceId: "codex-race", name: "Codex Race Renamed" });
+    pending.shift()!({ status: "ready", code: null, hint: null });
+    await launchC;
+
+    mode = "ready";
+    await store.prepareLaunch("codex-race", { cwd: root, prompt: "after stale C vs update" });
+    assert.equal(calls, 5, "stale ready launch C must not repopulate cache after non-identity update");
+
+    // 3. Two concurrent cold launches D (older) and E (newer); E fails first, then D finishes ready.
+    await store.command({ kind: "runtime-instance-update", instanceId: "codex-race", name: "Codex Race 3" });
+    mode = "defer";
+    const launchD = store.prepareLaunch("codex-race", { cwd: root, prompt: "cold D" });
+    await waitForPendingCount(1);
+    const launchE = store.prepareLaunch("codex-race", { cwd: root, prompt: "cold E" });
+    await waitForPendingCount(2);
+    const resolveD = pending.shift()!,
+      resolveE = pending.shift()!;
+    resolveE({ status: "not-ready", code: "runtime_subscription_required", hint: "Newer probe failed." });
+    await assert.rejects(launchE, (error: unknown) => codedAs(error, "runtime_subscription_required"));
+    resolveD({ status: "ready", code: null, hint: null });
+    await launchD;
+
+    mode = "fail";
+    await assert.rejects(
+      store.prepareLaunch("codex-race", { cwd: root, prompt: "after older D vs failed E" }),
+      (error: unknown) => codedAs(error, "runtime_subscription_required"),
+    );
+    assert.equal(calls, 8, "older ready launch D must not repopulate cache after newer launch E failed");
+
+    // 4. Concurrent ready probes: newer probe B commits fresher catalog first; older probe A finishes later and must not overwrite B.
+    const config = store.read("codex-race")!;
+    const rawHealth = openRuntimeProviderHealthStore(path.join(root, "user-seq"));
+    const cache = createRuntimeSubscriptionProbeCache({
+      ttlMs: 60_000,
+      platform: process.platform,
+      readCurrent: () => config,
+      accountRevision: () => 0,
+      activeAuthSession: () => false,
+      providerHealth: rawHealth,
+      resolveCopilotToken: async () => null,
+      nowIso: () => "2026-12-15T11:00:00.000Z",
+    });
+    const env = { PATH: process.env.PATH ?? "", HOME: path.join(root, "operator-home") };
+    const cut = {
+      instanceId: config.instanceId,
+      installationId: config.installationId,
+      credentialSource: config.credentialSource,
+      authMode: config.auth.mode,
+      revision: 0,
+    };
+    let resolveOlder!: (result: {
+      readonly readiness: { readonly status: "ready"; readonly code: null; readonly hint: null };
+      readonly availableModels: readonly string[];
+    }) => void;
+    let resolveNewer!: (result: {
+      readonly readiness: { readonly status: "ready"; readonly code: null; readonly hint: null };
+      readonly availableModels: readonly string[];
+    }) => void;
+    const olderProbe = cache.probeOrReuse({
+      config,
+      accountCut: cut,
+      installation: witness,
+      witnessed: [witness],
+      env,
+      runProbe: () =>
+        new Promise((resolve) => {
+          resolveOlder = resolve;
+        }),
+    });
+    const newerProbe = cache.probeOrReuse({
+      config,
+      accountCut: cut,
+      installation: witness,
+      witnessed: [witness],
+      env,
+      runProbe: () =>
+        new Promise((resolve) => {
+          resolveNewer = resolve;
+        }),
+    });
+    resolveNewer({ readiness: { status: "ready", code: null, hint: null }, availableModels: ["gpt-6-sol"] });
+    await newerProbe;
+    resolveOlder({
+      readiness: { status: "ready", code: null, hint: null },
+      availableModels: ["gpt-6-sol", "stale-model"],
+    });
+    await olderProbe;
+
+    const cachedAfterRace = await cache.probeOrReuse({
+      config,
+      accountCut: cut,
+      installation: witness,
+      witnessed: [witness],
+      env,
+      runProbe: async () => {
+        throw new Error("should hit newer cached catalog");
+      },
+    });
+    assert.deepEqual(cachedAfterRace.availableModels, ["gpt-6-sol"]);
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test("providerHealth recovery (reset, clearQuotaExhausted, recordSuccess after fault) never resurrects invalidated cache; healthy recordSuccess preserves cache", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-sub-probe-cache-health-recovery-"));
+  try {
+    const fixture = makeAgyFixture(root);
+    let currentTimeMs = Date.parse("2026-12-15T11:10:00.000Z");
+    const rawHealth = openRuntimeProviderHealthStore(fixture.userRoot);
+    const store = openRuntimeInstanceStore({
+      userRoot: fixture.userRoot,
+      providerHealth: rawHealth,
+      discover: () => [fixture.witness],
+      env: { PATH: process.env.PATH ?? "", HOME: path.join(root, "operator-home") },
+      now: () => new Date(currentTimeMs).toISOString(),
+    });
+    createAgyInstance(store, fixture.witness);
+    fixture.writeInstanceToken("agy-fast", "valid-token");
+
+    // Warm cache, then normal healthy worker completion via store.runtimeProviderHealth.recordSuccess:
+    // must keep cache valid within TTL.
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "warm 1" });
+    assert.equal(fixture.modelsProbeCount(), 1);
+    currentTimeMs += 1_000;
+    store.runtimeProviderHealth.recordSuccess("agy-fast", new Date(currentTimeMs).toISOString(), {
+      model: "gemini-4-neon",
+    });
+    currentTimeMs += 1_000;
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "hit after healthy success" });
+    assert.equal(fixture.modelsProbeCount(), 1, "healthy recordSuccess without prior fault should preserve cache");
+
+    // 1. warm -> auth_failed permanent freeze -> runtime reset -> next launch within TTL MUST re-probe.
+    store.runtimeProviderHealth.recordFailure({
+      instanceId: "agy-fast",
+      reason: "auth_failed",
+      occurredAt: new Date(currentTimeMs).toISOString(),
+      permanentFreeze: true,
+    });
+    currentTimeMs += 1_000;
+    store.runtimeProviderHealth.reset("agy-fast", new Date(currentTimeMs).toISOString());
+    currentTimeMs += 1_000;
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "after auth_failed + reset" });
+    assert.equal(fixture.modelsProbeCount(), 2, "auth_failed followed by reset must not reuse pre-failure cache");
+
+    // 2. Same recovery path through an external raw providerHealth store handle (bypassing store wrapper).
+    currentTimeMs += 1_000;
+    rawHealth.recordFailure({
+      instanceId: "agy-fast",
+      reason: "auth_failed",
+      occurredAt: new Date(currentTimeMs).toISOString(),
+      permanentFreeze: true,
+    });
+    currentTimeMs += 1_000;
+    rawHealth.reset("agy-fast", new Date(currentTimeMs).toISOString());
+    currentTimeMs += 1_000;
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "after raw auth_failed + reset" });
+    assert.equal(fixture.modelsProbeCount(), 3, "raw providerHealth failure + reset must not reuse pre-failure cache");
+
+    // 3. Quota exhausted -> clearQuotaExhausted -> next launch within TTL MUST re-probe.
+    currentTimeMs += 1_000;
+    store.runtimeProviderHealth.recordQuotaExhausted({
+      instanceId: "agy-fast",
+      occurredAt: new Date(currentTimeMs).toISOString(),
+      resetAt: new Date(currentTimeMs + 300_000).toISOString(),
+      scope: "account",
+    });
+    currentTimeMs += 1_000;
+    store.runtimeProviderHealth.clearQuotaExhausted("agy-fast", new Date(currentTimeMs).toISOString());
+    currentTimeMs += 1_000;
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "after quota exhausted + clear" });
+    assert.equal(
+      fixture.modelsProbeCount(),
+      4,
+      "quota exhaustion followed by clearQuotaExhausted must not reuse pre-exhaustion cache",
+    );
+
+    // 4. External raw quota exhaustion + clearQuotaExhausted -> next launch within TTL MUST re-probe.
+    currentTimeMs += 1_000;
+    rawHealth.recordQuotaExhausted({
+      instanceId: "agy-fast",
+      occurredAt: new Date(currentTimeMs).toISOString(),
+      resetAt: new Date(currentTimeMs + 300_000).toISOString(),
+      scope: "account",
+    });
+    currentTimeMs += 1_000;
+    rawHealth.clearQuotaExhausted("agy-fast", new Date(currentTimeMs).toISOString());
+    currentTimeMs += 1_000;
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "after raw quota exhausted + clear" });
+    assert.equal(
+      fixture.modelsProbeCount(),
+      5,
+      "raw quota exhaustion followed by clearQuotaExhausted must not reuse pre-exhaustion cache",
+    );
+
+    // 5. External raw failure + recordSuccess clearing the failure -> next launch within TTL MUST re-probe.
+    currentTimeMs += 1_000;
+    rawHealth.recordFailure({
+      instanceId: "agy-fast",
+      reason: "transport_timeout",
+      occurredAt: new Date(currentTimeMs).toISOString(),
+      cooldownBaseSeconds: 0,
+    });
+    currentTimeMs += 1_000;
+    rawHealth.recordSuccess("agy-fast", new Date(currentTimeMs).toISOString(), { model: "gemini-4-neon" });
+    currentTimeMs += 1_000;
+    await store.prepareLaunch("agy-fast", { cwd: root, prompt: "after raw failure + recordSuccess" });
+    assert.equal(
+      fixture.modelsProbeCount(),
+      6,
+      "failure cleared by recordSuccess must not resurrect pre-failure cache",
+    );
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test("unreadable unrelated auth root stat error falls back to provider probe as uncacheable instead of failing launch", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-sub-probe-cache-stat-err-"));
+  try {
+    const bin = path.join(root, "bin"),
+      trace = path.join(root, "codex-trace.jsonl"),
+      userRoot = path.join(root, "user"),
+      operatorHome = path.join(root, "operator-home"),
+      codexHome = path.join(operatorHome, ".codex"),
+      notADirFile = path.join(root, "not-a-directory");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify({ valid: true }), { mode: 0o600 });
+    // Pointing XDG_DATA_HOME under a regular file guarantees ENOTDIR on lstatSync even when running as root.
+    writeFileSync(notADirFile, "blocker");
+    const unreadableXdgData = path.join(notADirFile, "xdg-data");
+
+    const codexPath = writeProviderExecutable(
+      path.join(bin, "codex"),
+      `
+        const fs = require("node:fs");
+        const path = require("node:path");
+        const args = process.argv.slice(2);
+        fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify({ kind: args.join(" "), args }) + "\\n");
+        const authPath = path.join(process.env.CODEX_HOME || "", "auth.json");
+        if (!fs.existsSync(authPath)) process.exit(1);
+        const parsed = JSON.parse(fs.readFileSync(authPath, "utf8"));
+        if (parsed.valid !== true) process.exit(1);
+        process.exit(0);
+      `,
+    );
+    const store = openRuntimeInstanceStore({
+      userRoot,
+      discover: () => [
+        {
+          installationId: "codex-op-stat-err",
+          kindId: "codex",
+          executablePath: codexPath,
+          version: "0.170.0",
+          observedAt: "2026-12-15T10:00:00.000Z",
+        },
+      ],
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: operatorHome,
+        CODEX_HOME: codexHome,
+        XDG_DATA_HOME: unreadableXdgData,
+      },
+      now: () => "2026-12-15T11:20:00.000Z",
+    });
+    store.create({
+      schemaVersion: 2,
+      instanceId: "codex-op",
+      name: "Codex Operator",
+      kindId: "codex",
+      installationId: "codex-op-stat-err",
+      providerId: "openai",
+      models: ["gpt-6-sol"],
+      defaultModel: "gpt-6-sol",
+      enabled: true,
+      isolationState: "operator-environment",
+      credentialSource: "operator",
+      codex: {},
+      auth: { mode: "subscription" },
+    });
+
+    const loginStatusProbeCount = () => readTrace(trace).filter((entry) => entry.kind === "login status").length;
+
+    // Launch must succeed by falling through to the provider probe instead of throwing ENOTDIR.
+    const first = await store.prepareLaunch("codex-op", { cwd: root, prompt: "first with ENOTDIR XDG_DATA_HOME" });
+    assert.equal(first.definition.model, "gpt-6-sol");
+    assert.equal(loginStatusProbeCount(), 1);
+
+    // Unobservable stat fingerprint is marked uncacheable (fail-closed), so second launch also probes cleanly.
+    const second = await store.prepareLaunch("codex-op", { cwd: root, prompt: "second with ENOTDIR XDG_DATA_HOME" });
+    assert.equal(second.definition.model, "gpt-6-sol");
+    assert.equal(loginStatusProbeCount(), 2, "unreadable stat fingerprint must not be cached");
+
+    // Explicit show --probe must also succeed without throwing ENOTDIR.
+    const shown = await store.command({ kind: "runtime-instance-show", instanceId: "codex-op", probe: true });
+    assert.equal(
+      (shown.instance as { readonly authReadiness: { readonly status: string } }).authReadiness.status,
+      "ready",
+    );
+    assert.equal(loginStatusProbeCount(), 3);
   } finally {
     removeTempRepository(root);
   }
