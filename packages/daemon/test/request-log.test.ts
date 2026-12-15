@@ -859,3 +859,108 @@ test("retention prunes expired log files on sink open even without hitting rotat
   await log.settle();
   assert.equal(existsSync(stale), false, "aged log file must be pruned on sink open");
 });
+
+test("repo.events.read sets wait:true only when waitMs > 0 over unix-socket", async (t) => {
+  const rootDir = tempRoot(t),
+    host = {
+      ...stubHost(rootDir),
+      read: async () => ({
+        events: [],
+        headRevision: 0,
+        cursor: { repoId: "logged", workspaceRevision: 0, eventSequence: 0, generation: 1 },
+      }),
+      awaitRuntimeSessions: async () => ({ ok: true, status: "ready", outcome: "succeeded", exitCode: 0 }),
+    } as unknown as DaemonHost,
+    requestLog = openDaemonRequestLog({ resolveRootDir: () => rootDir }),
+    connLog = openDaemonConnLog({ userRoot: rootDir, daemonId: "wait-probe", slowRequestMs: -1 }),
+    traffic: Array<{ readonly method: string | null; readonly wait?: boolean }> = [],
+    server = createJsonRpcProtocolServer({
+      host,
+      build: daemonBuildStamp(),
+      authContext: {
+        transportKind: "unix-socket",
+        unixSocketOwnerBoundary: { ownerUid: 501, source: "unix-socket-filesystem-owner-boundary" },
+      },
+      emit: async () => undefined,
+      recordRequest: requestLog.record,
+      recordTraffic: (entry) => {
+        traffic.push(entry);
+        connLog.request(entry);
+      },
+    });
+  await handshake(server);
+  await server.handle({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "repo.events.read",
+    params: { repo: { repoId: "logged" }, payload: { afterRevision: 0, limit: 10, waitMs: 25_000 } },
+  });
+  await server.handle({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "repo.events.read",
+    params: { repo: { repoId: "logged" }, payload: { afterRevision: 0, limit: 10, waitMs: 0 } },
+  });
+  await server.handle({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "repo.events.read",
+    params: { repo: { repoId: "logged" }, payload: { afterRevision: 0, limit: 10 } },
+  });
+  await server.handle({
+    jsonrpc: "2.0",
+    id: 5,
+    method: "repo.agentRuntime.sessions.await",
+    params: { repo: { repoId: "logged" }, payload: { runtimeSessionIds: ["sess-1"] } },
+  });
+  await server.handle({
+    jsonrpc: "2.0",
+    id: 6,
+    method: "repo.task.read",
+    params: {
+      repo: { repoId: "logged" },
+      payload: { action: { kind: "task-show", taskId: "task_01ARZ3NDEKTSV4RRFFQ69G5FAV" } },
+    },
+  });
+  server.close();
+  await Promise.all([requestLog.settle(), connLog.settle()]);
+
+  const records = readRecords(rootDir);
+  assert.deepEqual(
+    records.map((r) => ({ method: r.method, wait: r.wait })),
+    [
+      { method: "repo.events.read", wait: true },
+      { method: "repo.events.read", wait: false },
+      { method: "repo.events.read", wait: false },
+      { method: "repo.agentRuntime.sessions.await", wait: true },
+      { method: "repo.task.read", wait: false },
+    ],
+  );
+  const rpcTraffic = traffic.filter((entry) => entry.method !== "protocol.hello");
+  assert.deepEqual(
+    rpcTraffic.map((entry) => ({ method: entry.method, wait: entry.wait })),
+    [
+      { method: "repo.events.read", wait: true },
+      { method: "repo.events.read", wait: false },
+      { method: "repo.events.read", wait: false },
+      { method: "repo.agentRuntime.sessions.await", wait: true },
+      { method: "repo.task.read", wait: false },
+    ],
+  );
+  const logsDir = path.join(rootDir, "logs"),
+    connLines = readFileSync(path.join(logsDir, readdirSync(logsDir)[0]!), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event?: string; method?: string; wait?: boolean })
+      .filter((line) => line.event === "request" && line.method !== "protocol.hello");
+  assert.deepEqual(
+    connLines.map((line) => ({ method: line.method, wait: line.wait === true })),
+    [
+      { method: "repo.events.read", wait: true },
+      { method: "repo.events.read", wait: false },
+      { method: "repo.events.read", wait: false },
+      { method: "repo.agentRuntime.sessions.await", wait: true },
+      { method: "repo.task.read", wait: false },
+    ],
+  );
+});

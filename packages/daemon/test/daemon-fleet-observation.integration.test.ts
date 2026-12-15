@@ -1,10 +1,13 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { TLSSocket } from "node:tls";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
+import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { withDaemonObservation, type DaemonOperationObserver } from "../src/daemon-host/daemon-operation.ts";
-import type { DaemonTrafficLogEntry } from "../src/daemon-host/conn-log.ts";
+import { openDaemonConnLog, type DaemonTrafficLogEntry } from "../src/daemon-host/conn-log.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
 import { fleetFixture, rawPeer } from "./fleet-tls-session.fixture.ts";
 import {
@@ -295,3 +298,80 @@ test(
     assert.equal(observed.active.size, 0);
   },
 );
+
+test("Fleet TLS recordTraffic marks wait:true for repo.events.read only when waitMs > 0", async (t) => {
+  const f = await fleetFixture(t),
+    observed = observation(),
+    traffic: DaemonTrafficLogEntry[] = [],
+    connLog = openDaemonConnLog({ userRoot: f.root, daemonId: "fleet-wait-probe", slowRequestMs: -1 });
+  t.after(() => f.close());
+  const center = await withDaemonObservation(observed.observer, () =>
+      f.hold(
+        listenFleetTls({
+          host: {
+            ...f.host,
+            awaitRuntimeSessions: async () => ({ ok: true, status: "ready", outcome: "succeeded", exitCode: 0 }),
+          },
+          stateRoot: f.stateRoot,
+          ...f.writerOptions,
+          key: f.key,
+          cert: f.cert,
+          authenticate: (nodeId, credential) => nodeId === f.subject.nodeId && credential === "machine-secret",
+          nodeOwner: (nodeId) => f.owners.nodeOwner(nodeId),
+          verifyHuman: (auth) => createIdentitySession(f.userRoot).bind(auth),
+          recordTraffic: (row) => {
+            traffic.push(row);
+            connLog.request(row);
+          },
+          onError: (entry) => f.transportErrors.push(entry),
+        }),
+      ),
+    ),
+    peer = await rawPeer(f.track, center.port, f.cert, f.subject.nodeId, "machine-secret");
+
+  for (const [messageId, method, payload] of [
+    ["events-long-poll", "repo.events.read", { afterRevision: 0, limit: 10, waitMs: 25_000 }],
+    ["events-sync-zero", "repo.events.read", { afterRevision: 0, limit: 10, waitMs: 0 }],
+    ["events-sync-omitted", "repo.events.read", { afterRevision: 0, limit: 10 }],
+    ["sessions-await", "repo.agentRuntime.sessions.await", { runtimeSessionIds: ["sess-1"] }],
+    ["ordinary-read", "repo.task.dispatches", { taskId: f.subject.taskId }],
+  ] as const) {
+    const response = await peer.request({
+      schema: "fleet.operational.read/v1",
+      messageId,
+      repoId: f.subject.repoId,
+      method,
+      payload,
+    });
+    assert.equal(response.schema, "fleet.operational.read.result/v1", JSON.stringify(response));
+  }
+  await waitForState(() => traffic.length === 5, "all five fleet operational reads recorded");
+  await connLog.settle();
+
+  assert.deepEqual(
+    traffic.map((row) => ({ method: row.method, transport: row.transport, wait: row.wait })),
+    [
+      { method: "repo.events.read", transport: "fleet-tls", wait: true },
+      { method: "repo.events.read", transport: "fleet-tls", wait: false },
+      { method: "repo.events.read", transport: "fleet-tls", wait: false },
+      { method: "repo.agentRuntime.sessions.await", transport: "fleet-tls", wait: true },
+      { method: "repo.task.dispatches", transport: "fleet-tls", wait: false },
+    ],
+  );
+  const logsDir = path.join(f.root, "logs"),
+    connLines = readFileSync(path.join(logsDir, readdirSync(logsDir)[0]!), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event?: string; transport?: string; method?: string; wait?: boolean })
+      .filter((line) => line.event === "request");
+  assert.deepEqual(
+    connLines.map((line) => ({ transport: line.transport, method: line.method, wait: line.wait === true })),
+    [
+      { transport: "fleet-tls", method: "repo.events.read", wait: true },
+      { transport: "fleet-tls", method: "repo.events.read", wait: false },
+      { transport: "fleet-tls", method: "repo.events.read", wait: false },
+      { transport: "fleet-tls", method: "repo.agentRuntime.sessions.await", wait: true },
+      { transport: "fleet-tls", method: "repo.task.dispatches", wait: false },
+    ],
+  );
+});

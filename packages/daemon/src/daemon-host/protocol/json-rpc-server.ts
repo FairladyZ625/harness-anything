@@ -35,6 +35,7 @@ import {
   declaredExecutorOrNull,
   daemonRequestLogEntry,
   isDaemonParkedWaitMethod,
+  isDaemonWaitRequest,
   isDaemonStreamCall,
   isRepositoryReadCall,
   isRuntimeInstanceAuthCall,
@@ -269,13 +270,13 @@ export function createJsonRpcProtocolServer(options: {
     // The runtime callback is idempotent; observing it per request keeps long-lived connections
     // covered without adding a timer or another lifecycle state machine here.
     if (options.buildObserver?.status().drifted) options.onBuildDriftObserved?.();
-    // The parked-wait predicate is the same one that parks the reply in one(): direct methods
-    // resolve to no action here, so this is the only place their wait classification is set.
+    // Wait-log classification distinguishes bounded long-polls (waitMs > 0) from immediate reads
+    // while one() continues to exempt the entire parked-wait family from drain accounting.
     observed = {
       ...observed,
       repoId:
         method === "daemon.rbac.manage" && typeof params.repoId === "string" ? params.repoId : repoIdFromParams(params),
-      wait: isDaemonParkedWaitMethod(method),
+      wait: isDaemonWaitRequest(method, isJsonObject(params) ? params.payload : undefined),
     };
     if (request.method === "protocol.hello" && method === request.method) {
       const mismatch = daemonHelloMismatch(params.protocolVersion);

@@ -178,6 +178,14 @@ const methodsServedWhileDraining: ReadonlySet<DaemonRpcMethod> = new Set(["daemo
 // so only the await family parks a reply.
 const daemonParkedWaitMethods: ReadonlySet<string> = new Set(["repo.agentRuntime.sessions.await", "repo.events.read"]);
 export const isDaemonParkedWaitMethod = (method: string): boolean => daemonParkedWaitMethods.has(method);
+/** True for requests expected to park/long-poll rather than complete synchronously in request/conn logs. */
+export const isDaemonWaitRequest = (method: string, payload?: unknown): boolean =>
+  method === "repo.agentRuntime.sessions.await" ||
+  (method === "repo.events.read" &&
+    isJsonObject(payload) &&
+    typeof payload.waitMs === "number" &&
+    Number.isFinite(payload.waitMs) &&
+    payload.waitMs > 0);
 // `stopping` is the runtime's own shutdown flag, handed in by the composition that owns the drain;
 // the daemon has no second opinion about whether it is stopping.
 export function daemonStoppingRefusal(method: DaemonRpcMethod, stopping: boolean): DaemonProtocolErrorResult | null {
