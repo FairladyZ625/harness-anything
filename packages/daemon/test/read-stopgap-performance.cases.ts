@@ -1,32 +1,37 @@
-// harness-test-tier: integration
+// Consolidated test case bodies for read-stopgap-performance.integration.test.ts (Wave 13).
+// Zero test()/describe() calls live here; 100% of registrations stay in the host .test.ts file.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import {
+  type BaseBackupMetadata,
   openFleetStorage,
   openReplicationSlots,
   openSqliteEventStore,
-  sqliteLedgerPath,
-  type BaseBackupMetadata,
   type ReplicationPosition,
+  sqliteLedgerPath,
 } from "@harness-anything/storage";
-import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { applyFleetMirrorCut, locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";
+import { runFleetReplicaSync } from "../src/daemon-host/fleet/replica-sync.ts";
+import { type ReplicationTarget, runWalReceiver } from "../src/daemon-host/fleet/walreceiver.ts";
+import { type ReplicationSource, runWalSender } from "../src/daemon-host/fleet/walsender.ts";
 import {
   REPLICATION_BINARY_CHUNK_BYTES,
   REPLICATION_CHUNK_BYTES,
-  SNAPSHOT_OBJECT_PACK_CAPABILITY,
-  SNAPSHOT_RESUME_CAPABILITY,
-  serializeReplicationFrame,
   type ReplicationFrame,
   type ReplicationPeer,
+  serializeReplicationFrame,
+  SNAPSHOT_OBJECT_PACK_CAPABILITY,
+  SNAPSHOT_RESUME_CAPABILITY,
 } from "../src/fleet-sync/fleet/protocol.ts";
 import {
   clearReplicaQuarantine,
@@ -34,9 +39,6 @@ import {
   readReplicaGeneration,
   readReplicaQuarantine,
 } from "../src/fleet-sync/fleet/replica-generation.ts";
-import { runFleetReplicaSync } from "../src/daemon-host/fleet/replica-sync.ts";
-import { runWalReceiver, type ReplicationTarget } from "../src/daemon-host/fleet/walreceiver.ts";
-import { runWalSender, type ReplicationSource } from "../src/daemon-host/fleet/walsender.ts";
 import {
   fleetReplicationFixture,
   replicationPeer,
@@ -46,489 +48,501 @@ import {
 } from "./fleet-replication.fixture.ts";
 import { fleetNodeOwners } from "./fleet-store.fixture.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
-const seededTask = { taskId: "task_snapres000000000000000000001", executionId: "exe_snapres", title: "Resume" };
+type Wave13CaseFn = (t: TestContext) => void | Promise<void>;
 
-function createInMemoryPeerPair(
-  options: {
-    readonly onCenterToEdge?: (frame: ReplicationFrame) => void;
-    readonly onEdgeToCenter?: (frame: ReplicationFrame) => void;
-  } = {},
-): {
-  readonly centerPeer: ReplicationPeer;
-  readonly edgePeer: ReplicationPeer;
-} {
-  const toEdge: ReplicationFrame[] = [];
-  const toCenter: ReplicationFrame[] = [];
-  const edgeWaiters: Array<{ resolve: (f: ReplicationFrame) => void; reject: (e: unknown) => void }> = [];
-  const centerWaiters: Array<{ resolve: (f: ReplicationFrame) => void; reject: (e: unknown) => void }> = [];
+export function createSnapshotResumeCases() {
+  let case0!: Wave13CaseFn;
+  let case1!: Wave13CaseFn;
+  let case2!: Wave13CaseFn;
+  let case3!: Wave13CaseFn;
+  let case4!: Wave13CaseFn;
+  let case5!: Wave13CaseFn;
+  let case6!: Wave13CaseFn;
+  const seededTask = { taskId: "task_snapres000000000000000000001", executionId: "exe_snapres", title: "Resume" };
 
-  const makeReceive =
-    (queue: ReplicationFrame[], waiters: typeof edgeWaiters) =>
-    async (signal?: AbortSignal): Promise<ReplicationFrame> => {
-      signal?.throwIfAborted();
-      const next = queue.shift();
-      if (next) return next;
-      return new Promise<ReplicationFrame>((resolve, reject) => {
-        const onAbort = () => {
-          const idx = waiters.indexOf(waiter);
-          if (idx >= 0) waiters.splice(idx, 1);
-          reject(signal?.reason ?? new Error("aborted"));
-        };
-        const waiter = {
-          resolve: (frame: ReplicationFrame) => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve(frame);
-          },
-          reject: (error: unknown) => {
-            signal?.removeEventListener("abort", onAbort);
-            reject(error);
-          },
-        };
-        signal?.addEventListener("abort", onAbort, { once: true });
-        waiters.push(waiter);
-      });
-    };
+  function createInMemoryPeerPair(
+    options: {
+      readonly onCenterToEdge?: (frame: ReplicationFrame) => void;
+      readonly onEdgeToCenter?: (frame: ReplicationFrame) => void;
+    } = {},
+  ): {
+    readonly centerPeer: ReplicationPeer;
+    readonly edgePeer: ReplicationPeer;
+  } {
+    const toEdge: ReplicationFrame[] = [];
+    const toCenter: ReplicationFrame[] = [];
+    const edgeWaiters: Array<{ resolve: (f: ReplicationFrame) => void; reject: (e: unknown) => void }> = [];
+    const centerWaiters: Array<{ resolve: (f: ReplicationFrame) => void; reject: (e: unknown) => void }> = [];
 
-  const makeSend =
-    (queue: ReplicationFrame[], waiters: typeof edgeWaiters, hook?: (frame: ReplicationFrame) => void) =>
-    async (frame: ReplicationFrame): Promise<void> => {
-      hook?.(frame);
-      const waiter = waiters.shift();
-      if (waiter) waiter.resolve(frame);
-      else queue.push(frame);
-    };
-
-  return {
-    centerPeer: {
-      send: makeSend(toEdge, edgeWaiters, options.onCenterToEdge),
-      receive: makeReceive(toCenter, centerWaiters),
-    },
-    edgePeer: {
-      send: makeSend(toCenter, centerWaiters, options.onEdgeToCenter),
-      receive: makeReceive(toEdge, edgeWaiters),
-    },
-  };
-}
-
-function makeTestArchive(
-  dir: string,
-  sizeBytes: number,
-): {
-  readonly file: string;
-  readonly bytes: Buffer;
-  readonly sha256: string;
-  readonly metadata: BaseBackupMetadata;
-} {
-  mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, "base.tar.gz");
-  const bytes = randomBytes(sizeBytes);
-  writeFileSync(file, bytes);
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const metadata: BaseBackupMetadata = {
-    schema: "fleet-basebackup/v3",
-    readerProfile: { personId: "owner", nodeId: "edge-one" },
-    repoId: "repo-resume-test",
-    position: { history: "hist-1", sequence: 5, revision: 5 },
-    ledgerGeneration: 1,
-    projectionSchema: 1,
-  };
-  return { file, bytes, sha256, metadata };
-}
-
-test("walsender and walreceiver resume interrupted snapshot transfer from persisted byte offset", async (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "ha-snap-resume-"));
-  const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
-  t.after(() => {
-    slots.close();
-    removeTempRepository(root);
-  });
-
-  const archive = makeTestArchive(path.join(root, "center-archive"), REPLICATION_BINARY_CHUNK_BYTES * 3 + 1234);
-  const snapshotId = "snap-pinned-001";
-  const stagingDir = path.join(root, "edge-staging");
-
-  let installedBytes: Buffer | null = null;
-  let installedPosition: ReplicationPosition | null = null;
-  const target: ReplicationTarget = {
-    position: () => installedPosition,
-    install: async (file, metadata, size, sha256) => {
-      const data = readFileSync(file);
-      assert.equal(data.length, size);
-      assert.equal(createHash("sha256").update(data).digest("hex"), sha256);
-      installedBytes = data;
-      installedPosition = metadata.position;
-    },
-    apply: () => undefined,
-    installObject: async () => undefined,
-    project: async () => undefined,
-  };
-
-  const makeSource = (onBackupCall?: (resume?: { snapshotId: string; offset: number }) => void): ReplicationSource => ({
-    read: (after) => ({ commits: [], done: true, head: after }),
-    wait: async (_after, signal) => {
-      await new Promise<void>((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    },
-    acknowledged: async () => undefined,
-    backup: async (_signal, resumeSnapshot) => {
-      onBackupCall?.(resumeSnapshot);
-      const canResume =
-        resumeSnapshot &&
-        resumeSnapshot.snapshotId === snapshotId &&
-        resumeSnapshot.offset > 0 &&
-        resumeSnapshot.offset <= archive.bytes.length;
-      return {
-        metadata: archive.metadata,
-        file: archive.file,
-        size: archive.bytes.length,
-        sha256: archive.sha256,
-        snapshotId,
-        resumeOffset: canResume ? resumeSnapshot.offset : 0,
-        release: async () => undefined,
+    const makeReceive =
+      (queue: ReplicationFrame[], waiters: typeof edgeWaiters) =>
+      async (signal?: AbortSignal): Promise<ReplicationFrame> => {
+        signal?.throwIfAborted();
+        const next = queue.shift();
+        if (next) return next;
+        return new Promise<ReplicationFrame>((resolve, reject) => {
+          const onAbort = () => {
+            const idx = waiters.indexOf(waiter);
+            if (idx >= 0) waiters.splice(idx, 1);
+            reject(signal?.reason ?? new Error("aborted"));
+          };
+          const waiter = {
+            resolve: (frame: ReplicationFrame) => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve(frame);
+            },
+            reject: (error: unknown) => {
+              signal?.removeEventListener("abort", onAbort);
+              reject(error);
+            },
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+          waiters.push(waiter);
+        });
       };
-    },
-    object: async function* () {},
-  });
 
-  // Attempt 1: Interrupt after edge receives 2 replica.data chunks (so chunk #1 is durably written).
-  const abort1 = new AbortController();
-  let edgeDataFrames1 = 0;
-  const pair1 = createInMemoryPeerPair();
-  const edgePeer1: ReplicationPeer = {
-    send: (frame) => pair1.edgePeer.send(frame),
-    receive: async (signal) => {
-      const frame = await pair1.edgePeer.receive(signal);
-      if (frame.type === "replica.data" || frame.type === "replica.data.bin") {
-        edgeDataFrames1 += 1;
-        if (edgeDataFrames1 === 2) {
-          abort1.abort(new Error("simulated network drop"));
-        }
-      }
-      return frame;
-    },
-  };
-  const lease1 = slots.claim({ repoId: "repo-resume-test", nodeId: "edge-one" }, archive.metadata.position.history);
-  await pair1.centerPeer.send({
-    type: "replica.accept",
-    centerBuildCommit: null,
-    taskEventShapeVersion: 1,
-    capabilities: [SNAPSHOT_RESUME_CAPABILITY],
-  });
-  await Promise.allSettled([
-    runWalSender({ peer: pair1.centerPeer, source: makeSource(), slots, lease: lease1, signal: abort1.signal }),
-    runWalReceiver({
-      peer: edgePeer1,
-      repoId: "repo-resume-test",
-      target,
-      directory: stagingDir,
-      quotaBytes: 64 * 1024 * 1024,
-      maxBufferedBytes: 1024 * 1024,
-      signal: abort1.signal,
-    }),
-  ]);
+    const makeSend =
+      (queue: ReplicationFrame[], waiters: typeof edgeWaiters, hook?: (frame: ReplicationFrame) => void) =>
+      async (frame: ReplicationFrame): Promise<void> => {
+        hook?.(frame);
+        const waiter = waiters.shift();
+        if (waiter) waiter.resolve(frame);
+        else queue.push(frame);
+      };
 
-  const partDir = path.join(stagingDir, "snapshots", snapshotId);
-  assert.ok(existsSync(path.join(partDir, "archive.part")), "partial archive must be preserved on disconnect");
-  assert.ok(existsSync(path.join(partDir, "transfer.json")), "transfer metadata must be preserved on disconnect");
-  const partialState = JSON.parse(readFileSync(path.join(partDir, "transfer.json"), "utf8")) as {
-    receivedBytes: number;
-  };
-  assert.ok(partialState.receivedBytes > 0 && partialState.receivedBytes < archive.bytes.length);
-
-  // Attempt 2: Reconnect and resume from persisted offset.
-  const abort2 = new AbortController();
-  let startFrame2: ReplicationFrame | null = null;
-  let backupFrame2: ReplicationFrame | null = null;
-  const sentOffsets2: number[] = [];
-  let resumeRequested: { snapshotId: string; offset: number } | undefined;
-
-  const pair2 = createInMemoryPeerPair({
-    onEdgeToCenter: (frame) => {
-      if (frame.type === "replica.start") startFrame2 = frame;
-    },
-    onCenterToEdge: (frame) => {
-      if (frame.type === "replica.backup") backupFrame2 = frame;
-      if (frame.type === "replica.data" || frame.type === "replica.data.bin") sentOffsets2.push(frame.offset);
-    },
-  });
-  const lease2 = slots.claim({ repoId: "repo-resume-test", nodeId: "edge-one" }, archive.metadata.position.history);
-  await pair2.centerPeer.send({
-    type: "replica.accept",
-    centerBuildCommit: null,
-    taskEventShapeVersion: 1,
-    capabilities: [SNAPSHOT_RESUME_CAPABILITY],
-  });
-  const results2 = await Promise.allSettled([
-    runWalSender({
-      peer: pair2.centerPeer,
-      source: makeSource((req) => {
-        resumeRequested = req;
-      }),
-      slots,
-      lease: lease2,
-      signal: abort2.signal,
-      onAcknowledged: () => abort2.abort(new Error("done")),
-    }),
-    runWalReceiver({
-      peer: pair2.edgePeer,
-      repoId: "repo-resume-test",
-      target,
-      directory: stagingDir,
-      quotaBytes: 64 * 1024 * 1024,
-      maxBufferedBytes: 1024 * 1024,
-      signal: abort2.signal,
-    }),
-  ]);
-  for (const res of results2) {
-    if (res.status === "rejected" && (res.reason as Error)?.message !== "done") {
-      throw res.reason;
-    }
+    return {
+      centerPeer: {
+        send: makeSend(toEdge, edgeWaiters, options.onCenterToEdge),
+        receive: makeReceive(toCenter, centerWaiters),
+      },
+      edgePeer: {
+        send: makeSend(toCenter, centerWaiters, options.onEdgeToCenter),
+        receive: makeReceive(toEdge, edgeWaiters),
+      },
+    };
   }
 
-  assert.equal(
-    (startFrame2 as { resumeSnapshot?: { snapshotId: string; offset: number } } | null)?.resumeSnapshot?.snapshotId,
-    snapshotId,
-  );
-  assert.equal(resumeRequested?.offset, partialState.receivedBytes);
-  assert.equal((backupFrame2 as { resumeOffset?: number } | null)?.resumeOffset, partialState.receivedBytes);
-  assert.ok(sentOffsets2.length > 0);
-  assert.equal(sentOffsets2[0], partialState.receivedBytes, "walsender must resume at exact offset");
-  assert.deepEqual(installedBytes, archive.bytes, "reassembled archive must match original bytes");
-  assert.equal(existsSync(path.join(stagingDir, "snapshots")), false, "staging/snapshots must be cleaned up after ACK");
-});
+  function makeTestArchive(
+    dir: string,
+    sizeBytes: number,
+  ): {
+    readonly file: string;
+    readonly bytes: Buffer;
+    readonly sha256: string;
+    readonly metadata: BaseBackupMetadata;
+  } {
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "base.tar.gz");
+    const bytes = randomBytes(sizeBytes);
+    writeFileSync(file, bytes);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const metadata: BaseBackupMetadata = {
+      schema: "fleet-basebackup/v3",
+      readerProfile: { personId: "owner", nodeId: "edge-one" },
+      repoId: "repo-resume-test",
+      position: { history: "hist-1", sequence: 5, revision: 5 },
+      ledgerGeneration: 1,
+      projectionSchema: 1,
+    };
+    return { file, bytes, sha256, metadata };
+  }
 
-test("resume-only admission rejection preserves the existing replica", async (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "ha-repoint-resume-reject-"));
-  t.after(() => removeTempRepository(directory));
-  const position = { history: "a".repeat(64), sequence: 4, revision: 2 };
-  let resetCount = 0,
-    revokeCount = 0,
-    quarantineCount = 0,
-    restoreCount = 0,
-    startSent = false;
-  await assert.rejects(
-    runWalReceiver({
-      peer: {
-        send: async (frame) => {
-          if (frame.type === "replica.start") startSent = frame.capabilities.includes("repoint-resume-only/v1");
-        },
-        receive: async () => ({ type: "replica.resync", reason: "authorization_denied" }),
+  case0 = async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-snap-resume-"));
+    const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
+    t.after(() => {
+      slots.close();
+      removeTempRepository(root);
+    });
+
+    const archive = makeTestArchive(path.join(root, "center-archive"), REPLICATION_BINARY_CHUNK_BYTES * 3 + 1234);
+    const snapshotId = "snap-pinned-001";
+    const stagingDir = path.join(root, "edge-staging");
+
+    let installedBytes: Buffer | null = null;
+    let installedPosition: ReplicationPosition | null = null;
+    const target: ReplicationTarget = {
+      position: () => installedPosition,
+      install: async (file, metadata, size, sha256) => {
+        const data = readFileSync(file);
+        assert.equal(data.length, size);
+        assert.equal(createHash("sha256").update(data).digest("hex"), sha256);
+        installedBytes = data;
+        installedPosition = metadata.position;
       },
-      resumeOnly: true,
-      repoId: replicationRepoId,
-      target: {
-        position: () => position,
-        install: async () => {},
-        apply: () => {},
-        installObject: async () => {},
-        project: async () => {},
-        reset: async () => {
-          resetCount += 1;
-        },
-        revoke: async () => {
-          revokeCount += 1;
-        },
-        quarantine: () => {
-          quarantineCount += 1;
-        },
-        restore: () => {
-          restoreCount += 1;
-        },
+      apply: () => undefined,
+      installObject: async () => undefined,
+      project: async () => undefined,
+    };
+
+    const makeSource = (
+      onBackupCall?: (resume?: { snapshotId: string; offset: number }) => void,
+    ): ReplicationSource => ({
+      read: (after) => ({ commits: [], done: true, head: after }),
+      wait: async (_after, signal) => {
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
       },
-      directory,
-      quotaBytes: 1_024,
-      maxBufferedBytes: 1_024,
-      signal: new AbortController().signal,
-    }),
-    { code: "authorization_denied" },
-  );
-  assert.equal(startSent, true);
-  assert.equal(resetCount, 0);
-  assert.equal(revokeCount, 0);
-  assert.equal(quarantineCount, 0);
-  assert.equal(restoreCount, 0);
-});
-
-test("authorization recovery clears quarantine after handshake and resumes the original WAL position without basebackup", async (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "ha-quarantine-recovery-"));
-  t.after(() => removeTempRepository(directory));
-  const position = { history: "b".repeat(64), sequence: 19, revision: 12 };
-  let announcedPosition: ReplicationPosition | null = null;
-  let recoveryFrameCount = 0;
-  await assert.rejects(
-    runWalReceiver({
-      peer: {
-        send: async (frame) => {
-          if (frame.type === "replica.start") announcedPosition = frame.position;
-        },
-        receive: async () => ({ type: "replica.resync", reason: "authorization_denied" }),
-      },
-      repoId: replicationRepoId,
-      target: {
-        position: () => position,
-        install: async () => {},
-        apply: () => {},
-        installObject: async () => {},
-        project: async () => {},
-        quarantine: () => quarantineReplicaView(directory),
-      },
-      directory,
-      quotaBytes: 1_024,
-      maxBufferedBytes: 1_024,
-      signal: new AbortController().signal,
-    }),
-    { code: "authorization_denied" },
-  );
-  assert.ok(announcedPosition, "the denied attempt still advertised its last durable WAL position");
-  assert.equal(readReplicaQuarantine(directory)?.reason, "authorization_denied");
-
-  announcedPosition = null;
-  await assert.rejects(
-    runWalReceiver({
-      peer: {
-        send: async (frame) => {
-          if (frame.type === "replica.start") announcedPosition = frame.position;
-        },
-        receive: async () => {
-          recoveryFrameCount += 1;
-          if (recoveryFrameCount === 1)
-            return { type: "replica.accept", taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION };
-          throw new Error("stop after accepted recovery handshake");
-        },
-      },
-      repoId: replicationRepoId,
-      target: {
-        position: () => position,
-        install: async () => {},
-        apply: () => {},
-        installObject: async () => {},
-        project: async () => {},
-        restore: () => clearReplicaQuarantine(directory),
-      },
-      directory,
-      quotaBytes: 1_024,
-      maxBufferedBytes: 1_024,
-      signal: new AbortController().signal,
-    }),
-    /stop after accepted recovery handshake/u,
-  );
-  assert.deepEqual(announcedPosition, position);
-  assert.equal(readReplicaQuarantine(directory), null, "the marker is atomically cleared after acceptance");
-  assert.equal(recoveryFrameCount, 2, "only handshake acceptance and the stream terminator were received");
-});
-
-test("walsender falls back to offset 0 with new snapshotId when requested snapshot is missing/expired", async (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "ha-snap-fallback-"));
-  const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
-  t.after(() => {
-    slots.close();
-    removeTempRepository(root);
-  });
-
-  const archive = makeTestArchive(path.join(root, "center-archive"), REPLICATION_CHUNK_BYTES + 500);
-  const staleSnapshotId = "snap-expired-999";
-  const newSnapshotId = "snap-fresh-002";
-  const stagingDir = path.join(root, "edge-staging");
-  const staleDir = path.join(stagingDir, "snapshots", staleSnapshotId);
-  mkdirSync(staleDir, { recursive: true });
-  writeFileSync(path.join(staleDir, "archive.part"), randomBytes(1024));
-  writeFileSync(
-    path.join(staleDir, "transfer.json"),
-    JSON.stringify({
-      schema: "fleet-snapshot-transfer/v1",
-      snapshotId: staleSnapshotId,
-      metadata: archive.metadata,
-      size: archive.bytes.length,
-      sha256: archive.sha256,
-      receivedBytes: 1024,
-    }),
-  );
-
-  let installedBytes: Buffer | null = null;
-  let installedPosition: ReplicationPosition | null = null;
-  const target: ReplicationTarget = {
-    position: () => installedPosition,
-    install: async (file, metadata, size, sha256) => {
-      const data = readFileSync(file);
-      assert.equal(data.length, size);
-      assert.equal(createHash("sha256").update(data).digest("hex"), sha256);
-      installedBytes = data;
-      installedPosition = metadata.position;
-    },
-    apply: () => undefined,
-    installObject: async () => undefined,
-    project: async () => undefined,
-  };
-
-  const abort = new AbortController();
-  let backupFrame: ReplicationFrame | null = null;
-  const sentOffsets: number[] = [];
-  const pair = createInMemoryPeerPair({
-    onCenterToEdge: (frame) => {
-      if (frame.type === "replica.backup") backupFrame = frame;
-      if (frame.type === "replica.data" || frame.type === "replica.data.bin") sentOffsets.push(frame.offset);
-    },
-  });
-  const lease = slots.claim({ repoId: "repo-resume-test", nodeId: "edge-one" }, archive.metadata.position.history);
-  await pair.centerPeer.send({
-    type: "replica.accept",
-    centerBuildCommit: null,
-    taskEventShapeVersion: 1,
-    capabilities: [SNAPSHOT_RESUME_CAPABILITY],
-  });
-  await Promise.allSettled([
-    runWalSender({
-      peer: pair.centerPeer,
-      source: {
-        read: (after) => ({ commits: [], done: true, head: after }),
-        wait: async (_after, signal) => {
-          await new Promise<void>((_, reject) => {
-            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-          });
-        },
-        acknowledged: async () => undefined,
-        backup: async () => ({
+      acknowledged: async () => undefined,
+      backup: async (_signal, resumeSnapshot) => {
+        onBackupCall?.(resumeSnapshot);
+        const canResume =
+          resumeSnapshot &&
+          resumeSnapshot.snapshotId === snapshotId &&
+          resumeSnapshot.offset > 0 &&
+          resumeSnapshot.offset <= archive.bytes.length;
+        return {
           metadata: archive.metadata,
           file: archive.file,
           size: archive.bytes.length,
           sha256: archive.sha256,
-          snapshotId: newSnapshotId,
-          resumeOffset: 0,
+          snapshotId,
+          resumeOffset: canResume ? resumeSnapshot.offset : 0,
           release: async () => undefined,
-        }),
-        object: async function* () {},
+        };
       },
-      slots,
-      lease,
-      signal: abort.signal,
-      onAcknowledged: () => abort.abort(new Error("done")),
-    }),
-    runWalReceiver({
-      peer: pair.edgePeer,
-      repoId: "repo-resume-test",
-      target,
-      directory: stagingDir,
-      quotaBytes: 64 * 1024 * 1024,
-      maxBufferedBytes: 1024 * 1024,
-      signal: abort.signal,
-    }),
-  ]);
+      object: async function* () {},
+    });
 
-  assert.equal((backupFrame as { snapshotId?: string } | null)?.snapshotId, newSnapshotId);
-  assert.equal((backupFrame as { resumeOffset?: number } | null)?.resumeOffset, 0);
-  assert.equal(sentOffsets[0], 0);
-  assert.deepEqual(installedBytes, archive.bytes);
-  assert.equal(existsSync(staleDir), false, "stale partial download must be discarded");
-  assert.equal(existsSync(path.join(stagingDir, "snapshots")), false);
-});
+    // Attempt 1: Interrupt after edge receives 2 replica.data chunks (so chunk #1 is durably written).
+    const abort1 = new AbortController();
+    let edgeDataFrames1 = 0;
+    const pair1 = createInMemoryPeerPair();
+    const edgePeer1: ReplicationPeer = {
+      send: (frame) => pair1.edgePeer.send(frame),
+      receive: async (signal) => {
+        const frame = await pair1.edgePeer.receive(signal);
+        if (frame.type === "replica.data" || frame.type === "replica.data.bin") {
+          edgeDataFrames1 += 1;
+          if (edgeDataFrames1 === 2) {
+            abort1.abort(new Error("simulated network drop"));
+          }
+        }
+        return frame;
+      },
+    };
+    const lease1 = slots.claim({ repoId: "repo-resume-test", nodeId: "edge-one" }, archive.metadata.position.history);
+    await pair1.centerPeer.send({
+      type: "replica.accept",
+      centerBuildCommit: null,
+      taskEventShapeVersion: 1,
+      capabilities: [SNAPSHOT_RESUME_CAPABILITY],
+    });
+    await Promise.allSettled([
+      runWalSender({ peer: pair1.centerPeer, source: makeSource(), slots, lease: lease1, signal: abort1.signal }),
+      runWalReceiver({
+        peer: edgePeer1,
+        repoId: "repo-resume-test",
+        target,
+        directory: stagingDir,
+        quotaBytes: 64 * 1024 * 1024,
+        maxBufferedBytes: 1024 * 1024,
+        signal: abort1.signal,
+      }),
+    ]);
 
-test(
-  "center reloads pinned snapshot across restart and resumes edge download from persisted offset",
-  { timeout: 120_000 },
-  async (t) => {
+    const partDir = path.join(stagingDir, "snapshots", snapshotId);
+    assert.ok(existsSync(path.join(partDir, "archive.part")), "partial archive must be preserved on disconnect");
+    assert.ok(existsSync(path.join(partDir, "transfer.json")), "transfer metadata must be preserved on disconnect");
+    const partialState = JSON.parse(readFileSync(path.join(partDir, "transfer.json"), "utf8")) as {
+      receivedBytes: number;
+    };
+    assert.ok(partialState.receivedBytes > 0 && partialState.receivedBytes < archive.bytes.length);
+
+    // Attempt 2: Reconnect and resume from persisted offset.
+    const abort2 = new AbortController();
+    let startFrame2: ReplicationFrame | null = null;
+    let backupFrame2: ReplicationFrame | null = null;
+    const sentOffsets2: number[] = [];
+    let resumeRequested: { snapshotId: string; offset: number } | undefined;
+
+    const pair2 = createInMemoryPeerPair({
+      onEdgeToCenter: (frame) => {
+        if (frame.type === "replica.start") startFrame2 = frame;
+      },
+      onCenterToEdge: (frame) => {
+        if (frame.type === "replica.backup") backupFrame2 = frame;
+        if (frame.type === "replica.data" || frame.type === "replica.data.bin") sentOffsets2.push(frame.offset);
+      },
+    });
+    const lease2 = slots.claim({ repoId: "repo-resume-test", nodeId: "edge-one" }, archive.metadata.position.history);
+    await pair2.centerPeer.send({
+      type: "replica.accept",
+      centerBuildCommit: null,
+      taskEventShapeVersion: 1,
+      capabilities: [SNAPSHOT_RESUME_CAPABILITY],
+    });
+    const results2 = await Promise.allSettled([
+      runWalSender({
+        peer: pair2.centerPeer,
+        source: makeSource((req) => {
+          resumeRequested = req;
+        }),
+        slots,
+        lease: lease2,
+        signal: abort2.signal,
+        onAcknowledged: () => abort2.abort(new Error("done")),
+      }),
+      runWalReceiver({
+        peer: pair2.edgePeer,
+        repoId: "repo-resume-test",
+        target,
+        directory: stagingDir,
+        quotaBytes: 64 * 1024 * 1024,
+        maxBufferedBytes: 1024 * 1024,
+        signal: abort2.signal,
+      }),
+    ]);
+    for (const res of results2) {
+      if (res.status === "rejected" && (res.reason as Error)?.message !== "done") {
+        throw res.reason;
+      }
+    }
+
+    assert.equal(
+      (startFrame2 as { resumeSnapshot?: { snapshotId: string; offset: number } } | null)?.resumeSnapshot?.snapshotId,
+      snapshotId,
+    );
+    assert.equal(resumeRequested?.offset, partialState.receivedBytes);
+    assert.equal((backupFrame2 as { resumeOffset?: number } | null)?.resumeOffset, partialState.receivedBytes);
+    assert.ok(sentOffsets2.length > 0);
+    assert.equal(sentOffsets2[0], partialState.receivedBytes, "walsender must resume at exact offset");
+    assert.deepEqual(installedBytes, archive.bytes, "reassembled archive must match original bytes");
+    assert.equal(
+      existsSync(path.join(stagingDir, "snapshots")),
+      false,
+      "staging/snapshots must be cleaned up after ACK",
+    );
+  };
+
+  case1 = async (t) => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ha-repoint-resume-reject-"));
+    t.after(() => removeTempRepository(directory));
+    const position = { history: "a".repeat(64), sequence: 4, revision: 2 };
+    let resetCount = 0,
+      revokeCount = 0,
+      quarantineCount = 0,
+      restoreCount = 0,
+      startSent = false;
+    await assert.rejects(
+      runWalReceiver({
+        peer: {
+          send: async (frame) => {
+            if (frame.type === "replica.start") startSent = frame.capabilities.includes("repoint-resume-only/v1");
+          },
+          receive: async () => ({ type: "replica.resync", reason: "authorization_denied" }),
+        },
+        resumeOnly: true,
+        repoId: replicationRepoId,
+        target: {
+          position: () => position,
+          install: async () => {},
+          apply: () => {},
+          installObject: async () => {},
+          project: async () => {},
+          reset: async () => {
+            resetCount += 1;
+          },
+          revoke: async () => {
+            revokeCount += 1;
+          },
+          quarantine: () => {
+            quarantineCount += 1;
+          },
+          restore: () => {
+            restoreCount += 1;
+          },
+        },
+        directory,
+        quotaBytes: 1_024,
+        maxBufferedBytes: 1_024,
+        signal: new AbortController().signal,
+      }),
+      { code: "authorization_denied" },
+    );
+    assert.equal(startSent, true);
+    assert.equal(resetCount, 0);
+    assert.equal(revokeCount, 0);
+    assert.equal(quarantineCount, 0);
+    assert.equal(restoreCount, 0);
+  };
+
+  case2 = async (t) => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ha-quarantine-recovery-"));
+    t.after(() => removeTempRepository(directory));
+    const position = { history: "b".repeat(64), sequence: 19, revision: 12 };
+    let announcedPosition: ReplicationPosition | null = null;
+    let recoveryFrameCount = 0;
+    await assert.rejects(
+      runWalReceiver({
+        peer: {
+          send: async (frame) => {
+            if (frame.type === "replica.start") announcedPosition = frame.position;
+          },
+          receive: async () => ({ type: "replica.resync", reason: "authorization_denied" }),
+        },
+        repoId: replicationRepoId,
+        target: {
+          position: () => position,
+          install: async () => {},
+          apply: () => {},
+          installObject: async () => {},
+          project: async () => {},
+          quarantine: () => quarantineReplicaView(directory),
+        },
+        directory,
+        quotaBytes: 1_024,
+        maxBufferedBytes: 1_024,
+        signal: new AbortController().signal,
+      }),
+      { code: "authorization_denied" },
+    );
+    assert.ok(announcedPosition, "the denied attempt still advertised its last durable WAL position");
+    assert.equal(readReplicaQuarantine(directory)?.reason, "authorization_denied");
+
+    announcedPosition = null;
+    await assert.rejects(
+      runWalReceiver({
+        peer: {
+          send: async (frame) => {
+            if (frame.type === "replica.start") announcedPosition = frame.position;
+          },
+          receive: async () => {
+            recoveryFrameCount += 1;
+            if (recoveryFrameCount === 1)
+              return { type: "replica.accept", taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION };
+            throw new Error("stop after accepted recovery handshake");
+          },
+        },
+        repoId: replicationRepoId,
+        target: {
+          position: () => position,
+          install: async () => {},
+          apply: () => {},
+          installObject: async () => {},
+          project: async () => {},
+          restore: () => clearReplicaQuarantine(directory),
+        },
+        directory,
+        quotaBytes: 1_024,
+        maxBufferedBytes: 1_024,
+        signal: new AbortController().signal,
+      }),
+      /stop after accepted recovery handshake/u,
+    );
+    assert.deepEqual(announcedPosition, position);
+    assert.equal(readReplicaQuarantine(directory), null, "the marker is atomically cleared after acceptance");
+    assert.equal(recoveryFrameCount, 2, "only handshake acceptance and the stream terminator were received");
+  };
+
+  case3 = async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-snap-fallback-"));
+    const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
+    t.after(() => {
+      slots.close();
+      removeTempRepository(root);
+    });
+
+    const archive = makeTestArchive(path.join(root, "center-archive"), REPLICATION_CHUNK_BYTES + 500);
+    const staleSnapshotId = "snap-expired-999";
+    const newSnapshotId = "snap-fresh-002";
+    const stagingDir = path.join(root, "edge-staging");
+    const staleDir = path.join(stagingDir, "snapshots", staleSnapshotId);
+    mkdirSync(staleDir, { recursive: true });
+    writeFileSync(path.join(staleDir, "archive.part"), randomBytes(1024));
+    writeFileSync(
+      path.join(staleDir, "transfer.json"),
+      JSON.stringify({
+        schema: "fleet-snapshot-transfer/v1",
+        snapshotId: staleSnapshotId,
+        metadata: archive.metadata,
+        size: archive.bytes.length,
+        sha256: archive.sha256,
+        receivedBytes: 1024,
+      }),
+    );
+
+    let installedBytes: Buffer | null = null;
+    let installedPosition: ReplicationPosition | null = null;
+    const target: ReplicationTarget = {
+      position: () => installedPosition,
+      install: async (file, metadata, size, sha256) => {
+        const data = readFileSync(file);
+        assert.equal(data.length, size);
+        assert.equal(createHash("sha256").update(data).digest("hex"), sha256);
+        installedBytes = data;
+        installedPosition = metadata.position;
+      },
+      apply: () => undefined,
+      installObject: async () => undefined,
+      project: async () => undefined,
+    };
+
+    const abort = new AbortController();
+    let backupFrame: ReplicationFrame | null = null;
+    const sentOffsets: number[] = [];
+    const pair = createInMemoryPeerPair({
+      onCenterToEdge: (frame) => {
+        if (frame.type === "replica.backup") backupFrame = frame;
+        if (frame.type === "replica.data" || frame.type === "replica.data.bin") sentOffsets.push(frame.offset);
+      },
+    });
+    const lease = slots.claim({ repoId: "repo-resume-test", nodeId: "edge-one" }, archive.metadata.position.history);
+    await pair.centerPeer.send({
+      type: "replica.accept",
+      centerBuildCommit: null,
+      taskEventShapeVersion: 1,
+      capabilities: [SNAPSHOT_RESUME_CAPABILITY],
+    });
+    await Promise.allSettled([
+      runWalSender({
+        peer: pair.centerPeer,
+        source: {
+          read: (after) => ({ commits: [], done: true, head: after }),
+          wait: async (_after, signal) => {
+            await new Promise<void>((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          },
+          acknowledged: async () => undefined,
+          backup: async () => ({
+            metadata: archive.metadata,
+            file: archive.file,
+            size: archive.bytes.length,
+            sha256: archive.sha256,
+            snapshotId: newSnapshotId,
+            resumeOffset: 0,
+            release: async () => undefined,
+          }),
+          object: async function* () {},
+        },
+        slots,
+        lease,
+        signal: abort.signal,
+        onAcknowledged: () => abort.abort(new Error("done")),
+      }),
+      runWalReceiver({
+        peer: pair.edgePeer,
+        repoId: "repo-resume-test",
+        target,
+        directory: stagingDir,
+        quotaBytes: 64 * 1024 * 1024,
+        maxBufferedBytes: 1024 * 1024,
+        signal: abort.signal,
+      }),
+    ]);
+
+    assert.equal((backupFrame as { snapshotId?: string } | null)?.snapshotId, newSnapshotId);
+    assert.equal((backupFrame as { resumeOffset?: number } | null)?.resumeOffset, 0);
+    assert.equal(sentOffsets[0], 0);
+    assert.deepEqual(installedBytes, archive.bytes);
+    assert.equal(existsSync(staleDir), false, "stale partial download must be discarded");
+    assert.equal(existsSync(path.join(stagingDir, "snapshots")), false);
+  };
+
+  case4 = async (t) => {
     const fixture = await fleetReplicationFixture(t);
     const { planPath } = await seedCenterData(fixture, seededTask);
     // Add ~680 KiB document so basebackup spans 4+ 128 KiB replication chunks.
@@ -659,13 +673,9 @@ test(
     assert.ok(installedSize > resumedOffset);
     assert.match(installedSha, /^[a-f0-9]{64}$/u);
     assert.equal(existsSync(path.join(edgeStaging, "snapshots")), false, "edge staging cleaned after ACK");
-  },
-);
+  };
 
-test(
-  "PG-backed Fleet center started via startCenter ignores leftover SQLite generation, slots, and snapshot pins",
-  { timeout: 180_000 },
-  async (t) => {
+  case5 = async (t) => {
     const repoId = "pg-stale-sqlite-center",
       nodeId = "edge-one",
       root = mkdtempSync(path.join(tmpdir(), "ha-pg-stale-sqlite-")),
@@ -1042,53 +1052,54 @@ test(
     assert.equal(edgeRowFinal?.replica?.ackRevision, expectedRevision);
     assert.equal(edgeRowFinal?.replica?.lagRevisions, 0);
     assert.equal(existsSync(leftoverSqliteLedger), true, "leftover SQLite ledger was not touched or deleted");
-  },
-);
+  };
 
-test("walsender retains history-divergence fence when archive history differs from lease history", async (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "ha-walsender-history-fence-"));
-  const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
-  t.after(() => {
-    slots.close();
-    removeTempRepository(root);
-  });
-  const lease = slots.claim({ repoId: "fence-repo", nodeId: "edge-one" }, "history-lease");
-  const dummyFile = path.join(root, "base.tar.gz");
-  writeFileSync(dummyFile, "archive");
-  let released = false;
-  const mismatchedMeta: BaseBackupMetadata = {
-    schema: "fleet-basebackup/v3",
-    repoId: "fence-repo",
-    readerProfile: { personId: "owner", nodeId: "edge-one" },
-    position: { history: "history-forked", sequence: 1, revision: 1 },
-    ledgerGeneration: 3,
-    projectionSchema: 40,
+  case6 = async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-walsender-history-fence-"));
+    const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
+    t.after(() => {
+      slots.close();
+      removeTempRepository(root);
+    });
+    const lease = slots.claim({ repoId: "fence-repo", nodeId: "edge-one" }, "history-lease");
+    const dummyFile = path.join(root, "base.tar.gz");
+    writeFileSync(dummyFile, "archive");
+    let released = false;
+    const mismatchedMeta: BaseBackupMetadata = {
+      schema: "fleet-basebackup/v3",
+      repoId: "fence-repo",
+      readerProfile: { personId: "owner", nodeId: "edge-one" },
+      position: { history: "history-forked", sequence: 1, revision: 1 },
+      ledgerGeneration: 3,
+      projectionSchema: 40,
+    };
+    const source: ReplicationSource = {
+      read: () => null,
+      wait: async () => undefined,
+      acknowledged: async () => undefined,
+      backup: async () => ({
+        metadata: mismatchedMeta,
+        file: dummyFile,
+        size: 7,
+        sha256: createHash("sha256").update("archive").digest("hex"),
+        release: async () => {
+          released = true;
+        },
+      }),
+      object: async function* () {},
+    };
+    const inbound: ReplicationFrame[] = [
+      { type: "replica.start", repoId: "fence-repo", position: null, taskEventShapeVersion: 1 },
+    ];
+    const peer: ReplicationPeer = {
+      send: async () => undefined,
+      receive: async () => inbound.shift()!,
+    };
+    await assert.rejects(
+      runWalSender({ peer, source, slots, lease, signal: new AbortController().signal }),
+      /replication history changed during backup/u,
+    );
+    assert.equal(released, true, "archive must still be released when history fence trips");
   };
-  const source: ReplicationSource = {
-    read: () => null,
-    wait: async () => undefined,
-    acknowledged: async () => undefined,
-    backup: async () => ({
-      metadata: mismatchedMeta,
-      file: dummyFile,
-      size: 7,
-      sha256: createHash("sha256").update("archive").digest("hex"),
-      release: async () => {
-        released = true;
-      },
-    }),
-    object: async function* () {},
-  };
-  const inbound: ReplicationFrame[] = [
-    { type: "replica.start", repoId: "fence-repo", position: null, taskEventShapeVersion: 1 },
-  ];
-  const peer: ReplicationPeer = {
-    send: async () => undefined,
-    receive: async () => inbound.shift()!,
-  };
-  await assert.rejects(
-    runWalSender({ peer, source, slots, lease, signal: new AbortController().signal }),
-    /replication history changed during backup/u,
-  );
-  assert.equal(released, true, "archive must still be released when history fence trips");
-});
+  return { case0, case1, case2, case3, case4, case5, case6 };
+}

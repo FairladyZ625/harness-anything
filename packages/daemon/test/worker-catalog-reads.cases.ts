@@ -1,4 +1,5 @@
-// harness-test-tier: integration
+// Consolidated test case bodies for worker-catalog-reads.integration.test.ts (Wave 13).
+// Zero test()/describe() calls live here; 100% of registrations stay in the host .test.ts file.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -6,109 +7,114 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
-import test from "node:test";
-import { taskLifecycleWritePlan, type AgentRuntimeEventV1, type TaskEventV1 } from "@harness-anything/kernel";
+import type { TestContext } from "node:test";
+import { type AgentRuntimeEventV1, type TaskEventV1, taskLifecycleWritePlan } from "@harness-anything/kernel";
 import { canonicalEventWritePlan, makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { lifecycleFixture } from "../../kernel/test/store/task-lifecycle-fixture.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import {
   agentRuntimeTokenUsageReadHandlers,
   readAgentRuntimeTokenUsageDetail,
 } from "../src/daemon-host/agent-runtime-token-usage.ts";
-import { FLEET_CURSOR_SECRET_ENV, FLEET_CURSOR_SECRET_FILENAME } from "../src/daemon-host/fleet-center-config.ts";
+import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { prepareFleetCenterAdmission, startFleetCenterAdmission } from "../src/daemon-host/fleet-center-admission.ts";
+import { FLEET_CURSOR_SECRET_ENV, FLEET_CURSOR_SECRET_FILENAME } from "../src/daemon-host/fleet-center-config.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
 import { FleetRemoteError, readFleetOperationalClient } from "../src/daemon-host/fleet/peer.ts";
 import { parseDaemonReadResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
 import { installModelPricingCatalog, modelPricingVersion } from "../src/runtime-engine/agent-runtime-model-pricing.ts";
 import builtinPricingCatalog from "../src/runtime-engine/model-pricing-catalog.json" with { type: "json" };
 import { fleetFixture } from "./fleet-tls-session.fixture.ts";
-import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
-const DEFINITION_SNAPSHOT = {
-  schema: "agent-definition-snapshot/v1" as const,
-  configVersion: 1,
-  instanceId: "inst-rework",
-  installationId: "install-rework",
-  kindId: "claude-code",
-  providerId: "anthropic",
-  model: "claude-haiku-4-5",
-  reasoningEffort: null,
-  endpointKind: "official" as const,
-  baseUrlHash: null,
-  authMode: "subscription" as const,
-};
+type Wave13CaseFn = (t: TestContext) => void | Promise<void>;
 
-function generateTlsCert(
-  dir: string,
-  label: string,
-): { readonly key: Buffer; readonly cert: Buffer; readonly keyPath: string; readonly certPath: string } {
-  const keyFile = path.join(dir, `${label}.key`),
-    certFile = path.join(dir, `${label}.crt`);
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-keyout",
-      keyFile,
-      "-out",
-      certFile,
-      "-days",
-      "1",
-      "-nodes",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=DNS:localhost,IP:127.0.0.1",
-    ],
-    { stdio: "ignore" },
-  );
-  return { key: readFileSync(keyFile), cert: readFileSync(certFile), keyPath: keyFile, certPath: certFile };
-}
-
-function makeSqliteRepo(prefix: string, repoId: string) {
-  const rootDir = mkdtempSync(path.join(tmpdir(), prefix));
-  mkdirSync(path.join(rootDir, "harness"), { recursive: true });
-  writeFileSync(
-    path.join(rootDir, "harness/harness.yaml"),
-    `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,
-  );
-  const store = makeTaskEventStore({ rootDir, repoId }),
-    projection = makeTaskProjection({ rootDir, eventStore: store });
-  let rev = 0;
-  return {
-    rootDir,
-    store,
-    projection,
-    nextRevision: () => {
-      rev += 1;
-      return rev;
-    },
+export function createTokenUsageDetailMultiCenterCases() {
+  let case0!: Wave13CaseFn;
+  let case1!: Wave13CaseFn;
+  let case2!: Wave13CaseFn;
+  let case3!: Wave13CaseFn;
+  let case4!: Wave13CaseFn;
+  const DEFINITION_SNAPSHOT = {
+    schema: "agent-definition-snapshot/v1" as const,
+    configVersion: 1,
+    instanceId: "inst-rework",
+    installationId: "install-rework",
+    kindId: "claude-code",
+    providerId: "anthropic",
+    model: "claude-haiku-4-5",
+    reasoningEffort: null,
+    endpointKind: "official" as const,
+    baseUrlHash: null,
+    authMode: "subscription" as const,
   };
-}
 
-function appendRuntimeEvent(
-  repo: ReturnType<typeof makeSqliteRepo>,
-  event: AgentRuntimeEventV1,
-  blobs: readonly {
-    readonly sha256: string;
-    readonly size: number;
-    readonly mediaType: string;
-    readonly body: string;
-  }[] = [],
-): void {
-  const plan = canonicalEventWritePlan(event, "agent-runtime/v1", event.opId);
-  repo.store.append({ event, plan, blobs });
-  repo.projection.apply(event, plan);
-}
+  function generateTlsCert(
+    dir: string,
+    label: string,
+  ): { readonly key: Buffer; readonly cert: Buffer; readonly keyPath: string; readonly certPath: string } {
+    const keyFile = path.join(dir, `${label}.key`),
+      certFile = path.join(dir, `${label}.crt`);
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-keyout",
+        keyFile,
+        "-out",
+        certFile,
+        "-days",
+        "1",
+        "-nodes",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
+      ],
+      { stdio: "ignore" },
+    );
+    return { key: readFileSync(keyFile), cert: readFileSync(certFile), keyPath: keyFile, certPath: certFile };
+  }
 
-test(
-  "F18 + F13: two real TLS Center listeners with distinct rootDirs, stateRoots, and TLS keys continue cursors seamlessly, reject wrong secret, and invalidate on pricing refresh",
-  { timeout: 60_000 },
-  async (t) => {
+  function makeSqliteRepo(prefix: string, repoId: string) {
+    const rootDir = mkdtempSync(path.join(tmpdir(), prefix));
+    mkdirSync(path.join(rootDir, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, "harness/harness.yaml"),
+      `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,
+    );
+    const store = makeTaskEventStore({ rootDir, repoId }),
+      projection = makeTaskProjection({ rootDir, eventStore: store });
+    let rev = 0;
+    return {
+      rootDir,
+      store,
+      projection,
+      nextRevision: () => {
+        rev += 1;
+        return rev;
+      },
+    };
+  }
+
+  function appendRuntimeEvent(
+    repo: ReturnType<typeof makeSqliteRepo>,
+    event: AgentRuntimeEventV1,
+    blobs: readonly {
+      readonly sha256: string;
+      readonly size: number;
+      readonly mediaType: string;
+      readonly body: string;
+    }[] = [],
+  ): void {
+    const plan = canonicalEventWritePlan(event, "agent-runtime/v1", event.opId);
+    repo.store.append({ event, plan, blobs });
+    repo.projection.apply(event, plan);
+  }
+
+  case0 = async (t) => {
     const fixture = await fleetFixture(t);
     t.after(() => fixture.close());
     const { nodeId, repoId } = fixture.subject;
@@ -364,13 +370,9 @@ test(
       }),
       (error: unknown) => error instanceof FleetRemoteError && error.code === "invalid_cursor",
     );
-  },
-);
+  };
 
-test(
-  "F11 + F13 real SQLite: bounded late-event continuation scan stays constant under 10x late events AND preserves delivered-stopped=succeeded vs post-watermark delivery isolation",
-  { timeout: 30_000 },
-  () => {
+  case1 = () => {
     const measureContinuation = (lateHeartbeatCount: number) => {
       const repo = makeSqliteRepo(`ha-f11-f13-${lateHeartbeatCount}-`, "repo-f11-f13");
       const nowIso = "2026-11-21T16:00:00.000Z";
@@ -640,13 +642,9 @@ test(
       rowsWith200Late <= 40,
       `expected <= 40 SQLite rows read for limit=1 continuation, got ${rowsWith200Late}`,
     );
-  },
-);
+  };
 
-test(
-  "F13 real SQLite: unsubmitted stopped dispatch at <= pinnedWatermark stays stopped even after post-watermark execution_submitted",
-  { timeout: 30_000 },
-  () => {
+  case2 = () => {
     const repo = makeSqliteRepo("ha-f13-post-wm-", "repo-f13-post-wm");
     const nowIso = "2026-11-21T16:00:00.000Z";
     try {
@@ -806,13 +804,9 @@ test(
       repo.projection.close();
       removeTempRepository(repo.rootDir);
     }
-  },
-);
+  };
 
-test(
-  "F11 + F13 real SQLite: live running session liveness flood reads 0 group_json bytes on continuation AND pre-watermark cancel + post-watermark exit folds to unknown (never running)",
-  { timeout: 30_000 },
-  () => {
+  case3 = () => {
     const nowIso = "2026-11-21T16:00:00.000Z",
       cursorSecret = "f11-live-f13-cancel-secret-32byt";
 
@@ -1192,13 +1186,9 @@ test(
       cancelRepo.projection.close();
       removeTempRepository(cancelRepo.rootDir);
     }
-  },
-);
+  };
 
-test(
-  "F20 production wiring: prepareFleetCenterAdmission persists mode-0600 cursor-secret.key, honors HARNESS_FLEET_CURSOR_SECRET across replicas, and unconfigured listener fails closed",
-  { timeout: 60_000 },
-  async (t) => {
+  case4 = async (t) => {
     const fixture = await fleetFixture(t);
     t.after(() => fixture.close());
     const { nodeId, repoId } = fixture.subject,
@@ -1529,5 +1519,6 @@ test(
       }),
     );
     assert.equal(prodTlsPaged.page?.limit, 2);
-  },
-);
+  };
+  return { case0, case1, case2, case3, case4 };
+}
