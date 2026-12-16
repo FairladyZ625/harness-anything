@@ -683,21 +683,51 @@ export async function readCutInTransaction(
   return { status: watermark === sourceRevision ? "ready" : "pending", watermark, sourceRevision };
 }
 
-export function pgTaskAttributionColumns(repoParameter: number): string {
+function attributionPredicates(repoParameter: number) {
   const scope = `e.tenant_id=$1 AND e.project_id=$2 AND e.policy_epoch=$3 AND e.repo_id=$${repoParameter}
     AND e.fleet_task_id=ha_task_snapshots.task_id
     AND (cardinality($4::text[])=0 OR e.readers && $4::text[])`;
-  return `
-    (SELECT fleet_node_id FROM ha_events e WHERE ${scope}
-      AND event_type IN ('task_created','task_bootstrapped') ORDER BY revision LIMIT 1) AS origin_node_id,
-    (SELECT occurred_at FROM ha_events e WHERE ${scope}
-      AND event_type IN ('task_created','task_bootstrapped') ORDER BY revision LIMIT 1) AS origin_at,
-    (SELECT fleet_node_id FROM ha_events e WHERE ${scope}
-      AND actor_person_id IS NOT NULL ORDER BY revision DESC LIMIT 1) AS latest_node_id,
-    (SELECT actor_person_id FROM ha_events e WHERE ${scope} AND actor_person_id IS NOT NULL
-      ORDER BY revision DESC LIMIT 1) AS latest_person_id,
-    (SELECT occurred_at FROM ha_events e WHERE ${scope} AND actor_person_id IS NOT NULL
-      ORDER BY revision DESC LIMIT 1) AS latest_at`;
+  return {
+    origin: `FROM ha_events e WHERE ${scope}
+      AND event_type IN ('task_created','task_bootstrapped') ORDER BY revision LIMIT 1`,
+    latest: `FROM ha_events e WHERE ${scope} AND actor_person_id IS NOT NULL ORDER BY revision DESC LIMIT 1`,
+  };
+}
+
+// Scalar fallback for dialects without LATERAL.
+export function pgTaskAttributionColumns(repoParameter: number): string {
+  const { origin, latest } = attributionPredicates(repoParameter);
+  return `(SELECT fleet_node_id ${origin}) AS origin_node_id,
+    (SELECT occurred_at ${origin}) AS origin_at,
+    (SELECT fleet_node_id ${latest}) AS latest_node_id,
+    (SELECT actor_person_id ${latest}) AS latest_person_id,
+    (SELECT occurred_at ${latest}) AS latest_at`;
+}
+
+export function pgAttributedTaskPage(
+  client: PoolClient,
+  tasks: string,
+  repoParameter: number,
+  limitParameter: number | null,
+  order = "task_id",
+): string {
+  // Count only the bounded candidates. The extra row carries cursor information but needs no event lookups.
+  const page =
+    limitParameter === null
+      ? tasks
+      : `SELECT candidates.*, count(*) OVER () > $${limitParameter}::int AS has_more
+     FROM (${tasks} ORDER BY ${order} LIMIT ($${limitParameter}::int + 1)) candidates
+     ORDER BY ${order} LIMIT $${limitParameter}`;
+  if (!getClientDialectCapabilities(client).supportsLateralJoin)
+    return `SELECT ha_task_snapshots.*, ${pgTaskAttributionColumns(repoParameter)}
+            FROM (${page}) ha_task_snapshots ORDER BY ${order}`;
+  const { origin, latest } = attributionPredicates(repoParameter);
+  return `SELECT ha_task_snapshots.*, orig.fleet_node_id AS origin_node_id, orig.occurred_at AS origin_at,
+      lat.fleet_node_id AS latest_node_id, lat.actor_person_id AS latest_person_id, lat.occurred_at AS latest_at
+    FROM (${page}) ha_task_snapshots
+    LEFT JOIN LATERAL (SELECT fleet_node_id, occurred_at ${origin}) orig ON true
+    LEFT JOIN LATERAL (SELECT fleet_node_id, actor_person_id, occurred_at ${latest}) lat ON true
+    ORDER BY ${order}`;
 }
 
 interface PgFleetHeaderRow {

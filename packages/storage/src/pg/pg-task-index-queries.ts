@@ -14,7 +14,7 @@ import {
   getClientDialectCapabilities,
   type PgDialectCapabilities,
 } from "../postgres/dialect.ts";
-import { pgTaskAttributionColumns, readCutInTransaction } from "./pg-event-queries.ts";
+import { pgAttributedTaskPage, readCutInTransaction } from "./pg-event-queries.ts";
 import type { PgTaskProjectionSourceOptions, PgTaskProjectionSource } from "./pg-task-source.ts";
 import type { AsyncQueries } from "./pg-runtime-dispatch-queries.ts";
 import { checkedPageLimit } from "./pg-query-page.ts";
@@ -303,12 +303,24 @@ export function pgTaskIndexQueries(
         }
         const paged = query.limit !== undefined || query.cursor !== undefined,
           pageSize = paged ? checkedPageLimit(query.limit ?? 100) : null;
-        let attribution = query.leaseOnly && query.includeLease ? ",raw_lease" : "";
-        if (query.withAttribution) {
-          values.push(options.repoId);
-          attribution = `,snapshot,raw_lease,${pgTaskAttributionColumns(values.length)}`;
-        }
-        if (pageSize !== null) values.push(pageSize + 1);
+        const fields = query.withAttribution
+            ? ",snapshot,raw_lease"
+            : query.leaseOnly && query.includeLease
+              ? ",raw_lease"
+              : "",
+          tasks = `SELECT task_id,task_title,task_status,task_pinned,parent_task_id,task_work_kind,task_risk_tier,
+             task_urgency,task_class,task_superseded_by,task_package_disposition,package_path,updated_at::text,
+             ${query.submissionCommitShas === undefined ? "" : "COALESCE(latest_submission_commit_sha,submission_commit_sha) AS submission_commit_sha,external_commit_sha,"}
+             ${presentation} AS presentation_status${fields} FROM ha_task_snapshots
+             WHERE ${where.join(" AND ")}`,
+          sql = query.withAttribution
+            ? pgAttributedTaskPage(
+                client,
+                tasks,
+                values.push(options.repoId),
+                pageSize === null ? null : values.push(pageSize),
+              )
+            : `${tasks} ORDER BY task_id${pageSize === null ? "" : ` LIMIT $${values.push(pageSize + 1)}`}`;
         const result = await client.query<
           {
             task_id: string;
@@ -325,18 +337,11 @@ export function pgTaskIndexQueries(
             package_path: string | null;
             updated_at: string;
             presentation_status: string | null;
+            has_more?: boolean;
             submission_commit_sha?: string | null;
             external_commit_sha?: string | null;
           } & PgIndexAttribution
-        >(
-          `SELECT task_id,task_title,task_status,task_pinned,parent_task_id,task_work_kind,task_risk_tier,
-             task_urgency,task_class,task_superseded_by,task_package_disposition,package_path,updated_at::text,
-             ${query.submissionCommitShas === undefined ? "" : "COALESCE(latest_submission_commit_sha,submission_commit_sha) AS submission_commit_sha,external_commit_sha,"}
-             ${presentation} AS presentation_status${attribution} FROM ha_task_snapshots
-             WHERE ${where.join(" AND ")} ORDER BY task_id
-             ${pageSize === null ? "" : `LIMIT $${values.length}`}`,
-          values,
-        );
+        >(sql, values);
         const visible = pageSize === null ? result.rows : result.rows.slice(0, pageSize),
           at = now(),
           rows = visible.flatMap((row) => indexRow(row, at));
@@ -350,7 +355,9 @@ export function pgTaskIndexQueries(
                   limit: pageSize!,
                   cursor: query.cursor ?? null,
                   nextCursor:
-                    result.rows.length > pageSize! && rows.at(-1) ? encodeTaskIndexCursor([rows.at(-1)!.taskId]) : null,
+                    (result.rows[0]?.has_more ?? result.rows.length > pageSize) && rows.at(-1)
+                      ? encodeTaskIndexCursor([rows.at(-1)!.taskId])
+                      : null,
                 },
           warnings: [],
           rows,

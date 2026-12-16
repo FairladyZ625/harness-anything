@@ -16,7 +16,7 @@ import { getClientDialectCapabilities } from "../postgres/dialect.ts";
 import { withPostgresTransaction, type PostgresScopeClaims } from "../postgres/transaction.ts";
 import { decodePageCursor, encodePageCursor } from "../projection/iso-timestamp-sql.ts";
 import { readPgDecisionRows } from "./pg-decision-reads.ts";
-import { pgTaskAttributionColumns, readCutInTransaction } from "./pg-event-queries.ts";
+import { pgAttributedTaskPage, readCutInTransaction } from "./pg-event-queries.ts";
 import { checkedPageLimit } from "./pg-query-page.ts";
 import { readRelationsInTransaction } from "./pg-relation-queries.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
@@ -286,11 +286,21 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
         }
         const paged = query.limit !== undefined || query.cursor !== undefined,
           limit = paged ? checkedPageLimit(query.limit ?? 100) : null;
-        const limitParameter = limit === null ? null : values.push(limit + 1);
+        const limitParameter = limit === null ? null : values.push(limit);
         const repoParameter = values.push(repoId),
           presentation = query.presentationStatus
             ? presentationStatusSql(4, getClientDialectCapabilities(client))
             : "task_status",
+          page = pgAttributedTaskPage(
+            client,
+            `SELECT task_id, package_path, generation, workspace_revision::text, snapshot,
+               task_pinned, created_at::text, completed_at::text, updated_at::text, ${presentation} AS presentation_status
+             FROM ha_task_snapshots CROSS JOIN task_index_readiness
+             WHERE task_index_readiness.ready AND ${where.join(" AND ")}`,
+            repoParameter,
+            limitParameter,
+            query.pinnedFirst ? "task_pinned DESC, task_id" : "task_id",
+          ),
           result = await client.query<{
             task_id: string | null;
             package_path: string | null;
@@ -306,6 +316,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
             latest_person_id: string | null;
             latest_at: string | null;
             index_ready: boolean;
+            has_more?: boolean;
           }>(
             `WITH task_index_readiness AS MATERIALIZED (
                    SELECT NOT EXISTS (
@@ -313,14 +324,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
                      WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
                        AND (parent_index_version=0 OR task_index_version<2)
                    ) AS ready
-                 ), task_page AS MATERIALIZED (
-                   SELECT task_id, package_path, generation, workspace_revision::text, snapshot,
-                     task_pinned, ${pgTaskAttributionColumns(repoParameter)}, created_at::text, completed_at::text,
-                     updated_at::text, ${presentation} AS presentation_status
-                   FROM ha_task_snapshots CROSS JOIN task_index_readiness
-                   WHERE task_index_readiness.ready AND ${where.join(" AND ")}
-                   ORDER BY ${query.pinnedFirst ? "task_pinned DESC, " : ""}task_id${limitParameter === null ? "" : ` LIMIT $${limitParameter}`}
-                 )
+                 ), task_page AS MATERIALIZED (${page})
                  SELECT task_page.*, task_index_readiness.ready AS index_ready
                  FROM task_index_readiness LEFT JOIN task_page ON task_index_readiness.ready
                  ORDER BY ${query.pinnedFirst ? "task_page.task_pinned DESC, " : ""}task_page.task_id`,
@@ -328,7 +332,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
           );
         if (result.rows[0]?.index_ready === false) await assertPgTaskParentIndexReady(client, options.scope);
         const taskRows = result.rows.filter((row) => row.task_id !== null),
-          truncated = limit !== null && taskRows.length > limit,
+          truncated = taskRows[0]?.has_more,
           hydrated = await hydrateSnapshots(
             client,
             options.scope,
@@ -336,7 +340,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
             now(),
             query.presentationStatus === false || query.decisionRelationsOnly === true,
           ),
-          rows = (limit === null ? taskRows : taskRows.slice(0, limit)).map((row, index) => ({
+          rows = taskRows.map((row, index) => ({
             taskId: row.task_id!,
             packagePath: row.package_path,
             generation: row.generation,
