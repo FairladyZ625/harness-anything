@@ -1,6 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import type { Pool } from "pg";
 import type { DispatchLifecycleGroup } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import {
   DISPATCH_LIFECYCLE_MODEL_VERSION,
@@ -8,9 +9,41 @@ import {
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { pgDispatchLifecycleQueries } from "../../src/pg/pg-dispatch-lifecycle.ts";
 import { PG_PROJECTION_SCHEMA_VERSION } from "../../src/pg/pg-projection-schema.ts";
+import { withPostgresTransaction, type PostgresScopeClaims } from "../../src/postgres/transaction.ts";
 import { requested } from "../store/dispatch-lifecycle.fixtures.ts";
 import { explainNodes, pgTableRowsVisited, reportPgVersion, tracedPgReads } from "./pg-explain.fixture.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
+
+interface CapturedQuery {
+  readonly sql: string;
+  readonly params: unknown[];
+}
+
+function capturePointReadSql(pool: Pool, captured: CapturedQuery[]): Pool {
+  return new Proxy(pool, {
+    get(target, property) {
+      if (property !== "connect") {
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return async () => {
+        const client = await target.connect();
+        return new Proxy(client, {
+          get(connection, key) {
+            if (key === "query")
+              return async (...args: unknown[]) => {
+                if (typeof args[0] === "string" && args[0].includes("ha_read_index_json"))
+                  captured.push({ sql: args[0], params: Array.isArray(args[1]) ? [...args[1]] : [] });
+                return Reflect.apply(connection.query, connection, args);
+              };
+            const value: unknown = Reflect.get(connection, key);
+            return typeof value === "function" ? value.bind(connection) : value;
+          },
+        });
+      };
+    },
+  });
+}
 
 const TARGET_SCOPE = { tenantId: "tenant-a", projectId: "project-a", policyEpoch: 1 } as const;
 const OTHER_SCOPE = { tenantId: "tenant-b", projectId: "project-b", policyEpoch: 1 } as const;
@@ -151,18 +184,72 @@ test("readDispatchPointRows pushes entity_id into Index Cond under non-superuser
   );
   await pg.adminPool.query("ANALYZE ha_projection_values");
 
-  // Negative control 2: wrong tenant returns 0 rows under ha_runtime RLS.
-  const otherQueries = pgDispatchLifecycleQueries({
-    pool: pg.pool,
-    scope: { ...OTHER_SCOPE, readers: ["alice"] },
+  // Negative control 2: keep the exact target rows and TARGET_SCOPE SQL parameters constant,
+  // and vary ONLY the transaction RLS claims on ha_runtime so SQL WHERE alone cannot explain 0 rows.
+  const capturedQueries: CapturedQuery[] = [];
+  const captureQueries = pgDispatchLifecycleQueries({
+    pool: capturePointReadSql(pg.pool, capturedQueries),
+    scope: { ...TARGET_SCOPE, readers: ["alice"] },
     repoId: REPO_ID,
   });
-  const crossTenantRead = await otherQueries.readDispatchLifecycle({
+  const baselineTargetRead = await captureQueries.readDispatchLifecycle({
     by: "dispatch",
     dispatchIds: ["dispatch-0000", "dispatch-0005"],
   });
-  assert.equal(crossTenantRead.status, "ready");
-  assert.deepEqual(crossTenantRead.rows, []);
+  assert.equal(baselineTargetRead.status, "ready");
+  assert.deepEqual(
+    baselineTargetRead.rows.map((r) => r.attempt.dispatchId),
+    ["dispatch-0000", "dispatch-0005"],
+  );
+  assert.equal(capturedQueries.length, 1, "expected exactly one captured readDispatchPointRows query");
+  const pointQuery = capturedQueries[0]!;
+  assert.equal(pointQuery.params[0], TARGET_SCOPE.tenantId);
+  assert.equal(pointQuery.params[1], TARGET_SCOPE.projectId);
+  assert.equal(pointQuery.params[2], TARGET_SCOPE.policyEpoch);
+  assert.deepEqual(pointQuery.params[5], ["dispatch-0000", "dispatch-0005"]);
+
+  const runPointQueryWithClaims = (pool: Pool, claims: PostgresScopeClaims) =>
+    withPostgresTransaction(
+      pool,
+      async (client) =>
+        (await client.query<{ entity_id: string; value: string | null }>(pointQuery.sql, pointQuery.params)).rows,
+      claims,
+      { isolationLevel: "repeatable read" },
+    );
+
+  // Positive control on ha_runtime: matching transaction claims return both target rows with group payloads.
+  const matchedRows = await runPointQueryWithClaims(pg.pool, TARGET_SCOPE);
+  assert.deepEqual(matchedRows.map((r) => r.entity_id).sort(), ["dispatch-0000", "dispatch-0005"]);
+  assert.ok(
+    matchedRows.every((r) => r.value !== null),
+    "expected non-null group payload for matched TARGET_SCOPE claims",
+  );
+
+  // Superuser contrast: with the same SQL, same TARGET_SCOPE params, and mismatched OTHER_SCOPE claims,
+  // superuser bypasses FORCE RLS and still sees both rows—proving SQL WHERE itself matches them.
+  const superuserRows = await runPointQueryWithClaims(pg.adminPool, OTHER_SCOPE);
+  assert.deepEqual(superuserRows.map((r) => r.entity_id).sort(), ["dispatch-0000", "dispatch-0005"]);
+
+  // Negative controls on ha_runtime: same SQL and same TARGET_SCOPE params under mismatched claims return 0 rows.
+  const mismatchedClaimsCases: ReadonlyArray<readonly [string, PostgresScopeClaims]> = [
+    ["other-tenant-and-project", OTHER_SCOPE],
+    ["wrong-tenant-only", { ...TARGET_SCOPE, tenantId: OTHER_SCOPE.tenantId }],
+    ["wrong-project-only", { ...TARGET_SCOPE, projectId: OTHER_SCOPE.projectId }],
+    ["wrong-policy-epoch-only", { ...TARGET_SCOPE, policyEpoch: TARGET_SCOPE.policyEpoch + 1 }],
+  ];
+  const deniedCounts: number[] = [];
+  for (const [label, wrongClaims] of mismatchedClaimsCases) {
+    const deniedRows = await runPointQueryWithClaims(pg.pool, wrongClaims);
+    deniedCounts.push(deniedRows.length);
+    assert.deepEqual(
+      deniedRows,
+      [],
+      `ha_runtime FORCE RLS must reject TARGET_SCOPE SQL params when transaction claims have ${label}`,
+    );
+  }
+  t.diagnostic(
+    `RLS_NEGATIVE_CONTROL matchedRows=${matchedRows.length}, superuserWithOtherClaimsRows=${superuserRows.length}, deniedClaimsCounts=${deniedCounts.join("/")}`,
+  );
 
   // Functional parity: empty, duplicates, missing, reader filters on BOTH d and g.
   const aliceQueries = pgDispatchLifecycleQueries({
