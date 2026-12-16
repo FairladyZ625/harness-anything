@@ -17,9 +17,14 @@ export function write(target: string, body: string): void {
   writeFileSync(target, body);
 }
 
-export async function waitFor<T>(description: string, read: () => T, done: (value: T) => boolean): Promise<T> {
+export async function waitFor<T>(
+  description: string,
+  read: () => T,
+  done: (value: T) => boolean,
+  maxAttempts = 500,
+): Promise<T> {
   let last: T;
-  for (let attempt = 0; attempt < 500; attempt += 1) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     last = read();
     if (done(last)) return last;
     await new Promise((resolve) => setTimeout(resolve, 10));

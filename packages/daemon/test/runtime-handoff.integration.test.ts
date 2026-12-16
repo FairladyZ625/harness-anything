@@ -498,7 +498,7 @@ describe("runtime-spawn-handoff", () => {
         signal: null,
       });
       exitListeners[exitsBeforeFirst]!(0);
-      await waitForArrival(async () => {
+      const settledEvents = await waitForArrival(async () => {
         const events = makeTaskEventReader({ repoId, rootDir: root }).read().events;
         return events.some(
           (event) =>
@@ -514,12 +514,28 @@ describe("runtime-spawn-handoff", () => {
           ? events
           : null;
       }, watchDirectoryArrival(parent));
+      const settledRevision = Math.max(
+        ...settledEvents
+          .filter(
+            (event) =>
+              (event.type === "runtime_session_outcome_observed" &&
+                event.payload.runtimeSessionId === first.runtimeSessionId) ||
+              (event.type === "lease_released" &&
+                event.taskId === taskId &&
+                event.payload.execution.executionId === executionId),
+          )
+          .map((event) => event.workspaceRevision),
+      );
       const settledState = makeTaskProjection({
         rootDir: root,
+        projectionPath: path.join(parent, "settled-state.sqlite"),
         eventStore: makeTaskEventReader({ repoId, rootDir: root }),
       });
       try {
-        const snapshot = settledState.read(taskId).snapshot;
+        settledState.catchUp();
+        const read = settledState.read(taskId);
+        assert.ok(read.watermark >= settledRevision);
+        const snapshot = read.snapshot;
         assert.equal(snapshot.lease, null, "a settled dispatch must release the execution lease");
         assert.deepEqual(
           snapshot.executions.map((execution) => ({ state: execution.state, submittedAt: execution.submittedAt })),

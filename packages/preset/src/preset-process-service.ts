@@ -71,6 +71,7 @@ export interface PresetProcessServiceOptions extends Partial<PresetProcessExecut
   readonly runRoot?: string;
   readonly timeoutMs?: number;
   readonly maxResultBytes?: number;
+  readonly terminationGraceMs?: number;
 }
 interface Witness {
   readonly schema: "preset-run-witness/v1";
@@ -97,7 +98,7 @@ interface TrackedChild {
 }
 const terminal = new Set<PresetRunOutcomeV1>(["applied", "op_rejected", "failed", "outcome_unknown"]),
   resultLimit = presetExecutionPolicy.defaultValue.resultBytes,
-  terminationGraceMs = presetExecutionPolicy.defaultValue.terminationGraceMs;
+  defaultTerminationGraceMs = presetExecutionPolicy.defaultValue.terminationGraceMs;
 export function recoverPresetRunStatus(
   options: Pick<PresetProcessServiceOptions, "rootDir" | "userRoot">,
   runId: string,
@@ -119,7 +120,8 @@ export function createPresetProcessService(options: PresetProcessServiceOptions)
     witnessRoot = path.join(runRoot, "witnesses"),
     stagingRoot = path.join(runRoot, "staging"),
     timeoutMs = options.timeoutMs ?? presetExecutionPolicy.defaultValue.timeoutMs,
-    maxResultBytes = options.maxResultBytes ?? resultLimit;
+    maxResultBytes = options.maxResultBytes ?? resultLimit,
+    terminationGraceMs = options.terminationGraceMs ?? defaultTerminationGraceMs;
   ensureTree(rootDir, runRoot, witnessRoot, stagingRoot);
   const witnesses = new Map<string, Witness>(),
     runIdByKey = new Map<string, string>(),
@@ -304,7 +306,7 @@ export function createPresetProcessService(options: PresetProcessServiceOptions)
     cleanup(runId);
   }
   function terminate(runId: string, tracked: TrackedChild): Promise<void> {
-    tracked.termination ??= terminateChild(tracked.child).finally(() => children.delete(runId));
+    tracked.termination ??= terminateChild(tracked.child, terminationGraceMs).finally(() => children.delete(runId));
     return tracked.termination;
   }
   async function execute(
@@ -606,7 +608,7 @@ function ensureTree(root: string, ...targets: string[]): void {
     }
   }
 }
-function terminateChild(child: ChildProcess): Promise<void> {
+function terminateChild(child: ChildProcess, graceMs: number = defaultTerminationGraceMs): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
     let bound: NodeJS.Timeout | undefined,
@@ -620,10 +622,10 @@ function terminateChild(child: ChildProcess): Promise<void> {
         resolve();
       },
       force = setTimeout(() => {
-        bound = setTimeout(done, terminationGraceMs);
+        bound = setTimeout(done, graceMs);
         bound.unref();
         child.kill("SIGKILL");
-      }, terminationGraceMs);
+      }, graceMs);
     child.once("close", done);
     force.unref();
     child.kill("SIGTERM");
