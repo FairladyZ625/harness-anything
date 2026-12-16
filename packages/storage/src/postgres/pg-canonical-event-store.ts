@@ -3,6 +3,7 @@ import { readAuthoredNode } from "../authored-node-read.ts";
 import { resolvePostgresEventStoreScope } from "../pg/backend.ts";
 import {
   createPgTaskQueryReader,
+  finishPgReads,
   type PgQueryConnectionOptions,
   type PgTaskQueryReader,
 } from "../pg/pg-task-query-reader.ts";
@@ -81,6 +82,8 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       execute({ operation: "event", key: "op_id", value }) as CanonicalEventV1 | null,
     writable = () => {
       if (options.mutable === false) throw new TaskEventStoreError("invalid_write_plan", "event reader is read-only");
+      // A remote canonical writer commits outside this isolate's reader bridge.
+      finishPgReads();
     },
     fence = () => options.writerFence?.() ?? { repoId: options.repoId, holderId: "direct-store", epoch: 1 };
   let acceptedRetired = new Map<string, string>();

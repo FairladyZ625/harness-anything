@@ -8,7 +8,11 @@ import { createPgTaskProjectionSource, type PgProjectionCut } from "./pg-task-so
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import { PG_TASK_QUERY_METHODS } from "./pg-task-query-contract.ts";
 import { createPgStorageBackend } from "./backend.ts";
-import type { PostgresTaskEventStoreRequest } from "../postgres/pg-task-event-store.ts";
+import {
+  makePostgresTaskEventStore,
+  type PostgresTaskEventStoreRequest,
+  type PostgresTaskEventStoreResult,
+} from "../postgres/pg-task-event-store.ts";
 import type { CanonicalEventV1, LeaseV1 } from "@harness-anything/kernel";
 import { changePgLease } from "./pg-lease-cas.ts";
 import { initializePgTerminalMaterialization } from "./pg-query-model-materialize.ts";
@@ -104,11 +108,13 @@ function startWorker(
   const ownsPools = options.ownsPools !== false,
     epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null);
   let blobStore: ReturnType<typeof createContentBlobStore> | undefined;
-  let backend: ReturnType<typeof createPgStorageBackend>;
+  let storage: ReturnType<typeof createPgStorageBackend>;
   let source: ReturnType<typeof createPgTaskProjectionSource> | null = null,
     sessionClient: PoolClient | null = null,
     sessionCut: PgProjectionCut | undefined,
-    single = false;
+    abortOnError = false;
+  let ledger: ReturnType<typeof makePostgresTaskEventStore> | undefined;
+  let snapshotHead: PostgresTaskEventStoreResult | undefined;
   let sessionEnd: ((rollback: boolean) => void) | undefined, sessionCompletion: Promise<boolean> | undefined;
   const pending = new Set<Promise<void>>();
   const requestOwners = new Set<NonNullable<PgQueryWorkerRequest["writeRequest"]>>();
@@ -142,9 +148,18 @@ function startWorker(
     if (!processExiting) void closeResources().catch(consumeKnownError);
   };
   const startup = options.startup ?? pgQueryStartup(pool, ownsPools, fail);
+  const readPool = pgReadSessionPool(
+    () => {
+      if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
+      return sessionClient;
+    },
+    () => ({ scope: input.scope, repoId: input.repoId, cut: sessionCut, abortOnError }),
+  );
+  const loadCut = (client: PoolClient) =>
+    readCutInTransaction(client, input.scope, [...(input.scope.readers ?? [])], input.repoId);
   const initialize = async () => {
     blobStore = input.blobStore ? createContentBlobStore(input.blobStore) : undefined;
-    backend = createPgStorageBackend({
+    storage = createPgStorageBackend({
       pool,
       repoId: input.repoId,
       scope: { ...input.scope, readers: input.scope.readers ?? [] },
@@ -179,13 +194,7 @@ function startWorker(
       );
     }
     source = createPgTaskProjectionSource({
-      pool: pgReadSessionPool(
-        () => {
-          if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
-          return sessionClient;
-        },
-        () => sessionCut && { scope: input.scope, repoId: input.repoId, cut: sessionCut, single },
-      ),
+      pool: readPool,
       scope: input.scope,
       repoId: input.repoId,
       path: input.path,
@@ -427,10 +436,22 @@ function startWorker(
       if (request.op === "canonical") {
         const value = request.args![0] as PostgresTaskEventStoreRequest;
         const contentRead = value.operation === "content-range" || value.operation === "content-size";
-        if (sessionClient && !contentRead)
+        const snapshotStore =
+          request.method === "snapshot" &&
+          (value.operation === "head" || value.operation === "event" || value.operation === "outcome")
+            ? ledger
+            : undefined;
+        if (sessionClient && !snapshotStore && !contentRead)
           throw new Error("canonical operations cannot run inside a projection read session");
+        const backend = snapshotStore ? { eventStore: snapshotStore } : storage;
         const operation = () => backend.eventStore.execute(value);
-        respond(request.id, input.state, await (options.canonical ? options.canonical(value, operation) : operation()));
+        const readHead = snapshotStore && value.operation === "head";
+        const result =
+          readHead && snapshotHead !== undefined
+            ? snapshotHead
+            : await (options.canonical ? options.canonical(value, operation) : operation());
+        if (readHead) snapshotHead = result;
+        respond(request.id, input.state, result);
         return;
       }
       const reading = request.op === "single" || request.op === "query",
@@ -462,16 +483,17 @@ function startWorker(
             sessionClient = client;
             client.on("error", fail);
             try {
-              sessionCut = await readCutInTransaction(
-                client,
-                input.scope,
-                [...(input.scope.readers ?? [])],
-                input.repoId,
-              );
+              abortOnError = request.op === "single" || request.method === "snapshot";
+              if (request.op === "begin" && request.method === "snapshot") {
+                ledger = makePostgresTaskEventStore({
+                  pool: readPool,
+                  scope: { ...input.scope, readers: input.scope.readers ?? [] },
+                  repoId: input.repoId,
+                });
+              } else sessionCut = await loadCut(client);
               options.readSessions?.begin(client);
               if (request.op === "single") {
-                single = true;
-                result = await query(sessionCut);
+                result = await query(sessionCut!);
                 await options.readSessions?.beforeEnd(client);
                 return false;
               }
@@ -480,7 +502,9 @@ function startWorker(
             } finally {
               options.readSessions?.end(client);
               client.removeListener("error", fail);
-              single = false;
+              abortOnError = false;
+              ledger = undefined;
+              snapshotHead = undefined;
               sessionCut = undefined;
               sessionClient = null;
             }
@@ -502,7 +526,8 @@ function startWorker(
         return;
       }
       if (request.op === "query") {
-        if (!sessionClient || !sessionCut) throw new Error("PostgreSQL query requested outside a reader session");
+        if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
+        sessionCut ??= await loadCut(sessionClient);
         if (
           request.args?.[1] === true &&
           (request.method === "readDocument" || request.method === "readDocumentHistory")

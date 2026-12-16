@@ -51,7 +51,11 @@ class SyncRepWaitInterruptedError extends Error {
   }
 }
 
-const committedWork = new WeakMap<PoolClient, (() => Promise<void>)[] | undefined>();
+interface TransactionWork {
+  readonly pending: (() => Promise<void>)[];
+  readonly claims?: PostgresScopeClaims;
+}
+const committedWork = new WeakMap<PoolClient, TransactionWork | undefined>();
 const commitGuard = new AsyncLocalStorage<() => Promise<void>>();
 
 /** Bind the request's CAS to every real transaction owner, including maintenance and epoch writes. */
@@ -68,9 +72,9 @@ export async function commitPostgresTransaction(client: PoolClient, onStarted?: 
 
 /** Register connection-local work that must never run before a successful COMMIT. */
 export function afterPostgresCommit(client: PoolClient, operation: () => Promise<void>): void {
-  const pending = committedWork.get(client);
-  if (!pending) throw new Error("PostgreSQL commit work requires an owned transaction");
-  pending.push(operation);
+  const work = committedWork.get(client);
+  if (!work) throw new Error("PostgreSQL commit work requires an owned transaction");
+  work.pending.push(operation);
 }
 
 /** Savepoint readers defer their commit work to the physical snapshot owner. */
@@ -115,14 +119,24 @@ export async function withPostgresTransaction<T>(
   };
   client.on("notice", onNotice);
   const inherited = committedWork.get(client),
-    pending: (() => Promise<void>)[] = inherited ?? [];
-  committedWork.set(client, pending);
+    pending = inherited?.pending ?? [];
+  committedWork.set(client, { pending, claims: claims && { ...claims } });
   try {
     if (!inherited) await ensurePoolDialectCapabilities(pool, client);
     await client.query(
       `${options?.isolationLevel ? `BEGIN ISOLATION LEVEL ${options.isolationLevel.toUpperCase()}` : "BEGIN"}${options?.readOnly ? " READ ONLY" : ""}`,
     );
-    if (claims) await setPostgresClaims(client, claims);
+    // Borrowed readers inherit the physical owner's transaction-local settings.
+    // A changed scope must still be installed inside its restoring savepoint.
+    const outer = inherited?.claims;
+    if (
+      claims &&
+      (!outer ||
+        outer.tenantId !== claims.tenantId ||
+        outer.projectId !== claims.projectId ||
+        outer.policyEpoch !== claims.policyEpoch)
+    )
+      await setPostgresClaims(client, claims);
     const result = await operation(client);
     if (connectionError) throw connectionError;
     if (options?.rollbackOnly?.(result)) {
