@@ -138,6 +138,7 @@ const cachedReviewBootstrappedBuilds = new Map<
 >();
 let reviewTemplateSeq = 0;
 let reviewTemplateExitHookRegistered = false;
+let uniqueCutCounter = 0;
 
 function cleanupReviewTemplates(): void {
   if (reviewTemplateBaseDir === null) return;
@@ -188,9 +189,17 @@ function materializeReviewRepoTemplate(rootDir: string): void {
 async function ensureReviewBootstrappedTemplate(
   repoId: string,
   harnessYaml: string,
-  preCreatePreset: "docs-task" | "standard-task" | null,
+  preCreateAction: Readonly<Record<string, unknown>> | null,
 ): Promise<{ readonly dir: string; readonly packagePath: string }> {
-  const key = `${repoId}\0${preCreatePreset ?? "none"}\0${harnessYaml}`;
+  const preCreateKey =
+    preCreateAction === null
+      ? "none"
+      : JSON.stringify(
+          Object.keys(preCreateAction)
+            .sort()
+            .map((name) => [name, preCreateAction[name]]),
+        );
+  const key = `${repoId}\0${preCreateKey}\0${harnessYaml}`;
   const existing = cachedReviewBootstrappedTemplates.get(key);
   if (existing !== undefined && existsSync(existing.dir)) return existing;
   const inflight = cachedReviewBootstrappedBuilds.get(key);
@@ -212,7 +221,7 @@ async function ensureReviewBootstrappedTemplate(
       await settleSettingsEvent({ repoId, rootDir: canonicalTpl, writerEpochFence });
 
       let packagePath = "";
-      if (preCreatePreset !== null) {
+      if (preCreateAction !== null) {
         const cell = await openFencedRepoCell({
           repoId,
           rootDir: canonicalTpl,
@@ -224,8 +233,8 @@ async function ensureReviewBootstrappedTemplate(
               kind: "task-create",
               taskId,
               title: "Completion Review",
-              presetId: preCreatePreset,
-            },
+              ...preCreateAction,
+            } as Parameters<typeof cell.run>[0],
             owner,
           );
           assert.equal(created.outcome, "applied", JSON.stringify(created));
@@ -311,6 +320,7 @@ export async function fixture(
     readonly identitySession?: Parameters<typeof openRepoCell>[0]["identitySession"];
     readonly authorizationCenter?: Parameters<typeof openRepoCell>[0]["authorizationCenter"];
     readonly create?: Readonly<Record<string, unknown>>;
+    readonly uniqueCut?: boolean;
     /** Override reviewer catalog and declaration model spellings for runtime-resolution tests. */
     readonly catalogModel?: string;
     readonly agentModel?: string;
@@ -361,24 +371,23 @@ export async function fixture(
       : "");
   const canUseGoldenBootstrapped = !options.symlinkAuthoredRoot && !options.legacyReviewer && !options.openCell;
   const canPreCreateTask =
-    canUseGoldenBootstrapped &&
-    !options.now &&
-    !options.identitySession &&
-    !options.authorizationCenter &&
-    !options.create &&
-    !options.worktreeSetup;
+    canUseGoldenBootstrapped && !options.now && options.create?.taskClass !== "work" && !options.worktreeSetup;
   let packagePath = "";
   if (canUseGoldenBootstrapped) {
-    const preCreatePreset = canPreCreateTask
-      ? artifactDelivery || hybridDelivery
-        ? "standard-task"
-        : "docs-task"
+    const preCreateAction = canPreCreateTask
+      ? {
+          presetId: artifactDelivery || hybridDelivery ? "standard-task" : "docs-task",
+          ...options.create,
+        }
       : null;
-    const tpl = await ensureReviewBootstrappedTemplate(repoId, harnessConfig(options.worktreeSetup), preCreatePreset);
+    const tpl = await ensureReviewBootstrappedTemplate(repoId, harnessConfig(options.worktreeSetup), preCreateAction);
     copyTreeCow(tpl.dir, root);
     packagePath = tpl.packagePath;
   } else {
     materializeReviewRepoTemplate(root);
+  }
+  if (options.uniqueCut && !options.symlinkAuthoredRoot) {
+    git(root, "commit", "--allow-empty", "-qm", `unique-cut-${++uniqueCutCounter}`);
   }
   const launches: {
       prompt: string;

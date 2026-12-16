@@ -138,6 +138,7 @@ export const case_01: CaseFn = async () => {
     closeoutProfile: "standard",
     create: { presetId: "standard-task" },
     guiDelivery: true,
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -270,6 +271,7 @@ export const case_02: CaseFn = async (t) => {
     autoSubmit: false,
     closeoutProfile: "standard",
     providerInputLimit: 1_048_576,
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -324,6 +326,7 @@ export const case_03: CaseFn = async () => {
     autoSubmit: false,
     closeoutProfile: "standard",
     runtimePid: 2_147_483_646,
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -402,7 +405,7 @@ export const case_03: CaseFn = async () => {
 };
 
 export const case_04: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const receipt = await f.run({ kind: "task-dispatch-review", taskIds: [taskId] });
@@ -461,7 +464,7 @@ export const case_04: CaseFn = async () => {
 };
 
 export const case_05: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { autoSubmit: false });
+  const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
   const runDecision = (action: Parameters<typeof f.run>[0]) => f.cell().run(action, withPolicyGroup(owner, "admin"));
   try {
     await f.install();
@@ -605,7 +608,7 @@ export const case_05: CaseFn = async () => {
 };
 
 export const case_06: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { autoSubmit: false });
+  const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
   const runDecision = (action: Parameters<typeof f.run>[0]) => f.cell().run(action, withPolicyGroup(owner, "admin"));
   try {
     await f.install();
@@ -668,7 +671,7 @@ export const case_06: CaseFn = async () => {
 };
 
 export const case_07: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { autoSubmit: false });
+  const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
   const runDecision = (action: Parameters<typeof f.run>[0]) => f.cell().run(action, withPolicyGroup(owner, "admin"));
   try {
     await f.install();

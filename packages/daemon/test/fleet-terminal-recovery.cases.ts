@@ -227,6 +227,7 @@ export const loop_1_case_1 = (restart: Loop1Item): CaseFn => {
     fixture.track(resident.close);
     applyFleetMirrorCut(viewRoot, fixture.subject.repoId, workspaceRoot, "pull");
     let terminal: (() => void) | undefined;
+    let centerDisconnected = false;
     const createRuntime = () =>
       openFleetEdgeRuntime({
         readBinding: () => fixture.owners.binding(fixture.subject.nodeId),
@@ -244,6 +245,9 @@ export const loop_1_case_1 = (restart: Loop1Item): CaseFn => {
           workspaceRoot,
           method: "repo.agentRuntime.spawn",
           action: {},
+          // Bound expected disconnect-failure waits only while Center is deliberately closed;
+          // once Center reopens, keep the default 30s timeout so slow CI runners never flake.
+          ...(centerDisconnected ? { waitTimeoutMs: 2_000 } : {}),
         }),
         daemonGeneration: 1,
         daemonRoute: {
@@ -289,10 +293,12 @@ export const loop_1_case_1 = (restart: Loop1Item): CaseFn => {
     t.mock.method(console, "error", (...args: unknown[]) => {
       if (String(args[0]).includes("[runtime-archive]")) archiveFailed();
     });
+    centerDisconnected = true;
     await center.close();
     terminal();
     await archiveFailure;
     await assert.rejects(() => runtime.reconcile());
+    centerDisconnected = false;
     if (restart) {
       runtime.close();
       runtime = createRuntime();
