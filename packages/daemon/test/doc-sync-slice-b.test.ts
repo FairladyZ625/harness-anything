@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { signInPolicyTestUser, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { signInAt } from "./keycloak.fixtures.ts";
 import {
@@ -61,6 +61,10 @@ import {
 import { realizeTaskPlanFixture, realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
+// Each test allocates an isolated mkdtempSync workspace, local userRoot/ports, and per-root
+// RepoCell lock without mutating process.env or process.cwd(), so concurrency: 2 is safe.
+// prettier-ignore
+describe("doc-sync-slice-b", { concurrency: 2 }, () => {
 test("local doc submit rejects the retired selection assembler", async (t) => {
   const fixture = await docCell("retired-selection", undefined, false, t);
   const cut = await startDocLease(fixture.cell, fixture.rootDir, "local");
@@ -1985,4 +1989,5 @@ test("two executions producing the same raw report basename keep both artifacts 
     first,
     "a rejected second write must not replace the accepted bytes",
   );
+});
 });

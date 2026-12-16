@@ -40,6 +40,7 @@ import { daemonStdioLogPath } from "@harness-anything/daemon/internal/lifecycle-
 import { localUserDaemonEndpoint } from "../src/daemon/client.ts";
 import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-policy.fixtures.ts";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { canonicalRoot, workspaceId } from "@harness-anything/daemon/internal/protocol/daemon-protocol.contract";
 import { withPolicyGroup } from "../../daemon/test/keycloak-policy.fixtures.ts";
 import { openBootstrappedRepoCell } from "../../daemon/test/repo-settings.fixture.ts";
@@ -48,6 +49,7 @@ import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/e
 
 describe("offline-storage", () => {
   let realm!: Awaited<ReturnType<typeof spawnKeycloak>>;
+  let harnessRepoTemplate: string | undefined;
   before(async () => {
     realm = await spawnKeycloak();
     await realm.control({ op: "account", personId: "backup-owner" });
@@ -59,7 +61,10 @@ describe("offline-storage", () => {
         actions: ["ledger-backup", "ledger-restore-drill"],
       });
   });
-  after(() => realm?.close());
+  after(() => {
+    if (harnessRepoTemplate) removeTempRepository(harnessRepoTemplate);
+    return realm?.close();
+  });
 
   async function invokeCli(argv: readonly string[], userRoot?: string): Promise<Record<string, unknown>> {
     const result = await invokeCliResult(argv, userRoot);
@@ -84,11 +89,16 @@ describe("offline-storage", () => {
     await waitForDaemonProcessExit(pid);
   }
   function register(userRoot: string, root: string, repoId: string): void {
-    cloneGoldenGitRepo(root, { variant: "basic" });
-    mkdirSync(path.join(root, "harness"), { recursive: true });
-    writeFileSync(path.join(root, "harness", "harness.yaml"), "layout:\n  authoredRoot: harness\n");
-    execFileSync("git", ["add", "harness/harness.yaml"], { cwd: root });
-    execFileSync("git", ["commit", "-qm", "initialize harness"], { cwd: root });
+    if (!harnessRepoTemplate) {
+      const templateDir = mkdtempSync(path.join(os.tmpdir(), "ha-cli-offline-tpl-"));
+      cloneGoldenGitRepo(templateDir, { variant: "basic" });
+      mkdirSync(path.join(templateDir, "harness"), { recursive: true });
+      writeFileSync(path.join(templateDir, "harness", "harness.yaml"), "layout:\n  authoredRoot: harness\n");
+      execFileSync("git", ["add", "harness/harness.yaml"], { cwd: templateDir });
+      execFileSync("git", ["commit", "-qm", "initialize harness"], { cwd: templateDir });
+      harnessRepoTemplate = templateDir;
+    }
+    cpSync(harnessRepoTemplate, root, { recursive: true });
     realm.bind(userRoot);
     signInAt(userRoot, "backup-owner");
     registerDaemonRepo({
@@ -714,7 +724,7 @@ describe("pg-migrate-cli", () => {
     const daemonRoot = path.join(repoRoot, "packages/daemon");
     const daemonDist = path.join(daemonRoot, "dist/index.js");
     if (!existsSync(daemonDist)) {
-      execFileSync(process.execPath, [tscEntry, "-p", path.join(daemonRoot, "tsconfig.build.json")], {
+      execFileSync(process.execPath, [tscEntry, "-p", path.join(daemonRoot, "tsconfig.build.json"), "--noCheck"], {
         cwd: daemonRoot,
         stdio: "inherit",
       });
@@ -730,12 +740,55 @@ describe("pg-migrate-cli", () => {
       path.join(sandboxRoot, "node_modules"),
       process.platform === "win32" ? "junction" : "dir",
     );
-    execFileSync(
-      process.execPath,
-      [tscEntry, "-p", path.join(cliPackageRoot, "tsconfig.build.json"), "--noEmit", "false", "--outDir", distDir],
-      { cwd: cliPackageRoot, stdio: "inherit" },
-    );
-    cpSync(path.join(repoRoot, "packages/preset/assets"), path.join(distDir, "preset/assets"), { recursive: true });
+    const prebuiltCliDist = path.join(cliPackageRoot, "dist");
+    if (existsSync(path.join(prebuiltCliDist, "cli/src/index.js"))) {
+      cpSync(prebuiltCliDist, distDir, { recursive: true });
+    } else {
+      // Emit erased-type ESM directly per file (~6s vs ~60-100s full tsc Program) while preserving
+      // an isolated dist/cli/src/index.js execution without packages/storage/dist.
+      const tsconfigPath = path.join(cliPackageRoot, "tsconfig.build.json");
+      const parsedConfig = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+      if (parsedConfig.error) {
+        throw new Error(ts.flattenDiagnosticMessageText(parsedConfig.error.messageText, "\n"));
+      }
+      const commandLine = ts.parseJsonConfigFileContent(
+        parsedConfig.config,
+        ts.sys,
+        cliPackageRoot,
+        undefined,
+        tsconfigPath,
+      );
+      if (commandLine.errors.length > 0) {
+        throw new Error(ts.flattenDiagnosticMessageText(commandLine.errors[0]!.messageText, "\n"));
+      }
+      const sourceRoot = commandLine.options.rootDir
+        ? path.resolve(cliPackageRoot, commandLine.options.rootDir)
+        : path.resolve(cliPackageRoot, "..");
+      const compilerOptions: ts.CompilerOptions = {
+        ...commandLine.options,
+        module: ts.ModuleKind.ESNext,
+        rewriteRelativeImportExtensions: true,
+        inlineSourceMap: false,
+        declaration: false,
+        declarationMap: false,
+        sourceMap: false,
+      };
+      for (const sourceFile of commandLine.fileNames) {
+        if (sourceFile.endsWith(".d.ts")) continue;
+        const rel = path
+          .relative(sourceRoot, sourceFile)
+          .replace(/\.(ts|mts|cts)$/u, (ext) => (ext === ".mts" ? ".mjs" : ext === ".cts" ? ".cjs" : ".js"));
+        const outPath = path.join(distDir, rel);
+        mkdirSync(path.dirname(outPath), { recursive: true });
+        const emitted = ts.transpileModule(readFileSync(sourceFile, "utf8"), {
+          compilerOptions,
+          fileName: sourceFile,
+          reportDiagnostics: false,
+        });
+        writeFileSync(outPath, emitted.outputText, "utf8");
+      }
+      cpSync(path.join(repoRoot, "packages/preset/assets"), path.join(distDir, "preset/assets"), { recursive: true });
+    }
     writeFileSync(path.join(distDir, "build-id.txt"), "test-dist-build\n", "utf8");
     return path.join(distDir, "cli/src/index.js");
   }
