@@ -50,9 +50,16 @@ import {
 // A write to a peer that already hung up fails with a socket errno before the close event that
 // aborts `disconnected` lands. That is the session ending, not a center fault: reporting it would
 // bury real handler failures under one entry per disconnected edge.
-const PEER_GONE_CODES = ["EPIPE", "ECONNRESET", "ECONNABORTED", "ERR_STREAM_DESTROYED", "ERR_SOCKET_CLOSED"];
+const PEER_GONE_CODES = [
+  "EPIPE",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "ERR_STREAM_DESTROYED",
+  "ERR_SOCKET_CLOSED",
+  "connection_closed",
+];
 function peerDisconnected(socket: TLSSocket, error: unknown): boolean {
-  if (socket.destroyed) return true;
+  if (socket.destroyed || socket.writableEnded) return true;
   const code =
     typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : null;
   return typeof code === "string" && PEER_GONE_CODES.includes(code);
@@ -233,7 +240,8 @@ export async function serve(
   let replicationMode = false,
     replicationStarted = false,
     replicationSuperseded = false,
-    sessionFailure = false;
+    sessionFailure = false,
+    peerDisconnectSuppressed = false;
   let replicationPhase: ReplicaSyncPhase | null = null;
   let wakeReplicationWait: (() => void) | null = null;
   let activeReplicationProbe: Promise<boolean> | null = null;
@@ -274,12 +282,13 @@ export async function serve(
     sessionFailure = true;
   };
   socket.on("error", (error) => {
-    if (!replicationSuperseded && !sessionFailure) recordFailure(error, "connection_error");
+    if (!replicationSuperseded && !sessionFailure && !peerDisconnectSuppressed)
+      recordFailure(error, "connection_error");
   });
   socket.once("close", () => {
     if (!replicationStarted || nodeId === null || replicationSuperseded) return;
     nodeSessions.online(nodeId);
-    if (!sessionFailure)
+    if (!sessionFailure && !peerDisconnectSuppressed)
       recordFailure(new Error("Replication TLS connection closed without a reported cause"), "connection_closed");
   });
   const replicationFrames: ReplicationFrame[] = [];
@@ -642,17 +651,19 @@ export async function serve(
           return;
         }
         // A definite admission fault must survive a peer closing while its authority check resolves.
-        if (error instanceof FleetFault || (!sessionFailure && !disconnected.signal.aborted))
+        const peerGone = disconnected.signal.aborted || peerDisconnected(socket, error);
+        if ((error instanceof FleetFault && error.code !== "connection_closed") || (!sessionFailure && !peerGone))
           recordFailure(error, "replication_failed");
+        else if (peerGone) peerDisconnectSuppressed = true;
         // A peer that went away aborts its stream; any other end is a center failure worth reporting.
-        if (!disconnected.signal.aborted && !peerDisconnected(socket, error))
+        if (!peerGone)
           (options.onError ?? ((entry) => console.error("[fleet-center] replication failed", entry)))({
             nodeId: node,
             messageId: null,
             error,
           });
         if (error instanceof FleetFault && error.code === "CENTER_MOVED") socket.end();
-        else socket.destroy(error instanceof Error ? error : new Error(String(error)));
+        else socket.destroy(peerGone ? undefined : error instanceof Error ? error : new Error(String(error)));
       });
   };
   socket.on("data", (chunk) => {

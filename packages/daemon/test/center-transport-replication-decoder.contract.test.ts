@@ -1,7 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,7 +16,7 @@ import {
 } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { serve, type ReplicationOwnerEntry } from "../src/daemon-host/fleet/center-transport.ts";
-import type { FleetCenterOptions } from "../src/daemon-host/fleet/center-types.ts";
+import { FleetFault, type FleetCenterOptions } from "../src/daemon-host/fleet/center-types.ts";
 import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
 import { runFleetReplicaSync } from "../src/daemon-host/fleet/replica-sync.ts";
 import { installReplicaGeneration, readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -616,5 +616,140 @@ test(
     });
     await running;
     assert.deepEqual(confirmedFailures, []);
+  },
+);
+
+class HalfClosableSocketStandIn extends EventEmitter {
+  remoteAddress = "127.0.0.1";
+  remotePort = 40_000;
+  destroyed = false;
+  writableEnded = false;
+  bytesWritten = 0;
+  writableLength = 0;
+  setKeepAlive(): void {}
+  write(): boolean {
+    return true;
+  }
+  end(): void {
+    this.writableEnded = true;
+  }
+  destroy(): void {
+    this.destroyed = true;
+  }
+}
+
+test(
+  "center transport suppresses onError and replication failure records on half-closed socket connection_closed before close event while reporting genuine center faults",
+  { timeout: 10_000 },
+  async () => {
+    const startFrame: ReplicationFrame = {
+      type: "replica.start",
+      repoId: "repo-half-close",
+      position: null,
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    };
+    const runWithOnReplicationStart = async (
+      socket: HalfClosableSocketStandIn,
+      onReplicationStart: NonNullable<FleetCenterOptions["onReplicationStart"]>,
+    ) => {
+      const transportErrors: unknown[] = [];
+      const nodeFailures: Array<{ readonly nodeId: string; readonly code: string }> = [];
+      const replicaFailures: Array<{ readonly code: string }> = [];
+      const done = Promise.withResolvers<void>();
+      const options: FleetCenterOptions = {
+        host: {} as FleetCenterOptions["host"],
+        stateRoot: tmpdir(),
+        key: Buffer.alloc(0),
+        cert: Buffer.alloc(0),
+        authenticate: () => true,
+        nodeOwner: () => "person_test",
+        onError: (entry) => transportErrors.push(entry.error),
+        onReplicationStart: async (nodeId, accessToken, frame, peer, signal, control) => {
+          try {
+            await onReplicationStart(nodeId, accessToken, frame, peer, signal, control);
+          } finally {
+            queueMicrotask(() => done.resolve());
+          }
+        },
+      };
+      void serve(
+        socket as unknown as TLSSocket,
+        options,
+        async () => {
+          throw new Error("unexpected non-replication command");
+        },
+        new Map(),
+        new Map(),
+        {
+          hello: () => undefined,
+          online: () => undefined,
+          failure: (nodeId, code) => nodeFailures.push({ nodeId, code }),
+        },
+        {
+          recordActivity: () => undefined,
+          clearActivity: () => undefined,
+          recordFailure: (_key, failure) => replicaFailures.push({ code: failure.code }),
+        },
+      );
+      socket.emit(
+        "data",
+        Buffer.from(
+          serializeFleetFrame({
+            schema: "fleet.session.hello/v1",
+            messageId: "hello-half-close",
+            protocolVersion: currentFleetProtocolVersion,
+            nodeId: "edge-half-close",
+            credential: "secret",
+          }),
+        ),
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      socket.emit("data", Buffer.from(serializeReplicationFrame(startFrame)));
+      await done.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return { transportErrors, nodeFailures, replicaFailures };
+    };
+
+    // Positive control: peer half-closes (`writableEnded = true`) before `close` aborts `disconnected.signal`,
+    // including when the socket subsequently emits `close`.
+    const halfClosedSocket = new HalfClosableSocketStandIn();
+    const positive = await runWithOnReplicationStart(
+      halfClosedSocket,
+      async (_nodeId, _token, _start, peer, signal) => {
+        assert.equal(signal.aborted, false);
+        halfClosedSocket.writableEnded = true;
+        await peer.send({
+          type: "replica.progress",
+          head: { history: "h1", sequence: 1, revision: 1 },
+        });
+      },
+    );
+    assert.equal(halfClosedSocket.destroyed, true);
+    halfClosedSocket.emit("close");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(positive.transportErrors, []);
+    assert.deepEqual(positive.nodeFailures, []);
+    assert.deepEqual(positive.replicaFailures, []);
+
+    // Negative control 1: genuine missing-object Error on a live socket still fires onError and recordFailure.
+    const liveErrorSocket = new HalfClosableSocketStandIn();
+    const negativeError = await runWithOnReplicationStart(liveErrorSocket, async () => {
+      throw new Error("replication content object missing");
+    });
+    assert.equal(negativeError.transportErrors.length, 1);
+    assert.equal((negativeError.transportErrors[0] as Error).message, "replication content object missing");
+    assert.deepEqual(negativeError.nodeFailures, [{ nodeId: "edge-half-close", code: "replication_failed" }]);
+    assert.deepEqual(negativeError.replicaFailures, [{ code: "replication_failed" }]);
+
+    // Negative control 2: genuine non-disconnect FleetFault on a live socket still fires onError and recordFailure.
+    const liveFaultSocket = new HalfClosableSocketStandIn();
+    const negativeFault = await runWithOnReplicationStart(liveFaultSocket, async () => {
+      throw new FleetFault("replica_write_timeout", "Replication socket write drain timed out.", true);
+    });
+    assert.equal(negativeFault.transportErrors.length, 1);
+    assert.equal((negativeFault.transportErrors[0] as FleetFault).code, "replica_write_timeout");
+    assert.deepEqual(negativeFault.nodeFailures, [{ nodeId: "edge-half-close", code: "replica_write_timeout" }]);
+    assert.deepEqual(negativeFault.replicaFailures, [{ code: "replica_write_timeout" }]);
   },
 );
