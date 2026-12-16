@@ -67,6 +67,40 @@ async function seed(admin: PoolClient) {
   await admin.query("ANALYZE ha_events, ha_projection_values, ha_projection_meta");
 }
 
+async function measureRevisionUpserts(pool: Pool, phase: string): Promise<void> {
+  // PostgreSQL pg_stat_xact_user_tables.n_tup_upd reads backend-local tabentry->counts.tuples_updated,
+  // which is not cleared on ROLLBACK and only flushes to shared stats once PGSTAT_MIN_INTERVAL (1000ms)
+  // elapses between transactions. Measure the intra-transaction delta so pooled-client reuse is exact.
+  await withPostgresTransaction(
+    pool,
+    async (client) => {
+      const readStats = async () =>
+        (
+          await client.query<{ pid: number; n_tup_upd: string; n_tup_hot_upd: string }>(
+            `SELECT pg_backend_pid() AS pid, n_tup_upd, n_tup_hot_upd FROM pg_stat_xact_user_tables
+             WHERE relid='ha_projection_values'::regclass`,
+          )
+        ).rows[0]!;
+      const before = await readStats();
+      for (let revision = 1; revision <= 33; revision++)
+        await putPgProjectionValue(client, scope, "entity:agent", "probe", "", revision, { id: "probe" });
+      const after = await readStats();
+      const delta = Number(after.n_tup_upd) - Number(before.n_tup_upd);
+      const hotDelta = Number(after.n_tup_hot_upd) - Number(before.n_tup_hot_upd);
+      assert.equal(delta, 32);
+      console.log("PG_REVISION_UPSERTS", phase, {
+        pid: after.pid,
+        before: Number(before.n_tup_upd),
+        after: Number(after.n_tup_upd),
+        n_tup_upd: delta,
+        n_tup_hot_upd: hotDelta,
+      });
+    },
+    scope,
+    { rollbackOnly: () => true },
+  );
+}
+
 async function readIndexed(pool: Pool, phase: string) {
   const plans: unknown[] = [];
   const traced = tracedPgReads(pool, plans, (sql) => /FROM ha_(events|projection_values)/u.test(sql));
@@ -120,19 +154,7 @@ async function readIndexed(pool: Pool, phase: string) {
     assert.ok(indexes.has(index), `${phase} missing ${index}`);
   // Measure revision-only conflicts separately from the paired reads. The retained revision
   // indexes still cost writes. Avoid making zero HOT updates a requirement.
-  await withPostgresTransaction(
-    pool,
-    async (client) => {
-      for (let revision = 1; revision <= 33; revision++)
-        await putPgProjectionValue(client, scope, "entity:agent", "probe", "", revision, { id: "probe" });
-      const stats = await client.query(`SELECT n_tup_upd, n_tup_hot_upd FROM pg_stat_xact_user_tables
-      WHERE relid='ha_projection_values'::regclass`);
-      assert.equal(Number(stats.rows[0].n_tup_upd), 32);
-      console.log("PG_REVISION_UPSERTS", phase, stats.rows[0]);
-    },
-    scope,
-    { rollbackOnly: () => true },
-  );
+  await measureRevisionUpserts(pool, phase);
   return { values, page, agent, squad };
 }
 
@@ -179,6 +201,9 @@ test("fresh and upgraded schemas retire obsolete indexes and preserve indexed ru
     for (const name of retired)
       assert.equal(drops.filter((sql) => sql === `DROP INDEX CONCURRENTLY IF EXISTS ${name}`).length, 2, name);
     assert.deepEqual(await readIndexed(fixture.pool, "upgraded"), before);
+    // Repeated back-to-back rollbackOnly calls reuse the pooled connection within PGSTAT_MIN_INTERVAL.
+    await measureRevisionUpserts(fixture.pool, "back-to-back-1");
+    await measureRevisionUpserts(fixture.pool, "back-to-back-2");
   } finally {
     admin.release();
     await fixture.pool.end();
