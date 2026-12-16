@@ -71,6 +71,8 @@ export function withPgProjectionReadSession<Result>(
     readonly signal: AbortSignal;
     readonly deadlineAt: number;
     readonly blobStore?: ContentBlobStore;
+    /** All-or-nothing projections abort on the first error and share the original reader cut. */
+    readonly pinCut?: boolean;
   },
   read: (projection: PgProjectionReadSession) => Promise<Result>,
 ): Promise<Result> {
@@ -83,10 +85,21 @@ export function withPgProjectionReadSession<Result>(
       await client.query("SELECT set_config('statement_timeout', $1, true)", [
         String(Math.max(1, deadlineAt - Date.now())),
       ]);
-      const sessionPool = pgReadSessionPool(() => {
-        signal.throwIfAborted();
-        return client;
-      });
+      const pinned = options.pinCut
+        ? {
+            scope,
+            repoId,
+            cut: await readCutInTransaction(client, scope, scope.readers ?? [], repoId),
+            abortOnError: true,
+          }
+        : undefined;
+      const sessionPool = pgReadSessionPool(
+        () => {
+          signal.throwIfAborted();
+          return client;
+        },
+        () => pinned,
+      );
       const sourceOptions = {
         pool: sessionPool,
         scope,

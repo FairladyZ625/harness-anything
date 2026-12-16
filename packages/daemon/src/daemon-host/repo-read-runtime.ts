@@ -1,3 +1,4 @@
+import { readFleetLeases, type FleetLeaseQuery } from "@harness-anything/application/queries";
 import type { RepoCellOperationalContext, RepoCellRuntimeContext, RepoCellApiContext } from "./repo-cell-types.ts";
 import { publicPublication } from "./repo-cell-receipts.ts";
 import { attachWriteReceiptAcceptance } from "@harness-anything/application/commands";
@@ -674,6 +675,10 @@ export function makeRepoReadRuntime(
               .readTaskIndex({ taskIds })
               .rows.map(({ taskId, parentTaskId, taskClass }) => ({ taskId, parentTaskId, taskClass })),
           ),
+    readFleetLeases: (filter: FleetLeaseQuery, binding?: RepoCellBinding) => {
+      const leases = (projection: TaskProjectionQueries) => readFleetLeases(projection, filter);
+      return input.mode === "remote-edge" ? edgeReplicaRead(binding, leases) : query(leases);
+    },
     readTaskAuthorizationAncestry: (taskIds: readonly string[]) =>
       taskIds.length === 0
         ? []

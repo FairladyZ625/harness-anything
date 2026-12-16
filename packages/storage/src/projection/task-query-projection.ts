@@ -186,11 +186,12 @@ export function readTaskChildCounts(
 
 export function readTaskIndexRows(
   db: DatabaseSync,
-  query: TaskProjectionListQuery = {},
+  query: TaskProjectionListQuery & { readonly includeLease?: boolean } = {},
   now = new Date().toISOString(),
 ): { readonly rows: readonly TaskIndexProjectionRow[]; readonly page: ProjectionPage | null } {
   if (query.scopeRootTaskId !== undefined) return readTaskScopeRows(db, query, now);
   if (query.subtreeRootTaskIds !== undefined) return readTaskSubtreeRows(db, query, now);
+  const includeLease = query.leaseOnly && query.includeLease;
   const values: (string | number | null)[] = [],
     where: string[] = [],
     field = (jsonPath: string) => `json_extract(task_snapshot.snapshot_json, '${jsonPath}')`;
@@ -276,9 +277,14 @@ export function readTaskIndexRows(
         ? []
         : [`${latestTaskSubmissionCommitSql("task_snapshot.task_id")} AS submission_commit_sha,`]),
       `${query.presentationStatus ? PRESENTATION_STATUS_SQL : "task_snapshot.status"} AS presentation_status, task_snapshot.snapshot_json`,
-      query.withAttribution
+      query.withAttribution || includeLease
         ? ", lease_cas.lease_json FROM task_snapshot LEFT JOIN lease_cas USING(task_id)"
         : "FROM task_snapshot",
+      ...(query.leaseOnly
+        ? [
+            "JOIN (SELECT DISTINCT task_id FROM lease_interval WHERE released_revision IS NULL AND task_active = 1) USING(task_id)",
+          ]
+        : []),
       `LEFT JOIN task_package USING(task_id)${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`,
       `ORDER BY task_snapshot.task_id${limit === null ? "" : " LIMIT ?"}`,
     ].join(" "),
@@ -307,6 +313,9 @@ export function readTaskIndexRows(
       if (task.schema !== "task/v2") throw new Error(`projection snapshot mismatch for task ${row.task_id}`);
       return [
         {
+          ...(includeLease && !query.withAttribution
+            ? { lease: effectiveLeaseValue(row.lease_json ? JSON.parse(row.lease_json) : null, now) }
+            : {}),
           ...(origin
             ? taskAttribution(
                 {

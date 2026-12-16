@@ -26,6 +26,21 @@ import { withPostgresTransaction } from "../postgres/transaction.ts";
 import { getClientDialectCapabilities } from "../postgres/dialect.ts";
 import type { PgTaskProjectionSourceOptions } from "./pg-task-source.ts";
 
+const nodeOf = (alias: string) => `CASE ${alias}.fleet_source_json WHEN '"local"' THEN 'center'
+            ELSE NULLIF(${alias}.source_node_id,'') END`;
+function dispatchNodeSql(alias: string) {
+  return `COALESCE(${nodeOf(alias)}, CASE
+              WHEN left(${alias}.fleet_source_json,17)='"runtime-session/' THEN (
+                SELECT ${nodeOf("launch")} FROM ha_events launch
+                WHERE launch.tenant_id=$1 AND launch.project_id=$2 AND launch.repo_id=$3 AND launch.policy_epoch=$4
+                  AND (cardinality($5::text[])=0 OR launch.readers && $5::text[])
+                  AND launch.revision <= (SELECT watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$4 AND projection_name='task/v1')
+                  AND launch.event_schema='agent-runtime-event/v1' AND launch.event_type='runtime_session_started'
+                  AND launch.runtime_session_id=substr(${alias}.fleet_source_json,18,length(${alias}.fleet_source_json)-18)
+                ORDER BY launch.revision DESC LIMIT 1
+              ) END)`;
+}
+
 export type AsyncQueries<Keys extends keyof TaskProjectionQueries> = {
   readonly [Key in Keys]-?: NonNullable<TaskProjectionQueries[Key]> extends (...args: infer Args) => infer Result
     ? (...args: Args) => Promise<Result>
@@ -183,7 +198,7 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
           publicRuntimeDispatch,
         );
       }),
-    readLatestRuntimeDispatchesByTaskIds: (taskIds) =>
+    readLatestRuntimeDispatchesByTaskIds: (taskIds, withSession = false) =>
       transaction(async (client) => {
         if (
           !Array.isArray(taskIds) ||
@@ -197,12 +212,23 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
         // One LATERAL index seek per requested id: the task's total dispatch history is never
         // materialized just to pick its newest row.
         const capabilities = getClientDialectCapabilities(client),
-          result = await client.query<{ event_json: string }>(
+          fields = withSession
+            ? ", ha_events.runtime_session_id, ha_events.fleet_source_json, ha_events.source_node_id"
+            : "",
+          context = withSession
+            ? `, ${dispatchNodeSql("latest")} AS node_id, (
+            SELECT s.value FROM ha_projection_values s
+             WHERE s.tenant_id=$1 AND s.project_id=$2 AND s.policy_epoch=$4
+               AND (cardinality($5::text[])=0 OR s.readers && $5::text[])
+               AND s.model='runtime-session' AND s.owner_id='' AND s.entity_id=latest.runtime_session_id COLLATE "default"
+          ) AS session_json`
+            : "",
+          result = await client.query<{ event_json: string; session_json: string | null; node_id: string | null }>(
             capabilities.supportsLateralJoin && capabilities.supportsWithOrdinality
-              ? `SELECT latest.event_json
+              ? `SELECT latest.event_json${context}
                    FROM unnest($6::text[]) WITH ORDINALITY AS requested(task_id, position)
                    CROSS JOIN LATERAL (
-                     SELECT ha_events.event_json
+                     SELECT ha_events.event_json${fields}
                        FROM ha_events
                       WHERE ha_events.tenant_id=$1 AND ha_events.project_id=$2 AND ha_events.repo_id=$3
                         AND ha_events.policy_epoch=$4
@@ -216,10 +242,10 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
                       LIMIT 1
                    ) AS latest
                   ORDER BY requested.position`
-              : `SELECT latest.event_json
+              : `SELECT latest.event_json${context}
                    FROM (SELECT ($6::text[])[i] AS task_id, i AS position FROM generate_subscripts($6::text[], 1) AS i) AS requested
                    JOIN (
-                     SELECT DISTINCT ON (ha_events.payload_task_id) ha_events.payload_task_id, ha_events.event_json
+                     SELECT DISTINCT ON (ha_events.payload_task_id) ha_events.payload_task_id, ha_events.event_json${fields}
                        FROM ha_events
                       WHERE ha_events.tenant_id=$1 AND ha_events.project_id=$2 AND ha_events.repo_id=$3
                         AND ha_events.policy_epoch=$4
@@ -234,9 +260,18 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
                   ORDER BY requested.position`,
             [scope.tenantId, scope.projectId, repoId, scope.policyEpoch, readers, taskIds],
           );
-        return result.rows.map(({ event_json }) =>
-          publicRuntimeDispatch(eventIndexEvent(JSON.parse(event_json) as Dispatch)),
-        );
+        return result.rows.map(({ event_json, session_json, node_id }) => {
+          const event = publicRuntimeDispatch(eventIndexEvent(JSON.parse(event_json) as Dispatch));
+          return withSession
+            ? {
+                ...event,
+                latestContext: {
+                  nodeId: node_id,
+                  session: session_json ? (JSON.parse(session_json) as RuntimeSession) : null,
+                },
+              }
+            : event;
+        });
       }),
     readLatestRuntimeDispatchBySession: (runtimeSessionId) =>
       transaction(async (client) => {
@@ -310,23 +345,10 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
             ...(personId === undefined ? [] : [personId]),
             ...(nodeId === undefined ? [] : [nodeId]),
           ],
-          nodeOf = (alias: string) => `CASE ${alias}.fleet_source_json WHEN '"local"' THEN 'center'
-            ELSE NULLIF(${alias}.source_node_id,'') END`,
           scopeFor = (alias: string) =>
             [
               personId === undefined ? "" : `AND ${alias}.actor_person_id=$7`,
-              nodeId === undefined
-                ? ""
-                : `AND COALESCE(${nodeOf(alias)}, CASE
-              WHEN left(${alias}.fleet_source_json,17)='"runtime-session/' THEN (
-                SELECT ${nodeOf("launch")} FROM ha_events launch
-                WHERE launch.tenant_id=$1 AND launch.project_id=$2 AND launch.repo_id=$3 AND launch.policy_epoch=$4
-                  AND (cardinality($5::text[])=0 OR launch.readers && $5::text[])
-                  AND launch.revision <= (SELECT watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$4 AND projection_name='task/v1')
-                  AND launch.event_schema='agent-runtime-event/v1' AND launch.event_type='runtime_session_started'
-                  AND launch.runtime_session_id=substr(${alias}.fleet_source_json,18,length(${alias}.fleet_source_json)-18)
-                ORDER BY launch.revision DESC LIMIT 1
-              ) END)=$${personId === undefined ? 7 : 8}`,
+              nodeId === undefined ? "" : `AND ${dispatchNodeSql(alias)}=$${personId === undefined ? 7 : 8}`,
             ].join(" "),
           raw = await readDispatchRows(
             client,

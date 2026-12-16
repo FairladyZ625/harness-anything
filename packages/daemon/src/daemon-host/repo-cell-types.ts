@@ -497,6 +497,16 @@ export interface RepoCell {
     readonly processAlive: boolean;
     readonly outputAtMs: number;
   }[];
+  readonly readFleetLeases?: (
+    query: import("@harness-anything/application/queries").FleetLeaseQuery,
+    binding: RepoCellBinding,
+    signal?: AbortSignal,
+  ) => Promise<ReturnType<typeof import("@harness-anything/application/queries").readFleetLeases>>;
+  /** Keep the lease and tail reads on one snapshot across the host's node retirement check. */
+  readonly withFleetProjection?: <T>(
+    read: (projection: import("@harness-anything/storage/pg/read-only").PgProjectionReadSession) => Promise<T>,
+    signal?: AbortSignal,
+  ) => Promise<T>;
   /** Single-transaction SQLite projection summary for Home overview (dec_25C40712521008951E7EBDF56B/CH1). */
   readonly readHomeSummary: (
     payload: import("./home/home-overview-types.ts").RepoHomeSummaryQuery,

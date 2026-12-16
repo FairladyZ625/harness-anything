@@ -184,6 +184,7 @@ export interface PgRelationQuery {
   readonly target?: string;
   readonly targets?: readonly string[];
   readonly sources?: readonly string[];
+  readonly sourceRelationTypes?: readonly string[];
   readonly relationId?: string;
   readonly relationIds?: readonly string[];
   readonly entity?: string;
@@ -281,6 +282,10 @@ export async function readVersionedRelationsInTransaction(
   if (query.relationType !== undefined) {
     values.push(query.relationType);
     where.push(`relation_type = $${values.length}`);
+  }
+  if (query.sourceRelationTypes !== undefined) {
+    values.push(query.sourceRelationTypes);
+    where.push(`relation_type = ANY($${values.length}::text[])`);
   }
   if (query.relationIds !== undefined && batchColumn !== "relation_id") {
     values.push(query.relationIds);

@@ -24,7 +24,12 @@ export type PgRelationPortQueries = AsyncQueries<
   | "readRelationQuery"
   | "readRelationCycleAudit"
   | "readRelationCycleAdmission"
->;
+> & {
+  readonly readTaskRelationsBySourceTypes: (
+    refs: readonly string[],
+    types: readonly string[],
+  ) => ReturnType<AsyncQueries<"readTaskRelationsBySources">["readTaskRelationsBySources"]>;
+};
 export function pgRelationPortQueries(options: PgTaskProjectionSourceOptions): PgRelationPortQueries {
   const { scope } = options,
     readers = [...(scope.readers ?? [])];
@@ -37,6 +42,10 @@ export function pgRelationPortQueries(options: PgTaskProjectionSourceOptions): P
     }));
   return {
     readTaskRelations: () => relationRead({ taskOwned: true }),
+    readTaskRelationsBySourceTypes: (refs, types) => {
+      checkedRefs(refs, "relation source batch");
+      return relationRead({ sources: refs, sourceRelationTypes: types });
+    },
     readTaskRelationsByTargets: (refs, relationType) =>
       read(async (client) => {
         checkedRefs(refs, "relation target batch");

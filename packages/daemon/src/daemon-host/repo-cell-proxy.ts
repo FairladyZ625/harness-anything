@@ -1,3 +1,9 @@
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import {
+  createPostgresPool,
+  resolvePostgresEventStoreScope,
+  withPgProjectionReadSession,
+} from "@harness-anything/storage/pg/read-only";
 import {
   canonicalEventReadRequest,
   consumeKnownError,
@@ -5,7 +11,7 @@ import {
   type TaskProjection,
 } from "@harness-anything/kernel";
 import { nodeLocalWriteCommandTopology } from "@harness-anything/preset/internal/preset-command-contract";
-import { acquireRepoStorageLock } from "@harness-anything/storage";
+import { acquireRepoStorageLock, supportsPooledReadRuntimeCache } from "@harness-anything/storage";
 import { readFleetBackup } from "./repo-cell-fleet-backup.ts";
 import path from "node:path";
 import { createAutoPollCache, type NodeAutoDispatchCandidate } from "./node-auto-dispatch.ts";
@@ -28,7 +34,12 @@ import { operationId } from "./repo-cell-proof.ts";
 import { failed } from "./repo-cell-settlement.ts";
 import type { RepoCell, RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import { admitRepoMode } from "./repo-mode.ts";
-import { openRepoReadClient, type RepoReadWorkerFactory } from "./repo-read-pool.ts";
+import {
+  REPO_READ_WORKERS,
+  REPO_READ_QUEUE_LIMIT,
+  openRepoReadClient,
+  type RepoReadWorkerFactory,
+} from "./repo-read-pool.ts";
 import { readObserveTail } from "./observe-tail.ts";
 import { runtimeOutcomeRecheckMs, runtimeOutcomeSettled } from "./runtime-settlement.ts";
 import { preparePersonActionExplanationBinding } from "./task-action-explanation-read.ts";
@@ -275,14 +286,7 @@ export async function openRepoCellProxy(
   }
   let reads = openRepoReadClient(input, options.createReadWorker);
   let readerTransition: Promise<void> | null = null;
-  const query = async <T>(
-    method: string,
-    args: readonly unknown[] = [],
-    binding?: RepoCellBinding,
-    signal?: AbortSignal,
-  ): Promise<T> => {
-    if (closed) return Promise.reject(cellCodedError("repo_unavailable", "RepoCell is closed."));
-    if (readerTransition) await readerTransition;
+  const admitRead = (method: string, args: readonly unknown[]) => {
     if (closed) throw cellCodedError("repo_unavailable", "RepoCell is closed.");
     const viewDir = edgeReplicaViewDir();
     requireEdgeAccess(viewDir);
@@ -298,6 +302,7 @@ export async function openRepoCellProxy(
         method === "explainBasis" ||
         method === "readNodeAutoClaimAssignments" ||
         method === "readHomeSummary" ||
+        method === "readFleetLeases" ||
         observeEvents ||
         (method === "run" &&
           commandDescriptorForAction((args[0] as { kind: string }).kind).admission["remote-edge"] === "edge-replica"));
@@ -307,11 +312,59 @@ export async function openRepoCellProxy(
       !writerAttached(status) &&
       !(status.state === "unavailable" && status.projectionReadable === true)
     )
-      return Promise.reject(cellCodedError("repo_unavailable", status.lastError ?? "RepoWriterCell is not ready."));
+      throw cellCodedError("repo_unavailable", status.lastError ?? "RepoWriterCell is not ready.");
+    return viewDir;
+  };
+  const query = async <T>(
+    method: string,
+    args: readonly unknown[] = [],
+    binding?: RepoCellBinding,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    if (readerTransition) await readerTransition;
+    const viewDir = admitRead(method, args);
     const result = await reads.request<T>(method, args, binding, signal);
     requireEdgeAccess(viewDir);
     return result;
   };
+  // The host must resolve lease-only node owners between the two projection reads.
+  // Never park a synchronous reader worker waiting for the identity service.
+  const storage = input.storage;
+  let fleetPool: ReturnType<typeof createPostgresPool> | undefined;
+  const withFleetProjection: RepoCell["withFleetProjection"] =
+    input.mode !== "remote-edge" &&
+    supportsPooledReadRuntimeCache(storage) &&
+    storage !== undefined &&
+    "connectionString" in storage
+      ? async (read, signal) => {
+          signal?.throwIfAborted();
+          if (readerTransition) await readerTransition;
+          admitRead("readFleetLeases", []);
+          const timeout = storageReadPolicy.defaultValue.deadlines.query,
+            deadline = AbortSignal.timeout(timeout);
+          if (!fleetPool) {
+            fleetPool = createPostgresPool(storage.connectionString, {
+              max: REPO_READ_WORKERS,
+              statement_timeout: timeout,
+              connectionTimeoutMillis: timeout,
+            });
+            fleetPool.on("error", consumeKnownError);
+          }
+          if (fleetPool.waitingCount >= REPO_READ_QUEUE_LIMIT)
+            throw cellCodedError("read_overloaded", "Repository read queue is full; retry the read.");
+          return withPgProjectionReadSession(
+            fleetPool,
+            {
+              repoId: input.repoId,
+              scope: resolvePostgresEventStoreScope(storage.scope),
+              signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+              deadlineAt: Date.now() + timeout,
+              pinCut: true,
+            },
+            read,
+          );
+        }
+      : undefined;
   const readSession = (runtimeSessionId: string) =>
     query<import("@harness-anything/kernel").RuntimeSession | null>("readSession", [runtimeSessionId]);
   const runtime = makeAgentRuntimeStreamHub({
@@ -582,6 +635,8 @@ export async function openRepoCellProxy(
     taskIdForDocumentPath: (logicalPath, signal) => query("taskIdForDocumentPath", [logicalPath], undefined, signal),
     readTaskAuthorizationMetadata: (taskIds, signal) =>
       query("readTaskAuthorizationMetadata", [taskIds], undefined, signal),
+    ...(withFleetProjection ? { withFleetProjection } : {}),
+    readFleetLeases: (filter, binding, signal) => query("readFleetLeases", [filter], binding, signal),
     readTaskAuthorizationAncestry: (taskIds, signal) =>
       query("readTaskAuthorizationAncestry", [taskIds], undefined, signal),
     readNodeAutoClaimAssignments: (binding, signal) => query("readNodeAutoClaimAssignments", [], binding, signal),
@@ -731,7 +786,7 @@ export async function openRepoCellProxy(
         await supervisor.close();
       } finally {
         replica.close();
-        await reads.close();
+        await Promise.all([reads.close(), fleetPool?.end()]);
         await lock.close();
       }
     },
