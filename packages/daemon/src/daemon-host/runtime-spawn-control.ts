@@ -17,7 +17,7 @@ import { daemonMethodPayloadFields } from "./protocol/daemon-protocol-commands.t
 import { unknownFieldViolation, type JsonObject } from "./protocol/json-rpc-types.ts";
 import { requiredRuntimeSpawnText, runtimeSpawnError } from "../runtime-engine/runtime-spawn-errors.ts";
 import { consumeDurableOutput } from "./runtime-spawn-provider-stream.ts";
-import { adoptRuntimes, ownedByRuntimeSpawner, assertRuntimeRecoveryReady } from "./runtime-spawn-adoption.ts";
+import { adoptRuntimes, assertRuntimeRecoveryReady, ownedByRuntimeSpawner } from "./runtime-spawn-adoption.ts";
 import { readDispatchEvidenceState, writeDispatchEvidenceState } from "./dispatch-evidence-state.ts";
 import {
   appendRuntimeWorkerRecord,
@@ -462,7 +462,11 @@ export async function cancelRuntime(
     !active &&
     (attempt?.policy.canAdoptProcess || attempt?.attempt.executionTarget)
   ) {
-    await adoptRuntimes(context, undefined, { runtimeSessionId, authorizationBinding: binding });
+    await adoptRuntimes(context, undefined, {
+      runtimeSessionId,
+      authorizationBinding: binding,
+      failIfRecoveryInFlight: true,
+    });
   }
   const currentLifecycle = await readDispatchLifecycle(context, { by: "session", runtimeSessionId });
   if (currentLifecycle.status !== "ready")
@@ -948,7 +952,7 @@ export async function steerRuntime(
   await assertRuntimeRecoveryReady(context, runtimeSessionId);
   let active = runtimeHandles.get(runtimeSessionId);
   if (!active) {
-    await adoptRuntimes(context, undefined, { runtimeSessionId });
+    await adoptRuntimes(context, undefined, { runtimeSessionId, failIfRecoveryInFlight: true });
     await assertRuntimeRecoveryReady(context, runtimeSessionId);
     active = runtimeHandles.get(runtimeSessionId);
   }
