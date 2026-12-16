@@ -22,6 +22,7 @@ parentPort!.on("message", (message: { readonly type?: string }) => {
 });
 session.on("Debugger.scriptParsed", ({ params }) => scriptUrls.set(params.scriptId, params.url));
 session.on("Debugger.paused", ({ params }) => {
+  if (finished) return;
   const stack = params.callFrames.slice(0, 32).map((frame) => ({
     functionName: frame.functionName,
     url: scriptUrls.get(frame.location.scriptId) ?? frame.url,
@@ -34,11 +35,13 @@ session.on("Debugger.paused", ({ params }) => {
 });
 session.connectToMainThread();
 session.post("Debugger.enable", (error) => {
+  if (finished) return;
   if (error) {
     finish(`unavailable: ${error.message}`);
     return;
   }
   session.post("Debugger.pause", (pauseError) => {
+    if (finished) return;
     if (pauseError) finish(`unavailable: ${pauseError.message}`);
   });
 });

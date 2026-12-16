@@ -126,7 +126,7 @@ async function until<T>(read: () => Promise<T | null>): Promise<T> {
   for (;;) {
     const value = await read();
     if (value !== null) return value;
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setTimeout(resolve, 2));
   }
 }
 
@@ -260,29 +260,87 @@ test("closing memory ledger or worker observer makes subsequent sample() a safe 
 
 test("stack-collector disconnects Inspector session and exits cleanly without terminate() on capture and cancel", async () => {
   const stackWorkerUrl = new URL("../src/daemon-host/daemon-stack-worker.ts", import.meta.url);
-  for (const mode of ["capture", "cancel"] as const) {
-    const collector = new Worker(stackWorkerUrl, { name: "stack-collector" });
-    const exited = once(collector, "exit");
-    const messaged = once(collector, "message");
-    let settled = false;
-    void messaged.then(() => {
-      settled = true;
-    });
-    if (mode === "cancel") {
-      collector.postMessage({ type: "cancel" });
-    } else {
-      // Keep lightweight JS turns active until Debugger.pause interrupts the main thread.
-      while (!settled) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
+  const warnings: string[] = [];
+  const onWarning = (warning: Error) => {
+    warnings.push(`${warning.name}:${(warning as NodeJS.ErrnoException).code ?? ""}:${warning.message}`);
+  };
+  process.on("warning", onWarning);
+  try {
+    for (const mode of ["capture", "cancel"] as const) {
+      const collector = new Worker(stackWorkerUrl, { name: "stack-collector" });
+      const exited = once(collector, "exit");
+      const messaged = once(collector, "message");
+      let settled = false;
+      const markSettled = () => {
+        settled = true;
+      };
+      void messaged.then(markSettled, markSettled);
+      void exited.then(markSettled, markSettled);
+      if (mode === "cancel") {
+        collector.postMessage({ type: "cancel" });
+      } else {
+        // Keep lightweight JS turns active until Debugger.pause interrupts the main thread.
+        while (!settled) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      const [reply] = (await messaged) as [{ status: string; stack: unknown[] }];
+      const [code] = (await exited) as [number];
+      assert.equal(code, 0, `${mode} mode expected clean exit code 0, got code=${code}`);
+      if (mode === "cancel") {
+        assert.equal(reply.status, "unavailable_before_deadline");
+      } else {
+        assert.ok(reply.status === "captured" || reply.status.startsWith("unavailable:"), reply.status);
       }
     }
-    const [reply] = (await messaged) as [{ status: string; stack: unknown[] }];
-    const [code] = (await exited) as [number];
-    assert.equal(code, 0, `${mode} mode expected clean exit code 0, got code=${code}`);
-    if (mode === "cancel") {
-      assert.equal(reply.status, "unavailable_before_deadline");
-    } else {
-      assert.ok(reply.status === "captured" || reply.status.startsWith("unavailable:"), reply.status);
+
+    // Exercise the in-flight race where cancel arrives while Debugger.enable/Debugger.pause is active:
+    // the worker must never call session.post() after session.disconnect() (ERR_INSPECTOR_NOT_CONNECTED).
+    let spin = true;
+    const pump = () => {
+      if (spin) setImmediate(pump);
+    };
+    pump();
+    try {
+      const workerStderr: string[] = [];
+      for (const delayMs of [0, 10, 25, 35, 45]) {
+        const collector = new Worker(stackWorkerUrl, { name: "stack-collector", stderr: true });
+        collector.stderr.setEncoding("utf8");
+        collector.stderr.on("data", (chunk: string) => {
+          workerStderr.push(chunk);
+        });
+        const exited = once(collector, "exit");
+        const messaged = once(collector, "message");
+        const timer = setTimeout(() => {
+          collector.postMessage({ type: "cancel" });
+        }, delayMs);
+        const [reply] = (await messaged) as [{ status: string; stack: unknown[] }];
+        clearTimeout(timer);
+        const [code] = (await exited) as [number];
+        assert.equal(code, 0, `delay=${delayMs}ms expected clean exit code 0, got code=${code}`);
+        assert.ok(
+          reply.status === "unavailable_before_deadline" ||
+            reply.status === "captured" ||
+            reply.status.startsWith("unavailable:"),
+          `unexpected reply status at delay=${delayMs}ms: ${reply.status}`,
+        );
+      }
+      const stderrText = workerStderr.join("");
+      assert.equal(
+        stderrText.includes("ERR_INSPECTOR_NOT_CONNECTED"),
+        false,
+        `expected zero ERR_INSPECTOR_NOT_CONNECTED warnings from worker, got stderr:\n${stderrText}`,
+      );
+    } finally {
+      spin = false;
     }
+
+    assert.deepEqual(
+      warnings.filter((entry) => entry.includes("ERR_INSPECTOR_NOT_CONNECTED")),
+      [],
+      `expected zero ERR_INSPECTOR_NOT_CONNECTED warnings, got: ${warnings.join("; ")}`,
+    );
+  } finally {
+    process.off("warning", onWarning);
   }
 });
