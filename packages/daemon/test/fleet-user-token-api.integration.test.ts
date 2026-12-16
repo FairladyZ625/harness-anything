@@ -13,6 +13,8 @@ import { signInAt } from "./keycloak.fixtures.ts";
 import { fleetFixture, git, localAuthFixture, rawPeer } from "./fleet-tls-session.fixture.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import type { FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
+import * as fleetTransportTlsSessionCases from "./fleet-transport-tls-session.cases.ts";
+import * as fleetSessionsAwaitTokenRotationCases from "./fleet-sessions-await-token-rotation.cases.ts";
 
 // dec_E610E1D99A39003886D1B5EE7C CH1 / dec_DD232DD28712672DE20E7D19DE CH1: user consent through
 // an authorized OAuth client or an authenticated edge personal session; refusals point to edge login.
@@ -495,4 +497,72 @@ test(
     const show = await fixture.host.run(repoId, { kind: "doc-show", path: dirtyPath }, localAuthFixture());
     assert.equal(show.outcome, "op_rejected", "carried dirty doc on N-1 review-consent must not be committed");
   },
+);
+
+// Consolidated from fleet-transport-tls-session.integration.test.ts
+test(
+  "Fleet sessions stay connected across build identities and return an upgrade warning",
+  fleetTransportTlsSessionCases.case_1,
+);
+test(
+  "Fleet preserves structured dispatch and expired personal-token failures across build drift",
+  fleetTransportTlsSessionCases.case_2,
+);
+test(
+  "incompatible Fleet hello rejects with the actual node and center builds and upgrade command",
+  fleetTransportTlsSessionCases.case_3,
+);
+test("version metadata stays outside the closed dispatch read result", fleetTransportTlsSessionCases.case_4);
+test(
+  "warm Fleet auto dispatch checks only the requested attachment on each TLS frame",
+  fleetTransportTlsSessionCases.case_4b,
+);
+test(
+  "previous Fleet edges retain closed dispatch rows; current edges join bounded central lifecycle batches",
+  fleetTransportTlsSessionCases.case_5,
+);
+test("malformed transfer on a real TLS peer closes only that session", fleetTransportTlsSessionCases.case_6);
+test(
+  "fact record from the real CLI parser crosses TLS and reaches the canonical ledger",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionTimeoutMs },
+  fleetTransportTlsSessionCases.case_7,
+);
+test(
+  "production Fleet TLS writes durable claims, replicates document revisions, and resumes after center restart",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionTimeoutMs },
+  fleetTransportTlsSessionCases.case_8,
+);
+test(
+  "a node unregistered while it stays connected is cut, and its next session has no owner",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionTimeoutMs },
+  fleetTransportTlsSessionCases.case_9,
+);
+test("center rejects the retired full-entry/Git-cut durable transfer shape", fleetTransportTlsSessionCases.case_10);
+test(
+  "split UTF-8 frame preserves multibyte text in both TLS directions",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionTimeoutMs },
+  fleetTransportTlsSessionCases.case_11,
+);
+test(
+  "failed Fleet hello closes the socket before session ownership transfers",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionTimeoutMs },
+  fleetTransportTlsSessionCases.case_12,
+);
+test("Fleet connection timeout remains distinct from response timeout", fleetTransportTlsSessionCases.case_13);
+test(
+  "production Fleet session rejects provenance, revocation, owner removal, content mismatch, and ninth active upload before L1",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionTimeoutMs },
+  fleetTransportTlsSessionCases.case_14,
+);
+test(
+  "disconnect and crash recovery preserve upload and document idempotency while a lagging replica never holds the repo mutex",
+  { timeout: fleetTransportTlsSessionCases.tlsSessionRecoveryTimeoutMs },
+  fleetTransportTlsSessionCases.case_15,
+);
+
+// Consolidated from fleet-sessions-await-token-rotation.integration.test.ts
+test(
+  "sessions.await silently refreshes rotated/expired access tokens across parallel waiters and fails closed on invalid refresh token",
+  { timeout: 60_000 },
+  fleetSessionsAwaitTokenRotationCases.case_1,
 );

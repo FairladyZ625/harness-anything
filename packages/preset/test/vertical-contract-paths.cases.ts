@@ -1,12 +1,12 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { createRuntime, runVerticalDiscoveryAction, validateVerticalSource } from "../src/preset-resolver.ts";
 import { makeFixture, write } from "./preset-resolver.fixtures.ts";
 
-test("validate, discovery, and create materialization accept one compiled custom vertical source", async () => {
+export const case_1: CaseFn = async () => {
   const fixture = makeFixture();
   try {
     const verticalPath = path.join(fixture.assetsRoot, "vertical.json"),
@@ -45,9 +45,9 @@ test("validate, discovery, and create materialization accept one compiled custom
   } finally {
     fixture.cleanup();
   }
-});
+};
 
-for (const counterexample of [
+export const loop_1_items = [
   {
     name: "duplicate idPrefix",
     mutate(vertical: VerticalJson) {
@@ -83,8 +83,10 @@ for (const counterexample of [
     },
     message: /invented-by/u,
   },
-] as const) {
-  test(`all three compiled vertical consumers fail closed on ${counterexample.name}`, async () => {
+] as const;
+type Loop1Item = (typeof loop_1_items)[number];
+export const loop_1_case_1 = (counterexample: Loop1Item): CaseFn => {
+  return async () => {
     const fixture = makeFixture();
     try {
       const verticalPath = path.join(fixture.assetsRoot, "vertical.json"),
@@ -127,8 +129,8 @@ for (const counterexample of [
     } finally {
       fixture.cleanup();
     }
-  });
-}
+  };
+};
 
 interface VerticalJson {
   readonly entityKinds: Array<Record<string, unknown>>;

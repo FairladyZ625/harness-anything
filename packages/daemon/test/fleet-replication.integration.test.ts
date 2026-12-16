@@ -27,6 +27,10 @@ import {
   waitForState,
 } from "./fleet-replication.fixture.ts";
 import { rawPeer } from "./fleet-tls-session.fixture.ts";
+import { runCut } from "./fixtures/fleet-backup-cut/driver.ts";
+import { runLifecycle } from "./fixtures/fleet-backup-cut/lifecycle.ts";
+import * as fleetRepositoryReadCases from "./fleet-repository-read.cases.ts";
+import * as fleetRepositorySyncCases from "./fleet-repository-sync.cases.ts";
 
 const seededTask = { taskId: "task_e2e0000000000000000000001", executionId: "exe_e2e", title: "End to end" };
 
@@ -586,3 +590,47 @@ test(
     offline.close();
   },
 );
+
+// Consolidated from fleet-backup-cut.integration.test.ts
+test("a stationary first replica pins one accepted and projected cut", { timeout: 120_000 }, (t) =>
+  runCut(t, "stationary"),
+);
+test("a first replica preserves one cut across a real center write between SELECTs", { timeout: 120_000 }, (t) =>
+  runCut(t, "between-selects"),
+);
+test("a real center write after pinning preserves first replica catch-up", { timeout: 120_000 }, (t) =>
+  runCut(t, "after-pinned"),
+);
+test("a cancelled backup queue waiter never starts a worker or occupies the write queue", { timeout: 120_000 }, (t) =>
+  runLifecycle(t, "queued-abort"),
+);
+test("a failure before pinning preserves its error and leaves the write queue free", { timeout: 120_000 }, (t) =>
+  runLifecycle(t, "before-pinned-failure"),
+);
+test(
+  "an archive failure after pinning preserves its error and leaves the write queue free",
+  { timeout: 120_000 },
+  (t) => runLifecycle(t, "after-pinned-failure"),
+);
+test("cancelling a pinned archive stops its worker and leaves the write queue free", { timeout: 120_000 }, (t) =>
+  runLifecycle(t, "after-pinned-abort"),
+);
+
+// Consolidated from fleet-repository-read.integration.test.ts
+test(
+  "viewer GUI reads page from a replica cut and withhold it after the next sync reports revocation",
+  { timeout: 120_000 },
+  fleetRepositoryReadCases.case_1,
+);
+test(
+  "G11 authorization ancestry reads only projected task identity, never assembled runtime content",
+  fleetRepositoryReadCases.case_2,
+);
+test(
+  "G11 selective disclosure: task-scoped and work-scoped principals read only authorized task artifacts/context/read-set; cross-task and nonexistent reads fail closed without existence disclosure",
+  { timeout: 60_000 },
+  fleetRepositoryReadCases.case_3,
+);
+
+// Consolidated from fleet-repository-sync.integration.test.ts
+test("Fleet repository sync", fleetRepositorySyncCases.case_1);

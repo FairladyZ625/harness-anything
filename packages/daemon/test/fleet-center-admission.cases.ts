@@ -1,10 +1,10 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
-import test, { type TestContext } from "node:test";
+import { type TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { connect, type TLSSocket } from "node:tls";
 import { sha256Bytes } from "@harness-anything/kernel";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
@@ -35,7 +35,7 @@ const replicaQuota = 64 * 1024 * 1024;
 // staging resolves the repo root per frame. These tests restates the row the
 // same way the registry does and require every staging frame to consult the
 // live host status instead of a row cached when the listener started.
-test("upload staging follows a repo that attaches after the listener started", { timeout: 30_000 }, async (t) => {
+export const case_1: CaseFn = async (t) => {
   const fixture = await admissionFixture(t, "warming");
   const rejected = await uploadBegin(fixture, 1);
   assert.equal(rejected.schema, "fleet.error/v1");
@@ -44,9 +44,9 @@ test("upload staging follows a repo that attaches after the listener started", {
   const admitted = await uploadBegin(fixture, 2);
   assert.equal(admitted.schema, "fleet.upload.ready/v1");
   if (admitted.schema === "fleet.upload.ready/v1") assert.equal(admitted.status, "receiving");
-});
+};
 
-test("upload staging is refused once an attached repo detaches", { timeout: 30_000 }, async (t) => {
+export const case_2: CaseFn = async (t) => {
   const fixture = await admissionFixture(t, null);
   const admitted = await uploadBegin(fixture, 1);
   assert.equal(admitted.schema, "fleet.upload.ready/v1");
@@ -54,7 +54,7 @@ test("upload staging is refused once an attached repo detaches", { timeout: 30_0
   const rejected = await uploadBegin(fixture, 2);
   assert.equal(rejected.schema, "fleet.error/v1");
   if (rejected.schema === "fleet.error/v1") assert.equal(rejected.code, "repo_unavailable");
-});
+};
 
 // `initialState` overrides the repo row the listener observes from its first
 // status read; `setRepoState` restates the row afterward, mirroring how the

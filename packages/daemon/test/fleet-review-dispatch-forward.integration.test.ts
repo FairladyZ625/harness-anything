@@ -36,6 +36,7 @@ import { git } from "./fleet-runtime-recovery.fixtures.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
 import { applyFleetMirrorCut, locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { definition as scheduleRuntimeDefinition } from "./schedule-actions.fixtures.ts";
+import * as fleetReviewRestartRecoveryCases from "./fleet-review-restart-recovery.cases.ts";
 
 function fixtureProbeExecutable(rootDir: string): string {
   if (process.platform !== "win32") return "/usr/bin/true";
@@ -972,3 +973,12 @@ test(
     assert.match(JSON.stringify(agenda), warningPattern);
   },
 );
+
+// Consolidated from fleet-review-restart-recovery.integration.test.ts
+for (const persistedIdentity of fleetReviewRestartRecoveryCases.loop_1_items) {
+  test(
+    `edge restart recovers carried reviewer identity (${persistedIdentity})`,
+    { timeout: 120_000 },
+    fleetReviewRestartRecoveryCases.loop_1_case_1(persistedIdentity),
+  );
+}

@@ -1,9 +1,9 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
 import { cpSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { INITIAL_SETTINGS_V1 } from "@harness-anything/kernel";
 import {
   compileRepoTaskBootstrap,
@@ -101,7 +101,7 @@ function fixture() {
   };
 }
 
-test("repository default shares discovery, scaffold, task freeze and live preset inventory", async () => {
+export const case_1: CaseFn = async () => {
   const f = fixture();
   const published: Array<Readonly<Record<string, unknown>>> = [];
   const port = {
@@ -208,9 +208,9 @@ test("repository default shares discovery, scaffold, task freeze and live preset
     await service.close();
     f.cleanup();
   }
-});
+};
 
-test("repository acceptance rejects unknown IDs, unknown sources, duplicate IDs and builtin overrides", async () => {
+export const case_2: CaseFn = async () => {
   const f = fixture();
   try {
     await assert.rejects(f.action({ kind: "preset-inspect", presetId: "experiment", verticalId: "science/missing" }), {
@@ -231,9 +231,9 @@ test("repository acceptance rejects unknown IDs, unknown sources, duplicate IDs 
   } finally {
     f.cleanup();
   }
-});
+};
 
-test("upgrade compatibility: pre-existing local office/collab vertical shadows builtin without blocking software/coding or other verticals", async () => {
+export const case_3: CaseFn = async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-upgrade-office-compat-"));
   try {
     const localOffice = path.join(rootDir, "verticals", "legacy-office");
@@ -316,9 +316,9 @@ test("upgrade compatibility: pre-existing local office/collab vertical shadows b
   } finally {
     removeTempRepository(rootDir);
   }
-});
+};
 
-test("Python entrypoints report unsupported interpreter before spawning for frozen and live runs", async () => {
+export const case_4: CaseFn = async () => {
   const f = fixture(),
     service = createPresetProcessService({ rootDir: f.rootDir, userRoot: f.userRoot, readSettings: () => f.settings });
   try {
@@ -354,4 +354,4 @@ test("Python entrypoints report unsupported interpreter before spawning for froz
     await service.close();
     f.cleanup();
   }
-});
+};

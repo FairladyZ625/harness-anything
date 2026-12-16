@@ -16,6 +16,9 @@ import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { scheduleRuntimePorts, definition, eventually } from "./schedule-actions.fixtures.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import * as fleetLeaseBrokerCases from "./fleet-lease-broker.cases.ts";
+import * as fleetScheduleTerminalRecoveryCases from "./fleet-schedule-terminal-recovery.cases.ts";
+import * as fleetScheduleClaimRaceCases from "./fleet-schedule-claim-race.cases.ts";
 
 for (const distinctNode of [false, true])
   for (const firstExitCode of [0, 1]) {
@@ -376,3 +379,91 @@ for (const distinctNode of [false, true])
       },
     );
   }
+
+// Consolidated from fleet-lease-broker.integration.test.ts
+test(
+  "same-person nodes race one canonical lease, reject immediately and preserve its holder on restart",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_1,
+);
+test(
+  "node selector rejects same person's other node and reassigned owner; release retains selector",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_2,
+);
+test(
+  "task owner on another node can take over and submit the current execution",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_3,
+);
+test(
+  "permission revocation rejects task start without an accepted write",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_4,
+);
+test(
+  "metadata retains owned epoch and stale writer cannot append; retired assignment frames reject",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_5,
+);
+test(
+  "delivery preflight preserves task-scoped submit grants and rejects revocation and changed owner",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_6,
+);
+test(
+  "reserve bundles enforce node selector, task package and a single canonical append",
+  { timeout: 60_000 },
+  fleetLeaseBrokerCases.case_7,
+);
+test(
+  "native team membership is current and never substitutes for task-start permission",
+  { timeout: 60000 },
+  fleetLeaseBrokerCases.case_8,
+);
+test(
+  "a committed task receipt is recoverable by the request opId after its response is lost",
+  { timeout: 60000 },
+  fleetLeaseBrokerCases.case_9,
+);
+test(
+  "unreachable Keycloak refuses task-start without an accepted canonical write",
+  { timeout: 60000 },
+  fleetLeaseBrokerCases.case_10,
+);
+test(
+  "node document reads remain bound to the canonical lease scope",
+  { timeout: 60000 },
+  fleetLeaseBrokerCases.case_11,
+);
+test(
+  "Part B: edge principal under keycloak-policy@1 cleans up own unleased and expired-orphaned historical tasks (with dirty edge docs & N-1 docChanges) and frees WIP while preserving all negative boundaries",
+  { timeout: 120_000 },
+  fleetLeaseBrokerCases.case_12,
+);
+
+// Consolidated from fleet-schedule-terminal-recovery.integration.test.ts
+for (const restart of fleetScheduleTerminalRecoveryCases.loop_1_items) {
+  test(
+    `Schedule terminal settlement recovers on its claim (restart=${restart})`,
+    { timeout: 60_000 },
+    fleetScheduleTerminalRecoveryCases.loop_1_case_1(restart),
+  );
+}
+
+// Consolidated from fleet-schedule-claim-race.integration.test.ts
+test(
+  "two edges claim one Schedule occurrence concurrently and exactly one holds it",
+  { timeout: 90_000 },
+  fleetScheduleClaimRaceCases.case_1,
+);
+test(
+  "a losing edge's retry with its own key is still refused while the winner holds the occurrence",
+  { timeout: 90_000 },
+  fleetScheduleClaimRaceCases.case_2,
+);
+test(
+  "a previous-version schedule frame without the business key keeps the old frame-opId dedup semantics",
+  { timeout: 90_000 },
+  fleetScheduleClaimRaceCases.case_3,
+);

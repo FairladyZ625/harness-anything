@@ -30,6 +30,9 @@ import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { withReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { openFencedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
+import * as fleetEdgeDispatchContextDedupeCases from "./fleet-edge-dispatch-context-dedupe.cases.ts";
+import * as fleetOperationalBusinessReadCases from "./fleet-operational-business-read.cases.ts";
+import * as fleetGuiReplicaScopeCases from "./fleet-gui-replica-scope.cases.ts";
 
 const actor = { principal: { personId: "person-one" }, executor: null } as const;
 
@@ -647,4 +650,45 @@ test(
     );
     assert.ok(existsSync(done));
   },
+);
+
+// Consolidated from fleet-edge-dispatch-context-dedupe.integration.test.ts
+test(
+  "edge dispatch issues 1 WAN runtimeContext.read across center_task_start and caches workspace_preflight until git mutates",
+  { timeout: 120_000 },
+  fleetEdgeDispatchContextDedupeCases.case_1,
+);
+test(
+  "edge review dispatch issues 1 WAN runtimeContext.read per spawn and reads fresh context on subsequent dispatches",
+  { timeout: 120_000 },
+  fleetEdgeDispatchContextDedupeCases.case_2,
+);
+
+// Consolidated from fleet-operational-business-read.integration.test.ts
+test(
+  "fleet.operational.read/v1 serves all 9 business read methods with cursor incremental follow and chunked >96KiB transfer",
+  { timeout: 60_000 },
+  fleetOperationalBusinessReadCases.case_1,
+);
+test(
+  "fleet.operational.read/v1 denies unauthorized users, cross-repo reads, host-wide tails, write actions, and invalid payloads",
+  { timeout: 60_000 },
+  fleetOperationalBusinessReadCases.case_2,
+);
+test(
+  "fleet.operational.read/v1 admits registered node service-account tokens, enforces repo/agenda boundaries, counts edge-settled token usage, and rejects local-only diagnostics",
+  { timeout: 60_000 },
+  fleetOperationalBusinessReadCases.case_3,
+);
+test(
+  "fleet.operational.read/v1 paginates large repo.agentRuntime.tokenUsageDetail sets across Fleet transfer memory budgets (F9)",
+  { timeout: 60_000 },
+  fleetOperationalBusinessReadCases.case_4,
+);
+
+// Consolidated from fleet-gui-replica-scope.integration.test.ts
+test(
+  "GUI reads bind the configured node view and doc previews bind each edge workspace while offline",
+  { timeout: 120_000 },
+  fleetGuiReplicaScopeCases.case_1,
 );

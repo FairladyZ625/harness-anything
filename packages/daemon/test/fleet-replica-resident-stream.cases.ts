@@ -1,10 +1,10 @@
-// harness-test-tier: integration
 // dec_9284BD6119D453EEECEED62450 B1/B2/S2: handshake, admission, shared basebackup, invalid frames, and quota checks.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import { fleetBaseBackupTrace } from "@harness-anything/storage";
 import { syncFleetEdgeMirror } from "../src/daemon-host/fleet-center-admission.ts";
@@ -23,7 +23,7 @@ import { rawPeer } from "./fleet-tls-session.fixture.ts";
 import { seededTask, startStream } from "./fleet-replica-resident-stream.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
-test("fake-center resident stream protocol rejections share one fixture", { timeout: 120_000 }, async (suite) => {
+export const case_1: CaseFn = async (suite) => {
   const fixture = await fleetReplicationFixture(suite);
 
   await suite.test(
@@ -221,9 +221,9 @@ test("fake-center resident stream protocol rejections share one fixture", { time
       }
     },
   );
-});
+};
 
-test("resident stream admission and quota checks share one live center", { timeout: 180_000 }, async (suite) => {
+export const case_2: CaseFn = async (suite) => {
   const fixture = await fleetReplicationFixture(suite);
   await seedCenterData(fixture, seededTask);
   const center = await fixture.openCenter();
@@ -429,9 +429,9 @@ test("resident stream admission and quota checks share one live center", { timeo
     assert.equal(readReplicaGeneration(path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one")), null);
     await stream.stop();
   });
-});
+};
 
-test("a machine token fails the human-only replica admission control", { timeout: 60_000 }, async (t) => {
+export const case_3: CaseFn = async (t) => {
   const fixture = await fleetReplicationFixture(t, { replicaAdmission: false }),
     center = await fixture.openCenter(),
     viewRoot = mkdtempSync(path.join(tmpdir(), "ha-replica-human-only-control-"));
@@ -449,9 +449,9 @@ test("a machine token fails the human-only replica admission control", { timeout
     "human_confirmation_required",
   );
   await stream.stop();
-});
+};
 
-test("two edges starting together share one first base backup", { timeout: 60_000 }, async (t) => {
+export const case_4: CaseFn = async (t) => {
   const fixture = await fleetReplicationFixture(t, { replicationSnapshotWarmEnabled: false });
   await fixture.openCenter();
   const viewRoots = ["edge-one", "edge-two"].map((nodeId) =>
@@ -480,4 +480,4 @@ test("two edges starting together share one first base backup", { timeout: 60_00
   );
   assert.equal(started.length, 1, "a repository has one archive build shared by all first-time replicas");
   await Promise.all(streams.map((stream) => stream.stop()));
-});
+};

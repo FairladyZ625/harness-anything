@@ -1,6 +1,6 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { connect, type TLSSocket } from "node:tls";
@@ -36,7 +36,7 @@ const errorCode = (frame: FleetFrameV1): string => {
   return frame.code;
 };
 
-test("upload begin and chunk require the node owner's repository-read grant", { timeout: 30_000 }, async (t) => {
+export const case_1: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   mkdirSync(fixture.stateRoot, { recursive: true });
@@ -70,9 +70,9 @@ test("upload begin and chunk require the node owner's repository-read grant", { 
   // The seeded unfinished upload belongs to this node, so only the repository grant is missing.
   assert.equal(errorCode(await denied.request(chunkFrame("own-upload", 0, "abcd"))), "authorization_denied");
   denied.close();
-});
+};
 
-test("a chunk may never write past the declared upload size", { timeout: 30_000 }, async (t) => {
+export const case_2: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center(),
@@ -89,9 +89,9 @@ test("a chunk may never write past the declared upload size", { timeout: 30_000 
   const replay = await peer.request(chunkFrame(ready.uploadId, 0, "abcd"));
   assert.equal(replay.schema, "fleet.upload.ready/v1", JSON.stringify(replay));
   peer.close();
-});
+};
 
-test("upload declarations above the wire bound are invalid frames", { timeout: 30_000 }, async (t) => {
+export const case_3: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center(),
@@ -112,9 +112,9 @@ test("upload declarations above the wire bound are invalid frames", { timeout: 3
   );
   assert.equal(bounded.schema, "fleet.upload.ready/v1", JSON.stringify(bounded));
   peer.close();
-});
+};
 
-test("one node cannot hold more than its share of active uploads across sessions", { timeout: 30_000 }, async (t) => {
+export const case_4: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center(),
@@ -139,9 +139,9 @@ test("one node cannot hold more than its share of active uploads across sessions
   first.close();
   second.close();
   third.close();
-});
+};
 
-test("an unauthenticated connection is cut after the hello window", { timeout: 15_000 }, async (t) => {
+export const case_5: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center(replicaQuota, { helloTimeoutMs: 300 }),
@@ -161,9 +161,9 @@ test("an unauthenticated connection is cut after the hello window", { timeout: 1
     ready = await peer.request(beginFrame(fixture.subject.repoId, "after-idle-cut", 5, "after-idle-cut"));
   assert.equal(ready.schema, "fleet.upload.ready/v1", JSON.stringify(ready));
   peer.close();
-});
+};
 
-test("rotating the claimed node id cannot refill the hello failure budget", { timeout: 30_000 }, async (t) => {
+export const case_6: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center();
@@ -179,9 +179,9 @@ test("rotating the claimed node id cannot refill the hello failure budget", { ti
     rawPeer(fixture.track, center.port, fixture.cert, fixture.subject.nodeId, "machine-secret"),
     /authentication_failed/u,
   );
-});
+};
 
-test("a third party's failed hellos do not lock a node out from another source", { timeout: 30_000 }, async (t) => {
+export const case_7: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   // A dual-stack listener lets one center see ::1 and 127.0.0.1 as distinct pre-authentication sources.
@@ -214,143 +214,129 @@ test("a third party's failed hellos do not lock a node out from another source",
   const ready = await peer.request(beginFrame(fixture.subject.repoId, "source-budget-peer", 5, "source-budget-peer"));
   assert.equal(ready.schema, "fleet.upload.ready/v1", JSON.stringify(ready));
   peer.close();
-});
+};
 
-test(
-  "completed uploads release recovery capacity while finish replay remains idempotent",
-  { timeout: 60_000 },
-  async (t) => {
-    const fixture = await fleetFixture(t);
-    t.after(() => fixture.close());
-    const center = await fixture.center(),
-      peer = await rawPeer(fixture.track, center.port, fixture.cert, fixture.subject.nodeId, "machine-secret");
-    let first: Extract<FleetFrameV1, { schema: "fleet.upload.result/v1" }> | undefined;
-    let firstId = "";
-    for (let index = 0; index < 65; index += 1) {
-      const body = `completed-${index}`,
-        ready = await peer.request(
-          beginFrame(fixture.subject.repoId, `complete-${index}`, Buffer.byteLength(body), body),
-        );
-      assert.equal(ready.schema, "fleet.upload.ready/v1", `upload ${index}: ${JSON.stringify(ready)}`);
-      if (ready.schema !== "fleet.upload.ready/v1") throw new Error("ready expected");
-      await peer.request(chunkFrame(ready.uploadId, 0, body));
-      const result = await peer.request({
-        schema: "fleet.upload.finish/v1",
-        messageId: `finish-${index}`,
-        opId: "op-upload-test",
-        uploadId: ready.uploadId,
-      });
-      assert.equal(result.schema, "fleet.upload.result/v1", JSON.stringify(result));
-      if (index === 0 && result.schema === "fleet.upload.result/v1") {
-        first = result;
-        firstId = ready.uploadId;
-      }
-    }
-    // Replaying completed claims never spends the eight receiving slots of this session.
-    for (let index = 0; index < 9; index += 1) {
-      const body = `completed-${index}`;
-      const replayed = await peer.request(
-        beginFrame(fixture.subject.repoId, `staged-${index}`, Buffer.byteLength(body), body),
+export const case_8: CaseFn = async (t) => {
+  const fixture = await fleetFixture(t);
+  t.after(() => fixture.close());
+  const center = await fixture.center(),
+    peer = await rawPeer(fixture.track, center.port, fixture.cert, fixture.subject.nodeId, "machine-secret");
+  let first: Extract<FleetFrameV1, { schema: "fleet.upload.result/v1" }> | undefined;
+  let firstId = "";
+  for (let index = 0; index < 65; index += 1) {
+    const body = `completed-${index}`,
+      ready = await peer.request(
+        beginFrame(fixture.subject.repoId, `complete-${index}`, Buffer.byteLength(body), body),
       );
-      assert.equal(replayed.schema, "fleet.upload.ready/v1", JSON.stringify(replayed));
-    }
-    const replay = await peer.request({
+    assert.equal(ready.schema, "fleet.upload.ready/v1", `upload ${index}: ${JSON.stringify(ready)}`);
+    if (ready.schema !== "fleet.upload.ready/v1") throw new Error("ready expected");
+    await peer.request(chunkFrame(ready.uploadId, 0, body));
+    const result = await peer.request({
       schema: "fleet.upload.finish/v1",
-      messageId: "finish-replay",
+      messageId: `finish-${index}`,
+      opId: "op-upload-test",
+      uploadId: ready.uploadId,
+    });
+    assert.equal(result.schema, "fleet.upload.result/v1", JSON.stringify(result));
+    if (index === 0 && result.schema === "fleet.upload.result/v1") {
+      first = result;
+      firstId = ready.uploadId;
+    }
+  }
+  // Replaying completed claims never spends the eight receiving slots of this session.
+  for (let index = 0; index < 9; index += 1) {
+    const body = `completed-${index}`;
+    const replayed = await peer.request(
+      beginFrame(fixture.subject.repoId, `staged-${index}`, Buffer.byteLength(body), body),
+    );
+    assert.equal(replayed.schema, "fleet.upload.ready/v1", JSON.stringify(replayed));
+  }
+  const replay = await peer.request({
+    schema: "fleet.upload.finish/v1",
+    messageId: "finish-replay",
+    opId: "op-upload-test",
+    uploadId: firstId,
+  });
+  assert.equal(replay.schema, "fleet.upload.result/v1");
+  if (replay.schema !== "fleet.upload.result/v1") throw new Error("result expected");
+  assert.equal(replay.status, "already_staged");
+  assert.deepEqual(replay.descriptor, first!.descriptor);
+  const staged = await peer.request(beginFrame(fixture.subject.repoId, "begin-replay", 11, "completed-0"));
+  assert.equal(staged.schema, "fleet.upload.ready/v1");
+  if (staged.schema === "fleet.upload.ready/v1") {
+    assert.equal(staged.status, "already_staged");
+    assert.equal(staged.resumeOffset, 11);
+  }
+  peer.close();
+  await center.close();
+  const restarted = await fixture.center(),
+    afterRestart = await rawPeer(fixture.track, restarted.port, fixture.cert, fixture.subject.nodeId, "machine-secret"),
+    stillStaged = await afterRestart.request({
+      schema: "fleet.upload.finish/v1",
+      messageId: "finish-after-restart",
       opId: "op-upload-test",
       uploadId: firstId,
     });
-    assert.equal(replay.schema, "fleet.upload.result/v1");
-    if (replay.schema !== "fleet.upload.result/v1") throw new Error("result expected");
-    assert.equal(replay.status, "already_staged");
-    assert.deepEqual(replay.descriptor, first!.descriptor);
-    const staged = await peer.request(beginFrame(fixture.subject.repoId, "begin-replay", 11, "completed-0"));
-    assert.equal(staged.schema, "fleet.upload.ready/v1");
-    if (staged.schema === "fleet.upload.ready/v1") {
-      assert.equal(staged.status, "already_staged");
-      assert.equal(staged.resumeOffset, 11);
-    }
-    peer.close();
-    await center.close();
-    const restarted = await fixture.center(),
-      afterRestart = await rawPeer(
-        fixture.track,
-        restarted.port,
-        fixture.cert,
-        fixture.subject.nodeId,
-        "machine-secret",
-      ),
-      stillStaged = await afterRestart.request({
-        schema: "fleet.upload.finish/v1",
-        messageId: "finish-after-restart",
-        opId: "op-upload-test",
-        uploadId: firstId,
-      });
-    assert.equal(stillStaged.schema, "fleet.upload.result/v1", JSON.stringify(stillStaged));
-    if (stillStaged.schema === "fleet.upload.result/v1") assert.deepEqual(stillStaged.descriptor, first!.descriptor);
-    afterRestart.close();
-  },
-);
+  assert.equal(stillStaged.schema, "fleet.upload.result/v1", JSON.stringify(stillStaged));
+  if (stillStaged.schema === "fleet.upload.result/v1") assert.deepEqual(stillStaged.descriptor, first!.descriptor);
+  afterRestart.close();
+};
 
-test(
-  "startup heals 64 historical completed records and preserves an interrupted durable prefix",
-  { timeout: 30_000 },
-  async (t) => {
-    const fixture = await fleetFixture(t);
-    t.after(() => fixture.close());
-    const local = resolveHarnessLayout(fixture.repo).localRoot,
-      claims = path.join(local, "doc-sync-claims"),
-      parts = path.join(local, "fleet-uploads"),
-      content = { sha256: sha256Bytes(Buffer.from("staged")), size: 6, mediaType: "text/plain" },
-      uploads: Record<string, unknown> = {};
-    mkdirSync(claims, { recursive: true });
-    mkdirSync(parts, { recursive: true });
-    mkdirSync(fixture.stateRoot, { recursive: true });
-    for (let index = 0; index < 64; index += 1) {
-      const id = `historical-${index}`;
-      uploads[id] = {
-        nodeId: fixture.subject.nodeId,
-        repoId: fixture.subject.repoId,
-        content,
-        descriptor: { ref: `doc-sync-claims/${id}`, ...content },
-      };
-      // Half are awaiting consumption; the other half were already consumed before a crash.
-      if (index < 32) writeFileSync(path.join(claims, id), "staged");
-    }
-    const stateFile = path.join(fixture.stateRoot, "state.json");
-    writeFileSync(stateFile, JSON.stringify({ uploads }));
-    const center = await fixture.center(),
-      peer = await rawPeer(fixture.track, center.port, fixture.cert, fixture.subject.nodeId, "machine-secret");
-    const healed = JSON.parse(readFileSync(stateFile, "utf8"));
-    assert.equal(Object.keys(healed.uploads).length, 32, "only consumed metadata is removed on startup");
-    assert.equal(readFileSync(path.join(claims, "historical-0"), "utf8"), "staged");
-    const begin = beginFrame(fixture.subject.repoId, "interrupt", 8, "abcdefgh"),
-      ready = await peer.request(begin);
-    assert.equal(ready.schema, "fleet.upload.ready/v1", JSON.stringify(ready));
-    if (ready.schema !== "fleet.upload.ready/v1") throw new Error("ready expected");
-    await peer.request(chunkFrame(ready.uploadId, 0, "abcd"));
-    peer.close();
-    await center.close();
-    const restarted = await fixture.center(),
-      resumed = await rawPeer(fixture.track, restarted.port, fixture.cert, fixture.subject.nodeId, "machine-secret"),
-      prefix = await resumed.request({ ...begin, messageId: "resume" });
-    assert.equal(prefix.schema, "fleet.upload.ready/v1", JSON.stringify(prefix));
-    if (prefix.schema !== "fleet.upload.ready/v1") throw new Error("ready expected");
-    assert.equal(prefix.resumeOffset, 4);
-    await resumed.request(chunkFrame(prefix.uploadId, 0, "abcd"));
-    await resumed.request(chunkFrame(prefix.uploadId, 4, "efgh"));
-    const finished = await resumed.request({
-      schema: "fleet.upload.finish/v1",
-      messageId: "resume-finish",
-      opId: "op-upload-test",
-      uploadId: prefix.uploadId,
-    });
-    assert.equal(finished.schema, "fleet.upload.result/v1", JSON.stringify(finished));
-    resumed.close();
-  },
-);
+export const case_9: CaseFn = async (t) => {
+  const fixture = await fleetFixture(t);
+  t.after(() => fixture.close());
+  const local = resolveHarnessLayout(fixture.repo).localRoot,
+    claims = path.join(local, "doc-sync-claims"),
+    parts = path.join(local, "fleet-uploads"),
+    content = { sha256: sha256Bytes(Buffer.from("staged")), size: 6, mediaType: "text/plain" },
+    uploads: Record<string, unknown> = {};
+  mkdirSync(claims, { recursive: true });
+  mkdirSync(parts, { recursive: true });
+  mkdirSync(fixture.stateRoot, { recursive: true });
+  for (let index = 0; index < 64; index += 1) {
+    const id = `historical-${index}`;
+    uploads[id] = {
+      nodeId: fixture.subject.nodeId,
+      repoId: fixture.subject.repoId,
+      content,
+      descriptor: { ref: `doc-sync-claims/${id}`, ...content },
+    };
+    // Half are awaiting consumption; the other half were already consumed before a crash.
+    if (index < 32) writeFileSync(path.join(claims, id), "staged");
+  }
+  const stateFile = path.join(fixture.stateRoot, "state.json");
+  writeFileSync(stateFile, JSON.stringify({ uploads }));
+  const center = await fixture.center(),
+    peer = await rawPeer(fixture.track, center.port, fixture.cert, fixture.subject.nodeId, "machine-secret");
+  const healed = JSON.parse(readFileSync(stateFile, "utf8"));
+  assert.equal(Object.keys(healed.uploads).length, 32, "only consumed metadata is removed on startup");
+  assert.equal(readFileSync(path.join(claims, "historical-0"), "utf8"), "staged");
+  const begin = beginFrame(fixture.subject.repoId, "interrupt", 8, "abcdefgh"),
+    ready = await peer.request(begin);
+  assert.equal(ready.schema, "fleet.upload.ready/v1", JSON.stringify(ready));
+  if (ready.schema !== "fleet.upload.ready/v1") throw new Error("ready expected");
+  await peer.request(chunkFrame(ready.uploadId, 0, "abcd"));
+  peer.close();
+  await center.close();
+  const restarted = await fixture.center(),
+    resumed = await rawPeer(fixture.track, restarted.port, fixture.cert, fixture.subject.nodeId, "machine-secret"),
+    prefix = await resumed.request({ ...begin, messageId: "resume" });
+  assert.equal(prefix.schema, "fleet.upload.ready/v1", JSON.stringify(prefix));
+  if (prefix.schema !== "fleet.upload.ready/v1") throw new Error("ready expected");
+  assert.equal(prefix.resumeOffset, 4);
+  await resumed.request(chunkFrame(prefix.uploadId, 0, "abcd"));
+  await resumed.request(chunkFrame(prefix.uploadId, 4, "efgh"));
+  const finished = await resumed.request({
+    schema: "fleet.upload.finish/v1",
+    messageId: "resume-finish",
+    opId: "op-upload-test",
+    uploadId: prefix.uploadId,
+  });
+  assert.equal(finished.schema, "fleet.upload.result/v1", JSON.stringify(finished));
+  resumed.close();
+};
 
-test("recovery window errors and center status name receiving and staged occupancy", { timeout: 30_000 }, async (t) => {
+export const case_10: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   mkdirSync(fixture.stateRoot, { recursive: true });
@@ -383,9 +369,9 @@ test("recovery window errors and center status name receiving and staged occupan
     64,
   );
   peer.close();
-});
+};
 
-test("a retried command stages the same claim identity and replays at the center", { timeout: 60_000 }, async (t) => {
+export const case_11: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center(),
@@ -433,9 +419,9 @@ test("a retried command stages the same claim identity and replays at the center
   assert.notEqual(retriedSubmit.outcome, "op_rejected", JSON.stringify(retriedSubmit));
   assert.equal(fixture.eventCount(), afterFirst, "the replay must not append a second document event");
   peer.close();
-});
+};
 
-test("each attempt-scoped publish keeps its own claim for identical bytes", { timeout: 60_000 }, async (t) => {
+export const case_12: CaseFn = async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const center = await fixture.center(),
@@ -480,4 +466,4 @@ test("each attempt-scoped publish keeps its own claim for identical bytes", { ti
   if (secondSubmit.schema !== "fleet.doc.result/v1") throw new Error("doc result expected");
   assert.equal(secondSubmit.outcome, "applied", JSON.stringify(secondSubmit));
   peer.close();
-});
+};

@@ -32,6 +32,8 @@ import {
   startHardeningStream,
   viewKey,
 } from "./fleet-replica-edge-hardening.fixture.ts";
+import * as fleetReplicaResidentStreamCases from "./fleet-replica-resident-stream.cases.ts";
+import * as fleetWalDisruptionRecoveryCases from "./fleet-wal-disruption-recovery.cases.ts";
 
 test(
   "resident edge hardening confirmation and lifecycle guards share one center",
@@ -560,3 +562,32 @@ test("resident edge keepalive freshness and silence recovery share one center", 
     },
   );
 });
+
+// Consolidated from fleet-replica-resident-stream.integration.test.ts
+test(
+  "fake-center resident stream protocol rejections share one fixture",
+  { timeout: 120_000 },
+  fleetReplicaResidentStreamCases.case_1,
+);
+test(
+  "resident stream admission and quota checks share one live center",
+  { timeout: 180_000 },
+  fleetReplicaResidentStreamCases.case_2,
+);
+test(
+  "a machine token fails the human-only replica admission control",
+  { timeout: 60_000 },
+  fleetReplicaResidentStreamCases.case_3,
+);
+test(
+  "two edges starting together share one first base backup",
+  { timeout: 60_000 },
+  fleetReplicaResidentStreamCases.case_4,
+);
+
+// Consolidated from fleet-wal-disruption-recovery.integration.test.ts
+test(
+  "a replication cut inside a content object leaves the mirror at its ACK and the next session catches up exactly once",
+  { timeout: 180_000 },
+  fleetWalDisruptionRecoveryCases.case_1,
+);

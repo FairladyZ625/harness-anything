@@ -1,10 +1,10 @@
-// harness-test-tier: integration
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import type { TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import { fileURLToPath } from "node:url";
 import { parseVerticalDeclarationDocument } from "@harness-anything/kernel/schemas";
 import { decodePresetPackageV3 } from "../src/preset-package.ts";
@@ -20,7 +20,7 @@ function invoke(...args: string[]) {
   return { status: result.status, receipt: JSON.parse(result.stdout.trim()) };
 }
 
-test("offline CLI converts the historical declaration without changing the source; unknown formats stay rejected", () => {
+export const case_1: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-completion-declaration-"));
   try {
     const source = path.join(root, "old.json"),
@@ -61,9 +61,9 @@ test("offline CLI converts the historical declaration without changing the sourc
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
-test("offline CLI converts an installed profile that still overrides codeDoc", () => {
+export const case_2: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-completion-retired-profile-"));
   try {
     const source = path.join(root, "package"),
@@ -96,9 +96,9 @@ test("offline CLI converts an installed profile that still overrides codeDoc", (
   } finally {
     removeTempRepository(root);
   }
-});
+};
 
-test("offline CLI converts an old repository declaration that still stores codeDoc", () => {
+export const case_3: CaseFn = () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-completion-retired-closeout-"));
   try {
     const source = path.join(root, "old.json"),
@@ -114,4 +114,4 @@ test("offline CLI converts an old repository declaration that still stores codeD
   } finally {
     removeTempRepository(root);
   }
-});
+};

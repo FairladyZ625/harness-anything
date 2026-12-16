@@ -1,4 +1,3 @@
-// harness-test-tier: integration
 // The resident sync owner (runFleetReplicaSync) against a real center: a login completed between
 // retries is used on the next attempt without restarting the sync, and the owner then follows
 // center commits with no read request, notifying onConfirmed. The old file's transfer machinery
@@ -10,7 +9,8 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type TLSSocket } from "node:tls";
-import test, { type TestContext } from "node:test";
+import { type TestContext } from "node:test";
+type CaseFn = (t: TestContext) => void | Promise<void>;
 import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
 import {
   readFleetReceiptClient,
@@ -31,7 +31,7 @@ const nodeId = "node-one",
   repoId = "lease-repo",
   uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
-test("resident replica sync and runtime request correlation share one center", { timeout: 180_000 }, async (suite) => {
+export const case_1: CaseFn = async (suite) => {
   const f = await fleetNodeClaimFixture(suite);
 
   await suite.test(
@@ -426,15 +426,15 @@ test("resident replica sync and runtime request correlation share one center", {
       }
     },
   );
-});
+};
 
-test("a replica stopped during token resolution never enters the session handshake", async (t) => {
+export const case_2: CaseFn = async (t) => {
   await cancellationAt(t, "token");
-});
+};
 
-test("a replica stopped while awaiting session.ready releases its connection", { timeout: 10_000 }, async (t) => {
+export const case_3: CaseFn = async (t) => {
   await cancellationAt(t, "handshake");
-});
+};
 
 async function cancellationAt(t: TestContext, phase: "token" | "handshake"): Promise<void> {
   const root = mkdtempSync(path.join(tmpdir(), "ha-replica-handshake-")),
