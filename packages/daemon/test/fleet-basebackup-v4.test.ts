@@ -43,6 +43,7 @@ import {
   type ReplicationPeer,
 } from "../src/fleet-sync/fleet/protocol.ts";
 import {
+  closeReplicaObjectGcWorkers,
   collectReplicaContentObjects,
   collectReplicaContentObjectsInProcess,
   installReplicaGeneration,
@@ -1167,13 +1168,15 @@ test(
 
 test("replica object GC skips ledger LIKE sha256 scan when quarantine is empty and all live objects are within grace period, and names all replication workers", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-gc-fastpath-"));
+  await closeReplicaObjectGcWorkers();
   const spawnedWorkerNames: string[] = [];
   const onWorker = (worker: { readonly threadName?: string }) => {
     if (typeof worker.threadName === "string") spawnedWorkerNames.push(worker.threadName);
   };
   process.on("worker", onWorker);
-  t.after(() => {
+  t.after(async () => {
     process.off("worker", onWorker);
+    await closeReplicaObjectGcWorkers();
     removeTempRepository(root);
   });
 
