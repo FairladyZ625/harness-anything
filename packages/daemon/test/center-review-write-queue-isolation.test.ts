@@ -6,6 +6,7 @@ import { createRepoCellApi } from "../src/daemon-host/repo-cell-api.ts";
 import { failed } from "../src/daemon-host/repo-cell-settlement.ts";
 import { reviewDispatchKey } from "../src/daemon-host/task-review-dispatch.ts";
 import { writePortExternalObservation } from "../src/daemon-host/write-port-external-observation.ts";
+import { readsAuthoredWorktree } from "../src/daemon-host/write-queue-external-reads.ts";
 import type { RepoCellApiContext, RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import { provisionPolicyTestRepository, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 
@@ -304,4 +305,42 @@ test("spawnCenterReview rechecks the review cut inside the write slot and refuse
 
   await assert.rejects(reviewPromise, { code: "execution_scope_mismatch" });
   assert.equal(fixture.spawned.length, 0, "stale cut must never spawn a reviewer");
+});
+
+test("readsAuthoredWorktree settles pending review report materialization when remote callers omit docChanges", () => {
+  const projection = {} as RepoCellApiContext["projection"];
+  const reviewExecutionWithoutChanges = {
+    kind: "task-review-execution" as const,
+    taskId,
+    executionId,
+    reviewId: "review-1",
+  };
+  assert.equal(
+    readsAuthoredWorktree(reviewExecutionWithoutChanges, "remote-edge", projection, false),
+    true,
+    "remote-edge review execution without inline docChanges must wait for authored-worktree materialization",
+  );
+  assert.equal(
+    readsAuthoredWorktree(reviewExecutionWithoutChanges, "remote-edge", projection, true),
+    false,
+    "unmaterialized repositories do not wait for a local worktree",
+  );
+  assert.equal(
+    readsAuthoredWorktree(
+      {
+        ...reviewExecutionWithoutChanges,
+        docChanges: [{ path: "harness/tasks/task/artifacts/reports/r.md", content: "# Report\n" }],
+      },
+      "local",
+      projection,
+      false,
+    ),
+    false,
+    "review execution supplying inline docChanges writes the report itself instead of reading disk",
+  );
+  assert.equal(
+    readsAuthoredWorktree({ kind: "task-review-consent" as const, taskId }, "remote-edge", projection, false),
+    true,
+    "review consent must wait for authored-worktree materialization when materialized locally",
+  );
 });

@@ -134,7 +134,6 @@ function captureStack(stall: Record<string, JsonValue>): void {
     stall.stackStatus = status;
     stall.stack = stack;
     record("stall_stack", { startedAt: stall.startedAt!, stackStatus: status, stack });
-    if (status.startsWith("unavailable: ")) void collector.terminate();
   };
   const deadline = setTimeout(() => {
     finish("unavailable_before_deadline");

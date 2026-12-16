@@ -559,8 +559,7 @@ async function forceStopDaemon(userRoot: string, daemonId: string, pid: number):
     // TerminateProcess: it runs no handler, so the pid file and singleton lock outlive the process
     // and the caller has to clear them (#1565). Release only files that still name this pid, which
     // leaves the POSIX path a no-op because the daemon already removed them.
-    releaseDaemonPidFile(userRoot, daemonId, pid);
-    releaseDaemonSingletonLock(userRoot, daemonId, pid);
+    releaseDaemonBookkeeping(userRoot, daemonId, pid);
     return {
       ok: true,
       command: "daemon-stop",
@@ -587,8 +586,7 @@ async function forceStopDaemon(userRoot: string, daemonId: string, pid: number):
     consumeKnownError(error);
   }
   await waitProcessExit(pid, 2_000);
-  releaseDaemonPidFile(userRoot, daemonId, pid);
-  releaseDaemonSingletonLock(userRoot, daemonId, pid);
+  releaseDaemonBookkeeping(userRoot, daemonId, pid);
   return daemonProcessAlive(pid)
     ? daemonFailure(
         "daemon-stop",
@@ -602,6 +600,10 @@ async function forceStopDaemon(userRoot: string, daemonId: string, pid: number):
         forced: true,
         summary: `daemon-stop: pid ${pid} terminated (SIGKILL); pid file and singleton lock released`,
       };
+}
+function releaseDaemonBookkeeping(userRoot: string, daemonId: string, pid: number): void {
+  releaseDaemonSingletonLock(userRoot, daemonId, pid);
+  releaseDaemonPidFile(userRoot, daemonId, pid);
 }
 async function waitProcessExit(pid: number, budgetMs: number): Promise<boolean> {
   // A fixed number of attempts, not a clock deadline: the budget is spent in retries and the
@@ -626,15 +628,9 @@ function signalStop(pid: number): void {
     consumeKnownError(error);
   }
 }
-// Stop is done when nothing is held any more, and there are two ways to get there. Shutdown releases
-// the pid file, the endpoint and the singleton lock in one step, so the pid file alone now witnesses
-// the whole release; the endpoint check it used to carry could only disagree with it while the daemon
-// was draining, which is the window this predicate kept misreading. But Windows has no signals:
-// process.kill terminates unconditionally, shutdown never runs, and the pid file never goes -- so a
-// stop that had already succeeded reported daemon_stop_timeout for the full five seconds (#1565). A
-// dead process holds nothing, so its exit is the second way, and whoever killed it clears the
-// bookkeeping it left. Anything else is judged on what the daemon said: one that acknowledged the
-// stop and still answers on its endpoint is draining, because a bound endpoint now outlives nothing.
+// Stop completes when the daemon holds neither its pid file nor the singleton lock for `pid`.
+// Shutdown releases endpoint, singleton lock, and pid file in order; on Windows SIGTERM runs no
+// handler (#1565), so waitForDaemonStop clears dead bookkeeping before polling for drain/timeout.
 type DaemonStopOutcome = OperationalStatus.DaemonStopOutcome;
 async function waitForDaemonStop(
   userRoot: string,
@@ -643,10 +639,11 @@ async function waitForDaemonStop(
   exchange: DaemonShutdownExchange | null,
 ): Promise<DaemonStopOutcome> {
   for (let attempt = 0; attempt < cliOperationalPolicy.defaultValue.daemon.stopAttempts; attempt += 1) {
-    if (readDaemonPid(userRoot, daemonId) === null) return "stopped";
+    if (readDaemonPid(userRoot, daemonId) === null && readDaemonSingletonLockPid(userRoot, daemonId) !== pid) {
+      return "stopped";
+    }
     if (!daemonProcessAlive(pid)) {
-      releaseDaemonPidFile(userRoot, daemonId, pid);
-      releaseDaemonSingletonLock(userRoot, daemonId, pid);
+      releaseDaemonBookkeeping(userRoot, daemonId, pid);
       return "stopped";
     }
     await new Promise((resolve) => setTimeout(resolve, cliOperationalPolicy.defaultValue.daemon.stopPollMs));

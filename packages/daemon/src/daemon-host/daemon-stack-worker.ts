@@ -7,32 +7,47 @@ import { parentPort } from "node:worker_threads";
 parentPort!.ref();
 const session = new Session(),
   scriptUrls = new Map<string, string>();
-let finished = false;
-let resuming = false;
-let cancelledDuringResume = false;
-const finish = (status: string, stack: unknown[] = []): void => {
-  if (finished) return;
-  finished = true;
-  // Disconnect the cross-thread Inspector session before notifying the parent or closing the port
-  // so the diagnostics worker never tears down this isolate while MainThreadInterface is still bound.
-  session.disconnect();
-  parentPort!.postMessage({ status, stack });
-  parentPort!.close();
+const PHASE_ENABLING = 0;
+const PHASE_PAUSING = 1;
+const PHASE_PAUSED_RESUMING = 2;
+const PHASE_DISABLING = 3;
+const PHASE_FINISHED = 4;
+let phase = PHASE_ENABLING;
+let cancelled = false;
+let pauseSettled = false;
+
+const disconnectAndFinish = (status: string, stack: unknown[] = []): void => {
+  if (phase === PHASE_FINISHED) return;
+  phase = PHASE_FINISHED;
+  // Unwind out of any Inspector callback before disconnecting, then yield one turn before closing
+  // parentPort so MainThreadInterface never hits a torn-down session handle on the main thread.
+  setImmediate(() => {
+    session.disconnect();
+    setImmediate(() => {
+      parentPort!.postMessage({ status, stack });
+      parentPort!.close();
+    });
+  });
 };
+
+const disableAndFinish = (status: string, stack: unknown[] = []): void => {
+  if (phase === PHASE_DISABLING || phase === PHASE_FINISHED) return;
+  phase = PHASE_DISABLING;
+  // Disable Debugger on the main thread and await its reply before disconnecting so V8 halts
+  // Debugger.scriptParsed / Debugger.paused notifications before the worker tears down.
+  session.post("Debugger.disable", () => disconnectAndFinish(status, stack));
+};
+
 parentPort!.on("message", (message: { readonly type?: string }) => {
   if (message?.type !== "cancel") return;
-  // If Debugger.paused already paused the main thread and Debugger.resume is in flight,
-  // wait for Debugger.resume's callback before disconnecting so the main thread resumes cleanly.
-  if (resuming) {
-    cancelledDuringResume = true;
-    return;
-  }
-  finish("unavailable_before_deadline");
+  cancelled = true;
+  if (phase === PHASE_PAUSING && pauseSettled) disableAndFinish("unavailable_before_deadline");
 });
+
 session.on("Debugger.scriptParsed", ({ params }) => scriptUrls.set(params.scriptId, params.url));
 session.on("Debugger.paused", ({ params }) => {
-  if (finished || resuming) return;
-  resuming = true;
+  if (phase !== PHASE_PAUSING) return;
+  phase = PHASE_PAUSED_RESUMING;
   const stack = params.callFrames.slice(0, 32).map((frame) => ({
     functionName: frame.functionName,
     url: scriptUrls.get(frame.location.scriptId) ?? frame.url,
@@ -40,22 +55,33 @@ session.on("Debugger.paused", ({ params }) => {
     columnNumber: frame.location.columnNumber ?? 0,
   }));
   session.post("Debugger.resume", (error) => {
-    if (cancelledDuringResume) {
-      finish(error ? `resume_failed: ${error.message}` : "unavailable_before_deadline");
+    if (cancelled) {
+      disableAndFinish(error ? `resume_failed: ${error.message}` : "unavailable_before_deadline");
       return;
     }
-    finish(error ? `resume_failed: ${error.message}` : "captured", stack);
+    disableAndFinish(error ? `resume_failed: ${error.message}` : "captured", stack);
   });
 });
+
 session.connectToMainThread();
 session.post("Debugger.enable", (error) => {
-  if (finished) return;
+  if (phase !== PHASE_ENABLING) return;
   if (error) {
-    finish(`unavailable: ${error.message}`);
+    disconnectAndFinish(`unavailable: ${error.message}`);
     return;
   }
+  if (cancelled) {
+    disableAndFinish("unavailable_before_deadline");
+    return;
+  }
+  phase = PHASE_PAUSING;
   session.post("Debugger.pause", (pauseError) => {
-    if (finished) return;
-    if (pauseError) finish(`unavailable: ${pauseError.message}`);
+    pauseSettled = true;
+    if (phase !== PHASE_PAUSING) return;
+    if (pauseError) {
+      disableAndFinish(cancelled ? "unavailable_before_deadline" : `unavailable: ${pauseError.message}`);
+      return;
+    }
+    if (cancelled) disableAndFinish("unavailable_before_deadline");
   });
 });

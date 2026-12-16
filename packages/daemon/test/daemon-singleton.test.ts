@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, fork, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import test, { describe } from "node:test";
@@ -195,6 +195,62 @@ describe("daemon-singleton", () => {
         "the fresh claim must be rolled back when an older daemon owns the socket",
       );
     } finally {
+      removeTempRepository(userRoot);
+    }
+  });
+
+  test("startDaemon stop releases the singleton lock before deleting its pid file", async () => {
+    const userRoot = fixture();
+    const daemonId = "lock-teardown-order";
+    const lockPath = daemonSingletonLockPath(userRoot, daemonId);
+    const pidPath = daemonPidPath(userRoot, daemonId);
+    const runtimeFile = path.join(userRoot, "empty-runtime.json");
+    writeFileSync(runtimeFile, JSON.stringify({ repositories: [] }), "utf8");
+    let sawPidMissingBeforeLock = false;
+    let watcher: ReturnType<typeof watch> | undefined;
+    try {
+      const daemon = await startDaemon({
+        userRoot,
+        daemonId,
+        endpoint: localUserDaemonEndpoint(userRoot, daemonId),
+        runtimeFile,
+      });
+      assert.equal("stop" in daemon, true, "expected active running daemon");
+      assert.equal(existsSync(lockPath), true, "running daemon must hold singleton lock");
+      assert.equal(readDaemonPid(userRoot, daemonId), process.pid, "running daemon must record its pid");
+      watcher = watch(path.dirname(lockPath), () => {
+        if (!existsSync(pidPath) && existsSync(lockPath)) {
+          sawPidMissingBeforeLock = true;
+        }
+      });
+      if ("stop" in daemon) {
+        await daemon.stop();
+      }
+      watcher.close();
+      watcher = undefined;
+      assert.equal(existsSync(lockPath), false, "stopped daemon must remove singleton lock");
+      assert.equal(existsSync(pidPath), false, "stopped daemon must remove its pid file");
+      assert.equal(sawPidMissingBeforeLock, false, "pid file must never disappear while singleton lock still exists");
+
+      // Also verify an outgoing daemon never removes a successor's pid file after releasing the lock.
+      const successorId = "lock-teardown-pid-guard";
+      const successorLock = daemonSingletonLockPath(userRoot, successorId);
+      const successorPid = daemonPidPath(userRoot, successorId);
+      const second = await startDaemon({
+        userRoot,
+        daemonId: successorId,
+        endpoint: localUserDaemonEndpoint(userRoot, successorId),
+        runtimeFile,
+      });
+      assert.equal("stop" in second, true);
+      writeFileSync(successorPid, "999999999\n", "utf8");
+      if ("stop" in second) {
+        await second.stop();
+      }
+      assert.equal(existsSync(successorLock), false, "stopped daemon must release its singleton lock");
+      assert.equal(readFileSync(successorPid, "utf8"), "999999999\n", "stop must preserve a successor pid file");
+    } finally {
+      watcher?.close();
       removeTempRepository(userRoot);
     }
   });

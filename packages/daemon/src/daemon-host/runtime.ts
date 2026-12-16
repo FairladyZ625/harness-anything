@@ -257,15 +257,17 @@ export async function startDaemon(input: {
         await settleTeardownStep(() => connLog.settle());
         await settleTeardownStep(() => requestLog?.settle() ?? Promise.resolve());
         await settleTeardownStep(() => diagnostics!.close());
+        // Release the singleton lock before removing the pid file so observers that treat
+        // pid-file absence as "stopped" never see a still-held singleton lock, and only unlink
+        // the pid file if it still names this process.
+        if (!(drainFailed && outcome === "build_superseded" && input.retainPidUntilExit === true)) singleton.release();
         // A resident being superseded keeps its pid until it really exits, so force-stop can find
         // it after the socket closes. Its exit hook removes only its own pid; a successor may replace it.
         if (outcome !== "build_superseded" || input.retainPidUntilExit !== true)
-          await settleTeardownStep(async () =>
-            /* @gate-identity state-store/runtime-instance.daemon-pid */ rmSync(pidPath, { force: true }),
-          );
-        // A rejected drain cannot prove its writer threads stopped. Keep the singleton until
-        // the resident actually dies; the next claimant removes the now-stale PID lock.
-        if (!(drainFailed && outcome === "build_superseded" && input.retainPidUntilExit === true)) singleton.release();
+          await settleTeardownStep(async () => {
+            if (readLockPid(pidPath) === process.pid)
+              /* @gate-identity state-store/runtime-instance.daemon-pid */ rmSync(pidPath, { force: true });
+          });
         if (drainFailed && outcome === "build_superseded") await notifySupersessionFailure();
         clearTimeout(deadline);
       }
@@ -570,8 +572,9 @@ export async function startDaemon(input: {
     await connLog.settle();
     await host?.close();
     await diagnostics?.close();
-    /* @gate-identity state-store/runtime-instance.daemon-pid */ rmSync(pidPath, { force: true });
     singleton.release();
+    if (readLockPid(pidPath) === process.pid)
+      /* @gate-identity state-store/runtime-instance.daemon-pid */ rmSync(pidPath, { force: true });
     throw error;
   }
   return {
