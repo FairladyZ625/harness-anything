@@ -224,6 +224,8 @@ test("Fleet overview and latest dispatches bound PostgreSQL reads per page", { t
 });
 
 async function verifyBlockingLabels(f, ids) {
+  const declaration = await f.centerRun({ kind: "vertical-declaration-migrate" });
+  assert.equal(declaration.outcome, "applied", declaration.code);
   for (const [taskId, relationType, targetRef] of [
     [ids[0], "depends-on", "task/" + ids[1]],
     [ids[3], "awaits", "person/person-local"],
