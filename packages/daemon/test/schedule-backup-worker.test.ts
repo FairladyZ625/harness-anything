@@ -62,8 +62,12 @@ class FakePooledBackupWorker extends EventEmitter implements ScheduleBackupWorke
   terminated = 0;
   holdClose = false;
   holdCapture = false;
+  holdTerminate = false;
   private closeDeferred = false;
+  private terminateDeferred = false;
   private onClosePosted: (() => void) | null = null;
+  private onTerminateCalled: (() => void) | null = null;
+  private onCapturePosted: (() => void) | null = null;
   private readonly onRun?: (
     message: Extract<BackupWorkerInbound, { readonly kind: "run" }>,
     worker: FakePooledBackupWorker,
@@ -122,6 +126,27 @@ class FakePooledBackupWorker extends EventEmitter implements ScheduleBackupWorke
     this.emit("exit", 0);
   }
 
+  waitForTerminateCalled(): Promise<void> {
+    if (this.terminated > 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.onTerminateCalled = resolve;
+    });
+  }
+
+  releaseTerminate(): void {
+    if (!this.terminateDeferred || this.exited) return;
+    this.terminateDeferred = false;
+    this.exited = true;
+    this.emit("exit", 1);
+  }
+
+  waitForCapturePosted(): Promise<void> {
+    if (this.pendingCapture !== null) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.onCapturePosted = resolve;
+    });
+  }
+
   releaseCapture(bytes = 100): void {
     const capture = this.pendingCapture;
     if (!capture) return;
@@ -134,6 +159,12 @@ class FakePooledBackupWorker extends EventEmitter implements ScheduleBackupWorke
 
   terminate(): Promise<number> {
     this.terminated += 1;
+    this.onTerminateCalled?.();
+    this.onTerminateCalled = null;
+    if (this.holdTerminate) {
+      this.terminateDeferred = true;
+      return Promise.resolve(1);
+    }
     queueMicrotask(() => {
       if (this.exited) return;
       this.exited = true;
@@ -177,6 +208,8 @@ class FakePooledBackupWorker extends EventEmitter implements ScheduleBackupWorke
       }
       if (this.holdCapture) {
         this.pendingCapture = message;
+        this.onCapturePosted?.();
+        this.onCapturePosted = null;
         return;
       }
       queueMicrotask(() => {
@@ -637,5 +670,219 @@ test("daemon-host-lifecycle-api close() drains an active/idle pooled schedule-ba
     workerMock.mock.restore();
     syncBuiltinESMExports();
     await closeScheduleBackupWorkers();
+  }
+});
+
+test("queued backup enforces end-to-end executionLimitMs from enqueue: expires before A completes without sending run, and dequeued B gets only remaining budget", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const spawned: FakePooledBackupWorker[] = [];
+  const pool = createScheduleBackupWorkerPool({
+    idleTimeoutMs: 60_000,
+    createWorker: () => {
+      const worker = new FakePooledBackupWorker();
+      worker.holdCapture = true;
+      spawned.push(worker);
+      return worker;
+    },
+  });
+
+  // Case 1: Repo A holds the slot for 90s while Repo B has a 60s end-to-end limit.
+  const repoA = pool.executeBackup(makeInput(0), (work) => work(), 90_000);
+  const repoB = pool.executeBackup(makeInput(1), (work) => work(), 60_000);
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  assert.equal(spawned.length, 1);
+
+  t.mock.timers.tick(60_000);
+  await assert.rejects(repoB, /backup worker exceeded 60000ms execution limit/);
+  assert.equal(spawned[0]!.terminated, 0, "expiring queued repo B must not terminate active repo A worker");
+
+  t.mock.timers.tick(20_000);
+  spawned[0]!.releaseCapture(111);
+  assert.equal((await repoA).bytes, 111);
+  const runRootsCase1 = spawned[0]!.received
+    .filter((msg): msg is Extract<BackupWorkerInbound, { readonly kind: "run" }> => msg.kind === "run")
+    .map((msg) => msg.input.rootDir);
+  assert.deepEqual(runRootsCase1, ["/tmp/backup-repo-0"], "expired queued repo B must never send run to worker");
+
+  // Case 2: Repo C runs for 40s while Repo D (60s limit) waits in queue; once dequeued, Repo D has only 20s left.
+  const repoC = pool.executeBackup(makeInput(2), (work) => work(), 90_000);
+  const repoD = pool.executeBackup(makeInput(3), (work) => work(), 60_000);
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+  t.mock.timers.tick(40_000);
+  spawned[0]!.releaseCapture(222);
+  assert.equal((await repoC).bytes, 222);
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+  t.mock.timers.tick(19_999);
+  assert.equal(spawned[0]!.terminated, 0, "repo D must still be alive just before its remaining 20s budget expires");
+  t.mock.timers.tick(1);
+  await assert.rejects(repoD, /backup worker exceeded 60000ms execution limit/);
+  assert.equal(spawned[0]!.terminated, 1, "repo D must time out at 60s end-to-end (20s after dequeue)");
+
+  await pool.close();
+});
+
+test("stalled MessageChannel capture grant cancels on timeout/crash without wedging queued repos, late capture messages, or pool close()", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const spawned: FakePooledBackupWorker[] = [];
+  const pool = createScheduleBackupWorkerPool({
+    idleTimeoutMs: 60_000,
+    createWorker: () => {
+      const worker = new FakePooledBackupWorker();
+      spawned.push(worker);
+      return worker;
+    },
+  });
+
+  const channel1 = new MessageChannel();
+  const channel2 = new MessageChannel();
+  const observedHostMessages: Array<{ readonly kind?: string; readonly jobId?: string }> = [];
+  channel1.port2.on("message", (raw: unknown) => {
+    if (raw && typeof raw === "object") {
+      observedHostMessages.push(raw as { readonly kind?: string; readonly jobId?: string });
+    }
+  });
+  attachScheduleBackupHostBridge(channel1.port1 as unknown as Worker, pool);
+  attachScheduleBackupHostBridge(channel2.port1 as unknown as Worker, pool);
+  const runner1 = createScheduleBackupBridgeRunner(channel1.port2);
+  const runner2 = createScheduleBackupBridgeRunner(channel2.port2);
+
+  try {
+    // 1) Timeout while repo 1's orchestration thread is blocked before granting capture.
+    const repo1GrantBlocked = Promise.withResolvers<void>();
+    const repo1SnapshotEntered = Promise.withResolvers<void>();
+    const repo1SnapshotDone = Promise.withResolvers<void>();
+    let repo1SnapshotSettled = false;
+    const repo1 = runner1.executeBackup(
+      makeInput(0),
+      async (work) => {
+        repo1SnapshotEntered.resolve();
+        await repo1GrantBlocked.promise;
+        try {
+          return await work();
+        } finally {
+          repo1SnapshotSettled = true;
+          repo1SnapshotDone.resolve();
+        }
+      },
+      2_000,
+    );
+
+    await repo1SnapshotEntered.promise;
+    const repo2 = runner2.executeBackup(makeInput(1), (work) => work(), 60_000);
+    const repo1Prepared = observedHostMessages.find((msg) => msg.kind === "prepared");
+    assert.ok(repo1Prepared?.jobId, "repo 1 must have received prepared over MessageChannel");
+
+    t.mock.timers.tick(2_000);
+    await assert.rejects(repo1, /backup worker exceeded 2000ms execution limit/);
+    assert.equal(spawned[0]!.terminated, 1);
+    assert.equal(
+      spawned[0]!.received.some((msg) => msg.kind === "capture"),
+      false,
+      "timed-out ungranted backup must never send capture to the worker",
+    );
+
+    // Repo 2 must proceed cleanly on a fresh worker without wedging on repo 1's stalled grant.
+    const repo2Result = await repo2;
+    assert.ok(repo2Result.bytes > 0);
+    assert.equal(spawned.length, 2);
+
+    // Unblock repo 1's stalled snapshot AND inject a raw late capture grant for repo 1's old jobId.
+    const lateCaptureDelivered = new Promise<void>((resolve) => {
+      const onMsg = (raw: unknown) => {
+        if (
+          raw &&
+          typeof raw === "object" &&
+          (raw as { kind?: unknown; jobId?: unknown }).kind === "capture" &&
+          (raw as { jobId?: unknown }).jobId === repo1Prepared.jobId
+        ) {
+          channel1.port1.off("message", onMsg);
+          resolve();
+        }
+      };
+      channel1.port1.on("message", onMsg);
+    });
+    repo1GrantBlocked.resolve();
+    channel1.port2.postMessage({
+      schema: "harness-schedule-backup-bridge/v1",
+      kind: "capture",
+      jobId: repo1Prepared.jobId,
+    });
+    await Promise.all([repo1SnapshotDone.promise, lateCaptureDelivered]);
+    assert.equal(repo1SnapshotSettled, true, "unblocked repo 1 snapshot must exit cleanly without hanging write queue");
+
+    // Subsequent repo 3 backup still succeeds cleanly on the warm replacement worker.
+    const repo3Result = await runner2.executeBackup(makeInput(2), (work) => work(), 60_000);
+    assert.ok(repo3Result.bytes > 0);
+    assert.equal(spawned.length, 2);
+
+    // 2) Worker crash while capture grant is stalled also unblocks queued repo 4.
+    const crashGrantBlocked = Promise.withResolvers<void>();
+    const crashSnapshotEntered = Promise.withResolvers<void>();
+    const repoCrash = runner1.executeBackup(
+      makeInput(3),
+      async (work) => {
+        crashSnapshotEntered.resolve();
+        await crashGrantBlocked.promise;
+        return work();
+      },
+      60_000,
+    );
+    await crashSnapshotEntered.promise;
+    const repo4 = runner2.executeBackup(makeInput(4), (work) => work(), 60_000);
+    spawned[1]!.exited = true;
+    spawned[1]!.emit("exit", 137);
+    await assert.rejects(repoCrash, /backup worker exited 137 without a result/);
+    assert.ok((await repo4).bytes > 0);
+    assert.equal(spawned.length, 3);
+    crashGrantBlocked.resolve();
+
+    // 3) Already-started capture over bridge still holds writer lock until physical worker exit on timeout.
+    spawned[2]!.holdCapture = true;
+    spawned[2]!.holdTerminate = true;
+    let writerLockReleased = false;
+    const repoActiveCapture = runner1.executeBackup(
+      makeInput(5),
+      async (work) => {
+        try {
+          return await work();
+        } finally {
+          writerLockReleased = true;
+        }
+      },
+      2_000,
+    );
+    await spawned[2]!.waitForCapturePosted();
+    const repo5 = runner2.executeBackup(makeInput(6), (work) => work(), 60_000);
+    assert.equal(
+      spawned[2]!.received.some((msg) => msg.kind === "capture"),
+      true,
+      "repo active capture must have sent capture to worker before deadline",
+    );
+
+    t.mock.timers.tick(2_000);
+    await spawned[2]!.waitForTerminateCalled();
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    assert.equal(
+      writerLockReleased,
+      false,
+      "already-started capture must keep holding the writer lock until physical worker exit",
+    );
+
+    spawned[2]!.releaseTerminate();
+    await assert.rejects(repoActiveCapture, /backup worker exceeded 2000ms execution limit/);
+    assert.equal(writerLockReleased, true, "writer lock must release once the terminated worker physically exits");
+    assert.ok((await repo5).bytes > 0);
+
+    await pool.close();
+  } finally {
+    runner1.close();
+    runner2.close();
+    channel1.port1.close();
+    channel1.port2.close();
+    channel2.port1.close();
+    channel2.port2.close();
+    await pool.close();
   }
 });

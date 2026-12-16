@@ -56,7 +56,7 @@ export interface ScheduleBackupWorkerLike {
 export interface ScheduleBackupWorkerPool {
   executeBackup(
     input: BackupVerification,
-    runSnapshot: <T>(work: () => T | PromiseLike<T>) => Promise<T>,
+    runSnapshot: <T>(work: () => T | PromiseLike<T>, signal?: AbortSignal) => Promise<T>,
     executionLimitMs?: number,
   ): Promise<BackupVerificationResult>;
   close(): Promise<void>;
@@ -70,10 +70,14 @@ interface SerializedBackupError {
 
 interface QueuedBackupJob {
   readonly input: BackupVerification;
-  readonly runSnapshot: <T>(work: () => T | PromiseLike<T>) => Promise<T>;
+  readonly runSnapshot: <T>(work: () => T | PromiseLike<T>, signal?: AbortSignal) => Promise<T>;
   readonly executionLimitMs: number;
+  readonly expiresAt: number;
   readonly resolve: (result: BackupVerificationResult) => void;
   readonly reject: (error: Error) => void;
+  deadline: ReturnType<typeof setTimeout> | null;
+  active: InFlightBackupJob | null;
+  finished: boolean;
 }
 
 interface InFlightBackupJob {
@@ -82,9 +86,10 @@ interface InFlightBackupJob {
   readonly prepared: PromiseWithResolvers<void>;
   readonly captured: PromiseWithResolvers<void>;
   readonly workerDone: PromiseWithResolvers<void>;
+  readonly captureDone: PromiseWithResolvers<void>;
+  readonly grantAborter: AbortController;
   readonly settled: Promise<void>;
   readonly markSettled: () => void;
-  readonly deadline: ReturnType<typeof setTimeout>;
   captureSent: boolean;
   workerFinished: boolean;
   result: BackupVerificationResult | undefined;
@@ -174,17 +179,17 @@ function backupWorkerOptions(pooled: boolean): WorkerOptions {
 }
 
 function armBackupExecutionDeadline(
-  worker: Pick<ScheduleBackupWorkerLike, "terminate">,
   executionLimitMs: number,
-  onTimeout: (timeoutError: Error) => boolean,
+  onTimeout: (timeoutError: Error) => Pick<ScheduleBackupWorkerLike, "terminate"> | null,
   onTerminateError: (error: Error) => void,
 ): ReturnType<typeof setTimeout> {
   const deadline = setTimeout(() => {
     const timeoutError = new Error(`backup worker exceeded ${executionLimitMs}ms execution limit`);
-    if (!onTimeout(timeoutError)) return;
+    const activeWorker = onTimeout(timeoutError);
+    if (!activeWorker) return;
     // Reject capture only after exit: releasing the writer while a worker can still
     // copy live source would let a later capture overlap an abandoned executor.
-    void worker.terminate().catch((error: unknown) => {
+    void activeWorker.terminate().catch((error: unknown) => {
       onTerminateError(error instanceof Error ? error : new Error(String(error)));
     });
   }, executionLimitMs);
@@ -243,6 +248,10 @@ export function createScheduleBackupWorkerPool(options?: {
     job.workerFinished = true;
     job.prepared.reject(job.failure);
     job.captured.reject(job.failure);
+    if (!job.captureSent) {
+      job.grantAborter.abort(job.failure);
+      job.captureDone.resolve();
+    }
     job.workerDone.resolve();
   };
 
@@ -298,29 +307,34 @@ export function createScheduleBackupWorkerPool(options?: {
   const pump = (): void => {
     if (inFlight !== null || queue.length === 0 || closing !== null) return;
     clearIdleTimer();
-    const job = queue.shift()!;
+    let job: QueuedBackupJob | undefined;
+    while (queue.length > 0) {
+      const candidate = queue.shift()!;
+      if (candidate.finished) continue;
+      if (Date.now() >= candidate.expiresAt) {
+        if (candidate.deadline !== null) {
+          clearTimeout(candidate.deadline);
+          candidate.deadline = null;
+        }
+        candidate.finished = true;
+        candidate.reject(new Error(`backup worker exceeded ${candidate.executionLimitMs}ms execution limit`));
+        continue;
+      }
+      job = candidate;
+      break;
+    }
+    if (!job) {
+      armIdleEviction();
+      return;
+    }
     const current = ensureWorker();
     const id = ++nextRequestId;
     const prepared = Promise.withResolvers<void>();
     const captured = Promise.withResolvers<void>();
     const workerDone = Promise.withResolvers<void>();
+    const captureDone = Promise.withResolvers<void>();
+    const grantAborter = new AbortController();
     const settled = Promise.withResolvers<void>();
-    const deadline = armBackupExecutionDeadline(
-      current,
-      job.executionLimitMs,
-      (timeoutError) => {
-        if (inFlight !== jobState) return false;
-        jobState.failure = timeoutError;
-        if (worker === current) {
-          clearIdleTimer();
-          worker = null;
-        }
-        return true;
-      },
-      (error) => {
-        handleWorkerTerminated(current, error);
-      },
-    );
 
     const jobState: InFlightBackupJob = {
       id,
@@ -328,14 +342,16 @@ export function createScheduleBackupWorkerPool(options?: {
       prepared,
       captured,
       workerDone,
+      captureDone,
+      grantAborter,
       settled: settled.promise,
       markSettled: settled.resolve,
-      deadline,
       captureSent: false,
       workerFinished: false,
       result: undefined,
       failure: undefined,
     };
+    job.active = jobState;
     inFlight = jobState;
     current.ref?.();
 
@@ -345,23 +361,36 @@ export function createScheduleBackupWorkerPool(options?: {
         jobState.captureSent = true;
         current.postMessage({ id, kind: "capture" } satisfies BackupWorkerInbound);
         return captured.promise;
-      }),
+      }, grantAborter.signal),
     );
     void capture.then(
-      () => undefined,
+      () => {
+        jobState.captureDone.resolve();
+      },
       (error: unknown) => {
         const normalized = error instanceof Error ? error : new Error(String(error));
         if (!jobState.failure) jobState.failure = normalized;
         if (!jobState.captureSent && !jobState.workerFinished && worker === current) {
           current.postMessage({ id, kind: "abort" } satisfies BackupWorkerInbound);
         }
+        jobState.captureDone.resolve();
       },
     );
 
     current.postMessage({ id, kind: "run", input: job.input } satisfies BackupWorkerInbound);
 
-    void Promise.allSettled([capture, prepared.promise, captured.promise, workerDone.promise]).then(() => {
-      clearTimeout(jobState.deadline);
+    void Promise.allSettled([
+      jobState.captureDone.promise,
+      prepared.promise,
+      captured.promise,
+      workerDone.promise,
+    ]).then(() => {
+      if (job.deadline !== null) {
+        clearTimeout(job.deadline);
+        job.deadline = null;
+      }
+      job.finished = true;
+      job.active = null;
       if (inFlight === jobState) inFlight = null;
       if (jobState.failure) job.reject(jobState.failure);
       else if (jobState.result !== undefined) job.resolve(jobState.result);
@@ -378,21 +407,69 @@ export function createScheduleBackupWorkerPool(options?: {
       runSnapshot,
       executionLimitMs = DEFAULT_BACKUP_EXECUTION_LIMIT_MS,
     ): Promise<BackupVerificationResult> {
-      const enqueueBackup = (): Promise<BackupVerificationResult> =>
-        new Promise<BackupVerificationResult>((resolve, reject) => {
-          queue.push({ input, runSnapshot, executionLimitMs, resolve, reject });
+      return new Promise<BackupVerificationResult>((resolve, reject) => {
+        const job: QueuedBackupJob = {
+          input,
+          runSnapshot,
+          executionLimitMs,
+          expiresAt: Date.now() + executionLimitMs,
+          resolve,
+          reject,
+          deadline: null,
+          active: null,
+          finished: false,
+        };
+        job.deadline = armBackupExecutionDeadline(
+          executionLimitMs,
+          (timeoutError) => {
+            if (job.finished) return null;
+            const active = job.active;
+            if (active === null) {
+              job.finished = true;
+              job.deadline = null;
+              const index = queue.indexOf(job);
+              if (index >= 0) queue.splice(index, 1);
+              job.reject(timeoutError);
+              return null;
+            }
+            if (inFlight !== active || active.workerFinished) return null;
+            if (!active.failure) active.failure = timeoutError;
+            if (worker === active.worker) {
+              clearIdleTimer();
+              worker = null;
+            }
+            if (!active.captureSent) {
+              active.grantAborter.abort(active.failure);
+            }
+            return active.worker;
+          },
+          (error) => {
+            if (job.active) handleWorkerTerminated(job.active.worker, error);
+          },
+        );
+        const enqueueBackup = (): void => {
+          if (job.finished) return;
+          queue.push(job);
           pump();
-        });
-      return closing ? closing.then(enqueueBackup) : enqueueBackup();
+        };
+        if (closing) void closing.then(enqueueBackup);
+        else enqueueBackup();
+      });
     },
     close(): Promise<void> {
       if (closing) return closing;
       closing = (async () => {
         clearIdleTimer();
         while (queue.length > 0) {
+          const queued = queue.shift()!;
+          if (queued.deadline !== null) {
+            clearTimeout(queued.deadline);
+            queued.deadline = null;
+          }
+          queued.finished = true;
           const closedError = new Error("schedule backup worker pool closed") as Error & { code?: string };
           closedError.code = "schedule_backup_pool_closed";
-          queue.shift()!.reject(closedError);
+          queued.reject(closedError);
         }
         if (inFlight !== null) await inFlight.settled;
         const current = worker;
@@ -461,9 +538,24 @@ export function attachScheduleBackupHostBridge(
     void pool
       .executeBackup(
         input,
-        (work) => {
+        (work, signal) => {
           if (hostExited) return Promise.reject(new Error("RepoOrchestrationWorker exited during schedule backup"));
+          if (signal?.aborted) {
+            const reason = signal.reason;
+            return Promise.reject(reason instanceof Error ? reason : new Error(String(reason ?? "backup aborted")));
+          }
           const captureGranted = Promise.withResolvers<void>();
+          let grantAccepted = false;
+          const onAbort = (): void => {
+            if (activeSnapshots.get(jobId) === captureGranted) {
+              mapDelete.call(activeSnapshots, jobId);
+            }
+            const reason = signal?.reason;
+            captureGranted.reject(
+              reason instanceof Error ? reason : new Error(String(reason ?? "backup capture aborted")),
+            );
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
           activeSnapshots.set(jobId, captureGranted);
           host.postMessage({
             schema: SCHEDULE_BACKUP_BRIDGE_SCHEMA,
@@ -471,7 +563,11 @@ export function attachScheduleBackupHostBridge(
             jobId,
           } satisfies ScheduleBackupBridgeHostMessage);
           return captureGranted.promise
-            .then(() => work())
+            .then(() => {
+              signal?.removeEventListener("abort", onAbort);
+              grantAccepted = true;
+              return work();
+            })
             .then(
               (value) => {
                 if (!hostExited) {
@@ -484,7 +580,11 @@ export function attachScheduleBackupHostBridge(
                 return value;
               },
               (error: unknown) => {
-                if (!hostExited) {
+                signal?.removeEventListener("abort", onAbort);
+                if (activeSnapshots.get(jobId) === captureGranted) {
+                  mapDelete.call(activeSnapshots, jobId);
+                }
+                if (!hostExited && grantAccepted) {
                   host.postMessage({
                     schema: SCHEDULE_BACKUP_BRIDGE_SCHEMA,
                     kind: "captured",
@@ -543,6 +643,7 @@ export function createScheduleBackupBridgeRunner(port: Pick<MessagePort, "on" | 
       readonly runSnapshot: <T>(work: () => T | PromiseLike<T>) => Promise<T>;
       captured: PromiseWithResolvers<void> | null;
       capturedSettled: boolean;
+      terminalError: Error | null;
       readonly resolve: (result: BackupVerificationResult) => void;
       readonly reject: (error: Error) => void;
     }
@@ -555,6 +656,9 @@ export function createScheduleBackupBridgeRunner(port: Pick<MessagePort, "on" | 
     if (message.kind === "prepared") {
       void job
         .runSnapshot(async () => {
+          if (job.capturedSettled) {
+            throw job.terminalError ?? new Error("schedule backup ended before capture started");
+          }
           const captured = Promise.withResolvers<void>();
           job.captured = captured;
           port.postMessage({
@@ -585,25 +689,26 @@ export function createScheduleBackupBridgeRunner(port: Pick<MessagePort, "on" | 
       return;
     }
     mapDelete.call(jobs, message.jobId);
+    const terminalError =
+      message.kind === "error"
+        ? deserializeBackupError(message.error)
+        : new Error("schedule backup ended before capture settled");
     if (!job.capturedSettled) {
       job.capturedSettled = true;
+      job.terminalError = terminalError;
       if (job.captured) {
-        job.captured.reject(
-          message.kind === "error"
-            ? deserializeBackupError(message.error)
-            : new Error("schedule backup ended before capture settled"),
-        );
+        job.captured.reject(terminalError);
       }
     }
     if (message.kind === "result") job.resolve(message.result);
-    else job.reject(deserializeBackupError(message.error));
+    else job.reject(terminalError);
   };
   port.on("message", listener);
   return {
     executeBackup: (input, runSnapshot, executionLimitMs = DEFAULT_BACKUP_EXECUTION_LIMIT_MS) =>
       new Promise<BackupVerificationResult>((resolve, reject) => {
         const jobId = randomUUID();
-        jobs.set(jobId, { runSnapshot, captured: null, capturedSettled: false, resolve, reject });
+        jobs.set(jobId, { runSnapshot, captured: null, capturedSettled: false, terminalError: null, resolve, reject });
         port.postMessage({
           schema: SCHEDULE_BACKUP_BRIDGE_SCHEMA,
           kind: "start",
@@ -617,6 +722,7 @@ export function createScheduleBackupBridgeRunner(port: Pick<MessagePort, "on" | 
         const closedError = new Error("schedule backup bridge closed");
         if (!job.capturedSettled) {
           job.capturedSettled = true;
+          job.terminalError = closedError;
           job.captured?.reject(closedError);
         }
         job.reject(closedError);
@@ -687,11 +793,10 @@ export function finishLedgerBackup(
     fail(failure ?? new Error(`backup worker exited ${code} without a result`));
   });
   const deadline = armBackupExecutionDeadline(
-    worker,
     executionLimitMs,
     (timeoutError) => {
       failure = timeoutError;
-      return true;
+      return worker;
     },
     fail,
   );
