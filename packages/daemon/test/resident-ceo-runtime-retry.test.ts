@@ -310,6 +310,7 @@ async function setupRetryHarness(
   return {
     personId,
     repoId,
+    rootDir,
     controller,
     svc,
     initialAuth,
@@ -816,5 +817,310 @@ describe("resident-ceo-runtime bounded provider_fault retry", () => {
     const settled = await livePromise;
     assert.equal(settled.delegation.status, "cancelled");
     assert.equal(h.spawned.length, 2, "must not spawn attempt 3 after cancellation");
+  });
+
+  test("Negative 3a: plain ha ceo stop while delegation retry attempt 2 is active cancels retry 2 before returning and suppresses a late succeeded result", async (t) => {
+    const retry2Started = deferred<void>();
+    const lateSuccess = deferred<ReturnType<typeof makeSessionResult>>();
+
+    const h = await setupRetryHarness(t, {
+      name: "neg3a-plain-stop-delegation-late-success",
+      providerFaultRetry: {
+        backoffMs: () => 0,
+      },
+      awaitSession: async (sid) => {
+        if (sid === "rt-ceo-1") {
+          return makeSessionResult(sid, {
+            outcome: "failed",
+            classification: "provider_fault",
+            reason: 'Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+          });
+        }
+        assert.equal(sid, "rt-ceo-2");
+        retry2Started.resolve();
+        return lateSuccess.promise;
+      },
+    });
+
+    const liveOutcome = Promise.allSettled([
+      h.svc.submitDelegation(
+        h.personId,
+        {
+          external: true,
+          callerId: "lab-runner",
+          callerKind: "agent",
+          idempotencyKey: "plain-stop-retry2",
+          message: "Create task unless stopped",
+          prompt: "Create task unless stopped",
+        },
+        h.repoId,
+      ),
+    ]);
+    await retry2Started.promise;
+
+    // Plain ha ceo stop (no --delegation-id) from a separate RPC service instance.
+    const stoppedProfile = await h.controller.service(h.repoId, h.initialAuth as never).stop(h.personId, h.repoId);
+    assert.equal(stoppedProfile.status, "stopped");
+    assert.deepEqual(
+      h.cancelledSessions.map((entry) => entry.runtimeSessionId),
+      ["rt-ceo-2"],
+      "plain stop must cancel the active retry session before returning",
+    );
+
+    // Deliver a late succeeded result with both reply and Tier 1 action AFTER stop returned.
+    lateSuccess.resolve(
+      makeSessionResult("rt-ceo-2", {
+        outcome: "succeeded",
+        text: JSON.stringify({
+          reply: "Late reply that must be suppressed after stop.",
+          actions: [
+            {
+              action: "propose_task",
+              title: "Late task after stop",
+              workId: "task_work_1",
+              prompt: "Must never be created",
+              rationale: "Late success after plain stop",
+            },
+          ],
+        }),
+      }),
+    );
+
+    const [settled] = await liveOutcome;
+    assert.equal(settled.status, "rejected", "stopped delegation wake must reject instead of consuming late success");
+    assert.equal((settled.reason as { code?: string }).code, "resident_ceo_stopped");
+    assert.equal(h.runActions.length, 0, "no actions may execute from a late succeeded result after stop");
+    assert.equal(h.spawned.length, 2, "must not spawn attempt 3 after stop");
+
+    const finalProfile = await h.controller.profiles(h.repoId, h.initialAuth as never).read(h.personId);
+    assert.equal(finalProfile?.status, "stopped");
+    assert.equal((finalProfile?.proposals ?? []).length, 0, "no proposals may be recorded after stop");
+    const finalDelegation = finalProfile?.delegations?.find((entry) => entry.idempotencyKey === "plain-stop-retry2");
+    assert.equal(finalDelegation?.status, "failed");
+    assert.equal(finalDelegation?.delivery, null);
+  });
+
+  test("Negative 3b: plain ha ceo stop while peer-request retry attempt 2 is active cancels retry 2 and suppresses late peer reply and actions", async (t) => {
+    const retry2Started = deferred<void>();
+    const lateSuccess = deferred<ReturnType<typeof makeSessionResult>>();
+
+    const h = await setupRetryHarness(t, {
+      name: "neg3b-plain-stop-peer-late-success",
+      providerFaultRetry: {
+        backoffMs: () => 0,
+      },
+      awaitSession: async (sid) => {
+        if (sid === "rt-ceo-1") {
+          return makeSessionResult(sid, {
+            outcome: "failed",
+            classification: "provider_fault",
+            reason: "502 Bad Gateway",
+          });
+        }
+        assert.equal(sid, "rt-ceo-2");
+        retry2Started.resolve();
+        return lateSuccess.promise;
+      },
+    });
+
+    const wakeOutcome = Promise.allSettled([
+      h.svc.wake(h.personId, "peer-request", "Respond to peer request", "peer_req_stop_1", h.repoId, {
+        fromPersonId: "lab-runner",
+        peerSummary: "Peer request",
+        requestText: "Please handle this",
+      }),
+    ]);
+    await retry2Started.promise;
+
+    const stoppedProfile = await h.controller.service(h.repoId, h.initialAuth as never).stop(h.personId, h.repoId);
+    assert.equal(stoppedProfile.status, "stopped");
+    assert.deepEqual(
+      h.cancelledSessions.map((entry) => entry.runtimeSessionId),
+      ["rt-ceo-2"],
+      "plain stop must cancel active peer-request retry session before returning",
+    );
+
+    lateSuccess.resolve(
+      makeSessionResult("rt-ceo-2", {
+        outcome: "succeeded",
+        text: JSON.stringify({
+          reply: "Late peer reply that must be suppressed.",
+          actions: [
+            {
+              action: "propose_task",
+              title: "Late peer task",
+              workId: "task_work_1",
+              prompt: "Must never be created",
+              rationale: "Late peer success after stop",
+            },
+          ],
+        }),
+      }),
+    );
+
+    const [settled] = await wakeOutcome;
+    assert.equal(settled.status, "rejected", "stopped peer wake must reject instead of replying");
+    assert.equal((settled.reason as { code?: string }).code, "resident_ceo_stopped");
+    assert.equal(h.runActions.length, 0, "no peer-reply or task-create action may run after stop");
+    assert.equal(h.spawned.length, 2);
+
+    const finalProfile = await h.controller.profiles(h.repoId, h.initialAuth as never).read(h.personId);
+    assert.equal(finalProfile?.status, "stopped");
+    assert.equal((finalProfile?.proposals ?? []).length, 0);
+  });
+
+  test("Negative 3c: targeted delegation cancel racing with a late succeeded retry 2 preserves cancelledChildRuntimeSessionIds and suppresses actions", async (t) => {
+    const retry2Started = deferred<void>();
+    const lateSuccess = deferred<ReturnType<typeof makeSessionResult>>();
+
+    const h = await setupRetryHarness(t, {
+      name: "neg3c-targeted-cancel-late-success",
+      providerFaultRetry: {
+        backoffMs: () => 0,
+      },
+      awaitSession: async (sid) => {
+        if (sid === "rt-ceo-1") {
+          return makeSessionResult(sid, {
+            outcome: "failed",
+            classification: "provider_fault",
+            reason: "ECONNRESET",
+          });
+        }
+        assert.equal(sid, "rt-ceo-2");
+        retry2Started.resolve();
+        return lateSuccess.promise;
+      },
+    });
+
+    const livePromise = h.svc.submitDelegation(
+      h.personId,
+      {
+        external: true,
+        callerId: "lab-runner",
+        callerKind: "agent",
+        idempotencyKey: "targeted-cancel-late-success",
+        message: "Race targeted cancel with late success",
+        prompt: "Race targeted cancel with late success",
+      },
+      h.repoId,
+    );
+    await retry2Started.promise;
+
+    const profile = await h.controller.profiles(h.repoId, h.initialAuth as never).read(h.personId);
+    const record = profile?.delegations?.[0];
+    assert.ok(record);
+
+    const proof = await h.controller
+      .service(h.repoId, h.initialAuth as never)
+      .cancelDelegation(h.personId, record.delegationId, "targeted stop racing late success", h.repoId);
+    assert.equal(proof.status, "cancelled");
+    assert.equal(proof.quiescent, true, JSON.stringify(proof));
+    assert.deepEqual(proof.cancelledChildRuntimeSessionIds, ["rt-ceo-2"]);
+
+    // Late succeeded settlement arrives AFTER cancelDelegation returned.
+    lateSuccess.resolve(
+      makeSessionResult("rt-ceo-2", {
+        outcome: "succeeded",
+        text: JSON.stringify({
+          reply: "Late reply after targeted cancel.",
+          actions: [
+            {
+              action: "propose_task",
+              title: "Late task after targeted cancel",
+              workId: "task_work_1",
+              prompt: "Must never be created",
+              rationale: "Late success after targeted cancel",
+            },
+          ],
+        }),
+      }),
+    );
+
+    const settled = await livePromise;
+    assert.equal(settled.delegation.status, "cancelled");
+    assert.equal(settled.response, null);
+    assert.equal(h.runActions.length, 0, "late succeeded result must not execute actions after targeted cancel");
+    assert.equal(h.spawned.length, 2);
+  });
+
+  test("Negative 3d: late succeeded retry 2 arriving after an out-of-band profile stop is rejected by post-settlement ensureWakeActive before actions run", async (t) => {
+    const retry2Started = deferred<void>();
+    const lateSuccess = deferred<ReturnType<typeof makeSessionResult>>();
+
+    const h = await setupRetryHarness(t, {
+      name: "neg3d-out-of-band-stop-late-success",
+      providerFaultRetry: {
+        backoffMs: () => 0,
+      },
+      awaitSession: async (sid) => {
+        if (sid === "rt-ceo-1") {
+          return makeSessionResult(sid, {
+            outcome: "failed",
+            classification: "provider_fault",
+            reason: "503 Service Unavailable",
+          });
+        }
+        assert.equal(sid, "rt-ceo-2");
+        retry2Started.resolve();
+        return lateSuccess.promise;
+      },
+    });
+
+    const liveOutcome = Promise.allSettled([
+      h.svc.submitDelegation(
+        h.personId,
+        {
+          external: true,
+          callerId: "lab-runner",
+          callerKind: "agent",
+          idempotencyKey: "oob-stop-late-success",
+          message: "Out-of-band stop race",
+          prompt: "Out-of-band stop race",
+        },
+        h.repoId,
+      ),
+    ]);
+    await retry2Started.promise;
+
+    // Persist status="stopped" directly to local settings without triggering in-memory abort,
+    // exercising the post-settlement ensureWakeActive() gate when a late succeeded result lands.
+    const current = await h.controller.profiles(h.repoId, h.initialAuth as never).read(h.personId);
+    assert.ok(current);
+    const stoppedProfile = { ...current, status: "stopped" as const, updatedAt: "2026-12-16T08:05:00.000Z" };
+    const layout = resolveHarnessLayout(h.rootDir);
+    writeFileSync(
+      layout.settingsLocalPath,
+      serializeLocalSettings(
+        localSettings({ residentCeoProfilesJson: JSON.stringify({ [h.personId]: stoppedProfile }) }),
+      ),
+    );
+
+    lateSuccess.resolve(
+      makeSessionResult("rt-ceo-2", {
+        outcome: "succeeded",
+        text: JSON.stringify({
+          reply: "Late reply after out-of-band stop.",
+          actions: [
+            {
+              action: "propose_task",
+              title: "Should be blocked post-settlement",
+              workId: "task_work_1",
+              prompt: "Must never be created",
+              rationale: "Out-of-band stop race",
+            },
+          ],
+        }),
+      }),
+    );
+
+    const [settled] = await liveOutcome;
+    assert.equal(settled.status, "rejected");
+    assert.equal((settled.reason as { code?: string }).code, "resident_ceo_stopped");
+    assert.equal(
+      h.runActions.length,
+      0,
+      "post-settlement ensureWakeActive must suppress actions when profile is stopped",
+    );
+    assert.equal(h.spawned.length, 2);
   });
 });
