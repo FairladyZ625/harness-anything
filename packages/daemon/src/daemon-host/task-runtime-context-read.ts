@@ -7,7 +7,7 @@ import { assembleTaskCausalContext } from "./dispatch-causal-context.ts";
 import { makeWorkspaceGitHistoryPort } from "./repo-cell-trace-view.ts";
 import { openTaskWorktreeBinding, presetSnapshotReader, taskWorkspaceView } from "./task-worktree.ts";
 import { latestRuntimeContinuationSeed } from "./runtime-continuation-context.ts";
-import { assignmentFromRelations } from "./entity-assignment-runtime.ts";
+import { readTaskReadBasis } from "@harness-anything/application/internal/task-read-set-service.ts";
 import { taskReviewerNote } from "./runtime-spawn-mission.ts";
 
 /** Runtime preparation reads the same task context at the selected center or replica cut. The
@@ -24,10 +24,10 @@ export function readTaskRuntimeContext(
   // that rollup walks the task's subtree on PostgreSQL (G38 read side).
   const read = projection.read(taskId, false, false),
     task = read.snapshot.task,
+    basis = readTaskReadBasis(projection, taskId),
+    readPreset = presetSnapshotReader(projection),
     snapshot: typeof read.snapshot =
-      task == null
-        ? read.snapshot
-        : { ...read.snapshot, task: { ...task, assignment: assignmentFromRelations(projection, `task/${taskId}`) } };
+      task == null ? read.snapshot : { ...read.snapshot, task: { ...task, assignment: basis.assignment } };
   const executionIds = read.snapshot.executions.map(({ executionId }) => executionId);
   return {
     schema: "task-runtime-context-read/v3" as const,
@@ -37,29 +37,24 @@ export function readTaskRuntimeContext(
       projection,
       taskId,
       taskRead: read,
+      basis,
       gitHistory: makeWorkspaceGitHistoryPort(rootDir, true),
     }),
     riskTier: task?.metadata?.riskTier ?? null,
     riskTierFlowVersion: task?.metadata?.riskTierFlowVersion ?? null,
     profileId: task?.metadata?.profileId ?? null,
-    worktree: openTaskWorktreeBinding(task, presetSnapshotReader(projection)),
-    continuationContext: latestRuntimeContinuationSeed(
-      projection,
-      taskId,
-      executionIds,
-      excludeDispatchId,
-      read.packagePath,
-    ),
+    worktree: openTaskWorktreeBinding(task, readPreset),
+    continuationContext: latestRuntimeContinuationSeed(projection, taskId, executionIds, excludeDispatchId, read),
     // The same note every local worker mission carries, served to an edge that has no settings projection.
     reviewerNote: taskReviewerNote(projection, snapshot),
-    escalationContext: renderTaskEscalations(readTaskEscalations(projection, taskId)),
+    escalationContext: renderTaskEscalations(readTaskEscalations(projection, taskId, basis.ancestry.packagePath, read)),
     snapshot: {
       ...snapshot,
       workspace: taskWorkspaceView(
         rootDir,
         task,
         read.packagePath,
-        presetSnapshotReader(projection),
+        readPreset,
         resolveHarnessLayout(rootDir).authoredRoot,
       ),
     },

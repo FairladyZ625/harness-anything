@@ -129,6 +129,9 @@ export interface PgTaskProjectionSource
     ...args: Parameters<TaskProjectionQueries["readRuntimeSessionEventsByType"]>
   ) => Promise<ReturnType<TaskProjectionQueries["readRuntimeSessionEventsByType"]>>;
   readonly readEventList: (query: EventListQuery) => Promise<EventListPage>;
+  readonly readEventWitnessBatch: (
+    revisions: readonly number[],
+  ) => Promise<readonly ReturnType<TaskProjectionQueries["readEventWitness"]>[]>;
   readonly readEventWitness: (revision: number) => Promise<ReturnType<TaskProjectionQueries["readEventWitness"]>>;
   readonly readEventSummaries: (
     ...args: Parameters<TaskProjectionQueries["readEventSummaries"]>

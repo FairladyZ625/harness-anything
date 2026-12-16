@@ -11,9 +11,10 @@ function fixture(states: string[] = ["in_effect"], relationState = "active", anc
   return {
     readCut: () => cut,
     readTaskIndex: () => ({ ...cut, rows: [] }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut,
       rows: states.map((_, index) => ({
+        relationType: "derives",
         sourceRef: `decision/dec_${index}/${anchor}`,
         targetRef: "task/task_leaf",
         state: relationState,
@@ -28,10 +29,10 @@ function fixture(states: string[] = ["in_effect"], relationState = "active", anc
         title: `Current contract ${index}`,
         question: "",
         chosen: [{ id: "CH1", text: "Replace the owner-person binding", rationale: "Independent machine identity" }],
+        relations: [],
         claims: [{ id: "C1", text: "Preserve authenticated provenance", loadBearing: true }],
       })),
     }),
-    readRelationQuery: () => ({ ...cut, rows: [] }),
     searchFacts: () => ({ ...cut, facts: [] }),
   } as unknown as TaskProjection;
 }

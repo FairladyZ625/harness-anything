@@ -39,6 +39,7 @@ export type PgValueQueries = AsyncQueries<
   | "readLatestLeaseIntervalForExecution"
   | "readLatestLeaseInterval"
   | "readDocumentMetadata"
+  | "readDocumentMetadataBatch"
   | "readDocument"
   | "readDocumentBatch"
   | "readDocumentHistory"
@@ -119,6 +120,21 @@ export function pgValueQueries(options: PgTaskProjectionSourceOptions): PgValueQ
         { code: "projection_pending" },
       );
   };
+  const readDocumentMetadataBatch: PgValueQueries["readDocumentMetadataBatch"] = (paths) =>
+    read(async (client) => {
+      const cut = await readCutInTransaction(client, scope, readers, repoId),
+        rows = await client.query<{ entity_id: string; workspace_revision: string }>(
+          `SELECT entity_id, workspace_revision FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+           AND model IN ('document','document-history') AND entity_id=ANY($4::text[]) AND owner_id=''
+           AND (cardinality($5::text[])=0 OR readers && $5::text[]) ORDER BY model DESC`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, [...new Set(paths)], readers],
+        ),
+        revisions = new Map(rows.rows.map((row) => [row.entity_id, Number(row.workspace_revision)]));
+      return paths.map((path) => ({
+        ...cut,
+        document: revisions.has(path) ? { path, workspaceRevision: revisions.get(path)! } : null,
+      }));
+    });
   return {
     listEntities: (kind, withAttribution, limit) =>
       read(async (client) => {
@@ -231,21 +247,8 @@ export function pgValueQueries(options: PgTaskProjectionSourceOptions): PgValueQ
         ...(await readCutInTransaction(client, scope, readers, repoId)),
         snapshot: await getPgProjectionValue(client, scope, "preset", id),
       })),
-    readDocumentMetadata: (path) =>
-      read(async (client) => {
-        const cut = await readCutInTransaction(client, scope, readers, repoId),
-          row = await client.query<{ entity_id: string; workspace_revision: string }>(
-            `SELECT entity_id, workspace_revision FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model IN ('document','document-history') AND entity_id=$4 AND owner_id=''
-           AND (cardinality($5::text[])=0 OR readers && $5::text[])`,
-            [scope.tenantId, scope.projectId, scope.policyEpoch, path, readers],
-          );
-        return {
-          ...cut,
-          document: row.rows[0]
-            ? { path: row.rows[0].entity_id, workspaceRevision: Number(row.rows[0].workspace_revision) }
-            : null,
-        };
-      }),
+    readDocumentMetadata: async (path) => (await readDocumentMetadataBatch([path]))[0]!,
+    readDocumentMetadataBatch,
     readDocument: (path) =>
       read(async (client) => ({
         ...(await readCutInTransaction(client, scope, readers, repoId)),

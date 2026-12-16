@@ -137,3 +137,35 @@ test("the canonical dispatch archive preserves the question when the working rul
   assert.equal(record.answer, "Keep it");
   assert.equal(record.questionPath, archivePath);
 });
+
+test("batch rulings use one witness read for current answers and reject mixed cuts", () => {
+  const f = fixture();
+  f.add(1, "Why?", "Old", 20);
+  f.add(2, "When?", "Now", 30);
+  f.add(3, "Why?", "New", 40);
+  const cut = { status: "ready", watermark: 40, sourceRevision: 40 };
+  let batches = 0,
+    revision = 40;
+  const projection = {
+    readDocuments: () => ({ ...cut, documents: [...f.documents.keys()].map((path) => ({ path })) }),
+    readDocumentBatch: (paths: string[]) => {
+      batches++;
+      return paths.map((path) => ({ ...cut, watermark: revision, document: f.documents.get(path) }));
+    },
+    readEventWitnessBatch: (revisions: number[]) => {
+      assert.deepEqual(revisions, [30, 40]);
+      return [{ actor }, null];
+    },
+  } as never;
+  const read = () => readTaskEscalations(projection, taskId, packagePath);
+  assert.deepEqual(
+    read().map((result) => [result.answer, result.actor]),
+    [
+      ["Now", actor],
+      ["New", null],
+    ],
+  );
+  assert.equal(batches, 1);
+  revision++;
+  assert.throws(read, /multiple event projection cuts/u);
+});

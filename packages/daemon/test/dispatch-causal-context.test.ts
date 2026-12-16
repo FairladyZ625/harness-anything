@@ -12,10 +12,22 @@ import {
 
 const cut = (revision = 1) => ({ status: "ready" as const, watermark: revision, sourceRevision: revision });
 
+function evidence(decisionId: string, targets: readonly string[]) {
+  return targets.map((target, index) => ({
+    relation_id: `rel_f${index}`,
+    source: `decision/${decisionId}/C1`,
+    target,
+    type: "evidenced-by",
+    direction: "directed",
+    state: "active",
+  }));
+}
+
 function stub(overrides: Record<string, unknown> = {}): TaskProjection {
   const projection = {
     readCut: () => cut(),
     readTaskIndex: () => ({ ...cut(), rows: [] }),
+    // Passive Git trace still resolves incoming edges for other tasks named by commits.
     readTaskRelationsByTargets: () => ({ ...cut(), rows: [] }),
     readDecisions: () => ({ ...cut(), decisions: [] }),
     readRelationQuery: () => ({ ...cut(), rows: [] }),
@@ -97,7 +109,7 @@ test("the block carries work, decision, and fact refs at one cut", () => {
         },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -118,20 +130,8 @@ test("the block carries work, decision, and fact refs at one cut", () => {
           title: "Completion generalization",
           question: "How are receipts delivered?",
           chosen: [{ id: "CH1", text: "Declarative evidence set", rationale: "Verifiable without merge" }],
+          relations: evidence("dec_ABC", ["fact/F-0001"]),
           claims: [{ id: "C1", text: "submit supports artifact-only", loadBearing: true }],
-        },
-      ],
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: [
-        {
-          relationId: "rel_2",
-          sourceRef: "decision/dec_ABC/C1",
-          targetRef: "fact/F-0001",
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
         },
       ],
     }),
@@ -215,7 +215,7 @@ test("assembly is deterministic: same projection content renders byte-identical 
 
 test("archived facts leave the injected block while their edges stay canonical", () => {
   const projection = stub({
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -236,28 +236,8 @@ test("archived facts leave the injected block while their edges stay canonical",
           title: "Archive read face",
           question: "",
           chosen: [{ id: "CH1", text: "Archive events retire the document", rationale: "" }],
+          relations: evidence("dec_ABC", ["fact/F-ARCHIVE1", "fact/F-STANDING"]),
           claims: [{ id: "C1", text: "archived facts leave the injection", loadBearing: true }],
-        },
-      ],
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: [
-        {
-          relationId: "rel_2",
-          sourceRef: "decision/dec_ABC/C1",
-          targetRef: "fact/F-ARCHIVE1",
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
-        },
-        {
-          relationId: "rel_3",
-          sourceRef: "decision/dec_ABC/C1",
-          targetRef: "fact/F-STANDING",
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
         },
       ],
     }),
@@ -284,7 +264,7 @@ test("a cut advancing mid-read is rejected instead of serving a mixed view", () 
   let reads = 0;
   const projection = stub({
     readTaskIndex: () => ({ ...cut(++reads), rows: [] }),
-    readTaskRelationsByTargets: () => ({ ...cut(++reads), rows: [] }),
+    readRelationQuery: () => ({ ...cut(++reads), rows: [] }),
   });
   assert.throws(
     () => assembleTaskCausalContext({ projection, taskId: "task_x" }),
@@ -309,7 +289,7 @@ test("decision chosen, claims, question, fact statements, and titles render at f
         { taskId: "task_leaf", title: "Leaf", taskClass: "standard", parentTaskId: "task_mid" },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -330,20 +310,8 @@ test("decision chosen, claims, question, fact statements, and titles render at f
           title: long,
           question: long,
           chosen: [{ id: "CH1", text: long, rationale: long }],
+          relations: evidence("dec_FULL", ["fact/F-FULL"]),
           claims: [{ id: "C1", text: long, loadBearing: true }],
-        },
-      ],
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: [
-        {
-          relationId: "rel_2",
-          sourceRef: "decision/dec_FULL/C1",
-          targetRef: "fact/F-FULL",
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
         },
       ],
     }),
@@ -397,7 +365,7 @@ test("an over-budget neighborhood sheds whole facts from the far end and notes e
         { taskId: "task_leaf", title: "Leaf", taskClass: "standard", parentTaskId: "task_mid" },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -418,20 +386,13 @@ test("an over-budget neighborhood sheds whole facts from the far end and notes e
           title: "Budget decision",
           question: "Which layer sheds first?",
           chosen: [{ id: "CH1", text: "The one contract that derives this task", rationale: "Kept whole" }],
+          relations: evidence(
+            "dec_BUDGET",
+            [0, 1, 2, 3, 4].map((index) => `fact/F-${index}`),
+          ),
           claims: [{ id: "C1", text: "chosen clauses are never field-truncated", loadBearing: true }],
         },
       ],
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: [0, 1, 2, 3, 4].map((index) => ({
-        relationId: `rel_f${index}`,
-        sourceRef: "decision/dec_BUDGET/C1",
-        targetRef: `fact/F-${index}`,
-        relationType: "evidenced-by",
-        direction: "directed",
-        state: "active",
-      })),
     }),
     searchFacts: () => ({
       ...cut(),
@@ -482,7 +443,7 @@ test("a details-only shed at the byte ceiling keeps the close tag instead of cla
           { taskId: "task_leaf", title: "Leaf", taskClass: "standard", parentTaskId: "task_root", packagePath: null },
         ],
       }),
-      readTaskRelationsByTargets: () => ({
+      readRelationQuery: () => ({
         ...cut(),
         rows: [
           {
@@ -503,20 +464,13 @@ test("a details-only shed at the byte ceiling keeps the close tag instead of cla
             title: "Decision X",
             question: "Q?",
             chosen: [{ id: "CH1", text: "chosen", rationale: "why" }],
+            relations: evidence(
+              "dec_X",
+              facts.map((fact) => fact.ref),
+            ),
             claims: [{ id: "C1", text: "claim", loadBearing: true }],
           },
         ],
-      }),
-      readRelationQuery: () => ({
-        ...cut(),
-        rows: facts.map((fact) => ({
-          relationId: `rel_${fact.ref}`,
-          sourceRef: "decision/dec_X/C1",
-          targetRef: fact.ref,
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
-        })),
       }),
       searchFacts: () => ({ ...cut(), facts }),
     });
@@ -558,7 +512,7 @@ test("shed detail lines mark the root truncated while every kept line stays pars
         { taskId: "task_leaf", title: "Leaf", taskClass: "standard", parentTaskId: longParent },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: longDecisions.map((decisionId, index) => ({
         relationId: `rel_${index}`,
@@ -576,18 +530,8 @@ test("shed detail lines mark the root truncated while every kept line stays pars
         title: "Long-id decision",
         question: "Which lines survive?",
         chosen: [{ id: "CH1", text: "Greedy fit keeps identity first", rationale: "Refs stay queryable" }],
+        relations: decisionId === longDecisions[0] ? evidence(decisionId, longFacts) : [],
         claims: [{ id: "C1", text: "shed lines are whole lines", loadBearing: true }],
-      })),
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: longFacts.map((ref, index) => ({
-        relationId: `rel_f${index}`,
-        sourceRef: `decision/${longDecisions[0]}/C1`,
-        targetRef: ref,
-        relationType: "evidenced-by",
-        direction: "directed",
-        state: "active",
       })),
     }),
     searchFacts: () => ({
@@ -635,7 +579,7 @@ test("ASCII noise, long ids, and long source paths stay inside the byte budget",
         },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -656,20 +600,8 @@ test("ASCII noise, long ids, and long source paths stay inside the byte budget",
           title: noise,
           question: noise,
           chosen: [{ id: "CH1", text: noise, rationale: noise }],
+          relations: evidence(longId, ["fact/F-long"]),
           claims: [{ id: "C1", text: noise, loadBearing: true }],
-        },
-      ],
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: [
-        {
-          relationId: "rel_f",
-          sourceRef: `decision/${longId}/C1`,
-          targetRef: "fact/F-long",
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
         },
       ],
     }),
@@ -692,7 +624,7 @@ test("facts served with an observed commit name its first 8 hex and the record t
       ...cut(),
       rows: [{ taskId: "task_leaf", title: "Leaf", taskClass: "standard", parentTaskId: null }],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -713,20 +645,8 @@ test("facts served with an observed commit name its first 8 hex and the record t
           title: "Completion generalization",
           question: "",
           chosen: [{ id: "CH1", text: "Declarative evidence set" }],
+          relations: evidence("dec_ABC", ["fact/F-0001"]),
           claims: [{ id: "C1", text: "submit supports artifact-only", loadBearing: true }],
-        },
-      ],
-    }),
-    readRelationQuery: () => ({
-      ...cut(),
-      rows: [
-        {
-          relationId: "rel_2",
-          sourceRef: "decision/dec_ABC/C1",
-          targetRef: "fact/F-0001",
-          relationType: "evidenced-by",
-          direction: "directed",
-          state: "active",
         },
       ],
     }),
@@ -771,7 +691,7 @@ test("a block with no served facts carries no facts note", () => {
         { taskId: "task_leaf", title: "Leaf", taskClass: "standard", parentTaskId: "task_root", packagePath: null },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -792,11 +712,11 @@ test("a block with no served facts carries no facts note", () => {
           title: "Completion generalization",
           question: "",
           chosen: [{ id: "CH1", text: "Declarative evidence set" }],
+          relations: [],
           claims: [{ id: "C1", text: "submit supports artifact-only", loadBearing: true }],
         },
       ],
     }),
-    readRelationQuery: () => ({ ...cut(), rows: [] }),
     readDocuments: () => ({ ...cut(), documents: [] }),
     readDocument: () => ({ ...cut(), document: { body: "# Root\n\n## Goal\n\nShip.\n" } }),
   });
@@ -1474,7 +1394,7 @@ test("standing-policy channel enforces 1536B sub-budget deterministically and yi
         },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -1497,6 +1417,7 @@ test("standing-policy channel enforces 1536B sub-budget deterministically and yi
           question: "q",
           appliesTo: { modules: [], productLines: [] },
           chosen: [{ id: "CH1", text: "主干契约".repeat(580) }],
+          relations: [],
           claims: [{ id: "C1", text: "核心断言".repeat(15), loadBearing: true }],
           rejected: [],
         },
@@ -1594,7 +1515,7 @@ test("standing-policy channel matches metadata surfaces, productLines, wildcards
         },
       },
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -1618,6 +1539,7 @@ test("standing-policy channel matches metadata surfaces, productLines, wildcards
           appliesTo: { modules: [], productLines: ["platform-verticals"] },
           chosen: [{ id: "CH1", text: "Ship" }],
           rejected: [],
+          relations: [],
           claims: [],
         },
       ],
@@ -1897,7 +1819,7 @@ test("200 matching standing policies do not crowd out direct chosen clauses or c
         },
       ],
     }),
-    readTaskRelationsByTargets: () => ({
+    readRelationQuery: () => ({
       ...cut(),
       rows: [
         {
@@ -1920,6 +1842,7 @@ test("200 matching standing policies do not crowd out direct chosen clauses or c
           question: "q",
           appliesTo: { modules: [], productLines: [] },
           chosen: [{ id: "CH1", text: directChosenText }],
+          relations: [],
           claims: [{ id: "C1", text: "承重主张不得被低优先级引用挤出预算。", loadBearing: true }],
           rejected: [],
         },
