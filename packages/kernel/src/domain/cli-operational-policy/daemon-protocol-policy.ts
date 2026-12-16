@@ -6,7 +6,7 @@ export const daemonProtocolFleetPolicy = {
   ownerRef: "host",
   unit: "daemon protocol/client/transport/Fleet limits, retries, timeouts and concurrency",
   bounds:
-    "Keep the existing daemon protocol, client reconnect, transport admission, access receipt and Fleet frame/retry budgets exactly unchanged. Local replica object reuse runs at most 48 stat/link operations at once. Fleet overview node-owner directory lookups run at most 8 concurrent readNode requests.",
+    "Keep the existing daemon protocol, client reconnect, transport admission, access receipt and Fleet frame/retry budgets exactly unchanged. Local replica object reuse runs at most 48 stat/link operations at once. Fleet overview node-owner directory lookups run at most 8 concurrent readNode requests. Abandoned staged Fleet uploads expire after 1 hour (3,600,000 ms).",
   defaultValue: {
     access: { receiptListLimit: 200 },
     client: {
@@ -70,6 +70,7 @@ export const daemonProtocolFleetPolicy = {
       transferFailureRetryable: true,
       overviewLeasePageLimit: 500,
       uploadWindowLimit: 64,
+      stagedUploadTtlMs: 60 * 60 * 1_000,
       gitTimeoutMs: 10_000,
       gitFetchTimeoutMs: 30_000,
       taskWaitTimeoutMs: 60_000,

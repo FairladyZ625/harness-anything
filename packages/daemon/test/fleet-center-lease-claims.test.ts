@@ -1,15 +1,17 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
   discardOwnedClaims,
   reclaimConsumedClaims,
   type FleetLeaseClaimsContext,
 } from "../src/daemon-host/fleet/center-lease-claims.ts";
+import { createNodeSessionStatus } from "../src/daemon-host/fleet/node-session-status.ts";
 import { FleetFault, type State, type Upload } from "../src/daemon-host/fleet/center-types.ts";
 
 function blob(seed: string) {
@@ -312,7 +314,9 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
   uploads["other-node"] = stagedUpload("node-2", "repo-target", "other-node");
   uploads["other-repo"] = stagedUpload("node-1", "repo-other", "other-repo");
   uploads["stale-gen"] = stagedUpload("node-1", "repo-target", "stale-gen");
+  uploads["unlisted-gen"] = stagedUpload("node-1", "repo-target", "unlisted-gen");
   changes.push({ candidate: { ref: "doc-sync-claims/stale-gen" } });
+  changes.push({ candidate: { ref: "doc-sync-claims/unlisted-gen" } });
   expectedGenerations.set("stale-gen", 99);
   const harness = createClaimsHarness(t, uploads);
   for (let index = 0; index < 20; index += 1) {
@@ -321,6 +325,8 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
   }
   writeFileSync(path.join(harness.claimsDir, "stale-gen"), "claim");
   writeFileSync(path.join(harness.partsDir, "stale-gen.part"), "part");
+  writeFileSync(path.join(harness.claimsDir, "unlisted-gen"), "claim");
+  writeFileSync(path.join(harness.partsDir, "unlisted-gen.part"), "part");
 
   discardOwnedClaims(harness.context, "node-1", "repo-target", changes, expectedGenerations);
 
@@ -329,7 +335,12 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
     { repoId: "repo-target", child: "fleet-uploads" },
   ]);
   assert.equal(harness.persistCalls(), 1);
-  assert.deepEqual(Object.keys(harness.state.uploads).sort(), ["other-node", "other-repo", "stale-gen"]);
+  assert.deepEqual(Object.keys(harness.state.uploads).sort(), [
+    "other-node",
+    "other-repo",
+    "stale-gen",
+    "unlisted-gen",
+  ]);
   for (let index = 0; index < 20; index += 1) {
     assert.equal(existsSync(path.join(harness.claimsDir, `batch-${index}`)), false);
     assert.equal(existsSync(path.join(harness.partsDir, `batch-${index}.part`)), false);
@@ -337,6 +348,9 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
   assert.equal(existsSync(path.join(harness.claimsDir, "stale-gen")), true);
   assert.equal(existsSync(path.join(harness.partsDir, "stale-gen.part")), true);
   assert.equal(harness.claimGenerations["stale-gen"], 1);
+  assert.equal(existsSync(path.join(harness.claimsDir, "unlisted-gen")), true);
+  assert.equal(existsSync(path.join(harness.partsDir, "unlisted-gen.part")), true);
+  assert.equal(harness.claimGenerations["unlisted-gen"], 1);
 });
 
 test("discardOwnedClaims pins failed fleet-uploads resolution to one attempt per batch while still cleaning claims and metadata", (t) => {
@@ -372,4 +386,85 @@ test("discardOwnedClaims pins failed fleet-uploads resolution to one attempt per
   for (let index = 0; index < 5; index += 1) {
     assert.equal(existsSync(path.join(harness.claimsDir, `err-${index}`)), false);
   }
+});
+
+test("reclaimConsumedClaims expires abandoned staged uploads past stagedUploadTtlMs (including legacy mtime-only entries) while preserving fresh, receiving, and untracked files", (t) => {
+  const ttlMs = daemonProtocolFleetPolicy.defaultValue.fleet.stagedUploadTtlMs;
+  assert.equal(typeof ttlMs, "number", "daemonProtocolFleetPolicy must declare fleet.stagedUploadTtlMs");
+  const nowMs = Date.parse("2026-12-16T20:00:00.000Z");
+  const uploads: Record<string, Upload> = {
+    "expired-stamped": {
+      ...stagedUpload("node-1", "repo-target", "expired-stamped"),
+      stagedAt: new Date(nowMs - ttlMs - 1_000).toISOString(),
+    },
+    "fresh-stamped": {
+      ...stagedUpload("node-1", "repo-target", "fresh-stamped"),
+      stagedAt: new Date(nowMs - ttlMs + 60_000).toISOString(),
+    },
+    "expired-legacy": stagedUpload("node-2", "repo-target", "expired-legacy"),
+    "fresh-legacy": stagedUpload("node-2", "repo-target", "fresh-legacy"),
+    "receiving-old": pendingUpload("node-1", "repo-target", "receiving-old"),
+    "other-repo-expired": {
+      ...stagedUpload("node-1", "repo-other", "other-repo-expired"),
+      stagedAt: new Date(nowMs - ttlMs - 60_000).toISOString(),
+    },
+  };
+  const harness = createClaimsHarness(t, uploads);
+  (harness.context as { now?: () => string }).now = () => new Date(nowMs).toISOString();
+
+  for (const id of ["expired-stamped", "fresh-stamped", "expired-legacy", "fresh-legacy"]) {
+    writeFileSync(path.join(harness.claimsDir, id), "claim-bytes");
+    writeFileSync(path.join(harness.partsDir, `${id}.part`), "part-bytes");
+  }
+  // Legacy entries rely on file mtime when stagedAt is absent.
+  const oldDate = new Date(nowMs - ttlMs - 120_000);
+  const freshDate = new Date(nowMs - 30_000);
+  utimesSync(path.join(harness.claimsDir, "expired-legacy"), oldDate, oldDate);
+  utimesSync(path.join(harness.claimsDir, "fresh-legacy"), freshDate, freshDate);
+  // Untracked local doc-sync claim file must never be touched by Fleet reclaim.
+  writeFileSync(path.join(harness.claimsDir, "untracked-local-claim"), "local-only");
+  utimesSync(path.join(harness.claimsDir, "untracked-local-claim"), oldDate, oldDate);
+
+  reclaimConsumedClaims(harness.context, "repo-target");
+
+  assert.equal(harness.persistCalls(), 1, "expired sweep must persist once");
+  assert.deepEqual(Object.keys(harness.state.uploads).sort(), [
+    "fresh-legacy",
+    "fresh-stamped",
+    "other-repo-expired",
+    "receiving-old",
+  ]);
+  assert.equal(existsSync(path.join(harness.claimsDir, "expired-stamped")), false);
+  assert.equal(existsSync(path.join(harness.partsDir, "expired-stamped.part")), false);
+  assert.equal(existsSync(path.join(harness.claimsDir, "expired-legacy")), false);
+  assert.equal(existsSync(path.join(harness.partsDir, "expired-legacy.part")), false);
+  assert.equal(Object.hasOwn(harness.claimGenerations, "expired-stamped"), false);
+  assert.equal(Object.hasOwn(harness.claimGenerations, "expired-legacy"), false);
+  // Negative controls: fresh staged, active receiving, and untracked files stay untouched.
+  assert.equal(existsSync(path.join(harness.claimsDir, "fresh-stamped")), true);
+  assert.equal(existsSync(path.join(harness.claimsDir, "fresh-legacy")), true);
+  assert.equal(existsSync(path.join(harness.claimsDir, "untracked-local-claim")), true);
+  assert.equal(harness.claimGenerations["fresh-stamped"], 1);
+  assert.equal(harness.claimGenerations["fresh-legacy"], 1);
+});
+
+test("createNodeSessionStatus cleans orphaned node-sessions durable temp files on startup without touching live files", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-node-session-tmp-"));
+  t.after(() => removeTempRepository(root));
+  const liveFile = path.join(root, "node-sessions.json");
+  const orphanWithPid = path.join(root, "node-sessions.json.12345.11111111-2222-3333-4444-555555555555.tmp");
+  const orphanLegacy = path.join(root, "node-sessions.json.aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.tmp");
+  const unrelatedTmp = path.join(root, "other.json.12345.11111111-2222-3333-4444-555555555555.tmp");
+  writeFileSync(liveFile, "[]\n");
+  writeFileSync(orphanWithPid, "partial");
+  writeFileSync(orphanLegacy, "partial");
+  writeFileSync(unrelatedTmp, "keep");
+
+  const status = createNodeSessionStatus({ file: liveFile, now: () => "2026-12-16T20:00:00.000Z" });
+  status.close();
+
+  assert.equal(existsSync(liveFile), true);
+  assert.equal(existsSync(orphanWithPid), false, "pid-tagged node-sessions orphan tmp must be cleaned");
+  assert.equal(existsSync(orphanLegacy), false, "legacy uuid node-sessions orphan tmp must be cleaned");
+  assert.equal(existsSync(unrelatedTmp), true, "unrelated tmp file must not be removed");
 });

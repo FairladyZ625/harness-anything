@@ -1,4 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { isDurableTempFilePath, removeFileDurably } from "@harness-anything/storage";
 import { toAgentRuntimeInstanceView } from "../agent-entities.ts";
 import type { FleetRuntimeInstanceSummary } from "./command-protocol.ts";
 import { writeCenterDurableJsonAsync } from "./center-transport.ts";
@@ -51,6 +53,14 @@ export function createNodeSessionStatus(input: {
   readonly host?: object;
   readonly writeDurable?: (file: string, value: readonly FleetNodeSessionFact[]) => Promise<void>;
 }) {
+  const sessionDir = path.dirname(input.file);
+  const tempPrefix = `${path.basename(input.file)}.`;
+  if (existsSync(sessionDir)) {
+    for (const entry of readdirSync(sessionDir)) {
+      if (entry.startsWith(tempPrefix) && isDurableTempFilePath(entry))
+        removeFileDurably(path.join(sessionDir, entry), undefined, false);
+    }
+  }
   const rows = new Map<string, FleetNodeSessionFact>(
       (existsSync(input.file) ? (JSON.parse(readFileSync(input.file, "utf8")) as FleetNodeSessionFact[]) : []).map(
         (row) => [row.nodeId, row],

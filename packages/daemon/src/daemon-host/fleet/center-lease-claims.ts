@@ -44,6 +44,8 @@ export interface FleetLeaseClaimsContext {
   readonly persist: () => void;
   readonly FleetFault: typeof FleetFault;
   readonly safeLocal: (repoId: string, child: string) => string;
+  readonly now?: () => string;
+  readonly stagedUploadTtlMs?: number;
 }
 
 export function markClaimStaged(context: Pick<FleetLeaseClaimsContext, "claimGenerations">, uploadId: string): number {
@@ -69,19 +71,19 @@ function readExistingClaims(claimsDir: string): ReadonlySet<string> | false {
   }
 }
 
-function claimFileExists(claimPath: string): boolean {
+function claimFileMtimeMs(claimPath: string): number | false {
   try {
-    statSync(claimPath);
-    return true;
+    return statSync(claimPath).mtimeMs;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
     throw error;
   }
 }
 
-/** Consumption may have removed a claim before a crash persisted its metadata deletion.
- * Keep staged claims that still exist: they prove ownership and make finish replay idempotent.
- * Unfinished uploads are never reclaimed here, including a rename interrupted before persistence.
+/** Consumption may have removed a claim before a crash persisted its metadata deletion, and
+ * abandoned staged claims past stagedUploadTtlMs expire cleanly (falling back to claim file mtime
+ * for legacy entries without stagedAt). Fresh staged claims stay intact for ownership and
+ * idempotent finish replay; unfinished uploads are never reclaimed here.
  */
 export function reclaimConsumedClaims(context: FleetLeaseClaimsContext, repoId: string): void {
   const staged: [string, Upload][] = [];
@@ -91,19 +93,63 @@ export function reclaimConsumedClaims(context: FleetLeaseClaimsContext, repoId: 
   if (staged.length === 0) return;
   const claimsDir = context.safeLocal(repoId, "doc-sync-claims");
   const existingClaims = readExistingClaims(claimsDir);
+  const nowMs = context.now ? Date.parse(context.now()) : Date.now();
+  const ttlMs = context.stagedUploadTtlMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.stagedUploadTtlMs;
   const toReclaim: string[] = [];
+  const expiredByNode = new Map<
+    string,
+    {
+      readonly changes: { readonly candidate: { readonly ref: string } }[];
+      readonly generations: Map<string, number>;
+    }
+  >();
   for (const [uploadId, upload] of staged) {
     if (!upload.descriptor) continue;
     const fileName = path.basename(upload.descriptor.ref);
+    const claimPath = path.join(claimsDir, fileName);
+    let mtimeMs: number | false | undefined;
     const present =
-      existingClaims instanceof Set ? existingClaims.has(fileName) : claimFileExists(path.join(claimsDir, fileName));
-    if (!present) toReclaim.push(uploadId);
+      existingClaims instanceof Set ? existingClaims.has(fileName) : (mtimeMs = claimFileMtimeMs(claimPath)) !== false;
+    if (!present) {
+      toReclaim.push(uploadId);
+      continue;
+    }
+    const parsedStagedAt = typeof upload.stagedAt === "string" ? Date.parse(upload.stagedAt) : Number.NaN;
+    const stagedAtMs = Number.isFinite(parsedStagedAt)
+      ? parsedStagedAt
+      : mtimeMs !== undefined
+        ? mtimeMs
+        : claimFileMtimeMs(claimPath);
+    if (stagedAtMs === false) {
+      toReclaim.push(uploadId);
+      continue;
+    }
+    if (Number.isFinite(nowMs) && nowMs - stagedAtMs >= ttlMs) {
+      let bucket = expiredByNode.get(upload.nodeId);
+      if (!bucket) {
+        bucket = { changes: [], generations: new Map<string, number>() };
+        expiredByNode.set(upload.nodeId, bucket);
+      }
+      bucket.changes.push({ candidate: { ref: upload.descriptor.ref } });
+      bucket.generations.set(uploadId, claimGeneration(context, uploadId));
+    }
   }
   let released = false;
   for (const uploadId of toReclaim) {
     delete context.state.uploads[uploadId];
     if (context.claimGenerations) delete context.claimGenerations[uploadId];
     released = true;
+  }
+  if (expiredByNode.size > 0) {
+    const deferredContext: FleetLeaseClaimsContext = {
+      ...context,
+      persist: () => {
+        released = true;
+      },
+    };
+    for (const [nodeId, bucket] of expiredByNode) {
+      discardOwnedClaims(deferredContext, nodeId, repoId, bucket.changes, bucket.generations);
+    }
   }
   if (released) context.persist();
 }
@@ -261,7 +307,7 @@ export function discardOwnedClaims(
       !targetRefs.has(upload.descriptor.ref)
     )
       continue;
-    if (expectedGenerations?.has(uploadId) && claimGeneration(context, uploadId) !== expectedGenerations.get(uploadId))
+    if (expectedGenerations !== undefined && claimGeneration(context, uploadId) !== expectedGenerations.get(uploadId))
       continue;
     try {
       if (claimsDir === undefined) claimsDir = context.safeLocal(repoId, "doc-sync-claims");
@@ -290,15 +336,28 @@ export function discardOwnedClaims(
   if (released) context.persist();
 }
 
-export function discardSubmittedClaims(
-  context: Pick<FleetLeaseClaimsContext, "state" | "claimGenerations" | "persist">,
-  completed: readonly (readonly [string, number])[],
+export function discardTaskCommandClaims(
+  context: FleetLeaseClaimsContext,
+  nodeId: string,
+  repoId: string,
+  input: {
+    readonly applied: boolean;
+    readonly docChanges: readonly { readonly candidate: { readonly ref: string } }[] | null;
+    readonly artifact?: { readonly ref: string };
+    readonly deliveryBundle?: { readonly ref: string };
+    readonly handoffCandidate?: { readonly ref: string };
+    readonly docGenerations?: ReadonlyMap<string, number>;
+    readonly handoffGenerations?: ReadonlyMap<string, number>;
+    readonly artifactGenerations?: ReadonlyMap<string, number>;
+    readonly bundleGenerations?: ReadonlyMap<string, number>;
+  },
 ): void {
-  const matched = completed.filter(([uploadId, generation]) => claimGeneration(context, uploadId) === generation);
-  if (matched.length === 0) return;
-  for (const [uploadId] of matched) {
-    delete context.state.uploads[uploadId];
-    if (context.claimGenerations) delete context.claimGenerations[uploadId];
-  }
-  context.persist();
+  if (input.applied && input.docChanges)
+    discardOwnedClaims(context, nodeId, repoId, input.docChanges, input.docGenerations);
+  if (input.handoffCandidate)
+    discardOwnedClaims(context, nodeId, repoId, [{ candidate: input.handoffCandidate }], input.handoffGenerations);
+  if (input.applied && input.artifact)
+    discardOwnedClaims(context, nodeId, repoId, [{ candidate: input.artifact }], input.artifactGenerations);
+  if (input.applied && input.deliveryBundle)
+    discardOwnedClaims(context, nodeId, repoId, [{ candidate: input.deliveryBundle }], input.bundleGenerations);
 }

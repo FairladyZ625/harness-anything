@@ -51,15 +51,14 @@ import {
 } from "@harness-anything/storage";
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import {
-  claimGeneration,
   discardOwnedClaims as discardOwnedClaimsImpl,
-  discardSubmittedClaims,
-  findOwnedClaim as findOwnedClaimImpl,
+  discardTaskCommandClaims,
   markClaimStaged,
   readOwnedRuntimeResultClaim,
   reclaimConsumedClaims,
   sameFleetBlob,
   uploadWindow,
+  verifyOwnedClaims,
   verifyTaskCommandClaims,
 } from "./center-lease-claims.ts";
 import {
@@ -213,6 +212,9 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     },
     get uploadPath() {
       return uploadPath;
+    },
+    get now() {
+      return now;
     },
   };
   const replicationSlots = closeableCenterReplicationSlots(
@@ -971,14 +973,12 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       wakeHub.releaseStore(frame.repoId);
     }
   };
-  const findOwnedClaim = (nodeId: string, repoId: string, descriptor: Parameters<typeof findOwnedClaimImpl>[3]) =>
-      findOwnedClaimImpl(extracted, nodeId, repoId, descriptor),
-    discardOwnedClaims = (
-      nodeId: string,
-      repoId: string,
-      changes: readonly { readonly candidate: { readonly ref: string } }[],
-      expectedGenerations?: ReadonlyMap<string, number>,
-    ) => discardOwnedClaimsImpl(extracted, nodeId, repoId, changes, expectedGenerations);
+  const discardOwnedClaims = (
+    nodeId: string,
+    repoId: string,
+    changes: readonly { readonly candidate: { readonly ref: string } }[],
+    expectedGenerations: ReadonlyMap<string, number>,
+  ) => discardOwnedClaimsImpl(extracted, nodeId, repoId, changes, expectedGenerations);
   const persist = () => writeCenterDurableJson(stateFile, state),
     auth = writerAuth;
   const uploadLocks = new Map<string, Promise<void>>();
@@ -1183,13 +1183,16 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         }
         return withUploadLock(uploadId, async () => {
           let current = state.uploads[uploadId];
-          if (!current)
+          let created = false;
+          if (!current) {
             current = state.uploads[uploadId] = {
               nodeId,
               repoId: a.repoId,
               content: frame.content,
               descriptor: null,
             };
+            created = true;
+          }
           const file = uploadPath(uploadId, current);
           if (!current.descriptor) {
             /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(file), {
@@ -1200,7 +1203,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           }
           if (!current.descriptor) window.uploads.add(uploadId);
           else markClaimStaged(extracted, uploadId);
-          persist();
+          if (created) persist();
           return immediate({
             schema: "fleet.upload.ready/v1",
             messageId: mid(frame.messageId, "ready"),
@@ -1309,6 +1312,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             }
             syncDirectory(path.dirname(target));
             upload.descriptor = descriptor;
+            upload.stagedAt = now();
             persist();
           } else if (!existsSync(target)) {
             delete state.uploads[frame.uploadId];
@@ -1333,12 +1337,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       return runFleetCenterWrite(frame, async () => {
         const a = await nodeContext(nodeId, frame.repoId, frame.accessToken);
         assertFrameEpoch(a.repoId, frame.writerEpoch);
-        const completed: [string, number][] = [];
-        for (const change of frame.changes) {
-          const owned = findOwnedClaim(nodeId, a.repoId, change.candidate);
-          if (!owned) throw new FleetFault("claim_not_owned", "Descriptor was not issued to this node.");
-          completed.push([owned[0], claimGeneration(extracted, owned[0])]);
-        }
+        const docGenerations = verifyOwnedClaims(extracted, nodeId, a.repoId, frame.changes);
         // The submit names its execution channel itself: shared-surface prose
         // rides the repository channel (null) while task-context pushes name the
         // leased execution — decideDocWrite then arbitrates the holder against
@@ -1366,7 +1365,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           },
           await auth(a, undefined, frame.executionCredential, requestSignal),
         );
-        if (receipt.outcome === "applied") discardSubmittedClaims(extracted, completed);
+        if (receipt.outcome === "applied" || receipt.outcome === "no_changes" || receipt.outcome === "pending")
+          discardOwnedClaims(nodeId, a.repoId, frame.changes, docGenerations);
         return immediate({
           schema: "fleet.doc.result/v1",
           messageId: mid(frame.messageId, "doc"),
@@ -1386,13 +1386,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     if (frame.schema === "fleet.task.command/v1") {
       return runFleetCenterWrite(frame, async () => {
         const a = await nodeContext(nodeId, frame.repoId, frame.accessToken);
-        try {
-          assertFrameEpoch(a.repoId, frame.writerEpoch);
-        } catch (error) {
-          if (error instanceof FleetFault && error.code === "writer_epoch_stale" && frame.docChanges !== null)
-            discardOwnedClaims(nodeId, a.repoId, frame.docChanges);
-          throw error;
-        }
+        assertFrameEpoch(a.repoId, frame.writerEpoch);
         const intent = forwardingIntentForAction(commandDescriptorForAction(frame.action.kind).method, frame.action),
           intentIssue = forwardingIntentIssue(intent);
         if (intentIssue) throw new FleetFault("invalid_field", intentIssue);
@@ -1472,24 +1466,17 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             code: receipt.code ?? null,
             receipt: receipt as unknown as Readonly<Record<string, unknown>>,
           };
-          if (receipt.outcome === "applied" && frame.docChanges)
-            discardOwnedClaims(nodeId, a.repoId, frame.docChanges, verifiedClaims.docGenerations);
-          if (command.kind === "runtime-handoff-export" && command.candidate)
-            discardOwnedClaims(
-              nodeId,
-              a.repoId,
-              [{ candidate: command.candidate as import("./command-protocol.ts").FleetDescriptor }],
-              verifiedClaims.handoffGenerations,
-            );
-          if (receipt.outcome === "applied" && frame.artifact)
-            discardOwnedClaims(nodeId, a.repoId, [{ candidate: frame.artifact }], verifiedClaims.artifactGenerations);
-          if (receipt.outcome === "applied" && frame.deliveryBundle)
-            discardOwnedClaims(
-              nodeId,
-              a.repoId,
-              [{ candidate: frame.deliveryBundle }],
-              verifiedClaims.bundleGenerations,
-            );
+          discardTaskCommandClaims(extracted, nodeId, a.repoId, {
+            applied,
+            docChanges: frame.docChanges,
+            artifact: frame.artifact,
+            deliveryBundle: frame.deliveryBundle,
+            handoffCandidate:
+              command.kind === "runtime-handoff-export"
+                ? (command.candidate as import("./command-protocol.ts").FleetDescriptor | undefined)
+                : undefined,
+            ...verifiedClaims,
+          });
           const response: Extract<FleetFrameV1, { schema: "fleet.task.result/v1" }> = {
             schema: "fleet.task.result/v1",
             messageId: mid(frame.messageId, "task"),
@@ -1582,14 +1569,16 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             throw new FleetFault(code, runtimeErrorMessage(error), code === "busy" || code === "resource_exhausted");
           throw error;
         }
-        if (uploadId && receipt.outcome === "applied") {
+        if (
+          uploadId &&
+          (receipt.outcome === "applied" || receipt.outcome === "no_changes" || receipt.outcome === "pending")
+        )
           discardOwnedClaims(
             nodeId,
             a.repoId,
             [{ candidate: frame.result! }],
             new Map([[uploadId, runtimeResultClaim!.generation]]),
           );
-        }
         if (receipt.outcome === "op_rejected" && typeof receipt.code === "string")
           throw new FleetFault(receipt.code, String(receipt.rejectionExplanation ?? receipt.code));
         const event = receipt.event;
