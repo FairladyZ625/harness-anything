@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { daemonPackageVersion } from "./build-identity.ts";
 import { observeDaemonOperation, markDaemonOperationPhase } from "./daemon-operation.ts";
 import { closeReplicaObjectGcWorkers } from "../fleet-sync/fleet/replica-generation.ts";
+import { closeScheduleBackupWorkers } from "./schedule-backup-worker.ts";
 import type { DaemonHost } from "./daemon-host-types.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import type { RepoCell, RepoCellStatus } from "./repo-cell-types.ts";
@@ -794,6 +795,10 @@ export function createDaemonHostLifecycleApi(
           (async () => {
             markDaemonOperationPhase("replica-object-gc.close");
             await closeReplicaObjectGcWorkers();
+          })(),
+          (async () => {
+            markDaemonOperationPhase("schedule-backup.close");
+            await closeScheduleBackupWorkers();
           })(),
         ]),
         rejected = [...settled, ...gcClose, ...preamble].find(
