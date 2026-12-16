@@ -12,7 +12,7 @@ import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import type { PostgresEventStoreScope } from "../../src/postgres/pg-event-store.ts";
 import { requested, runtimeEvent, started } from "../store/dispatch-lifecycle.fixtures.ts";
 import { bundle, eventAt } from "../store/task-event-store.fixtures.ts";
-import { pgTableRowsVisited, tracedPgReads } from "./pg-explain.fixture.ts";
+import { explainNodes, pgTableRowsVisited, tracedPgReads } from "./pg-explain.fixture.ts";
 
 export async function assertReceiptCost(pool: Pool, admin: Pool, scope: PostgresEventStoreScope) {
   const repoId = "receipt-cost",
@@ -142,6 +142,11 @@ export async function assertReceiptCost(pool: Pool, admin: Pool, scope: Postgres
   const visits = plans.map((plan) => pgTableRowsVisited([plan], "ha_command_outcomes"));
   console.log("PG_OUTCOME_COST", { visits, setupCounts });
   assert.equal(plans.length, 7);
+  for (const plan of plans) {
+    const indexes = explainNodes(plan).map((node) => node["Index Name"]);
+    assert.ok(indexes.includes("ha_command_outcomes_last_revision_idx"));
+    assert.ok(indexes.includes("ha_command_outcomes_pkey"));
+  }
   assert.ok(
     visits.every((count) => count <= 2),
     JSON.stringify(visits),

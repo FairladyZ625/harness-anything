@@ -8,13 +8,6 @@ import { POSTGRES_SCOPE_COLUMNS_SQL } from "../postgres/scope-schema.ts";
 import type { PoolClient } from "pg";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
-/** Validated UTC instants, normalized to Date.parse's millisecond precision without a
- * timezone-dependent cast. The same expression is used by the index and range query. */
-export function pgRuntimeObservedAtSql(column = "value"): string {
-  const time = `(ha_read_index_json(${column})->>'lastObservedAt')`;
-  return `(left(${time},19)||'.'||rpad(left(split_part(split_part(${time},'.',2),'Z',1),3),3,'0'))`;
-}
-
 /** Additive v5 expansion. Current and previous writers share these materialization triggers.
  * Keep them after the previous-binary window (2026-11-18): current writes still require them.
  * Backfill runs as bounded management transactions; canonical text is never converted to JSONB.
@@ -110,17 +103,13 @@ export function readIndexDdl(
       whenSql: "OLD.model='runtime-session'",
       functionCall: "ha_runtime_session_task_fields()",
     }),
-    `CREATE INDEX IF NOT EXISTS ha_projection_read_index_pending ON ha_projection_values
-      (tenant_id,project_id,policy_epoch,model,owner_id,entity_id)
-      WHERE read_index_version=0 AND model IN ('pin','lease-interval','relation-write','runtime-session')`,
-    `CREATE INDEX IF NOT EXISTS ha_projection_read_index_pending_v2 ON ha_projection_values
-      (tenant_id,project_id,policy_epoch,model,owner_id,entity_id)
-      WHERE (model='runtime-session' AND read_index_version<2)
-         OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`,
     `CREATE INDEX IF NOT EXISTS ha_projection_read_index_pending_v3 ON ha_projection_values
       (tenant_id,project_id,policy_epoch,model,owner_id,entity_id)
       WHERE (model='runtime-session' AND read_index_version<3)
          OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`,
+    // Readiness and backfill both use the v3 predicate, including previous writers.
+    "DROP INDEX IF EXISTS ha_projection_read_index_pending",
+    "DROP INDEX IF EXISTS ha_projection_read_index_pending_v2",
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_unsettled_order ON ha_projection_values
       (tenant_id,project_id,policy_epoch,entity_id,owner_id) WHERE model='runtime-session' AND runtime_outcome IS NULL`,
     // A resume names its native provider session. The expression is built with the schema, so no
@@ -128,14 +117,12 @@ export function readIndexDdl(
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_provider_session ON ha_projection_values
       (tenant_id,project_id,policy_epoch,(ha_read_index_json(value)->>'providerSessionId'),entity_id)
       WHERE model='runtime-session' AND owner_id=''`,
-    `CREATE INDEX IF NOT EXISTS ha_projection_runtime_observed ON ha_projection_values
-      (tenant_id,project_id,policy_epoch,${pgRuntimeObservedAtSql()},entity_id)
-      WHERE model='runtime-session' AND owner_id=''`,
     // Materialized scalar timestamp: non-LEAKPROOF expression indexes (ha_read_index_json)
     // cannot be pushed below runtime RLS policies by non-superuser roles.
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_observed_at ON ha_projection_values
       (tenant_id,project_id,policy_epoch,order_at,entity_id)
       WHERE model='runtime-session' AND owner_id=''`,
+    "DROP INDEX IF EXISTS ha_projection_runtime_observed",
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_live ON ha_projection_values
       (tenant_id,project_id,policy_epoch,entity_id) WHERE model='runtime-session' AND owner_id='' AND runtime_liveness='live'`,
     `CREATE INDEX IF NOT EXISTS ha_projection_pin_order ON ha_projection_values

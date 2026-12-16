@@ -5,7 +5,11 @@ import {
   dialectLsnSyncFunctionSignature,
   type PgDialectCapabilities,
 } from "../postgres/dialect.ts";
-import { POSTGRES_EVENT_LEDGER_TABLES, postgresEventLedgerSchemaStatements } from "../postgres/event-ledger-schema.ts";
+import {
+  POSTGRES_EVENT_LEDGER_TABLES,
+  applyOnlineSchemaStatement,
+  postgresEventLedgerSchemaStatements,
+} from "../postgres/event-ledger-schema.ts";
 import { POSTGRES_SCOPE_SCHEMA_CONTRACT } from "../postgres/scope-schema.ts";
 import { createPostgresPool } from "../postgres/transaction.ts";
 import { eventRefIndexGrantDdl } from "./pg-event-read-index-migration.ts";
@@ -428,17 +432,9 @@ export async function applyPostgresEventLedgerSchemaOnline(
 ): Promise<PgDialectCapabilities> {
   const capabilities = options.capabilities ?? (await detectPgDialectCapabilities(client));
   for (const statement of postgresEventLedgerSchemaStatements(capabilities)) {
-    const index = /^CREATE INDEX IF NOT EXISTS ([a-z0-9_]+)/u.exec(statement);
-    if (index && options.indexBuild !== "isolated" && capabilities.engine === "postgresql") {
-      const existing = await client.query<{ readonly indisvalid: boolean }>(
-        "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass($1)",
-        [index[1]!],
-      );
-      if (existing.rows[0]?.indisvalid === false) await client.query(`DROP INDEX CONCURRENTLY ${index[1]!}`);
-      await client.query(statement.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"));
-    } else {
-      await client.query(statement);
-    }
+    if (options.indexBuild !== "isolated" && capabilities.engine === "postgresql")
+      await applyOnlineSchemaStatement(client, statement);
+    else await client.query(statement);
   }
   return capabilities;
 }

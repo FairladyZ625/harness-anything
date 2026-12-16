@@ -116,9 +116,6 @@ const dispatchIndexes = [
   ["agent_time", "agent_id,dispatch_activity_at DESC,dispatch_id DESC"],
   ["agent_task_first", "agent_id,payload_task_id,dispatch_activity_at,dispatch_id"],
   ["squad_time", "squad_id,dispatch_activity_at DESC,dispatch_id DESC"],
-  ["agent_session", "agent_id,runtime_session_id,dispatch_activity_at DESC,dispatch_id DESC"],
-  ["squad_session", "squad_id,runtime_session_id,dispatch_activity_at DESC,dispatch_id DESC"],
-  ["page", "dispatch_started_at,dispatch_id"],
   ["epoch_ms", `${pgDispatchPageTimeKey},dispatch_id`],
   ["task_epoch_ms", `payload_task_id,${pgDispatchPageTimeKey},dispatch_id`],
   ["agent_epoch_ms", `agent_id,${pgDispatchPageTimeKey} DESC,dispatch_id ASC`],
@@ -444,11 +441,11 @@ export function eventReadIndexDdl(
       WHERE event_type='runtime_dispatch_requested'`,
     `CREATE INDEX IF NOT EXISTS ha_events_fleet_task_person
       ON ha_events (${eventScope},fleet_task_id,revision DESC) WHERE actor_person_id IS NOT NULL`,
-    `CREATE INDEX IF NOT EXISTS ha_events_fleet_task_node
-      ON ha_events (${eventScope},fleet_task_id,revision DESC) WHERE fleet_node_id IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS ha_events_fleet_task_origin
       ON ha_events (${eventScope},fleet_task_id,revision)
       WHERE event_type IN ('task_created','task_bootstrapped')`,
+    // Task attribution seeks creation or the latest person, even when returning a node.
+    "DROP INDEX IF EXISTS ha_events_fleet_task_node",
     `CREATE INDEX IF NOT EXISTS ha_events_fleet_session_launch
       ON ha_events (${eventScope},runtime_session_id,revision DESC)
       WHERE event_type='runtime_session_started' AND source_node_id IS NOT NULL`,
@@ -498,6 +495,10 @@ export function eventReadIndexDdl(
       ON ha_events (${eventScope},${member}_id,runtime_session_id,dispatch_activity_at DESC,dispatch_id DESC)
       WHERE event_schema='agent-runtime-event/v1' AND event_type='runtime_dispatch_requested' AND runtime_session_present`,
     ),
+    // Session walks require runtime_session_present. Page cursors compare epoch milliseconds.
+    "DROP INDEX IF EXISTS ha_events_dispatch_agent_session",
+    "DROP INDEX IF EXISTS ha_events_dispatch_squad_session",
+    "DROP INDEX IF EXISTS ha_events_dispatch_page",
     // Projection rows retain the existing project scope, so their trigger has no repo_id prefix.
     `CREATE INDEX IF NOT EXISTS ha_events_projection_dispatch_session ON ha_events
       (tenant_id,project_id,policy_epoch,runtime_session_id) WHERE event_type='runtime_dispatch_requested'`,

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { applyOnlineSchemaStatement } from "../postgres/event-ledger-schema.ts";
 import { entityDeclarationDdlStatements } from "./pg-entity-declarations.ts";
 import {
   contractPgEventSummaryIndex,
@@ -110,10 +111,9 @@ export async function ensurePgProjectionSchema(
 ): Promise<void> {
   const capabilities = options.capabilities ?? (await detectPgDialectCapabilities(client));
   for (const statement of projectionDdl(capabilities)) {
-    if (options.indexBuild !== "isolated" && statement.startsWith("DROP INDEX IF EXISTS ha_task_snapshots_")) {
-      await client.query(statement.replace("DROP INDEX IF EXISTS", "DROP INDEX CONCURRENTLY IF EXISTS"));
-      continue;
-    }
+    // Replay builds a new schema with public second on search_path. An absent index there
+    // would resolve to the source database's index, which replay must never retire.
+    if (options.skipEventReadIndexes && statement.startsWith("DROP INDEX ")) continue;
     const index = /^CREATE INDEX IF NOT EXISTS ([a-z0-9_]+)/u.exec(statement);
     if (
       options.skipEventReadIndexes &&
@@ -124,16 +124,9 @@ export async function ensurePgProjectionSchema(
       continue;
     }
     if (index?.[1] === "ha_events_summary_pending" && (await contractPgEventSummaryIndex(client, options))) continue;
-    if (index && options.indexBuild !== "isolated") {
-      // An interrupted concurrent build leaves an invalid index. IF NOT EXISTS alone
-      // would silently keep it forever. Only disposable, invalid indexes are removed.
-      const existing = await client.query<{ indisvalid: boolean }>(
-        "SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass($1)",
-        [index[1]],
-      );
-      if (existing.rows[0]?.indisvalid === false) await client.query(`DROP INDEX CONCURRENTLY ${index[1]}`);
-      await client.query(statement.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"));
-    } else await client.query(statement);
+    if (options.indexBuild !== "isolated" && capabilities.engine === "postgresql")
+      await applyOnlineSchemaStatement(client, statement);
+    else await client.query(statement);
   }
   for (const table of PG_REBUILDABLE_PROJECTION_TABLES) {
     for (const statement of postgresScopeRlsStatements(table, { ifNotExists: true, capabilities })) {
@@ -224,7 +217,8 @@ export function projectionDdl(
     )`,
     `CREATE INDEX IF NOT EXISTS ha_projection_values_ordered ON ha_projection_values (tenant_id,project_id,policy_epoch,model,entity_id,owner_id)`,
     `CREATE INDEX IF NOT EXISTS ha_projection_values_latest ON ha_projection_values (tenant_id,project_id,policy_epoch,model,entity_id,workspace_revision DESC)`,
-    `CREATE INDEX IF NOT EXISTS ha_projection_values_lookup ON ha_projection_values (tenant_id,project_id,policy_epoch,model,entity_id)`,
+    // Both B-trees above retain the full five-column lookup prefix.
+    "DROP INDEX IF EXISTS ha_projection_values_lookup",
     ...documentMetadataDdl(capabilities),
     ...readIndexDdl(capabilities),
     // Current-set projection for the home "in flight" read. A partial index over a mutable
