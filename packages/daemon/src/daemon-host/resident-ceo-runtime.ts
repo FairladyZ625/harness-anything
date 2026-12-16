@@ -75,10 +75,26 @@ interface InFlightRestoreHandle {
   readonly wake: () => void;
 }
 
+interface ResidentCeoProviderFaultRetryOptions {
+  readonly maxRetries?: number;
+  readonly backoffMs?: (retryIndex: number) => number;
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+interface ActiveResidentCeoWakeHandle {
+  readonly repoId: string;
+  readonly principalPersonId: string;
+  readonly wakeId: string;
+  readonly abortController: AbortController;
+  currentRuntimeSessionId: string;
+  readonly runtimeSessionIds: Set<string>;
+}
+
 const TERMINAL_PEER_STATES = new Set<PeerRequestV1["state"]>(["ANSWERED", "DONE", "REJECTED", "PROMOTED"]);
 const WATCHER_RETRY_DELAY_MS = 5_000;
 const MAX_CONSECUTIVE_EDGE_LAG_RETRIES = 10;
 const OIDC_REFRESH_LEAD_MS = 30_000;
+const PROVIDER_FAULT_MAX_RETRIES = 2;
 const FRESH_HOST_AUTH_ARG_INDEX = new Map<string, number>([
   ["run", 2],
   ["read", 3],
@@ -100,6 +116,30 @@ function residentCeoDispatchKey(principalPersonId: string, wakeId: string): stri
 
 function residentCeoWatcherKey(repoId: string, principalPersonId: string): string {
   return `${repoId}:${principalPersonId}`;
+}
+
+function isProviderFaultSettlement(settled: AgentRuntimeSessionResult | null): boolean {
+  return (
+    settled?.settlement?.outcome === "failed" &&
+    settled.session.attemptChain?.attempts.some(
+      (candidate) =>
+        candidate.runtimeSessionId === settled.session.runtimeSessionId &&
+        candidate.classification === "provider_fault",
+    ) === true
+  );
+}
+
+function defaultProviderFaultBackoffMs(turnOffset: number): number {
+  const exponent = Math.max(0, turnOffset - 1) * 2;
+  return exponentialBackoffMs({ attempt: exponent, baseMs: 1_000, maxMs: 3_000 });
+}
+
+async function defaultProviderFaultWait(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    signal.throwIfAborted();
+    return;
+  }
+  await delay(ms, undefined, { signal, ref: false });
 }
 
 function boundPeerReplyText(text: string): string {
@@ -130,8 +170,12 @@ export function createResidentCeoRuntimeController(input: {
   readonly context: DaemonHostApiContext;
   readonly guardCenterRelocation: (repoId: string, mutating: boolean) => void;
   readonly runtimeNodeId: (repoId?: string) => string;
+  readonly providerFaultRetry?: ResidentCeoProviderFaultRetryOptions;
 }) {
   const { context, guardCenterRelocation, runtimeNodeId } = input;
+  const maxProviderFaultRetries = Math.max(0, input.providerFaultRetry?.maxRetries ?? PROVIDER_FAULT_MAX_RETRIES);
+  const providerFaultBackoffMs = input.providerFaultRetry?.backoffMs ?? defaultProviderFaultBackoffMs;
+  const providerFaultWait = input.providerFaultRetry?.wait ?? defaultProviderFaultWait;
   const mailboxPump = createMailboxWakePump({
     closeSignal: context.closeSignal,
     isClosing: () => context.closing,
@@ -143,6 +187,32 @@ export function createResidentCeoRuntimeController(input: {
   const residentCeoInboxWatchers = new Map<string, ActiveResidentCeoWatcher>();
   const handledCommanderReportItems = new Set<string>();
   const residentCeoRestoringRepos = new Map<string, InFlightRestoreHandle>();
+  const activeResidentCeoWakes: ActiveResidentCeoWakeHandle[] = [];
+
+  const notifyCancelledResidentCeoWakes = (repoId: string, serializedProfiles: string): void => {
+    if (activeResidentCeoWakes.length === 0) return;
+    const parsed: unknown = JSON.parse(serializedProfiles);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const profilesByPerson = parsed as Record<string, ResidentCeoProfile | undefined>;
+    for (const wake of activeResidentCeoWakes) {
+      if (wake.repoId !== repoId || wake.abortController.signal.aborted) continue;
+      const profile = profilesByPerson[wake.principalPersonId];
+      if (!profile) continue;
+      if (profile.status !== "running") {
+        wake.abortController.abort(context.hostCodedError("resident_ceo_stopped", "Resident CEO was stopped."));
+        continue;
+      }
+      const delegation = profile.delegations?.find((entry) => entry.wake.wakeId === wake.wakeId);
+      if (delegation?.status === "cancelled") {
+        wake.abortController.abort(
+          context.hostCodedError(
+            "resident_ceo_delegation_cancelled",
+            delegation.cancellationReason ?? "The delegation has been cancelled.",
+          ),
+        );
+      }
+    }
+  };
 
   const trackResidentCeoTask = (task: Promise<void>): void => {
     mailboxPump.trackTask(task);
@@ -251,6 +321,7 @@ export function createResidentCeoRuntimeController(input: {
         if (!cell.writeResidentCeoProfilesJson)
           throw context.hostCodedError("repo_unavailable", "RepoCell has no Resident CEO profile writer.");
         await cell.writeResidentCeoProfilesJson(value, binding);
+        notifyCancelledResidentCeoWakes(repoId, value);
       },
     });
 
@@ -258,6 +329,12 @@ export function createResidentCeoRuntimeController(input: {
     "abort",
     () => {
       residentCeoInboxWatchers.clear();
+      for (const wake of activeResidentCeoWakes) {
+        wake.abortController.abort(
+          context.hostCodedError("repo_unavailable", "Daemon is closing; Resident CEO turn cancelled."),
+        );
+      }
+      activeResidentCeoWakes.length = 0;
     },
     { once: true },
   );
@@ -443,7 +520,20 @@ export function createResidentCeoRuntimeController(input: {
           return result.settlement == null;
         },
         cancel: async (runtimeSessionId, reason) => {
+          let activeRetrySessionId: string | null = null;
+          for (const wake of activeResidentCeoWakes) {
+            if (wake.repoId === repoId && wake.runtimeSessionIds.has(runtimeSessionId)) {
+              wake.abortController.abort(context.hostCodedError("resident_ceo_delegation_cancelled", reason));
+              if (wake.currentRuntimeSessionId !== runtimeSessionId) {
+                activeRetrySessionId = wake.currentRuntimeSessionId;
+              }
+              break;
+            }
+          }
           await freshHost.cancelRuntime(repoId, { runtimeSessionId, reason }, auth);
+          if (activeRetrySessionId !== null) {
+            await freshHost.cancelRuntime(repoId, { runtimeSessionId: activeRetrySessionId, reason }, auth);
+          }
         },
         run: async (request) => {
           let initialSpawnPayload: Parameters<typeof context.host.spawnRuntime>[1] | null = null;
@@ -451,6 +541,7 @@ export function createResidentCeoRuntimeController(input: {
             initialSpawnPayload = payload;
             return payload;
           };
+          const baseDispatchKey = residentCeoDispatchKey(request.principalPersonId, request.wakeId);
           const receipt = await freshHost.spawnRuntime(
               repoId,
               captureInitialSpawn({
@@ -462,28 +553,119 @@ export function createResidentCeoRuntimeController(input: {
                 mcpPolicy: "disabled",
                 cwd: { scope: "repo-root" },
                 taskId: null,
-                dispatchKey: residentCeoDispatchKey(request.principalPersonId, request.wakeId),
+                dispatchKey: baseDispatchKey,
               }),
               auth,
             ),
             runtimeSessionId = typeof receipt.runtimeSessionId === "string" ? receipt.runtimeSessionId : null;
           if (runtimeSessionId === null)
             throw context.hostCodedError("runtime_spawn_failed", "Resident CEO runtime did not return a session id.");
+          const runResidentCeoRuntimeTurnWithRetry = async (turn: {
+            readonly wake: ActiveResidentCeoWakeHandle;
+            readonly baseDispatchKey: string;
+            readonly buildSpawnPayload: (dispatchKey: string) => Parameters<typeof context.host.spawnRuntime>[1];
+            readonly initialRuntimeSessionId?: string;
+          }): Promise<AgentRuntimeSessionResult> => {
+            const { wake } = turn;
+            const backoffSignal = AbortSignal.any([context.closeSignal, wake.abortController.signal]);
+            const cancellationError = (): Error =>
+              backoffSignal.reason instanceof Error
+                ? backoffSignal.reason
+                : context.hostCodedError("resident_ceo_delegation_cancelled", "The delegation has been cancelled.");
+            const ensureWakeActive = async (): Promise<void> => {
+              if (backoffSignal.aborted) throw cancellationError();
+              const currentProfile = await profiles.read(wake.principalPersonId);
+              if (currentProfile !== null) {
+                assertResidentCeoWakeActive(currentProfile, wake.wakeId);
+                if (currentProfile.status !== "running") {
+                  throw context.hostCodedError("resident_ceo_stopped", "Resident CEO is stopped.");
+                }
+              }
+            };
+            const spawnTurnAttempt = async (dispatchKey: string): Promise<string> => {
+              const spawnedId = await service.withDelegationEffect(
+                wake.principalPersonId,
+                repoId,
+                wake.wakeId,
+                async () => {
+                  await ensureWakeActive();
+                  await resolveFreshAuth(backoffSignal);
+                  const spawnedReceipt = await freshHost.spawnRuntime(
+                    repoId,
+                    turn.buildSpawnPayload(dispatchKey),
+                    auth,
+                  );
+                  const nextSessionId =
+                    typeof spawnedReceipt.runtimeSessionId === "string" ? spawnedReceipt.runtimeSessionId : null;
+                  if (nextSessionId === null)
+                    throw context.hostCodedError(
+                      "runtime_spawn_failed",
+                      "Resident CEO runtime did not return a session id.",
+                    );
+                  wake.currentRuntimeSessionId = nextSessionId;
+                  wake.runtimeSessionIds.add(nextSessionId);
+                  await service.recordChildRuntimeSession(wake.principalPersonId, repoId, wake.wakeId, nextSessionId);
+                  return nextSessionId;
+                },
+              );
+              const postSpawnProfile = await profiles.read(wake.principalPersonId);
+              if (postSpawnProfile !== null) assertResidentCeoWakeActive(postSpawnProfile, wake.wakeId);
+              return spawnedId;
+            };
+
+            let activeSessionId = turn.initialRuntimeSessionId ?? (await spawnTurnAttempt(turn.baseDispatchKey));
+            activeResidentCeoWakes.push(wake);
+            try {
+              for (let turnIndex = 0; ; turnIndex += 1) {
+                const settled = await awaitResidentCeoRuntimeSettlement(
+                  repoId,
+                  activeSessionId,
+                  auth,
+                  undefined,
+                  resolveFreshAuth,
+                );
+                if (settled !== null && settled.settlement !== null && settled.settlement.outcome === "succeeded") {
+                  return settled;
+                }
+                if (turnIndex >= maxProviderFaultRetries || !isProviderFaultSettlement(settled)) {
+                  throw context.hostCodedError(
+                    "resident_ceo_runtime_failed",
+                    settled?.settlement?.reason ?? "Resident CEO runtime did not complete successfully.",
+                  );
+                }
+                await ensureWakeActive();
+                const delayMs = providerFaultBackoffMs(turnIndex + 1);
+                try {
+                  await providerFaultWait(delayMs, backoffSignal);
+                } catch (error) {
+                  if (backoffSignal.aborted) throw cancellationError();
+                  throw error;
+                }
+                await ensureWakeActive();
+                activeSessionId = await spawnTurnAttempt(`${turn.baseDispatchKey}:retry:${turnIndex + 1}`);
+              }
+            } finally {
+              const index = activeResidentCeoWakes.indexOf(wake);
+              if (index >= 0) activeResidentCeoWakes.splice(index, 1);
+            }
+          };
           return {
             runtimeSessionId,
             awaitResponse: async () => {
-              const session = await awaitResidentCeoRuntimeSettlement(
+              const wakeHandle: ActiveResidentCeoWakeHandle = {
                 repoId,
-                runtimeSessionId,
-                auth,
-                undefined,
-                resolveFreshAuth,
-              );
-              if (session === null || session.settlement === null || session.settlement.outcome !== "succeeded")
-                throw context.hostCodedError(
-                  "resident_ceo_runtime_failed",
-                  session?.settlement?.reason ?? "Resident CEO runtime did not complete successfully.",
-                );
+                principalPersonId: request.principalPersonId,
+                wakeId: request.wakeId,
+                abortController: new AbortController(),
+                currentRuntimeSessionId: runtimeSessionId,
+                runtimeSessionIds: new Set([runtimeSessionId]),
+              };
+              const session = await runResidentCeoRuntimeTurnWithRetry({
+                wake: wakeHandle,
+                baseDispatchKey,
+                buildSpawnPayload: (dispatchKey) => ({ ...initialSpawnPayload!, dispatchKey }),
+                initialRuntimeSessionId: runtimeSessionId,
+              });
               const response =
                 session.result?.text?.trim() || "The request was received. No response text was produced.";
               const execution = extractResidentCeoExecutionSummary(session, {
@@ -597,58 +779,17 @@ export function createResidentCeoRuntimeController(input: {
                       roundIndex,
                       actionReceipts: settledChat.actionReceipts,
                     });
-                    const followupRuntimeSessionId = await service.withDelegationEffect(
-                      request.principalPersonId,
-                      repoId,
-                      request.wakeId,
-                      async () => {
-                        const { providerSessionId: _initialProviderSessionId, ...sharedSpawn } = initialSpawnPayload!;
-                        const followupReceipt = await freshHost.spawnRuntime(
-                          repoId,
-                          {
-                            ...sharedSpawn,
-                            ...(persistentSessionId ? { providerSessionId: persistentSessionId } : {}),
-                            prompt: followupPrompt,
-                            dispatchKey: `${residentCeoDispatchKey(request.principalPersonId, request.wakeId)}:r${nextRound}`,
-                          },
-                          auth,
-                        );
-                        const spawnedId =
-                          typeof followupReceipt.runtimeSessionId === "string"
-                            ? followupReceipt.runtimeSessionId
-                            : null;
-                        if (spawnedId === null)
-                          throw context.hostCodedError(
-                            "runtime_spawn_failed",
-                            "Resident CEO runtime did not return a session id.",
-                          );
-                        await service.recordChildRuntimeSession(
-                          request.principalPersonId,
-                          repoId,
-                          request.wakeId,
-                          spawnedId,
-                        );
-                        return spawnedId;
-                      },
-                    );
-                    const postSpawnProfile = await profiles.read(request.principalPersonId);
-                    if (postSpawnProfile !== null) assertResidentCeoWakeActive(postSpawnProfile, request.wakeId);
-                    const followupSession = await awaitResidentCeoRuntimeSettlement(
-                      repoId,
-                      followupRuntimeSessionId,
-                      auth,
-                      undefined,
-                      resolveFreshAuth,
-                    );
-                    if (
-                      followupSession === null ||
-                      followupSession.settlement === null ||
-                      followupSession.settlement.outcome !== "succeeded"
-                    )
-                      throw context.hostCodedError(
-                        "resident_ceo_runtime_failed",
-                        followupSession?.settlement?.reason ?? "Resident CEO runtime did not complete successfully.",
-                      );
+                    const { providerSessionId: _initialProviderSessionId, ...sharedSpawn } = initialSpawnPayload!;
+                    const followupSession = await runResidentCeoRuntimeTurnWithRetry({
+                      wake: wakeHandle,
+                      baseDispatchKey: `${baseDispatchKey}:r${nextRound}`,
+                      buildSpawnPayload: (dispatchKey) => ({
+                        ...sharedSpawn,
+                        ...(persistentSessionId ? { providerSessionId: persistentSessionId } : {}),
+                        prompt: followupPrompt,
+                        dispatchKey,
+                      }),
+                    });
                     persistentSessionId = followupSession.session.providerSessionId ?? persistentSessionId;
                     executions.push(
                       extractResidentCeoExecutionSummary(followupSession, {
