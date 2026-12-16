@@ -27,6 +27,7 @@ import {
   nodeMaterializationPolicyForMode,
   type NodeTaskMaterializationPolicy,
 } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
 import {
   readReplicaGeneration,
@@ -164,6 +165,11 @@ interface FleetMirrorCutTarget {
   readonly viewId: string;
 }
 
+function readMarkerStat(markerPath: string): string | null {
+  const marker = lstatSync(markerPath, { bigint: true, throwIfNoEntry: false });
+  return marker ? `${marker.dev}:${marker.ino}:${marker.size}:${marker.mtimeNs}:${marker.ctimeNs}` : null;
+}
+
 function readFleetMirrorCutSnapshot(target: FleetMirrorCutTarget): FleetMirrorCutSnapshot | null {
   const viewDir = path.join(target.viewRoot, "repos", target.repoId, "views", target.viewId);
   if (replicaQuarantinePresent(viewDir)) return null;
@@ -176,8 +182,7 @@ function readFleetMirrorCutSnapshot(target: FleetMirrorCutTarget): FleetMirrorCu
       layout.settingsLocalPath,
     ).value.nodeTaskMaterializationPolicy,
     markerPath = path.join(layout.localRoot, "fleet-materialized.json"),
-    marker = lstatSync(markerPath, { bigint: true, throwIfNoEntry: false }),
-    markerStat = marker ? `${marker.dev}:${marker.ino}:${marker.size}:${marker.mtimeNs}:${marker.ctimeNs}` : "missing";
+    markerStat = readMarkerStat(markerPath) ?? "missing";
   return {
     viewDir,
     workspaceRoot: target.workspaceRoot,
@@ -279,6 +284,14 @@ export function withFleetReplicaPullLock<T>(_viewDir: string, operation: () => P
 const MAX_MIRROR_READERS = 16;
 const MAX_MIRROR_HEAD_DIGESTS = 256;
 const MIRROR_READER_IDLE_MS = 15_000;
+const NON_MATERIALIZING_EVENT_WINDOW = storageReadPolicy.defaultValue.pageSizes.sessions;
+// Event schemas proven never to mutate document, document_history, task_snapshot, or task_relation rows.
+const NON_MATERIALIZING_EVENT_SCHEMAS = new Set([
+  "agent-runtime-event/v1",
+  "inbox-event/v1",
+  "peer-request-event/v1",
+  "ci-run-observation-event/v1",
+]);
 const mapDelete = Map.prototype.delete;
 type MirrorReader = ReturnType<typeof makeTaskProjectionReader>;
 interface CachedMirrorReader {
@@ -287,8 +300,18 @@ interface CachedMirrorReader {
   readonly reader: MirrorReader;
   timer?: NodeJS.Timeout;
 }
+interface VerifiedMirrorBaseline {
+  readonly viewDir: string;
+  readonly generationId: string | undefined;
+  readonly history: string;
+  readonly markerStat: string;
+  readonly generation: number;
+  readonly policy: NodeTaskMaterializationPolicy;
+  revision: number;
+}
 const mirrorReaders = new Map<string, CachedMirrorReader>();
 const mirrorHeadDigests = new Map<string, string>();
+const verifiedMirrorBaselines = new Map<string, VerifiedMirrorBaseline>();
 
 function evictMirrorReader(key: string): void {
   const cached = mirrorReaders.get(key);
@@ -303,6 +326,8 @@ export function closeFleetMirrorCaches(viewDir?: string): void {
     if (viewDir === undefined || cached.viewDir === viewDir) evictMirrorReader(key);
   for (const key of mirrorHeadDigests.keys())
     if (viewDir === undefined || key.startsWith(`${viewDir}\u0000`)) mapDelete.call(mirrorHeadDigests, key);
+  for (const [key, baseline] of verifiedMirrorBaselines)
+    if (viewDir === undefined || baseline.viewDir === viewDir) mapDelete.call(verifiedMirrorBaselines, key);
 }
 
 registerReplicaGenerationCacheCloser(closeFleetMirrorCaches);
@@ -365,6 +390,7 @@ export function locateFleetMirrorView(
   viewId?: string,
   options: {
     readonly includeEntries?: boolean;
+    readonly includeHeadDigest?: boolean;
     readonly entriesPrefix?: string;
     readonly entryPaths?: readonly string[];
   } = {},
@@ -398,6 +424,7 @@ export function fleetMirrorViewAtProjection(
   projection: TaskProjectionQueries,
   options: {
     readonly includeEntries?: boolean;
+    readonly includeHeadDigest?: boolean;
     readonly entriesPrefix?: string;
     readonly entryPaths?: readonly string[];
   } = {},
@@ -433,26 +460,29 @@ export function fleetMirrorViewAtProjection(
         );
   // The replica holds the center's ledger, so its cut identity is the center's ledger cut at the
   // same revision: a mirrorBaseCut the edge sends is checked against exactly this digest.
-  const digestKey = `${viewDir}\u0000${generation.ledgerPath}\u0000${generation.metadata.ledgerGeneration}\u0000${revision}`;
-  let headDigest = mirrorHeadDigests.get(digestKey);
-  if (headDigest !== undefined) {
-    mapDelete.call(mirrorHeadDigests, digestKey);
-    mirrorHeadDigests.set(digestKey, headDigest);
-  }
-  if (headDigest === undefined) {
-    const ledger = openSqliteEventStore({
-      databasePath: generation.ledgerPath,
-      repoId,
-      generation: generation.metadata.ledgerGeneration,
-      readOnly: true,
-      contentObjectRoot: replicaObjectRoots(generation)[0],
-    });
-    try {
-      const head = ledger.eventIdentityAtRevision(revision);
-      headDigest = `sha256:${sha256Text(head === null ? "null\n" : serializeEventHead(head))}`;
-      boundedSet(mirrorHeadDigests, digestKey, headDigest, MAX_MIRROR_HEAD_DIGESTS);
-    } finally {
-      ledger.close();
+  let headDigest = "";
+  if (options.includeHeadDigest !== false) {
+    const digestKey = `${viewDir}\u0000${generation.ledgerPath}\u0000${generation.metadata.ledgerGeneration}\u0000${revision}`;
+    const cachedDigest = mirrorHeadDigests.get(digestKey);
+    if (cachedDigest !== undefined) {
+      mapDelete.call(mirrorHeadDigests, digestKey);
+      mirrorHeadDigests.set(digestKey, cachedDigest);
+      headDigest = cachedDigest;
+    } else {
+      const ledger = openSqliteEventStore({
+        databasePath: generation.ledgerPath,
+        repoId,
+        generation: generation.metadata.ledgerGeneration,
+        readOnly: true,
+        contentObjectRoot: replicaObjectRoots(generation)[0],
+      });
+      try {
+        const head = ledger.eventIdentityAtRevision(revision);
+        headDigest = `sha256:${sha256Text(head === null ? "null\n" : serializeEventHead(head))}`;
+        boundedSet(mirrorHeadDigests, digestKey, headDigest, MAX_MIRROR_HEAD_DIGESTS);
+      } finally {
+        ledger.close();
+      }
     }
   }
   return {
@@ -687,14 +717,35 @@ export function applyFleetMirrorCut(
     readonly request?: MaterializationRequest;
   } = {},
 ): FleetMirrorApplyResult {
-  const view = locateFleetMirrorView(viewRoot, repoId, context.viewId, { includeEntries: false });
-  if (!view) return { outcome: "no_view", fromRevision: null, toRevision: null, dirtyPaths: [], conflicts: [] };
-  return withReplicaGeneration(view.viewDir, (generation) => {
-    if (!generation) throw new FleetMirrorError("replica_unavailable", "The mirror generation is unavailable.");
-    return readMirrorProjection(view.viewDir, generation, (reader) =>
+  const noView: FleetMirrorApplyResult = {
+    outcome: "no_view",
+    fromRevision: null,
+    toRevision: null,
+    dirtyPaths: [],
+    conflicts: [],
+  };
+  let viewDir: string;
+  if (context.viewId !== undefined) {
+    viewDir = path.join(viewRoot, "repos", repoId, "views", context.viewId);
+    if (!existsSync(path.join(viewDir, "current.json")) && !replicaQuarantinePresent(viewDir)) return noView;
+  } else {
+    const view = locateFleetMirrorView(viewRoot, repoId, undefined, {
+      includeEntries: false,
+      includeHeadDigest: false,
+    });
+    if (!view) return noView;
+    viewDir = view.viewDir;
+  }
+  return withReplicaGeneration(viewDir, (generation) => {
+    if (!generation) {
+      if (context.viewId !== undefined) return noView;
+      throw new FleetMirrorError("replica_unavailable", "The mirror generation is unavailable.");
+    }
+    return readMirrorProjection(viewDir, generation, (reader) =>
       reader.withSession((projection) => {
-        const current = fleetMirrorViewAtProjection(view.viewDir, repoId, generation, projection, {
+        const current = fleetMirrorViewAtProjection(viewDir, repoId, generation, projection, {
             includeEntries: false,
+            includeHeadDigest: false,
           }),
           result = materializeFleetMirrorView(workspaceRoot, current, projection, generation, context),
           // Confirmation reports skipped canonical updates. Command-driven pulls preserve candidates
@@ -707,6 +758,12 @@ export function applyFleetMirrorCut(
               projection,
               result.dirtyPaths,
             );
+        if (blocked) {
+          mapDelete.call(
+            verifiedMirrorBaselines,
+            path.join(resolveHarnessLayout(workspaceRoot).localRoot, "fleet-materialized.json"),
+          );
+        }
         return { outcome: blocked ? ("pull_blocked" as const) : ("applied" as const), ...result, conflicts: [] };
       }),
     );
@@ -734,6 +791,27 @@ function mirrorDirtyPathsConflictWithCanonical(
   });
 }
 
+function eventsBetweenAreNonMaterializing(
+  projection: TaskProjectionQueries,
+  afterRevision: number,
+  targetRevision: number,
+): boolean {
+  if (targetRevision < afterRevision) return false;
+  if (targetRevision === afterRevision) return true;
+  if (targetRevision - afterRevision > NON_MATERIALIZING_EVENT_WINDOW) return false;
+  if (typeof projection.readEventSummaries !== "function") return false;
+  const page = projection.readEventSummaries(afterRevision, NON_MATERIALIZING_EVENT_WINDOW + 1);
+  if (
+    page.status !== "ready" ||
+    page.watermark !== targetRevision ||
+    page.events.length === 0 ||
+    page.events.length > NON_MATERIALIZING_EVENT_WINDOW ||
+    page.events.at(-1)!.workspaceRevision !== targetRevision
+  )
+    return false;
+  return page.events.every((event) => NON_MATERIALIZING_EVENT_SCHEMAS.has(event.schema));
+}
+
 /** Automatic pulls, node-setting reconciliation and explicit restores share the same physical owner. */
 export function materializeFleetMirrorView(
   workspaceRoot: string,
@@ -755,7 +833,27 @@ export function materializeFleetMirrorView(
   if (policy === "none" && request === undefined)
     return { fromRevision: null, toRevision: view.revision, dirtyPaths: [], settlements: [] };
   const markerPath = path.join(layout.localRoot, "fleet-materialized.json"),
-    marker =
+    emptyAutomaticCut =
+      request === undefined && options.changedPaths !== undefined && options.changedPaths.length === 0;
+  if (emptyAutomaticCut) {
+    const markerStat = readMarkerStat(markerPath),
+      baseline = markerStat !== null ? verifiedMirrorBaselines.get(markerPath) : undefined;
+    if (
+      baseline !== undefined &&
+      baseline.viewDir === view.viewDir &&
+      baseline.generationId === generation.id &&
+      baseline.history === generation.metadata.position.history &&
+      baseline.markerStat === markerStat &&
+      baseline.generation === view.ledgerGeneration &&
+      baseline.policy === policy &&
+      eventsBetweenAreNonMaterializing(projection, baseline.revision, view.revision)
+    ) {
+      const fromRevision = baseline.revision;
+      baseline.revision = view.revision;
+      return { fromRevision, toRevision: view.revision, dirtyPaths: [], settlements: [] };
+    }
+  }
+  const marker =
       reconcileNodePolicy && existsSync(markerPath)
         ? (JSON.parse(readFileSync(markerPath, "utf8")) as {
             readonly generation?: number;
@@ -848,12 +946,36 @@ export function materializeFleetMirrorView(
       return existsSync(file) ? readFileSync(file) : null;
     },
   });
+  if (!request?.preview) {
+    const afterStat =
+      request?.paths === undefined && result.dirtyPaths.length === 0 ? readMarkerStat(markerPath) : null;
+    if (afterStat !== null) {
+      boundedSet(
+        verifiedMirrorBaselines,
+        markerPath,
+        {
+          viewDir: view.viewDir,
+          generationId: generation.id,
+          history: generation.metadata.position.history,
+          markerStat: afterStat,
+          generation: view.ledgerGeneration,
+          policy,
+          revision: view.revision,
+        },
+        MAX_MIRROR_HEAD_DIGESTS,
+      );
+    } else {
+      mapDelete.call(verifiedMirrorBaselines, markerPath);
+    }
+  }
   return result;
 }
 
 export function revokeFleetMirrorTree(workspaceRoot: string): void {
-  const layout = resolveHarnessLayout(workspaceRoot);
-  revokeCanonicalTree(layout.authoredRoot, path.join(layout.localRoot, "fleet-materialized.json"));
+  const layout = resolveHarnessLayout(workspaceRoot),
+    markerPath = path.join(layout.localRoot, "fleet-materialized.json");
+  mapDelete.call(verifiedMirrorBaselines, markerPath);
+  revokeCanonicalTree(layout.authoredRoot, markerPath);
 }
 
 export function readFleetConflictRecord(_workspaceRoot: string, _id: string): never {

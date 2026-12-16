@@ -514,9 +514,10 @@ export function createEdgeReplicaReadEntriesScaleCases() {
     );
     t.diagnostic(`cold apply open counts: projection=${projectionOpens}, ledger=${ledgerOpens}`);
     assert.equal(projectionOpens, 1);
-    assert.ok(ledgerOpens > 0);
+    assert.equal(ledgerOpens, 0, "applyFleetMirrorCut must not open ledger.sqlite for an unused headDigest");
     const initial = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
     assert.ok(initial);
+    assert.ok(ledgerOpens > 0, "locateFleetMirrorView must populate headDigest from ledger.sqlite");
     const warmedProjectionOpens = projectionOpens,
       warmedLedgerOpens = ledgerOpens,
       warmedSessionPrepares = projectionSessionPrepares;
