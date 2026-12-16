@@ -183,7 +183,7 @@ test("Fleet overview and latest dispatches bound PostgreSQL reads per page", { t
     const fleet = row.name === "overview";
     assert.equal(row.begin, fleet ? 1 : 2);
     assert.equal(row.cuts, row.begin);
-    assert.ok(row.sql <= (fleet ? 20 : 22), `${row.name}: ${row.sql} statements`);
+    assert.ok(row.sql <= (fleet ? 17 : 20), `${row.name}: ${row.sql} statements`);
     assert.equal(row.readerIPC, fleet ? 0 : 2);
     assert.equal(row.pgIPC, fleet ? 0 : 8);
   }
