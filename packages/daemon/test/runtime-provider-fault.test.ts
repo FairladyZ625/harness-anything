@@ -1153,3 +1153,64 @@ test("upstream gateway forbidden errors classify as auth_failed without promotin
   }
   assert.equal(providerFaultFromStderr("claude", "[claude-code:forbidden] content policy rejected"), null);
 });
+
+test("Claude explicit success result quoting fault text settles as stopped/worker_stop after tools while failures stay auth_failed", () => {
+  const quote = "日志显示 Upstream access forbidden, please contact administrator",
+    observe = (runtime: ActiveRuntime, raw: Record<string, unknown>) => {
+      const frame = parseProviderFrame("claude", raw);
+      if (frame.sessionIdentity?.sessionId) runtime.providerSessionId = frame.sessionIdentity.sessionId;
+      if (frame.finalText !== undefined) runtime.finalText = frame.finalText;
+      if (frame.failureText !== undefined) runtime.failureText = frame.failureText;
+      if (frame.outcome) runtime.providerOutcome = frame.outcome;
+      observeProviderFault(runtime, frame);
+    },
+    toolFrame = {
+      type: "assistant",
+      session_id: "session-1",
+      message: { content: [{ type: "tool_use", id: "tool-1", name: "Read", input: { file_path: "a.log" } }] },
+    };
+  const successRuntime = active({ kindId: "claude" });
+  observe(successRuntime, { type: "system", subtype: "init", session_id: "session-1" });
+  observe(successRuntime, toolFrame);
+  observe(successRuntime, {
+    type: "result",
+    session_id: "session-1",
+    subtype: "success",
+    is_error: false,
+    result: quote,
+  });
+  const settledSuccess = classifyRuntimeExit(successRuntime, 0);
+  assert.equal(successRuntime.providerFault, null);
+  assert.equal(settledSuccess.outcome, "stopped");
+  assert.equal(settledSuccess.classification, "worker_stop");
+  assert.equal(
+    parseProviderFrame("claude", {
+      type: "result",
+      session_id: "session-1",
+      subtype: "success",
+      is_error: false,
+      result: quote,
+      permission_denials: [{ tool_name: "Bash", non_execution_kind: "user-rejected" }],
+    }).providerFault?.code,
+    "permission_denied",
+  );
+  for (const [hasTool, expectedClass] of [
+    [false, "provider_fault"],
+    [true, "gate_red"],
+  ] as const) {
+    const failed = active({ kindId: "claude" });
+    observe(failed, { type: "system", subtype: "init", session_id: "session-1" });
+    if (hasTool) observe(failed, toolFrame);
+    observe(failed, {
+      type: "result",
+      session_id: "session-1",
+      subtype: "error_during_execution",
+      is_error: true,
+      result: quote,
+    });
+    assert.equal(failed.providerFault?.code, "auth_failed");
+    const settled = classifyRuntimeExit(failed, 1);
+    assert.equal(settled.outcome, "failed");
+    assert.equal(settled.classification, expectedClass);
+  }
+});

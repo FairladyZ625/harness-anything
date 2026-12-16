@@ -108,6 +108,8 @@ export function providerFaultFromFrame(
         "permission_denied",
         `runtime_permission_denied: Claude denied ${String(value.permission_denials.length)} tool request(s).`,
       );
+    // An explicit Claude success frame's `result` field is the assistant's normal reply, not a fault diagnostic.
+    if (value.type === "result" && value.is_error === false && value.subtype === "success") return null;
     const responseCode = integer(value.api_error_status) ?? integer(value.error_status),
       error = diagnosticText(value.error),
       diagnostic = diagnosticText(value.result) ?? error;
