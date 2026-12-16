@@ -28,6 +28,7 @@ export {
   decideDocWriteCriteria,
   docSyncWritePlan,
   inspectDocCandidate,
+  isRouteOwnedReadOnlyProjection,
   isValidDocEventChange,
   resolveDocRoute,
 } from "./doc-sync-writer.ts";

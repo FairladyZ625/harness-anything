@@ -422,6 +422,18 @@ export function resolveDocRoute(path: PortableDocumentPath): {
     : { allowed: true, requiredRoute: "doc-sync" };
 }
 
+/**
+ * Pure read-only route-owned projections (`route-owned` and not `workspace-config` / `harness.yaml`)
+ * have no local write path, so local byte drift is repaired from canonical projections instead of
+ * surfacing a user-edit conflict.
+ */
+export function isRouteOwnedReadOnlyProjection(route: {
+  readonly allowed: boolean;
+  readonly requiredRoute: string;
+}): boolean {
+  return !route.allowed && route.requiredRoute !== "workspace-config";
+}
+
 interface DocCandidateInspectionBase {
   readonly maxBytes: number;
   readonly route: ReturnType<typeof resolveDocRoute>;

@@ -9,6 +9,8 @@ import {
   docRegionPolicyRegistry,
   documentPath,
   inspectDocCandidate,
+  isRouteOwnedReadOnlyProjection,
+  resolveDocRoute,
   serializeDocEvent,
   validateCurrentDocEvent,
   validateDocEvent,
@@ -848,4 +850,36 @@ test("a runtime-session actor with no lease still cannot submit a planned task's
     claims: [Buffer.from(authored)],
   });
   assert.equal(humanPrincipal.accepted, true, "the repository prose channel is unchanged");
+});
+
+test("isRouteOwnedReadOnlyProjection distinguishes pure projections from workspace-config and authored docs", () => {
+  for (const readOnlyPath of [
+    "tasks/task_1/INDEX.md",
+    "tasks/task_1/executions/exe_1.md",
+    "tasks/task_1/progress.md",
+    "tasks/task_1/facts.md",
+    "tasks/task_1/task-contract.json",
+    "tasks/task_1/reviews/rev_1.md",
+    "dossiers/core/overview.md",
+    "events/ev_1.json",
+    "objects/sha256/ab/cd",
+  ]) {
+    const route = resolveDocRoute(documentPath(readOnlyPath));
+    assert.equal(route.allowed, false, readOnlyPath);
+    assert.equal(isRouteOwnedReadOnlyProjection(route), true, readOnlyPath);
+  }
+  const configRoute = resolveDocRoute(documentPath("harness.yaml"));
+  assert.equal(configRoute.allowed, false);
+  assert.equal(configRoute.requiredRoute, "workspace-config");
+  assert.equal(isRouteOwnedReadOnlyProjection(configRoute), false);
+
+  for (const authoredPath of [
+    "tasks/task_1/task_plan.md",
+    "tasks/task_1/closeout.md",
+    "governance/standards/README.md",
+  ]) {
+    const route = resolveDocRoute(documentPath(authoredPath));
+    assert.equal(route.allowed, true, authoredPath);
+    assert.equal(isRouteOwnedReadOnlyProjection(route), false, authoredPath);
+  }
 });

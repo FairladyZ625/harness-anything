@@ -1354,3 +1354,57 @@ test("migrateFleetEdgeWorkspace relocates viewRoot across non-canonical path ali
     removeTempRepository(root);
   }
 });
+
+test("reconciling to include_done auto-rebuilds drifted INDEX.md and executions/*.md without reporting dirtyPaths", () => {
+  const f = makeSyntheticMirrorFixture(1, 0);
+  try {
+    const doneId = "task_done_proj";
+    const pkgPath = `tasks/${doneId}`;
+    const indexPath = `${pkgPath}/INDEX.md`;
+    const execPath = `${pkgPath}/executions/exe_1.md`;
+    const canonicalIndex = "# Canonical Done Index\n";
+    const canonicalExec = "# Canonical Execution exe_1\n";
+
+    // Seed a done task in projection with INDEX.md and executions/exe_1.md.
+    f.addTask(doneId, "# done plan\n");
+    f.setTaskStatus(doneId, "done");
+    const addReadOnlyDoc = (logical: string, body: string) => {
+      const sha = sha256Text(body);
+      const bytes = Buffer.from(body);
+      const objectFile = path.join(
+        f.replicaRoot,
+        BASE_BACKUP_ARCHIVE_ROOT,
+        "store/generations/1/objects/sha256",
+        sha.slice(0, 2),
+        sha.slice(2),
+      );
+      mkdirSync(path.dirname(objectFile), { recursive: true });
+      writeFileSync(objectFile, bytes);
+      const doc = { path: logical, blobSha256: sha, size: bytes.length, mediaType: "text/markdown", policyId: null };
+      const existing = f.projection.readDocuments(`${pkgPath}/`).documents;
+      existing.push(doc);
+    };
+    addReadOnlyDoc(indexPath, canonicalIndex);
+    addReadOnlyDoc(execPath, canonicalExec);
+    const rev = f.advanceRevision();
+
+    // Pre-existing drifted bytes on disk (not in fleet-materialized.json marker).
+    mkdirSync(path.join(f.layout.authoredRoot, `${pkgPath}/executions`), { recursive: true });
+    writeFileSync(path.join(f.layout.authoredRoot, indexPath), "# Drifted local index\n");
+    writeFileSync(path.join(f.layout.authoredRoot, execPath), "# Drifted local execution\n");
+
+    writeFileSync(
+      f.layout.settingsLocalPath,
+      JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "include_done" })),
+    );
+    const reconciled = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev), f.projection, f.generation, {
+      request: { reconcileNodePolicy: true },
+      previousPolicy: "in_flight",
+    });
+    assert.deepEqual(reconciled.dirtyPaths, []);
+    assert.equal(readFileSync(path.join(f.layout.authoredRoot, indexPath), "utf8"), canonicalIndex);
+    assert.equal(readFileSync(path.join(f.layout.authoredRoot, execPath), "utf8"), canonicalExec);
+  } finally {
+    removeTempRepository(f.tmpRoot);
+  }
+});

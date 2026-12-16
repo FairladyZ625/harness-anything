@@ -19,6 +19,7 @@ import {
   parseDocWriteIntent,
   RAW_ARTIFACT_MAX_BYTES,
   inspectDocCandidate,
+  isRouteOwnedReadOnlyProjection,
   resolveHarnessLayout,
   resolveTaskBoundRuntimeBinding,
   runtimeSessionIdFromActor,
@@ -310,7 +311,7 @@ export function scanDocCandidates(input: {
       // keeps reporting that drift to the workspace-config route instead of discarding it.
       if (
         safe &&
-        route.requiredRoute !== "workspace-config" &&
+        isRouteOwnedReadOnlyProjection(route) &&
         projected.document !== null &&
         projected.watermark === projected.sourceRevision
       ) {

@@ -1,6 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -221,6 +221,140 @@ test("applyCanonicalTree incremental pass reads only selected paths and leaves u
     assert.equal(existsSync(path.join(layout.authoredRoot, "tasks/task_three/task_plan.md")), false);
     assert.equal(existsSync(path.join(layout.authoredRoot, "tasks/task_three")), false);
     assert.ok(existsSync(path.join(layout.authoredRoot, "tasks/task_two/task_plan.md")));
+  } finally {
+    removeTempRepository(rootDir);
+  }
+});
+
+test("applyCanonicalTree auto-rebuilds and prunes drifted route-owned read-only projections while protecting workspace-config and authored docs", () => {
+  const rootDir = mkdtempSync(path.join(os.tmpdir(), "ha-canonical-readonly-proj-"));
+  try {
+    const layout = resolveHarnessLayout({ rootDir, layoutOverrides: { authoredRoot: "authored" } });
+    const markerPath = path.join(rootDir, "fleet-materialized.json");
+    const indexPath = "tasks/task_done/INDEX.md";
+    const execPath = "tasks/task_done/executions/exe_1.md";
+    const configPath = "harness.yaml";
+    const planPath = "tasks/task_done/task_plan.md";
+    const govPath = "governance/standards/README.md";
+
+    const v1Bodies = new Map<string, string>([
+      [indexPath, "# Index v1\n"],
+      [execPath, "# Execution v1\n"],
+      [configPath, "schema: harness-anything/v1\n"],
+      [planPath, "# Plan v1\n"],
+      [govPath, "# Standards v1\n"],
+    ]);
+    const entriesV1 = new Map(
+      [...v1Bodies].map(([logical, body]) => [logical, { sha256: sha256Text(body), mediaType: "text/markdown" }]),
+    );
+    applyCanonicalTree({
+      layout,
+      markerPath,
+      generation: 1,
+      revision: 1,
+      entries: entriesV1,
+      readContent: (logical) => Buffer.from(v1Bodies.get(logical)!),
+    });
+
+    // Drift both pure read-only projections and protected authored/config files locally.
+    const driftedConfig = "schema: harness-anything/v1\n# local config edit\n";
+    const driftedPlan = "# Plan local edit\n";
+    const driftedGov = "# Standards local edit\n";
+    writeFileSync(path.join(layout.authoredRoot, indexPath), "# Drifted local index\n");
+    writeFileSync(path.join(layout.authoredRoot, execPath), "# Drifted local execution\n");
+    writeFileSync(path.join(layout.authoredRoot, configPath), driftedConfig);
+    writeFileSync(path.join(layout.authoredRoot, planPath), driftedPlan);
+    writeFileSync(path.join(layout.authoredRoot, govPath), driftedGov);
+
+    const v2Bodies = new Map<string, string>([
+      [indexPath, "# Index v2\n"],
+      [execPath, "# Execution v2\n"],
+      [configPath, "schema: harness-anything/v1\n# center\n"],
+      [planPath, "# Plan v2\n"],
+      [govPath, "# Standards v2\n"],
+    ]);
+    const entriesV2 = new Map(
+      [...v2Bodies].map(([logical, body]) => [logical, { sha256: sha256Text(body), mediaType: "text/markdown" }]),
+    );
+
+    const mixedResult = applyCanonicalTree({
+      layout,
+      markerPath,
+      generation: 1,
+      revision: 2,
+      entries: entriesV2,
+      selectedPaths: [indexPath, execPath, configPath, planPath, govPath],
+      readContent: (logical) => Buffer.from(v2Bodies.get(logical)!),
+    });
+    assert.deepEqual([...mixedResult.dirtyPaths].sort(), [govPath, configPath, planPath]);
+    assert.equal(readFileSync(path.join(layout.authoredRoot, indexPath), "utf8"), "# Index v2\n");
+    assert.equal(readFileSync(path.join(layout.authoredRoot, execPath), "utf8"), "# Execution v2\n");
+    assert.equal(readFileSync(path.join(layout.authoredRoot, configPath), "utf8"), driftedConfig);
+    assert.equal(readFileSync(path.join(layout.authoredRoot, planPath), "utf8"), driftedPlan);
+    assert.equal(readFileSync(path.join(layout.authoredRoot, govPath), "utf8"), driftedGov);
+
+    // Selecting only drifted read-only projections settles cleanly with dirtyPaths: [].
+    writeFileSync(path.join(layout.authoredRoot, indexPath), "# Drifted again\n");
+    writeFileSync(path.join(layout.authoredRoot, execPath), "# Drifted exec again\n");
+    const cleanOnly = applyCanonicalTree({
+      layout,
+      markerPath,
+      generation: 1,
+      revision: 3,
+      entries: entriesV2,
+      selectedPaths: [indexPath, execPath],
+      readContent: (logical) => Buffer.from(v2Bodies.get(logical)!),
+    });
+    assert.deepEqual(cleanOnly.dirtyPaths, []);
+    assert.equal(readFileSync(path.join(layout.authoredRoot, indexPath), "utf8"), "# Index v2\n");
+    assert.equal(readFileSync(path.join(layout.authoredRoot, execPath), "utf8"), "# Execution v2\n");
+
+    const marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
+      entries: Record<string, string>;
+      stats: Record<string, readonly [number, number, number]>;
+    };
+    assert.equal(marker.entries[indexPath], sha256Text("# Index v2\n"));
+    assert.equal(marker.entries[execPath], sha256Text("# Execution v2\n"));
+    assert.ok(Array.isArray(marker.stats[indexPath]));
+    assert.ok(Array.isArray(marker.stats[execPath]));
+
+    // Pruning (e.g. include_done -> in_flight) removes drifted read-only projections without conflict,
+    // while keeping drifted authored docs protected.
+    writeFileSync(path.join(layout.authoredRoot, indexPath), "# Drifted before prune\n");
+    writeFileSync(path.join(layout.authoredRoot, execPath), "# Drifted exec before prune\n");
+    const pruned = applyCanonicalTree({
+      layout,
+      markerPath,
+      generation: 1,
+      revision: 4,
+      entries: new Map([
+        [configPath, entriesV2.get(configPath)!],
+        [govPath, entriesV2.get(govPath)!],
+      ]),
+      selectedPaths: [indexPath, execPath, planPath],
+      readContent: () => null,
+    });
+    assert.deepEqual(pruned.dirtyPaths, [planPath]);
+    assert.equal(existsSync(path.join(layout.authoredRoot, indexPath)), false);
+    assert.equal(existsSync(path.join(layout.authoredRoot, execPath)), false);
+    assert.equal(readFileSync(path.join(layout.authoredRoot, planPath), "utf8"), driftedPlan);
+
+    // Also test a pre-existing drifted INDEX.md with no prior marker entry (include_done onboarding).
+    mkdirSync(path.dirname(path.join(layout.authoredRoot, execPath)), { recursive: true });
+    writeFileSync(path.join(layout.authoredRoot, indexPath), "# Stale unowned index\n");
+    writeFileSync(path.join(layout.authoredRoot, execPath), "# Stale unowned exec\n");
+    const onboard = applyCanonicalTree({
+      layout,
+      markerPath,
+      generation: 1,
+      revision: 5,
+      entries: entriesV2,
+      selectedPaths: [indexPath, execPath],
+      readContent: (logical) => Buffer.from(v2Bodies.get(logical)!),
+    });
+    assert.deepEqual(onboard.dirtyPaths, []);
+    assert.equal(readFileSync(path.join(layout.authoredRoot, indexPath), "utf8"), "# Index v2\n");
+    assert.equal(readFileSync(path.join(layout.authoredRoot, execPath), "utf8"), "# Execution v2\n");
   } finally {
     removeTempRepository(rootDir);
   }
