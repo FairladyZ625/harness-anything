@@ -977,7 +977,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     nodeId: string,
     repoId: string,
     changes: readonly { readonly candidate: { readonly ref: string } }[],
-    expectedGenerations?: ReadonlyMap<string, number>,
+    expectedGenerations: ReadonlyMap<string, number>,
   ) => discardOwnedClaimsImpl(extracted, nodeId, repoId, changes, expectedGenerations);
   const persist = () => writeCenterDurableJson(stateFile, state),
     auth = writerAuth;
@@ -1336,13 +1336,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     if (frame.schema === "fleet.doc.submit/v1") {
       return runFleetCenterWrite(frame, async () => {
         const a = await nodeContext(nodeId, frame.repoId, frame.accessToken);
-        try {
-          assertFrameEpoch(a.repoId, frame.writerEpoch);
-        } catch (error) {
-          if (error instanceof FleetFault && error.code === "writer_epoch_stale")
-            discardOwnedClaims(nodeId, a.repoId, frame.changes);
-          throw error;
-        }
+        assertFrameEpoch(a.repoId, frame.writerEpoch);
         const docGenerations = verifyOwnedClaims(extracted, nodeId, a.repoId, frame.changes);
         // The submit names its execution channel itself: shared-surface prose
         // rides the repository channel (null) while task-context pushes name the
@@ -1392,17 +1386,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     if (frame.schema === "fleet.task.command/v1") {
       return runFleetCenterWrite(frame, async () => {
         const a = await nodeContext(nodeId, frame.repoId, frame.accessToken);
-        try {
-          assertFrameEpoch(a.repoId, frame.writerEpoch);
-        } catch (error) {
-          if (error instanceof FleetFault && error.code === "writer_epoch_stale")
-            discardOwnedClaims(nodeId, a.repoId, [
-              ...(frame.docChanges ?? []),
-              ...(frame.artifact ? [{ candidate: frame.artifact }] : []),
-              ...(frame.deliveryBundle ? [{ candidate: frame.deliveryBundle }] : []),
-            ]);
-          throw error;
-        }
+        assertFrameEpoch(a.repoId, frame.writerEpoch);
         const intent = forwardingIntentForAction(commandDescriptorForAction(frame.action.kind).method, frame.action),
           intentIssue = forwardingIntentIssue(intent);
         if (intentIssue) throw new FleetFault("invalid_field", intentIssue);
@@ -1551,13 +1535,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             "execution_scope_mismatch",
             "Runtime event repository must match the authenticated node request.",
           );
-        try {
-          assertFrameEpoch(a.repoId, frame.writerEpoch);
-        } catch (error) {
-          if (error instanceof FleetFault && error.code === "writer_epoch_stale" && frame.result)
-            discardOwnedClaims(nodeId, a.repoId, [{ candidate: frame.result }]);
-          throw error;
-        }
+        assertFrameEpoch(a.repoId, frame.writerEpoch);
         if ((frame.eventType === "runtime_dispatch_requested") !== (frame.dispatchContext !== null))
           throw new FleetFault(
             "invalid_runtime_event",

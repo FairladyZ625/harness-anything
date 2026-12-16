@@ -262,7 +262,210 @@ test("Fleet center cleans both doc-sync-claims files and state.json across doc.s
       );
     }
 
-    // 4. Negative control: rejected command leaves upload owned within TTL, then expires after TTL on next sweep.
+    // 4. F1 regression: writer_epoch_stale across doc.submit, task.command, and runtime.event must NOT
+    // delete a re-staged claim generation (and the subsequent valid-epoch write must succeed & clean up).
+    nextDocOutcome = "applied";
+    nextTaskOutcome = "applied";
+    nextRuntimeOutcome = "applied";
+    const staleEpoch = meta.writerEpoch + 1;
+    const restage = async (label: string, body: string) => {
+      const first = await upload(label, body);
+      const second = await upload(label, body);
+      assert.equal(second.uploadId, first.uploadId, `re-stage must reuse uploadId for ${label}`);
+      return second;
+    };
+
+    const docRestaged = await restage("stale-doc", "# restaged doc\n");
+    const staleDocRes = await peer.request({
+      schema: "fleet.doc.submit/v1",
+      messageId: "stale-doc-req",
+      opId: "op-stale-doc",
+      repoId: testRepoId,
+      executionId: null,
+      writerEpoch: staleEpoch,
+      baseLedgerSha: meta.baseLedgerSha,
+      changes: [
+        {
+          path: "context/stale-doc.md",
+          baseBlobSha256: null,
+          policyId: "markdown-body-replaceable/v1",
+          candidate: docRestaged.descriptor,
+        },
+      ],
+    });
+    assert.equal(staleDocRes.schema, "fleet.error/v1");
+    if (staleDocRes.schema !== "fleet.error/v1") throw new Error("fleet.error expected");
+    assert.equal(staleDocRes.code, "writer_epoch_stale");
+    assert.equal(
+      existsSync(path.join(claimsDir, docRestaged.uploadId)),
+      true,
+      "writer_epoch_stale doc.submit must not delete re-staged claim file",
+    );
+    assert.equal(
+      Object.hasOwn(readStateUploads(f.stateRoot), docRestaged.uploadId),
+      true,
+      "writer_epoch_stale doc.submit must not delete re-staged claim metadata",
+    );
+    const validDocRes = await peer.request({
+      schema: "fleet.doc.submit/v1",
+      messageId: "valid-doc-after-stale",
+      opId: "op-stale-doc",
+      repoId: testRepoId,
+      executionId: null,
+      writerEpoch: meta.writerEpoch,
+      baseLedgerSha: meta.baseLedgerSha,
+      changes: [
+        {
+          path: "context/stale-doc.md",
+          baseBlobSha256: null,
+          policyId: "markdown-body-replaceable/v1",
+          candidate: docRestaged.descriptor,
+        },
+      ],
+    });
+    assert.equal(validDocRes.schema, "fleet.doc.result/v1", JSON.stringify(validDocRes));
+    assert.equal(existsSync(path.join(claimsDir, docRestaged.uploadId)), false);
+    assert.equal(Object.hasOwn(readStateUploads(f.stateRoot), docRestaged.uploadId), false);
+
+    const taskRestaged = await restage("stale-task", "# restaged task doc\n");
+    const artifactRestaged = await restage("stale-artifact", "artifact-bytes");
+    const bundleRestaged = await restage("stale-bundle", "bundle-bytes");
+    const staleTaskRes = await peer.request({
+      schema: "fleet.task.command/v1",
+      messageId: "stale-task-req",
+      opId: "op-stale-task",
+      repoId: testRepoId,
+      taskId: "task_1",
+      writerEpoch: staleEpoch,
+      action: { kind: "task-progress-append", taskId: "task_1", text: "stale" },
+      artifact: artifactRestaged.descriptor,
+      deliveryBundle: bundleRestaged.descriptor,
+      docChanges: [
+        {
+          path: "tasks/task_1/artifacts/reports/stale.md",
+          baseBlobSha256: null,
+          policyId: "markdown-body-replaceable/v1",
+          candidate: taskRestaged.descriptor,
+        },
+      ],
+      mirrorBaseCut: { revision: 1, headDigest: meta.baseLedgerSha.headDigest },
+    });
+    assert.equal(staleTaskRes.schema, "fleet.error/v1");
+    if (staleTaskRes.schema !== "fleet.error/v1") throw new Error("fleet.error expected");
+    assert.equal(staleTaskRes.code, "writer_epoch_stale");
+    for (const [label, restaged] of [
+      ["docChanges", taskRestaged],
+      ["artifact", artifactRestaged],
+      ["deliveryBundle", bundleRestaged],
+    ] as const) {
+      assert.equal(
+        existsSync(path.join(claimsDir, restaged.uploadId)),
+        true,
+        `writer_epoch_stale task.command must not delete re-staged ${label} claim file`,
+      );
+      assert.equal(
+        Object.hasOwn(readStateUploads(f.stateRoot), restaged.uploadId),
+        true,
+        `writer_epoch_stale task.command must not delete re-staged ${label} claim metadata`,
+      );
+    }
+    const validTaskRes = await peer.request({
+      schema: "fleet.task.command/v1",
+      messageId: "valid-task-after-stale",
+      opId: "op-stale-task",
+      repoId: testRepoId,
+      taskId: "task_1",
+      writerEpoch: meta.writerEpoch,
+      action: { kind: "task-progress-append", taskId: "task_1", text: "valid" },
+      docChanges: [
+        {
+          path: "tasks/task_1/artifacts/reports/stale.md",
+          baseBlobSha256: null,
+          policyId: "markdown-body-replaceable/v1",
+          candidate: taskRestaged.descriptor,
+        },
+      ],
+      mirrorBaseCut: { revision: 1, headDigest: meta.baseLedgerSha.headDigest },
+    });
+    assert.equal(validTaskRes.schema, "fleet.task.result/v1", JSON.stringify(validTaskRes));
+    assert.equal(existsSync(path.join(claimsDir, taskRestaged.uploadId)), false);
+    assert.equal(Object.hasOwn(readStateUploads(f.stateRoot), taskRestaged.uploadId), false);
+
+    const rtRestaged = await restage(
+      "stale-rt",
+      JSON.stringify({ schema: "agent-definition-snapshot/v1", outcome: "restaged" }),
+    );
+    const staleRtRes = await peer.request({
+      schema: "fleet.runtime.event/v1",
+      messageId: "stale-rt-req",
+      opId: "op-stale-rt",
+      repoId: testRepoId,
+      writerEpoch: staleEpoch,
+      eventType: "runtime_dispatch_requested",
+      payload: {
+        dispatchId: "dispatch_stale",
+        runtimeSessionId: "runtime_stale",
+        dispatchKey: "k-stale",
+      },
+      result: rtRestaged.descriptor,
+      dispatchContext: { role: null, taskId: null, executionId: null, launchGeneration: 1 },
+    });
+    assert.equal(staleRtRes.schema, "fleet.error/v1");
+    if (staleRtRes.schema !== "fleet.error/v1") throw new Error("fleet.error expected");
+    assert.equal(staleRtRes.code, "writer_epoch_stale");
+    assert.equal(
+      existsSync(path.join(claimsDir, rtRestaged.uploadId)),
+      true,
+      "writer_epoch_stale runtime.event must not delete re-staged claim file",
+    );
+    assert.equal(
+      Object.hasOwn(readStateUploads(f.stateRoot), rtRestaged.uploadId),
+      true,
+      "writer_epoch_stale runtime.event must not delete re-staged claim metadata",
+    );
+    const validRtRes = await peer.request({
+      schema: "fleet.runtime.event/v1",
+      messageId: "valid-rt-after-stale",
+      opId: "op-stale-rt",
+      repoId: testRepoId,
+      writerEpoch: meta.writerEpoch,
+      eventType: "runtime_dispatch_requested",
+      payload: {
+        dispatchId: "dispatch_stale",
+        runtimeSessionId: "runtime_stale",
+        dispatchKey: "k-stale",
+      },
+      result: rtRestaged.descriptor,
+      dispatchContext: { role: null, taskId: null, executionId: null, launchGeneration: 1 },
+    });
+    assert.equal(validRtRes.schema, "fleet.runtime.event.result/v1", JSON.stringify(validRtRes));
+    assert.equal(existsSync(path.join(claimsDir, rtRestaged.uploadId)), false);
+    assert.equal(Object.hasOwn(readStateUploads(f.stateRoot), rtRestaged.uploadId), false);
+
+    // Abandoned writer_epoch_stale upload (never retried) stays alive within TTL and expires cleanly past TTL.
+    const staleAbandoned = await upload("stale-abandoned", "# abandoned after stale epoch\n");
+    const staleAbandonedRes = await peer.request({
+      schema: "fleet.doc.submit/v1",
+      messageId: "stale-abandoned-req",
+      opId: "op-stale-abandoned",
+      repoId: testRepoId,
+      executionId: null,
+      writerEpoch: staleEpoch,
+      baseLedgerSha: meta.baseLedgerSha,
+      changes: [
+        {
+          path: "context/stale-abandoned.md",
+          baseBlobSha256: null,
+          policyId: "markdown-body-replaceable/v1",
+          candidate: staleAbandoned.descriptor,
+        },
+      ],
+    });
+    assert.equal(staleAbandonedRes.schema, "fleet.error/v1");
+    assert.equal(existsSync(path.join(claimsDir, staleAbandoned.uploadId)), true);
+    assert.equal(Object.hasOwn(readStateUploads(f.stateRoot), staleAbandoned.uploadId), true);
+
+    // 5. Negative control: rejected command leaves upload owned within TTL, then expires after TTL on next sweep.
     nextDocOutcome = "op_rejected";
     const rejected = await upload("rejected-ttl", "# rejected body\n");
     const rejectedRes = await peer.request({
@@ -286,7 +489,7 @@ test("Fleet center cleans both doc-sync-claims files and state.json across doc.s
     assert.equal(existsSync(path.join(claimsDir, rejected.uploadId)), true, "unconsumed upload stays valid within TTL");
     assert.equal(Object.hasOwn(readStateUploads(f.stateRoot), rejected.uploadId), true);
 
-    // Advance clock past TTL; next upload.begin triggers reclaimConsumedClaims and reaps both expired rejected + legacy-fresh.
+    // Advance clock past TTL; next upload.begin triggers reclaimConsumedClaims and reaps expired rejected, stale-abandoned, and legacy-fresh.
     currentNowMs += ttlMs + 60_000;
     const triggerBody = "trigger";
     const triggerReady = await peer.request({
@@ -297,6 +500,16 @@ test("Fleet center cleans both doc-sync-claims files and state.json across doc.s
       content: { sha256: sha256Bytes(Buffer.from(triggerBody)), size: triggerBody.length, mediaType: "text/plain" },
     });
     assert.equal(triggerReady.schema, "fleet.upload.ready/v1", JSON.stringify(triggerReady));
+    assert.equal(
+      existsSync(path.join(claimsDir, staleAbandoned.uploadId)),
+      false,
+      "abandoned stale-epoch claim file must be reaped after TTL",
+    );
+    assert.equal(
+      Object.hasOwn(readStateUploads(f.stateRoot), staleAbandoned.uploadId),
+      false,
+      "abandoned stale-epoch metadata must be reaped after TTL",
+    );
     assert.equal(
       existsSync(path.join(claimsDir, rejected.uploadId)),
       false,

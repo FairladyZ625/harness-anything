@@ -307,7 +307,7 @@ export function discardOwnedClaims(
       !targetRefs.has(upload.descriptor.ref)
     )
       continue;
-    if (expectedGenerations?.has(uploadId) && claimGeneration(context, uploadId) !== expectedGenerations.get(uploadId))
+    if (expectedGenerations !== undefined && claimGeneration(context, uploadId) !== expectedGenerations.get(uploadId))
       continue;
     try {
       if (claimsDir === undefined) claimsDir = context.safeLocal(repoId, "doc-sync-claims");

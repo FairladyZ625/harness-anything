@@ -314,7 +314,9 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
   uploads["other-node"] = stagedUpload("node-2", "repo-target", "other-node");
   uploads["other-repo"] = stagedUpload("node-1", "repo-other", "other-repo");
   uploads["stale-gen"] = stagedUpload("node-1", "repo-target", "stale-gen");
+  uploads["unlisted-gen"] = stagedUpload("node-1", "repo-target", "unlisted-gen");
   changes.push({ candidate: { ref: "doc-sync-claims/stale-gen" } });
+  changes.push({ candidate: { ref: "doc-sync-claims/unlisted-gen" } });
   expectedGenerations.set("stale-gen", 99);
   const harness = createClaimsHarness(t, uploads);
   for (let index = 0; index < 20; index += 1) {
@@ -323,6 +325,8 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
   }
   writeFileSync(path.join(harness.claimsDir, "stale-gen"), "claim");
   writeFileSync(path.join(harness.partsDir, "stale-gen.part"), "part");
+  writeFileSync(path.join(harness.claimsDir, "unlisted-gen"), "claim");
+  writeFileSync(path.join(harness.partsDir, "unlisted-gen.part"), "part");
 
   discardOwnedClaims(harness.context, "node-1", "repo-target", changes, expectedGenerations);
 
@@ -331,7 +335,12 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
     { repoId: "repo-target", child: "fleet-uploads" },
   ]);
   assert.equal(harness.persistCalls(), 1);
-  assert.deepEqual(Object.keys(harness.state.uploads).sort(), ["other-node", "other-repo", "stale-gen"]);
+  assert.deepEqual(Object.keys(harness.state.uploads).sort(), [
+    "other-node",
+    "other-repo",
+    "stale-gen",
+    "unlisted-gen",
+  ]);
   for (let index = 0; index < 20; index += 1) {
     assert.equal(existsSync(path.join(harness.claimsDir, `batch-${index}`)), false);
     assert.equal(existsSync(path.join(harness.partsDir, `batch-${index}.part`)), false);
@@ -339,6 +348,9 @@ test("discardOwnedClaims resolves claims and parts directories once per batch an
   assert.equal(existsSync(path.join(harness.claimsDir, "stale-gen")), true);
   assert.equal(existsSync(path.join(harness.partsDir, "stale-gen.part")), true);
   assert.equal(harness.claimGenerations["stale-gen"], 1);
+  assert.equal(existsSync(path.join(harness.claimsDir, "unlisted-gen")), true);
+  assert.equal(existsSync(path.join(harness.partsDir, "unlisted-gen.part")), true);
+  assert.equal(harness.claimGenerations["unlisted-gen"], 1);
 });
 
 test("discardOwnedClaims pins failed fleet-uploads resolution to one attempt per batch while still cleaning claims and metadata", (t) => {
