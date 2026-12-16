@@ -53,6 +53,7 @@ interface PgQueryWorkerRequest {
   readonly id: number;
   readonly writeRequest?: { readonly state: Int32Array; readonly id: number };
   readonly op:
+    | "single"
     | "begin"
     | "query"
     | "end"
@@ -106,7 +107,8 @@ function startWorker(
   let backend: ReturnType<typeof createPgStorageBackend>;
   let source: ReturnType<typeof createPgTaskProjectionSource> | null = null,
     sessionClient: PoolClient | null = null,
-    sessionCut: PgProjectionCut | undefined;
+    sessionCut: PgProjectionCut | undefined,
+    single = false;
   let sessionEnd: ((rollback: boolean) => void) | undefined, sessionCompletion: Promise<boolean> | undefined;
   const pending = new Set<Promise<void>>();
   const requestOwners = new Set<NonNullable<PgQueryWorkerRequest["writeRequest"]>>();
@@ -182,7 +184,7 @@ function startWorker(
           if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
           return sessionClient;
         },
-        () => sessionCut && { scope: input.scope, repoId: input.repoId, cut: sessionCut },
+        () => sessionCut && { scope: input.scope, repoId: input.repoId, cut: sessionCut, single },
       ),
       scope: input.scope,
       repoId: input.repoId,
@@ -431,12 +433,29 @@ function startWorker(
         respond(request.id, input.state, await (options.canonical ? options.canonical(value, operation) : operation()));
         return;
       }
-      if (request.op === "begin") {
+      const reading = request.op === "single" || request.op === "query",
+        method = reading && source && request.method ? Reflect.get(source, request.method) : undefined;
+      if (reading) {
+        if (
+          !PG_TASK_QUERY_METHODS.includes(request.method as (typeof PG_TASK_QUERY_METHODS)[number]) ||
+          typeof method !== "function"
+        )
+          throw Object.assign(
+            new Error(`PostgreSQL task projection query is not implemented: ${request.method ?? ""}`),
+            {
+              code: "pg_query_not_implemented",
+            },
+          );
+        queryNow = request.now;
+      }
+      const query = (cut: PgProjectionCut) =>
+        request.method === "readCut" ? cut : method.apply(source, [...(request.args ?? [])]);
+      if (request.op === "begin" || request.op === "single") {
         if (sessionClient) throw new Error("PostgreSQL query session is already active");
         const begun = Promise.withResolvers<void>(),
           ending = Promise.withResolvers<boolean>();
-        sessionEnd = ending.resolve;
-        sessionCompletion = withPostgresTransaction(
+        let result: unknown;
+        const completion = withPostgresTransaction(
           pool,
           async (client) => {
             if (stopped || closing) throw new Error("PostgreSQL query reader closed before its session began");
@@ -450,11 +469,18 @@ function startWorker(
                 input.repoId,
               );
               options.readSessions?.begin(client);
+              if (request.op === "single") {
+                single = true;
+                result = await query(sessionCut);
+                await options.readSessions?.beforeEnd(client);
+                return false;
+              }
               begun.resolve();
               return await ending.promise;
             } finally {
               options.readSessions?.end(client);
               client.removeListener("error", fail);
+              single = false;
               sessionCut = undefined;
               sessionClient = null;
             }
@@ -462,6 +488,13 @@ function startWorker(
           input.scope,
           { isolationLevel: "repeatable read", readOnly: true, rollbackOnly: (rollback) => rollback },
         );
+        if (request.op === "single") {
+          await completion;
+          respond(request.id, input.state, result);
+          return;
+        }
+        sessionEnd = ending.resolve;
+        sessionCompletion = completion;
         // Startup failures settle begin; later failures are observed by finishSession.
         void sessionCompletion.catch(begun.reject);
         await begun.promise;
@@ -469,18 +502,11 @@ function startWorker(
         return;
       }
       if (request.op === "query") {
-        queryNow = request.now;
-        if (!sessionClient || !source) throw new Error("PostgreSQL query requested outside a reader session");
+        if (!sessionClient || !sessionCut) throw new Error("PostgreSQL query requested outside a reader session");
         if (
           request.args?.[1] === true &&
           (request.method === "readDocument" || request.method === "readDocumentHistory")
         ) {
-          const cut = await readCutInTransaction(
-            sessionClient,
-            input.scope,
-            [...(input.scope.readers ?? [])],
-            input.repoId,
-          );
           const rows = await sessionClient.query<{ document_metadata: string | null }>(
             `SELECT COALESCE(document_metadata, ha_document_metadata_from_value(value)) AS document_metadata
               FROM ha_projection_values
@@ -499,23 +525,12 @@ function startWorker(
           if (row?.document_metadata === null)
             throw new DocumentMetadataPending("Document metadata backfill is pending; retry after migration.");
           respond(request.id, input.state, {
-            ...cut,
+            ...sessionCut,
             document: row ? { ...JSON.parse(row.document_metadata!), body: "" } : null,
           });
           return;
         }
-        const method = request.method ? Reflect.get(source, request.method) : undefined;
-        if (
-          !PG_TASK_QUERY_METHODS.includes(request.method as (typeof PG_TASK_QUERY_METHODS)[number]) ||
-          typeof method !== "function"
-        )
-          throw Object.assign(
-            new Error(`PostgreSQL task projection query is not implemented: ${request.method ?? ""}`),
-            {
-              code: "pg_query_not_implemented",
-            },
-          );
-        respond(request.id, input.state, await method.apply(source, [...(request.args ?? [])]));
+        respond(request.id, input.state, await query(sessionCut));
         return;
       }
       if (request.op === "end") {

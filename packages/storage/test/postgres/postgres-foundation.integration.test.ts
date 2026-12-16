@@ -519,6 +519,19 @@ describe("pg-query-multiplex", () => {
         });
       }
       overlap(0);
+      // A failed one-shot SQL query must roll back its owner. In a multi-query
+      // session the very same error must permit another query on the original cut.
+      const reader = readers[0]!,
+        cut = reader.readOne("readCut", []),
+        invalid = "invalid\0id";
+      assert.throws(() => reader.readOne("readRuntimeSession", [invalid]), { code: "22021" });
+      assert.deepEqual(reader.readOne("readCut", []), cut);
+      reader.withSession((queries) => {
+        assert.throws(() => reader.readOne("readCut", []), /cannot be nested/u);
+        assert.throws(() => queries.readRuntimeSession(invalid), { code: "22021" });
+        assert.equal(queries.readRuntimeSession("missing"), null);
+        assert.deepEqual(queries.readCut(), cut);
+      });
       assert.throws(() => createPgTaskQueryReader({ ...options, repoId: "" }), /requires repo/);
       assert.throws(() => createPgTaskQueryReader({ ...options, requireRuntimeRole: true }), {
         code: "pg_runtime_role_unsafe",

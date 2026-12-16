@@ -351,13 +351,16 @@ export function appendAuxiliaryRuntimeIngress(
         throw cell.cellCodedError("dispatch_key_conflict", `Dispatch key ${key} already names different content.`);
       return { ...runtimeIngressReceipt(cell, existing), reused: true };
     }
-    if (typeof action.payload.taskId === "string" && typeof action.payload.executionId === "string") {
-      const limit = projectedRepositorySettings(cell.projection)?.runtime.executionUsageLimit ?? 0,
+    const { taskId, executionId } = action.payload,
+      taskExecution = typeof taskId === "string" && typeof executionId === "string",
+      runtime = taskExecution || remote ? projectedRepositorySettings(cell.projection)?.runtime : undefined;
+    if (taskExecution) {
+      const limit = runtime?.executionUsageLimit ?? 0,
         refusal = runtimeExecutionBudgetRefusal(
           cell.projection,
           {
-            taskId: action.payload.taskId,
-            executionId: action.payload.executionId,
+            taskId,
+            executionId,
             role: typeof action.payload.role === "string" ? action.payload.role : null,
           },
           limit > 0
@@ -366,8 +369,8 @@ export function appendAuxiliaryRuntimeIngress(
         );
       if (refusal) throw cell.cellCodedError(refusal.code, refusal.message);
     }
-    if (typeof binding.source === "object" && binding.source.kind === "node") {
-      const deviceLimit = deviceSpendLimitFromSettings(projectedRepositorySettings(cell.projection)?.runtime),
+    if (remote) {
+      const deviceLimit = deviceSpendLimitFromSettings(runtime),
         deviceRefusal = runtimeDeviceSpendRefusal(cell.projection, binding.source.nodeId, deviceLimit);
       if (deviceRefusal) throw cell.cellCodedError(deviceRefusal.code, deviceRefusal.message);
     }

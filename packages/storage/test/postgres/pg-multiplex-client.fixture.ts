@@ -11,6 +11,7 @@ try {
   for (let i = 0; i < 32; i++) {
     if (workerData.mode === "write") reader.maintainRelationCycleAuditPage();
     else if (workerData.mode === "replicate") reader.replication("head");
+    else if (i % 2 === 0) reader.readOne("readRuntimeSession", ["missing"]);
     else reader.withSession((q) => q.readCut());
   }
   parentPort!.postMessage({ hosts, completed: 32 });

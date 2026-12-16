@@ -27,10 +27,7 @@ export function makePgTaskProjection(options: PostgresTaskProjectionFactoryOptio
       now,
     }),
     queries = Object.fromEntries(
-      PG_TASK_QUERY_METHODS.map((method) => [
-        method,
-        (...args: unknown[]) => reader.withSession((q) => Reflect.apply(q[method], q, args)),
-      ]),
+      PG_TASK_QUERY_METHODS.map((method) => [method, (...args: unknown[]) => reader.readOne(method, args)]),
     ) as unknown as TaskProjectionQueries,
     catchUpRounds = function* (): Generator<undefined, ReturnType<NonNullable<TaskProjection["catchUp"]>>> {
       for (;;) {
