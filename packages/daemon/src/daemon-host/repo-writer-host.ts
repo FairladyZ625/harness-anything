@@ -2,6 +2,7 @@ import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cl
 import { daemonWriterSupportsCommitPhase } from "@harness-anything/storage";
 import { MessageChannel, Worker } from "node:worker_threads";
 import type { RepoWriterBootstrapV1 } from "./repo-writer-protocol.ts";
+import { attachScheduleBackupHostBridge } from "./schedule-backup-worker.ts";
 
 interface SharedOrchestrationHostEntry {
   readonly host: Worker;
@@ -69,6 +70,7 @@ export function connectRepoWriterHost(
     sharedEntry = existing;
     currentHost = existing.host;
   }
+  attachScheduleBackupHostBridge(currentHost);
   const channel = new MessageChannel(),
     nativePost = writer.postMessage.bind(writer),
     commitState = new Int32Array(new SharedArrayBuffer(8));

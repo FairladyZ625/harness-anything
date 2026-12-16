@@ -14,7 +14,12 @@ import {
   type ScheduleV1,
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
-import { finishLedgerBackup, type BackupVerification, type BackupWorkerMessage } from "./schedule-backup-worker.ts";
+import {
+  finishLedgerBackup,
+  type BackupVerification,
+  type BackupWorkerInbound,
+  type BackupWorkerMessage,
+} from "./schedule-backup-worker.ts";
 import { backupRepo, drillRepoBackup } from "./repo-all-purge.ts";
 import { cellErrorCode } from "./repo-cell-errors.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
@@ -242,7 +247,7 @@ export async function seedBuiltinSchedules(input: {
   }
 }
 
-if (!isMainThread && workerData?.kind === "ledger-backup-verification" && parentPort) {
+if (!isMainThread && workerData?.kind === "ledger-backup-verification" && !workerData?.pooled && parentPort) {
   parentPort.once("message", async (input: BackupVerification) => {
     let phase = "prepare";
     try {
@@ -302,6 +307,130 @@ if (!isMainThread && workerData?.kind === "ledger-backup-verification" && parent
       });
     }
   });
+}
+
+if (!isMainThread && workerData?.kind === "ledger-backup-verification" && workerData?.pooled === true && parentPort) {
+  const port = parentPort;
+  let captureWaiter: {
+    readonly id: number;
+    readonly resolve: (action: "capture" | "abort") => void;
+  } | null = null;
+  port.on("message", (message: BackupWorkerInbound) => {
+    if (message.kind === "close") {
+      if (captureWaiter) {
+        const waiter = captureWaiter;
+        captureWaiter = null;
+        waiter.resolve("abort");
+      }
+      port.close();
+      return;
+    }
+    if (message.kind === "capture" || message.kind === "abort") {
+      if (captureWaiter && captureWaiter.id === message.id) {
+        const waiter = captureWaiter;
+        captureWaiter = null;
+        waiter.resolve(message.kind);
+      }
+      return;
+    }
+    if (message.kind !== "run") return;
+    void runBackupVerificationInWorker(port, message.id, message.input, (waiter) => {
+      captureWaiter = waiter;
+    }).then(undefined, (error: unknown) => {
+      captureWaiter = null;
+      const value = error instanceof Error ? error : new Error(String(error));
+      const cause = (value as Error & { cause?: unknown }).cause;
+      const rawCode =
+        cause instanceof Error && typeof (cause as Error & { code?: unknown }).code === "string"
+          ? (cause as Error & { code: string }).code
+          : typeof (value as Error & { code?: unknown }).code === "string"
+            ? (value as Error & { code: string }).code
+            : undefined;
+      port.postMessage({
+        id: message.id,
+        kind: "error",
+        name: value.name,
+        message: value.message,
+        ...(rawCode !== undefined ? { code: rawCode } : {}),
+      } satisfies BackupWorkerMessage);
+    });
+  });
+}
+
+async function runBackupVerificationInWorker(
+  port: NonNullable<typeof parentPort>,
+  id: number,
+  input: BackupVerification,
+  setCaptureWaiter: (
+    waiter: { readonly id: number; readonly resolve: (action: "capture" | "abort") => void } | null,
+  ) => void,
+): Promise<void> {
+  let phase = "prepare";
+  try {
+    const backupStartedAt = performance.now(),
+      reusedSnapshot = existingSnapshotIsVerified(input.backupDir);
+    // The bulk copy runs before the writer cut; capture then copies only what changed since.
+    phase = "stage";
+    const stage = reusedSnapshot
+      ? undefined
+      : stageLedgerBackup({ rootInput: input.rootDir, backupDir: input.backupDir });
+    const captureDecision = new Promise<"capture" | "abort">((resolve) => {
+      setCaptureWaiter({ id, resolve });
+    });
+    port.postMessage({ id, kind: "prepared" } satisfies BackupWorkerMessage);
+    // Even a reused snapshot must pass the current writer and occurrence claim fence.
+    const action = await captureDecision;
+    setCaptureWaiter(null);
+    if (action === "abort") {
+      port.postMessage({ id, kind: "aborted" } satisfies BackupWorkerMessage);
+      return;
+    }
+    let captureMs = 0,
+      captureCopiedFiles = 0;
+    phase = "snapshot";
+    const captureStartedAt = performance.now(),
+      snapshotCaptured = (capture?: LedgerBackupCapture) => {
+        captureMs = reusedSnapshot ? 0 : Math.round(performance.now() - captureStartedAt);
+        captureCopiedFiles = capture?.copiedFiles ?? 0;
+        port.postMessage({ id, kind: "captured" } satisfies BackupWorkerMessage);
+        phase = "validation";
+      };
+    if (reusedSnapshot) snapshotCaptured();
+    const manifest = reusedSnapshot ? null : backupRepo({ ...input, stage, onSnapshotCaptured: snapshotCaptured }),
+      backupMs = Math.round(performance.now() - backupStartedAt);
+    phase = "drill";
+    const drillStartedAt = performance.now();
+    await drillRepoBackup({ rootDir: input.rootDir, backupDir: input.backupDir });
+    const drillMs = Math.round(performance.now() - drillStartedAt);
+    phase = "cleanup";
+    const cleanupStartedAt = performance.now(),
+      retention = applyLedgerBackupRetention({
+        backupRoot: input.backupRoot,
+        now: input.now,
+        policy: input.policy,
+        protectedDirs: [input.backupDir],
+      }),
+      cleanupMs = Math.round(performance.now() - cleanupStartedAt);
+    port.postMessage({
+      id,
+      kind: "result",
+      result: {
+        reusedSnapshot,
+        bytes: manifest?.files.reduce((total, file) => total + file.size, 0) ?? 0,
+        backupMs,
+        captureMs,
+        captureCopiedFiles,
+        drillMs,
+        cleanupMs,
+        retention,
+      },
+    } satisfies BackupWorkerMessage);
+  } catch (error) {
+    setCaptureWaiter(null);
+    throw new Error(`ledger-backup ${phase} failed: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
 }
 
 /** Complete occurrence output is immutable; partial output belongs to this occurrence alone. */

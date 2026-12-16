@@ -38,7 +38,7 @@ import { acquireWorkspaceLock } from "../src/daemon-host/repo-cell-lock.ts";
 import { openRepoWriterCell } from "../src/daemon-host/repo-cell-open.ts";
 import { operationId } from "../src/daemon-host/repo-cell-proof.ts";
 import type { RepoTaskAction } from "../src/daemon-host/repo-cell-types.ts";
-import { finishLedgerBackup } from "../src/daemon-host/schedule-backup-worker.ts";
+import { closeScheduleBackupWorkers, finishLedgerBackup } from "../src/daemon-host/schedule-backup-worker.ts";
 import {
   builtinLedgerBackupScheduleId,
   builtinNightlyReckoningScheduleId,
@@ -763,6 +763,7 @@ describe("schedule-builtin-executor", () => {
               try {
                 await cell?.close();
               } finally {
+                await closeScheduleBackupWorkers();
                 restoreMocks();
                 if (root) removeTempRepository(root);
               }
@@ -979,7 +980,8 @@ describe("schedule-builtin-executor", () => {
             const result = await backup!;
             assert.equal(result.outcome, "applied");
             assert.equal(result.code, corrupt ? "schedule_builtin_failed" : undefined);
-            assert.equal(spawned[0]!.threadId, -1, "physical worker exited before settlement returns");
+            await closeScheduleBackupWorkers();
+            assert.equal(spawned[0]!.threadId, -1, "pooled backup worker exits cleanly on pool close");
             assert.equal((await replay).opId, result.opId);
             assert.equal(existsSync(older), corrupt);
             if (!corrupt) {
