@@ -144,14 +144,9 @@ export async function completeTask(
       applied = cell.completionApplied(completed, settled, "", archive.receipt ? [archive.receipt] : []);
     return archive.warning ? { ...applied, warnings: [...(applied.warnings ?? []), archive.warning] } : applied;
   }
-  const initialContext = readCompletionContext(
-      cell.projection,
-      taskId,
-      initial.snapshot,
-      initial.status,
-      cell.rootDir,
-      binding.actor,
-    ),
+  const readContext = (current: typeof initial) =>
+      readCompletionContext(cell.projection, taskId, current.snapshot, current.status, cell.rootDir, binding.actor),
+    initialContext = readContext(initial),
     decision = taskCompletionNext(
       initial.snapshot,
       { ...initialContext, authorization: binding.authorizationDecision?.outcome === "allowed" ? "allowed" : "denied" },
@@ -194,20 +189,15 @@ export async function completeTask(
       cell.input.repoId,
       initial.snapshot.revision,
     );
-  const refreshed = initial;
-  const preparedContext = cell.completionContext(
-    taskId,
-    refreshed.snapshot,
-    refreshed.packagePath,
-    binding,
-    refreshed.snapshot.task!.presetSnapshotDigest!,
-  );
-  const closeoutGates = preparedContext.closeoutGates!,
-    remaining = completionPreparationBlockers(refreshed.snapshot, executionId, preparedContext)[0];
+  const prepare = (current: typeof initial, canonical: CompletionReadinessContext) =>
+    cell.completionContext(taskId, current.snapshot, canonical, binding, current.snapshot.task!.presetSnapshotDigest!);
+  let current = initial,
+    completion = prepare(initial, initialContext);
+  const remaining = completionPreparationBlockers(initial.snapshot, executionId, completion)[0];
   if (remaining && remaining.code !== "doc_sync_required")
-    return cell.completionStopped(facadeOpId, refreshed.snapshot, executionId, remaining, []);
+    return cell.completionStopped(facadeOpId, initial.snapshot, executionId, remaining, []);
   const retirement = requireFactRetirementAssessment(cell.projection, taskId, factRetirementAttestations);
-  if (closeoutGates.factDisposition && !retirement.ready)
+  if (completion.closeoutGates!.factDisposition && !retirement.ready)
     return cell.completionStopped(
       facadeOpId,
       initial.snapshot,
@@ -216,36 +206,37 @@ export async function completeTask(
       [],
     );
   for (let dispatch = 0; dispatch < 5; dispatch += 1) {
-    const current = await cell.service.read(taskId),
-      completed = cell.projection.readTaskCompletion(taskId, executionId);
-    if (completed) {
-      const publication = cell.publicPublication(cell.store.publication(completed));
-      return cell.completionApplied(
-        cell.lifecycleReceipt(completed, current.snapshot, publication, cell.receiptProof(completed, publication)),
-        current.snapshot,
-        executionId,
-        steps,
-      );
+    // Preparation and the first judgment share one synchronous turn. A consent or
+    // document write yields the turn, so every redispatch must read a fresh cut.
+    if (dispatch > 0) {
+      current = await cell.service.read(taskId);
+      const completed = cell.projection.readTaskCompletion(taskId, executionId);
+      if (completed) {
+        const publication = cell.publicPublication(cell.store.publication(completed));
+        return cell.completionApplied(
+          cell.lifecycleReceipt(completed, current.snapshot, publication, cell.receiptProof(completed, publication)),
+          current.snapshot,
+          executionId,
+          steps,
+        );
+      }
+      completion = prepare(current, readContext(current));
     }
-    const completion = cell.completionContext(
-      taskId,
-      current.snapshot,
-      current.packagePath,
-      binding,
-      current.snapshot.task!.presetSnapshotDigest!,
-    );
     const blocker = completionBlockers(current.snapshot, executionId, completion)[0];
     if (!blocker) {
       const upstreamBlocker = liveUpstreamFreshnessBlocker(cell, current.snapshot, executionId);
       if (upstreamBlocker)
         return cell.completionStopped(facadeOpId, current.snapshot, executionId, upstreamBlocker, steps);
-      const retirement = requireFactRetirementAssessment(cell.projection, taskId, factRetirementAttestations);
-      if (completion.closeoutGates?.factDisposition && !retirement.ready)
+      const assessment =
+        dispatch === 0
+          ? retirement
+          : requireFactRetirementAssessment(cell.projection, taskId, factRetirementAttestations);
+      if (completion.closeoutGates?.factDisposition && !assessment.ready)
         return cell.completionStopped(
           facadeOpId,
           current.snapshot,
           executionId,
-          factRetirementBlocker(current.snapshot, executionId, retirement),
+          factRetirementBlocker(current.snapshot, executionId, assessment),
           steps,
         );
       let completed: WriteReceipt;
@@ -426,16 +417,15 @@ export function completionContext(
   cell: RepoCellOperationalContext,
   taskId: string,
   snapshot: Snapshot,
-  packagePath: string | null,
+  canonical: CompletionReadinessContext,
   binding: RepoCellBinding,
   presetSnapshotDigest: string,
 ): CompletionReadinessContext {
   if (presetSnapshotDigest !== snapshot.task?.presetSnapshotDigest)
     throw cell.cellCodedError("preset_snapshot_mismatch", `Run ha preset upgrade ${taskId} before completion.`);
-  const canonical = readCompletionContext(cell.projection, taskId, snapshot, "ready", cell.rootDir, binding.actor),
-    // Node task commands carry their changed documents through the atomic task route, just
-    // like submission. The center's worktree is not that caller's candidate inventory.
-    rows =
+  // Node task commands carry their changed documents through the atomic task route, just
+  // like submission. The center's worktree is not that caller's candidate inventory.
+  const rows =
       typeof binding.source === "object" && binding.source.kind === "node"
         ? []
         : scanDocCandidates({
@@ -454,7 +444,7 @@ export function completionContext(
     invalid = rows.find((row) => row.state === "blocked" || row.state === "conflict" || row.state === "deletion");
   return {
     ...canonical,
-    closeoutGates: readEffectiveCloseoutGates(cell.projection, snapshot),
+    closeoutGates: canonical.closeoutGates ?? readEffectiveCloseoutGates(cell.projection, snapshot),
     eligibleDirtyPaths: eligible.map((row) => row.path),
     ...(invalid ? { invalidDocument: { path: invalid.path, reason: invalid.reason ?? invalid.state } } : {}),
   };

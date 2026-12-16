@@ -184,7 +184,7 @@ export async function assertWriteTurn(pool: Pool, scope: PostgresEventStoreScope
     // No body survives the append. A subsequent read must resolve the persisted claim.
     const blob = write.blobs[0]!;
     const bytes = await eventStore.execute({ operation: "content", sha256: blob.sha256 });
-    assert.deepEqual(bytes, Uint8Array.from(blob.body));
+    assert.deepEqual(bytes, Uint8Array.from(Buffer.from(blob.body)));
     assert.equal(s3.requests.at(-1)?.method, "GET");
   } finally {
     await blobStore.close();
