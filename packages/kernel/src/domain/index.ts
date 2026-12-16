@@ -344,6 +344,7 @@ export type {
 } from "./schedule.ts";
 export { isScheduleEvent } from "./schedule-event.ts";
 export type { ScheduleActionDraft } from "./schedule-action-contract.ts";
+export { judgeScheduleOrphanReap, scheduleOrphanReapPolicy } from "./schedule-orphan-reap-policy.ts";
 
 export {
   AGENDA_PIN_LIMIT_SETTING,

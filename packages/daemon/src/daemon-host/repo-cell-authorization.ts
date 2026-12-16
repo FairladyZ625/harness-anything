@@ -89,6 +89,21 @@ export async function evaluateRepoCellAction(input: {
       "authorization-provider",
       policyAction,
     );
+  if (
+    input.action.kind === "schedule-settle" &&
+    input.action.force === true &&
+    (input.binding.executionPrincipal || input.binding.actor.executor !== null)
+  )
+    return identityDecision(
+      envelope,
+      `canonical:${input.revision}`,
+      "denied",
+      "schedule_force_settle_forbidden",
+      resource,
+      authorizationRefForBinding(input.binding),
+      "authorization-provider",
+      policyAction,
+    );
   const credential = onlineAuthorizationCredential(input);
   if (!credential) {
     return authorizeRepoCellAction({

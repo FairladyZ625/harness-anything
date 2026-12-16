@@ -143,6 +143,128 @@ test("switching a cron schedule to an interval anchors at the update instant", (
   });
 });
 
+test("schedule-settle enforces cross-node fence, claimFence, and non-executor authority for force", () => {
+  const settleCompiler = getExecutableEntityAction("schedule-settle")?.execution?.compile,
+    deleteCompiler = getExecutableEntityAction("schedule-delete")?.execution?.compile;
+  assert.ok(settleCompiler);
+  assert.ok(deleteCompiler);
+  const activeSchedule: ScheduleV1 = {
+    ...baseSchedule(),
+    status: {
+      ...baseSchedule().status,
+      activeRun: {
+        occurrenceId: "occurrence_offline_edge",
+        kind: "scheduled",
+        scheduledFor: "2026-12-06T17:59:57.000Z",
+        claimedAt: "2026-12-06T17:59:57.000Z",
+        nodeId: "node-offline-edge",
+        claimFence: "claim_offline_edge_fence",
+        attemptIndex: 0,
+        dispatchId: "dispatch_offline",
+        runtimeSessionId: "runtime_offline",
+      },
+    },
+  };
+  const compileSettle = (
+    action: Readonly<Record<string, unknown>>,
+    overrides: {
+      readonly actor?: {
+        readonly principal: { readonly personId: string };
+        readonly executor: { readonly kind: "agent"; readonly id: string } | null;
+      };
+      readonly source?: "local" | { readonly kind: "node"; readonly nodeId: string };
+    } = {},
+  ) =>
+    settleCompiler({
+      action: { scheduleId: activeSchedule.scheduleId, ...action },
+      actor: overrides.actor ?? actor,
+      source: overrides.source ?? "local",
+      session: { kind: "unavailable", reason: "contract-test" },
+      opId: "schedule-settle-contract-test",
+      occurredAt: "2026-12-16T01:55:00.000Z",
+      workspaceRevision: 4,
+      currentEntity: activeSchedule,
+      entityRevision: 3,
+    });
+
+  // 1. Negative control: cross-node settle without force MUST fail with schedule_claim_stale.
+  assert.throws(
+    () =>
+      compileSettle({
+        claimFence: "claim_offline_edge_fence",
+        outcome: "unknown",
+        endedAt: "2026-12-16T01:55:00.000Z",
+      }),
+    { code: "schedule_claim_stale" },
+  );
+
+  // 2. Negative control: force=true with wrong/stale claimFence MUST fail with schedule_claim_stale.
+  assert.throws(
+    () =>
+      compileSettle({
+        claimFence: "claim_wrong_fence",
+        outcome: "unknown",
+        endedAt: "2026-12-16T01:55:00.000Z",
+        force: true,
+      }),
+    { code: "schedule_claim_stale" },
+  );
+
+  // 3. Negative control: force=true with executor actor MUST fail with schedule_force_settle_forbidden.
+  assert.throws(
+    () =>
+      compileSettle(
+        {
+          claimFence: "claim_offline_edge_fence",
+          outcome: "unknown",
+          endedAt: "2026-12-16T01:55:00.000Z",
+          force: true,
+        },
+        { actor: { principal: { personId: "person-schedule" }, executor: { kind: "agent", id: "worker-1" } } },
+      ),
+    { code: "schedule_force_settle_forbidden" },
+  );
+
+  // Delete error while activeRun is held points directly to `ha schedule settle <id> --force --reason "..."`.
+  assert.throws(
+    () =>
+      deleteCompiler({
+        action: { scheduleId: activeSchedule.scheduleId },
+        actor,
+        source: "local",
+        session: { kind: "unavailable", reason: "contract-test" },
+        opId: "schedule-delete-active-test",
+        occurredAt: "2026-12-16T01:55:00.000Z",
+        workspaceRevision: 4,
+        currentEntity: activeSchedule,
+        entityRevision: 3,
+        currentDocumentBlobSha256: "a".repeat(64),
+      }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "schedule_single_flight_active");
+      assert.match((error as Error).message, /ha schedule settle schedule-heartbeat --force --reason/u);
+      return true;
+    },
+  );
+
+  // 4. Positive control: force=true + matching claimFence from non-executor principal succeeds.
+  const settled = compileSettle({
+    claimFence: "claim_offline_edge_fence",
+    outcome: "cancelled",
+    endedAt: "2026-12-16T01:55:00.000Z",
+    detail: "edge node retired",
+    force: true,
+  });
+  assert.equal(settled.kind, "schedule");
+  if (settled.kind !== "schedule" || settled.result.kind !== "event") throw new Error("expected event");
+  const updated = settled.result.bundle.event.payload.schedule;
+  assert.equal(updated.status.activeRun, null);
+  assert.equal(updated.status.lastRun?.claimFence, "claim_offline_edge_fence");
+  assert.equal(updated.status.lastRun?.outcome, "cancelled");
+  assert.equal(updated.status.lastRun?.detail, "edge node retired");
+  assert.equal(updated.status.lastRun?.nodeId, "node-offline-edge");
+});
+
 function fixtureEvents(): readonly ScheduleEventV1[] {
   const base = baseSchedule(),
     active = {

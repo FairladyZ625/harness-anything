@@ -58,7 +58,7 @@ test("every production local binding is covered by a request or cell-default wri
   assert.match(host, /if \(!schedule \|\| validateScheduleV1\(schedule\)\.length\)\s*throw hostCodedError/u);
   assert.match(
     host,
-    /const current =\s*schedule\.spec\.target\.kind === "builtin" && action\.kind === "schedule-settle"\s*\?\s*system\s*:\s*await hostBinding\(rootDir, \{ transportKind: "unix-socket" \}\)/u,
+    /const centerForcedSettle = action\.kind === "schedule-settle" && action\.force === true;\s*const current =\s*\(schedule\.spec\.target\.kind === "builtin" && action\.kind === "schedule-settle"\) \|\| centerForcedSettle\s*\?\s*system\s*:\s*await hostBinding\(rootDir, \{ transportKind: "unix-socket" \}\)/u,
   );
   assert.match(host, /current\.actor\.principal\.personId !== schedule\.createdBy\.principal\.personId/u);
   assert.match(host, /return daemonWriterBinding\(repoId, current\)/u);

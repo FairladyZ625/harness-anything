@@ -1409,17 +1409,62 @@ export const scheduleProtocolCommands = Object.freeze([
     positionalInputs: [{ name: "<schedule-id>", pathKind: "non-path", pathReader: "none" }],
     inputs: [scheduleIdInput()],
   }),
-  defineRuntimeLocalWriteCommand({
+  defineCenterForwardWriteCommand({
     id: "schedule-settle",
     actionKind: "schedule-settle",
-    internal: true,
     phase: "Schedule-S3",
-    path: ["schedule", "_settle", "<schedule-id>"],
-    summary: "Settle a claimed Schedule occurrence from a trusted runtime outcome.",
+    path: ["schedule", "settle", "<schedule-id>"],
+    summary: "Settle an active Schedule occurrence to release its single-flight lock.",
     method: "repo.task.run",
     positional: "scheduleId",
     positionalInputs: [{ name: "<schedule-id>", pathKind: "non-path", pathReader: "none" }],
-    inputs: [],
+    inputs: [
+      cliInput(
+        "--claim-fence",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          pathKind: "non-path",
+          field: "claimFence",
+          description: "optimistic claim fence of the active occurrence; defaults to the current active claim",
+        },
+      ),
+      cliInput(
+        "--outcome",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          pathKind: "non-path",
+          field: "outcome",
+          enum: ["unknown", "cancelled", "failed"],
+          description: "settlement outcome recorded on lastRun (default: unknown)",
+        },
+      ),
+      cliInput(
+        "--reason",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          pathKind: "non-path",
+          field: "detail",
+          description: "operator reason recorded in lastRun.detail",
+        },
+      ),
+      cliInput(
+        "--force",
+        "boolean",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "force",
+          description: "settle an occurrence owned by another or offline node (requires non-executor principal)",
+        },
+      ),
+      scheduleIdInput(),
+    ],
   }),
   defineRuntimeLocalWriteCommand({
     id: "schedule-claim",

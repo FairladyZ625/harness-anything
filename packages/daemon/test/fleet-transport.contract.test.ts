@@ -864,6 +864,14 @@ test("Fleet transport union round-trips every closed wire variant", () => {
       endedAt: "2099-01-01T01:00:00.000Z",
       idempotencyKey: "settle-probe",
     },
+    {
+      kind: "schedule-settle",
+      scheduleId: "probe",
+      outcome: "cancelled",
+      detail: "edge retired",
+      force: true,
+      idempotencyKey: "force-settle-probe",
+    },
   ])
     assert.deepEqual(parseFleetFrame({ ...scheduleCommand, action }).action, action);
   for (const kind of ["schedule-show", "schedule-runs", "schedule-list", "schedule-reckon"])
@@ -951,6 +959,15 @@ test("Fleet codec rejects unknown provenance, nested fields, malformed values, a
         claimFence: "claim",
         outcome: "passed",
         endedAt: "2099-01-01T00:00:00.000Z",
+      },
+    },
+    {
+      ...scheduleCommand,
+      action: {
+        kind: "schedule-settle",
+        scheduleId: "probe",
+        outcome: "cancelled",
+        force: "yes",
       },
     },
     { ...subject, expiresAt: "2099-01-01T08:00:00+08:00" },

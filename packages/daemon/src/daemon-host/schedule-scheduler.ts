@@ -3,9 +3,11 @@ import { observeDaemonOperation } from "./daemon-operation.ts";
 import {
   consumeKnownError,
   INITIAL_SETTINGS_V1,
+  judgeScheduleOrphanReap,
   nextScheduleOccurrence,
   readSettingsFacet,
   resolveHarnessLayout,
+  scheduleOrphanReapPolicy,
   type DaemonRepoMode,
   type ScheduleMissedReason,
   type ScheduleActiveRunV1,
@@ -64,6 +66,7 @@ interface CachedRepoScheduleState {
   readonly pending: boolean;
   readonly unreachable: ReadonlyMap<string, number>;
   readonly sessionBlockedUntil: number | null;
+  readonly orphanReapWakeAt: number | null;
 }
 interface EvaluationScope {
   readonly dirtyAll: boolean;
@@ -114,6 +117,7 @@ export function makeScheduleScheduler(input: {
     humanBlocked = new Map<string, number>(),
     sessionBlocked = new Map<string, number>(),
     builtinRecoveryRejected = new Set<string>(),
+    orphanReapRejected = new Set<string>(),
     runtimeIneligibleLogged = new Set<string>(),
     repoStates = new Map<string, CachedRepoScheduleState>(),
     reads = new WeakSet<RepoCell>(),
@@ -197,11 +201,13 @@ export function makeScheduleScheduler(input: {
     if (repoId === undefined) {
       retryAt.clear();
       builtinRecoveryRejected.clear();
+      orphanReapRejected.clear();
       for (const cell of input.cells.values()) WeakMap.prototype.delete.call(delayed, cell);
     } else {
       mapDelete.call(retryAt, repoId);
       for (const key of builtinRecoveryRejected)
         if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
+      for (const key of orphanReapRejected) if (key.startsWith(`${repoId}:`)) setDelete.call(orphanReapRejected, key);
       const cell = input.cells.get(repoId);
       if (cell) WeakMap.prototype.delete.call(delayed, cell);
     }
@@ -338,7 +344,20 @@ export function makeScheduleScheduler(input: {
 
   function armRetry(delayMs: number, retryRepoIds: ReadonlySet<string>): void {
     const deadline = Date.parse(now()) + delayMs;
-    const targets = [...retryRepoIds].filter((id) => (retryAt.get(id)?.at ?? 0) <= deadline);
+    const targets = [...retryRepoIds].filter((id) => {
+      const retry = retryAt.get(id)?.at;
+      if (retry !== undefined) return retry <= deadline;
+      const state = repoStates.get(id);
+      if (
+        state &&
+        !state.pending &&
+        state.unreachable.size === 0 &&
+        state.sessionBlockedUntil === null &&
+        state.orphanReapWakeAt !== null
+      )
+        return state.orphanReapWakeAt <= deadline;
+      return true;
+    });
     timer = setTimer(() => {
       timer = null;
       void enqueueWork("refresh", targets);
@@ -376,6 +395,7 @@ export function makeScheduleScheduler(input: {
         mapDelete.call(retryAt, repoId);
         for (const key of builtinRecoveryRejected)
           if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
+        for (const key of orphanReapRejected) if (key.startsWith(`${repoId}:`)) setDelete.call(orphanReapRejected, key);
       }
     }
 
@@ -393,6 +413,7 @@ export function makeScheduleScheduler(input: {
         cached.mode !== mode ||
         cached.rootDir !== rootDir ||
         (cached.sessionBlockedUntil !== null && cached.sessionBlockedUntil <= observedMs) ||
+        (cached.orphanReapWakeAt !== null && cached.orphanReapWakeAt <= observedMs) ||
         (scope.includeDueAt !== undefined && hasCachedDueOrMissed(cached, scope.includeDueAt));
 
       return [{ repoId, cell, mode, rootDir, generation, target, cached, needsFetch }];
@@ -461,6 +482,7 @@ export function makeScheduleScheduler(input: {
               pending: true,
               unreachable: new Map(),
               sessionBlockedUntil: null,
+              orphanReapWakeAt: cached?.orphanReapWakeAt ?? null,
             });
             continue;
           }
@@ -491,6 +513,7 @@ export function makeScheduleScheduler(input: {
                 pending: false,
                 unreachable: new Map(),
                 sessionBlockedUntil: retryAt,
+                orphanReapWakeAt: null,
               });
               continue;
             }
@@ -512,6 +535,7 @@ export function makeScheduleScheduler(input: {
               pending: false,
               unreachable: repoUnreachable,
               sessionBlockedUntil: null,
+              orphanReapWakeAt: null,
             });
             continue;
           }
@@ -526,22 +550,26 @@ export function makeScheduleScheduler(input: {
             pending: false,
             unreachable: new Map(),
             sessionBlockedUntil: null,
+            orphanReapWakeAt: null,
           });
           continue;
         }
 
         let repoPending = false;
+        let repoOrphanWakeAt: number | null = null;
         const resolvedSchedules: ScheduleListRow[] = [];
         const activeBuiltinRecoveryKeys = new Set<string>();
-        for (let schedule of schedules) {
+        const activeOrphanReapKeys = new Set<string>();
+        const settledFences = new Map<string, string>();
+        for (const schedule of schedules) {
           try {
+            let runtime: AgentRuntimeSessionResult | null = null;
             if (schedule.state !== "invalid") {
               const active = schedule.status.activeRun as ScheduleActiveRunV1 | null;
               if (
                 active?.runtimeSessionId &&
                 (await cell.scheduleOccurrenceSettlementOwner(active.dispatchId)) === "runtime-attempt"
               ) {
-                let runtime: AgentRuntimeSessionResult | null = null;
                 try {
                   runtime = await withinPass(target.readRuntimeSession(active.runtimeSessionId), deadline);
                 } catch (error) {
@@ -554,7 +582,7 @@ export function makeScheduleScheduler(input: {
                     `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} runtime read failed: ${errorMessage(error)}`,
                   );
                 }
-                if (runtime?.settlement) {
+                if (runtime?.settlement && (mode === "remote-edge" || active.nodeId === "local")) {
                   const terminal = runtime.settlement;
                   let rejectionCode: string | null;
                   try {
@@ -580,43 +608,77 @@ export function makeScheduleScheduler(input: {
                     continue;
                   }
                   if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
-                    let refreshed: readonly ScheduleListRow[];
-                    try {
-                      refreshed = await withinPass(listSchedules(target), deadline);
-                    } catch (error) {
-                      consumeKnownError(error);
-                      repoPending = true;
-                      continue;
-                    }
-                    const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
-                    if (!current) {
-                      repoPending = true;
-                      continue;
-                    }
-                    schedule = current;
-                    const activeClaimFence =
-                      schedule.state === "invalid"
-                        ? null
-                        : ((schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
-                    if (activeClaimFence === active.claimFence) {
-                      // A Fleet edge can see the center's applied receipt before its replica cut
-                      // includes that settlement. Never record single-flight against that stale claim.
-                      repoPending = true;
-                      continue;
-                    }
-                  } else {
-                    console.warn(
-                      `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
-                    );
-                    repoPending = true;
+                    settledFences.set(schedule.scheduleId, active.claimFence);
                     continue;
                   }
+                  console.warn(
+                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
+                  );
+                  repoPending = true;
+                  continue;
                 }
               }
             }
             if (schedule.state !== "invalid" && mode !== "remote-edge") {
               const builtin = schedule.spec.target.kind === "builtin";
-              if (builtin && schedule.status.activeRun) {
+              if (!builtin && schedule.status.activeRun) {
+                const active = schedule.status.activeRun as ScheduleActiveRunV1,
+                  orphanKey = `${repoId}:${schedule.scheduleId}:${active.claimFence}`;
+                activeOrphanReapKeys.add(orphanKey);
+                if (!orphanReapRejected.has(orphanKey)) {
+                  const activeNodeOnline =
+                    active.nodeId === "local" ? true : input.assignedNodeOnline?.(repoId, active.nodeId);
+                  const decision = judgeScheduleOrphanReap({
+                    active,
+                    observedAt,
+                    activeNodeOnline,
+                    lastObservedAt: runtime?.session.activity.lastObservedAt ?? null,
+                    runtimeSettlement: runtime?.settlement ?? null,
+                    policy: scheduleOrphanReapPolicy.defaultValue,
+                  });
+                  if (decision.decision === "wait") {
+                    repoOrphanWakeAt =
+                      repoOrphanWakeAt === null ? decision.wakeAtMs : Math.min(repoOrphanWakeAt, decision.wakeAtMs);
+                  } else if (decision.decision === "reap") {
+                    let rawSettlement: Awaited<ReturnType<ScheduleTarget["execute"]>>;
+                    try {
+                      rawSettlement = await executeCenterRecoverySettlement({
+                        target,
+                        scheduleId: schedule.scheduleId,
+                        claimFence: active.claimFence,
+                        endedAt: observedAt,
+                        force: true,
+                        detail: decision.detail,
+                        idempotencyKey: decision.idempotencyKey,
+                      });
+                    } catch (error) {
+                      if (error === readDeadline) throw error;
+                      consumeKnownError(error);
+                      console.warn(
+                        `[schedule-scheduler] ${repoId}/${schedule.scheduleId} orphan reap failed: ${errorMessage(error)}`,
+                      );
+                      if (isHumanSessionBlockCode(cellErrorCode(error))) {
+                        orphanReapRejected.add(orphanKey);
+                        continue;
+                      }
+                      repoPending = true;
+                      continue;
+                    }
+                    const rejectionCode = daemonCommandReceiptRejectionCode(
+                      makeDaemonCommandReceipt("schedule-settle", rawSettlement),
+                    );
+                    if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
+                      settledFences.set(schedule.scheduleId, active.claimFence);
+                      continue;
+                    }
+                    orphanReapRejected.add(orphanKey);
+                    console.warn(
+                      `[schedule-scheduler] ${repoId}/${schedule.scheduleId} orphan reap rejected: ${rejectionCode}.`,
+                    );
+                    continue;
+                  }
+                }
+              } else if (builtin && schedule.status.activeRun) {
                 const active = schedule.status.activeRun as ScheduleActiveRunV1,
                   recoveryKey = `${repoId}:${schedule.scheduleId}:${active.claimFence}`;
                 activeBuiltinRecoveryKeys.add(recoveryKey);
@@ -624,11 +686,10 @@ export function makeScheduleScheduler(input: {
                 if (!(await cell.hasBuiltinExecutor(active.claimFence))) {
                   let rawSettlement: Awaited<ReturnType<ScheduleTarget["execute"]>>;
                   try {
-                    rawSettlement = await target.execute({
-                      kind: "schedule-settle",
+                    rawSettlement = await executeCenterRecoverySettlement({
+                      target,
                       scheduleId: schedule.scheduleId,
                       claimFence: active.claimFence,
-                      outcome: "unknown",
                       endedAt: observedAt,
                       detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
                       idempotencyKey: `builtin-recovery:${active.claimFence}`,
@@ -669,10 +730,40 @@ export function makeScheduleScheduler(input: {
             break;
           }
         }
+        if (settledFences.size > 0) {
+          try {
+            const refreshedById = new Map(
+              (await withinPass(listSchedules(target), deadline)).map((row) => [row.scheduleId, row] as const),
+            );
+            for (const [scheduleId, priorFence] of settledFences) {
+              const current = refreshedById.get(scheduleId);
+              if (!current) {
+                repoPending = true;
+                continue;
+              }
+              const activeClaimFence =
+                current.state === "invalid"
+                  ? null
+                  : ((current.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
+              if (activeClaimFence === priorFence) {
+                // A Fleet edge can see the center's applied receipt before its replica cut
+                // includes that settlement. Never record single-flight against that stale claim.
+                repoPending = true;
+                continue;
+              }
+              resolvedSchedules.push(current);
+            }
+          } catch (error) {
+            consumeKnownError(error);
+            repoPending = true;
+          }
+        }
         if (!repoPending) {
           for (const key of builtinRecoveryRejected)
             if (key.startsWith(`${repoId}:`) && !activeBuiltinRecoveryKeys.has(key))
               setDelete.call(builtinRecoveryRejected, key);
+          for (const key of orphanReapRejected)
+            if (key.startsWith(`${repoId}:`) && !activeOrphanReapKeys.has(key)) setDelete.call(orphanReapRejected, key);
         }
 
         repoState = {
@@ -685,6 +776,7 @@ export function makeScheduleScheduler(input: {
           pending: repoPending,
           unreachable: new Map(),
           sessionBlockedUntil: null,
+          orphanReapWakeAt: repoOrphanWakeAt,
         };
         repoStates.set(repoId, repoState);
         if (repoPending) defer(repoId);
@@ -697,7 +789,7 @@ export function makeScheduleScheduler(input: {
         }
       }
 
-      if (repoState.pending) {
+      if (repoState.pending || repoState.orphanReapWakeAt !== null) {
         retryRepoIds.add(repoId);
       }
       for (const [failureKey, count] of repoState.unreachable) {
@@ -773,6 +865,9 @@ export function makeScheduleScheduler(input: {
       ...[...retryAt.values()].map(({ at }) => Math.max(0, at - Date.parse(now()))),
       ...[...unreachable.values()].map((failures) => fleetEdgeBackoffMs(failures - 1)),
       ...[...sessionBlocked.values()].map((at) => Math.max(0, at - observedMs)),
+      ...[...repoStates.values()].flatMap(({ orphanReapWakeAt }) =>
+        orphanReapWakeAt === null ? [] : [Math.max(0, orphanReapWakeAt - observedMs)],
+      ),
     );
     return { due, missed, retryAfterMs, retryRepoIds };
   }
@@ -886,6 +981,27 @@ async function listSchedules(target: ScheduleTarget): Promise<readonly ScheduleL
   const schedules = parseScheduleListReceipt(receipt);
   if (!schedules) throw new Error("Schedule list receipt evidence is invalid.");
   return schedules;
+}
+
+function executeCenterRecoverySettlement(input: {
+  readonly target: ScheduleTarget;
+  readonly scheduleId: string;
+  readonly claimFence: string;
+  readonly endedAt: string;
+  readonly detail: string;
+  readonly idempotencyKey: string;
+  readonly force?: boolean;
+}): Promise<Readonly<Record<string, unknown>>> {
+  return input.target.execute({
+    kind: "schedule-settle",
+    scheduleId: input.scheduleId,
+    claimFence: input.claimFence,
+    outcome: "unknown",
+    endedAt: input.endedAt,
+    ...(input.force ? { force: true } : {}),
+    detail: input.detail,
+    idempotencyKey: input.idempotencyKey,
+  });
 }
 
 function evaluateSchedule(

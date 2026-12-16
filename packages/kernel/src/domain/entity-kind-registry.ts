@@ -133,6 +133,7 @@ import { daemonTaskPolicySources, taskExecutionWipPolicy } from "./task-wip-poli
 import { daemonTodoPolicySources, todoSoftLimitPolicy } from "./todo-soft-limit.ts";
 import { settingsDefaultsPolicy } from "./settings-field-declarations.ts";
 import { scheduleOccurrencePolicy } from "./schedule-action-contract.ts";
+import { scheduleOrphanReapJudgments, scheduleOrphanReapPolicy } from "./schedule-orphan-reap-policy.ts";
 import { guiAdmissionPolicy, guiAdmissionPolicyJudgments } from "./gui-admission-policy.ts";
 import { gateMappingPolicy, gateMappingPolicyJudgments } from "./gate-mapping-policy.ts";
 import {
@@ -1644,7 +1645,8 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
     entityStore: null,
     authoring: { kind: "schedule-event", contractRef: "schedule-event/v1" },
     sdkExposure: noSdkExposure,
-    policies: [scheduleOccurrencePolicy, daemonSchedulePolicy],
+    judgments: [...scheduleOrphanReapJudgments],
+    policies: [scheduleOccurrencePolicy, scheduleOrphanReapPolicy, daemonSchedulePolicy],
   },
   {
     kind: "settings",

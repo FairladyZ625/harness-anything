@@ -108,6 +108,43 @@ test("Schedule CLI exposes CRUD and run-control commands with closed inputs", ()
       reason: "retired",
       idempotencyKey: "delete-e2e-probe",
     });
+  const settled = parseThinCommand([
+    "schedule",
+    "settle",
+    "e2e-probe",
+    "--claim-fence",
+    "claim_abc123",
+    "--outcome",
+    "cancelled",
+    "--reason",
+    "offline node retired",
+    "--force",
+    "--idempotency-key",
+    "settle-e2e-probe",
+  ]);
+  assert.equal(settled.ok, true);
+  if (settled.ok)
+    assert.deepEqual(settled.command.action, {
+      kind: "schedule-settle",
+      scheduleId: "e2e-probe",
+      claimFence: "claim_abc123",
+      outcome: "cancelled",
+      detail: "offline node retired",
+      force: true,
+      idempotencyKey: "settle-e2e-probe",
+    });
+  const settledDefaults = parseThinCommand(["schedule", "settle", "e2e-probe", "--force"]);
+  assert.equal(settledDefaults.ok, true);
+  if (settledDefaults.ok)
+    assert.deepEqual(settledDefaults.command.action, {
+      kind: "schedule-settle",
+      scheduleId: "e2e-probe",
+      outcome: "unknown",
+      force: true,
+    });
+  assert.equal(parseThinCommand(["schedule", "settle", "e2e-probe", "--outcome", "succeeded"]).ok, false);
+  assert.equal(parseThinCommand(["schedule", "settle", "e2e-probe", "--outcome", "bogus"]).ok, false);
+  assert.equal(parseThinCommand(["schedule", "settle"]).ok, false);
   const listWithOption = parseThinCommand(["schedule", "list", "--unknown"]);
   assert.equal(listWithOption.ok, false);
   if (!listWithOption.ok) assert.match(listWithOption.nextAction, /takes no options/u);
