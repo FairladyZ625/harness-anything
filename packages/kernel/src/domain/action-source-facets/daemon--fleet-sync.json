@@ -154,6 +154,13 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
         "order": 1304
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-object-gc-worker.ts#<module>:52ddcdc5d831be2ecd0ca14c7ebfcabd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.on",
+        "order": 20015
       }
     ]
   }

@@ -4,6 +4,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel";
+import { writerLifecyclePolicy } from "@harness-anything/kernel/internal/domain/writer-lifecycle-policy.ts";
 import {
   listLedgerClaimedContentObjects,
   removeFileDurably,
@@ -462,7 +463,6 @@ const DEFAULT_OBJECT_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
 const OBJECT_GC_BATCH_SIZE = 64;
 const QUARANTINE_EPOCH_RE = /^epoch-(?<quarantinedAt>\d+)-\d+-[0-9a-f-]+$/u;
 const OBJECT_GC_COOLDOWN_MS = 5 * 60 * 1000;
-const DEFAULT_OBJECT_GC_IDLE_TIMEOUT_MS = 30_000;
 
 export interface ReplicaObjectGcOptions {
   readonly graceMs?: number;
@@ -471,7 +471,7 @@ export interface ReplicaObjectGcOptions {
 
 export interface ReplicaObjectGcSweepSummary {
   readonly removed: number;
-  readonly cleanEligible: boolean;
+  readonly sweepClean: boolean;
   readonly nextDueAtMs: number | null;
   readonly generationId: string | null;
   readonly ledgerGeneration: number | null;
@@ -532,7 +532,7 @@ function canSkipReplicaObjectGcStateless(root: string): boolean {
 function emptySweepSummary(removed = 0): ReplicaObjectGcSweepSummary {
   return {
     removed,
-    cleanEligible: false,
+    sweepClean: false,
     nextDueAtMs: null,
     generationId: null,
     ledgerGeneration: null,
@@ -550,12 +550,14 @@ function hasDeletingEntries(root: string): boolean {
   return existsSync(deleting) && readdirSync(deleting).length > 0;
 }
 
-function hasSupersededGenerations(root: string, currentId: string): boolean {
-  if (hasDeletingEntries(root)) return true;
+function extraGenerationEntriesPresent(root: string, currentId: string): boolean {
   const generations = path.join(root, "generations");
-  if (!existsSync(generations)) return false;
-  return readdirSync(generations, { withFileTypes: true }).some(
-    (entry) => entry.isDirectory() && entry.name !== currentId,
+  return (
+    hasDeletingEntries(root) ||
+    (existsSync(generations) &&
+      readdirSync(generations, { withFileTypes: true }).some(
+        (entry) => entry.isDirectory() && entry.name !== currentId,
+      ))
   );
 }
 
@@ -571,7 +573,7 @@ export function createReplicaObjectGcWorkerPool(options?: {
   readonly idleTimeoutMs?: number;
   readonly createWorker?: (url: URL, workerOptions: WorkerOptions) => ReplicaObjectGcWorkerLike;
 }): ReplicaObjectGcWorkerPool {
-  const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_OBJECT_GC_IDLE_TIMEOUT_MS;
+  const idleTimeoutMs = options?.idleTimeoutMs ?? writerLifecyclePolicy.defaultValue.idleTimeoutMs;
   const createWorker =
     options?.createWorker ?? ((url: URL, workerOptions: WorkerOptions) => new Worker(url, workerOptions));
   const workerUrl = new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url);
@@ -659,14 +661,7 @@ export function createReplicaObjectGcWorkerPool(options?: {
     if (inFlight !== null || queue.length === 0 || closing !== null) return;
     clearIdleTimer();
     const job = queue.shift()!;
-    let current: ReplicaObjectGcWorkerLike;
-    try {
-      current = ensureWorker();
-    } catch (error) {
-      job.reject(error instanceof Error ? error : new Error(String(error)));
-      if (queue.length > 0 && closing === null) pump();
-      return;
-    }
+    const current = ensureWorker();
     const id = ++nextRequestId;
     const settled = Promise.withResolvers<void>();
     inFlight = {
@@ -677,11 +672,7 @@ export function createReplicaObjectGcWorkerPool(options?: {
       markSettled: settled.resolve,
     };
     current.ref?.();
-    try {
-      current.postMessage({ id, kind: "collect", root: job.root, options: job.options });
-    } catch (error) {
-      handleWorkerTerminated(current, error instanceof Error ? error : new Error(String(error)));
-    }
+    current.postMessage({ id, kind: "collect", root: job.root, options: job.options });
   };
 
   const collectDetailed = (
@@ -689,12 +680,12 @@ export function createReplicaObjectGcWorkerPool(options?: {
     collectOptions?: ReplicaObjectGcOptions,
   ): Promise<ReplicaObjectGcSweepSummary> => {
     if (canSkipReplicaObjectGcStateless(root)) return Promise.resolve(emptySweepSummary(0));
-    const enqueue = (): Promise<ReplicaObjectGcSweepSummary> =>
+    const submitSweep = (): Promise<ReplicaObjectGcSweepSummary> =>
       new Promise<ReplicaObjectGcSweepSummary>((resolve, reject) => {
         queue.push({ root, options: collectOptions, resolve, reject });
         pump();
       });
-    return closing ? closing.then(enqueue) : enqueue();
+    return closing ? closing.then(submitSweep) : submitSweep();
   };
 
   return {
@@ -760,15 +751,15 @@ export async function closeReplicaObjectGcWorkers(): Promise<void> {
   objectGcInvalidationEpoch.clear();
 }
 
-function canSkipScheduledObjectGc(
+function matchedCleanSweepState(
   key: string,
-  clean: ObjectGcCleanState,
   nowMs: number,
   hint?: { readonly generationId?: string; readonly ledgerGeneration?: number },
-): boolean {
-  if (nowMs >= clean.nextDueAtMs) return false;
-  if (hint?.generationId !== undefined && hint.generationId !== clean.generationId) return false;
-  if (hint?.ledgerGeneration !== undefined && hint.ledgerGeneration !== clean.ledgerGeneration) return false;
+): ObjectGcCleanState | null {
+  const clean = objectGcCleanState.get(key);
+  if (!clean || nowMs >= clean.nextDueAtMs) return null;
+  if (hint?.generationId !== undefined && hint.generationId !== clean.generationId) return null;
+  if (hint?.ledgerGeneration !== undefined && hint.ledgerGeneration !== clean.ledgerGeneration) return null;
   if (hint?.generationId === undefined) {
     const retained = readRetainedGeneration(key);
     if (
@@ -776,15 +767,14 @@ function canSkipScheduledObjectGc(
       retained.id !== clean.generationId ||
       retained.metadata.ledgerGeneration !== clean.ledgerGeneration
     ) {
-      return false;
+      return null;
     }
   }
   const lastChecked = objectGcSkipCheckedAt.get(key);
-  if (lastChecked !== undefined && nowMs - lastChecked < OBJECT_GC_COOLDOWN_MS) return true;
-  if (hasDeletingEntries(key)) return false;
-  if (quarantineDirMtimeMs(key) !== clean.quarantineMtimeMs) return false;
+  if (lastChecked !== undefined && nowMs - lastChecked < OBJECT_GC_COOLDOWN_MS) return clean;
+  if (hasDeletingEntries(key) || quarantineDirMtimeMs(key) !== clean.quarantineMtimeMs) return null;
   objectGcSkipCheckedAt.set(key, nowMs);
-  return true;
+  return clean;
 }
 
 /** Schedules replica CAS collection at cutover and retries it on later replica progress. */
@@ -796,8 +786,7 @@ export function scheduleReplicaContentObjectCollection(
   const nowMs = options?.nowMs ?? Date.now();
   if (objectGcInFlight.get(key)) return;
   if (nowMs - (objectGcLastStarted.get(key) ?? 0) < OBJECT_GC_COOLDOWN_MS) return;
-  const clean = objectGcCleanState.get(key);
-  if (clean && canSkipScheduledObjectGc(key, clean, nowMs, options)) return;
+  if (matchedCleanSweepState(key, nowMs, options) !== null) return;
   if (canSkipReplicaObjectGcStateless(key)) return;
   const startEpoch = objectGcInvalidationEpoch.get(key) ?? 0;
   objectGcLastStarted.set(key, nowMs);
@@ -805,24 +794,22 @@ export function scheduleReplicaContentObjectCollection(
     .collectDetailed(key, options?.nowMs !== undefined ? { nowMs } : undefined)
     .then(
       (summary) => {
-        if (
-          summary.cleanEligible &&
-          (objectGcInvalidationEpoch.get(key) ?? 0) === startEpoch &&
+        const currentEpoch = objectGcInvalidationEpoch.get(key) ?? 0;
+        const nextClean =
+          summary.sweepClean &&
+          currentEpoch === startEpoch &&
           summary.generationId !== null &&
           summary.ledgerGeneration !== null &&
           summary.nextDueAtMs !== null
-        ) {
-          objectGcCleanState.set(key, {
-            generationId: summary.generationId,
-            ledgerGeneration: summary.ledgerGeneration,
-            nextDueAtMs: summary.nextDueAtMs,
-            quarantineMtimeMs: summary.quarantineMtimeMs,
-          });
-          objectGcSkipCheckedAt.set(key, nowMs);
-        } else {
-          objectGcCleanState.set(key, undefined);
-          objectGcSkipCheckedAt.set(key, undefined);
-        }
+            ? {
+                generationId: summary.generationId,
+                ledgerGeneration: summary.ledgerGeneration,
+                nextDueAtMs: summary.nextDueAtMs,
+                quarantineMtimeMs: summary.quarantineMtimeMs,
+              }
+            : undefined;
+        objectGcCleanState.set(key, nextClean);
+        objectGcSkipCheckedAt.set(key, nextClean ? nowMs : undefined);
       },
       (error: unknown) => {
         objectGcCleanState.set(key, undefined);
@@ -984,15 +971,15 @@ export async function collectReplicaContentObjectsInProcessWithSummary(
       ? nowMs + graceMs
       : Math.min(liveScan.earliestWithinGraceExpiryMs, nowMs + graceMs);
   const buildCleanSummary = (): ReplicaObjectGcSweepSummary => {
-    const cleanEligible =
-      quarantinedObjects.length === 0 && !hasSupersededGenerations(root, current.id) && cutStillCurrent();
+    const sweepClean =
+      quarantinedObjects.length === 0 && !extraGenerationEntriesPresent(root, current.id) && cutStillCurrent();
     return {
       removed: 0,
-      cleanEligible,
-      nextDueAtMs: cleanEligible ? nextDueAtMs : null,
+      sweepClean,
+      nextDueAtMs: sweepClean ? nextDueAtMs : null,
       generationId: current.id,
       ledgerGeneration: current.metadata.ledgerGeneration,
-      quarantineMtimeMs: cleanEligible ? quarantineDirMtimeMs(root) : null,
+      quarantineMtimeMs: sweepClean ? quarantineDirMtimeMs(root) : null,
     };
   };
   if (quarantinedObjects.length === 0 && liveCandidates.length === 0) return buildCleanSummary();
