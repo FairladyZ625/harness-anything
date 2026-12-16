@@ -228,6 +228,7 @@ export type Upload = {
   repoId: string;
   content: FleetBlob;
   descriptor: FleetDescriptor | null;
+  stagedAt?: string;
 };
 
 export type State = { uploads: Record<string, Upload> };
