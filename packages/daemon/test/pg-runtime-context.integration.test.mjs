@@ -154,7 +154,6 @@ test("runtime context preserves the complete v3 response within one bounded Post
     });
     const measure = () => {
       stats.fill(0, 0, 4);
-      const offset = statSync(log).size;
       const calls = {},
         sql = {},
         start = performance.now();
@@ -180,7 +179,6 @@ test("runtime context preserves the complete v3 response within one bounded Post
       return {
         value,
         ms: performance.now() - start,
-        readiness: pgReadinessCount(readFileSync(log).subarray(offset).toString()),
         calls,
         sql,
         rpc: Object.values(calls).reduce((a, b) => a + b, 0),
@@ -190,7 +188,9 @@ test("runtime context preserves the complete v3 response within one bounded Post
         claims: stats[3],
       };
     };
+    const offset = statSync(log).size;
     const { value, ...counts } = measure();
+    counts.readiness = pgReadinessCount(readFileSync(log).subarray(offset).toString());
     const times = Array.from({ length: 7 }, () => {
       const warm = measure();
       assert.deepEqual(warm.value, value);
@@ -210,6 +210,7 @@ test("runtime context preserves the complete v3 response within one bounded Post
     assert.match(value.reviewerNote, /closeout-reviewer/u);
     // Original trace: 47 projection RPCs, 384 SQL statements, 44 cut reads.
     assert.equal(counts.cuts, 1);
+    assert.equal(counts.readiness, 1);
     assert.ok(counts.rpc <= 18, JSON.stringify(counts));
     assert.ok(counts.queries <= 110);
     stats[4] = 1;

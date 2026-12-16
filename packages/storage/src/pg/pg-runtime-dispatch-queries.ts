@@ -3,7 +3,7 @@ import {
   validateStorageReadWindow,
 } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import {
-  assertPgEventReadIndexReady,
+  pgEventReadIndexGate,
   pgDispatchPageTimeGate,
   pgDispatchPageTimeKey,
 } from "./pg-event-read-index-migration.ts";
@@ -81,7 +81,7 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
     order = "ha_events.revision",
     limit?: number,
   ): Promise<Dispatch[]> => {
-    await assertPgEventReadIndexReady(client, scope, repoId);
+    await pgEventReadIndexGate(client, scope, repoId);
     const parameters = [scope.tenantId, scope.projectId, repoId, scope.policyEpoch, readers, ...values];
     if (limit !== undefined) parameters.push(limit);
     const result = await client.query<{ event_json: string }>(
@@ -208,7 +208,7 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
           new Set(taskIds).size !== taskIds.length
         )
           throw new Error("runtime dispatch task latest read requires 1..500 unique task ids");
-        await assertPgEventReadIndexReady(client, scope, repoId);
+        await pgEventReadIndexGate(client, scope, repoId);
         // One LATERAL index seek per requested id: the task's total dispatch history is never
         // materialized just to pick its newest row.
         const capabilities = getClientDialectCapabilities(client),
@@ -304,7 +304,7 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
       }),
     countRuntimeDispatchesByAgent: (agentId) =>
       transaction(async (client) => {
-        await assertPgEventReadIndexReady(client, scope, repoId);
+        await pgEventReadIndexGate(client, scope, repoId);
         const result = await client.query<{ count: string }>(
           `SELECT count(*) AS count FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND policy_epoch=$4
            AND (cardinality($5::text[])=0 OR readers && $5::text[])
@@ -402,7 +402,7 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
       }),
     readRuntimeDispatchAgentTaskEdges: () =>
       transaction(async (client) => {
-        await assertPgEventReadIndexReady(client, scope, repoId);
+        await pgEventReadIndexGate(client, scope, repoId);
         const result = await client.query<{
           dispatch_id: string;
           payload_task_id: string;

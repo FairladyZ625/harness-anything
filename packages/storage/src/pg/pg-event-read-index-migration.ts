@@ -664,29 +664,40 @@ export async function assertPgEventReadIndexReady(
   repoId: string,
   minimumVersion: 5 | 6 | 7 = 5,
 ): Promise<void> {
+  const pending = await client.query(
+    `SELECT 1 FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4
+      AND read_index_version<${minimumVersion} LIMIT 1`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, repoId],
+  );
+  if (pending.rows.length)
+    throw Object.assign(new Error("Event read-index backfill is pending"), { code: "projection_pending" });
+}
+
+/** Reuse a successful physical version check only inside its immutable snapshot. */
+export async function pgEventReadIndexGate(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  repoId: string,
+  minimumVersion: 5 | 6 | 7 = 5,
+): Promise<void> {
   const ready = eventReadiness(client, scope, repoId);
   if (ready && ready.version >= minimumVersion) return;
-  const values = [scope.tenantId, scope.projectId, scope.policyEpoch, repoId];
-  // Overview asks for v5 before v7. The empty v7 partial index proves both in one seek.
-  // During expansion, a v5/v6 row cannot answer the weaker question for the whole scope.
-  const version = ready?.version === 0 ? 7 : minimumVersion;
-  const pending = await client.query<{ read_index_version: number }>(
-    `SELECT read_index_version ${scopedEvents} AND read_index_version<${version} LIMIT 1`,
-    values,
-  );
-  if (pending.rows.length && pending.rows[0]!.read_index_version >= minimumVersion) {
-    const older = await client.query(
-      `SELECT 1 ${scopedEvents} AND read_index_version<${minimumVersion} LIMIT 1`,
-      values,
-    );
-    if (!older.rows.length) {
-      if (ready) ready.version = minimumVersion;
+  // Overview requests v5 before v7. An empty v7 partial index certifies both.
+  // A hit during expansion says nothing about the weaker requirement.
+  if (ready?.version === 0 && minimumVersion < 7) {
+    const pending = await client.query(`SELECT 1 ${scopedEvents} AND read_index_version<7 LIMIT 1`, [
+      scope.tenantId,
+      scope.projectId,
+      scope.policyEpoch,
+      repoId,
+    ]);
+    if (!pending.rows.length) {
+      ready.version = 7;
       return;
     }
   }
-  if (pending.rows.length)
-    throw Object.assign(new Error("Event read-index backfill is pending"), { code: "projection_pending" });
-  if (ready) ready.version = Math.max(ready.version, version);
+  await assertPgEventReadIndexReady(client, scope, repoId, minimumVersion);
+  if (ready) ready.version = Math.max(ready.version, minimumVersion);
 }
 
 /** Summary-only callers retain their independent gate. Page reads also need the v5 index. */
@@ -699,7 +710,7 @@ export async function pgDefaultEventSummaryGate(
   const ready = eventReadiness(client, scope, repoId);
   const checkIndex = requiredIndex !== undefined && (ready?.version ?? 0) < requiredIndex;
   if (ready?.summary) {
-    if (checkIndex) await assertPgEventReadIndexReady(client, scope, repoId);
+    if (checkIndex) await pgEventReadIndexGate(client, scope, repoId);
     return;
   }
   // Separate EXISTS keep both partial indexes usable and preserve the version error's precedence.
@@ -709,11 +720,11 @@ export async function pgDefaultEventSummaryGate(
     [scope.tenantId, scope.projectId, scope.policyEpoch, repoId],
   );
   const row = result.rows[0]!;
-  if (row.index_pending)
-    throw Object.assign(new Error("Event read-index backfill is pending"), { code: "projection_pending" });
-  if (ready && checkIndex) ready.version = Math.max(ready.version, 5);
-  if (row.summary_pending) {
-    const error = new Error("Default event summaries are not backfilled");
+  if (ready && checkIndex && !row.index_pending) ready.version = Math.max(ready.version, 5);
+  if (row.index_pending || row.summary_pending) {
+    const error = new Error(
+      row.index_pending ? "Event read-index backfill is pending" : "Default event summaries are not backfilled",
+    );
     Object.defineProperty(error, "code", { value: "projection_pending" });
     throw error;
   }

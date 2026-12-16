@@ -14,7 +14,7 @@ import {
   storageReadPolicy,
   validateStorageReadWindow,
 } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import { assertPgEventReadIndexReady, pgDefaultEventSummaryGate } from "./pg-event-read-index-migration.ts";
+import { pgEventReadIndexGate, pgDefaultEventSummaryGate } from "./pg-event-read-index-migration.ts";
 import { pinnedReadCut } from "./pg-read-savepoint.ts";
 import { assertPgProjectionSchemaVersion } from "./pg-projection-schema.ts";
 import type { AgentRuntimeEventV1, CanonicalEventV1 } from "@harness-anything/kernel";
@@ -284,7 +284,7 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
           throw new Error("event list limit must be between 1 and 500 with valid revision bounds");
         const order = query.order ?? "desc";
         if (order !== "asc" && order !== "desc") throw new Error("event list order must be asc or desc");
-        await assertPgEventReadIndexReady(client, claims, repoId, 6);
+        await pgEventReadIndexGate(client, claims, repoId, 6);
         const cut = await readCutInTransaction(client, claims, readers, repoId),
           values: unknown[] = [claims.tenantId, claims.projectId, repoId, claims.policyEpoch, readers, cut.watermark],
           where = [
@@ -417,7 +417,7 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
         }
         if (fields === "fleet" || typeof fields === "object") {
           const nodeIds = typeof fields === "object" ? fields.fleetNodeIds : null;
-          if (nodeIds !== null) await assertPgEventReadIndexReady(client, claims, repoId, 7);
+          if (nodeIds !== null) await pgEventReadIndexGate(client, claims, repoId, 7);
           const fleetActivity =
             nodeIds === null
               ? undefined
@@ -613,7 +613,7 @@ export async function readEventRowsInTransaction(
   ...args: Parameters<typeof readIndexedEventRows>
 ): Promise<PgEventRow[]> {
   const [client, claims, , repoId] = args;
-  await assertPgEventReadIndexReady(client, claims, repoId);
+  await pgEventReadIndexGate(client, claims, repoId);
   return readIndexedEventRows(...args);
 }
 

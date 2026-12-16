@@ -8,12 +8,13 @@ import {
   assertPgEventReadIndexReady,
   pgDefaultEventSummaryGate,
   pgDispatchPageTimeGate,
+  pgEventReadIndexGate,
 } from "../../src/pg/pg-event-read-index-migration.ts";
 import { withPgProjectionReadSession } from "../../src/pg/pg-projection-read-session.ts";
 import { pgReadSessionPool } from "../../src/pg/pg-read-savepoint.ts";
 import { pgTaskIndexQueries } from "../../src/pg/pg-task-index-queries.ts";
 import { getClientDialectCapabilities, setClientDialectCapabilities } from "../../src/postgres/dialect.ts";
-import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
+import { afterPostgresCommit, withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { taskAttributionRows } from "../../src/projection/event-summary-read-index.ts";
 import { explainNodes, pgReadinessCount, reportPgVersion, tracedPgReads } from "./pg-explain.fixture.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
@@ -246,7 +247,7 @@ test("pending rows are visible on the next checkout, including rollback and inde
     '{"schema":"agent-runtime-event/v1","type":"runtime_dispatch_requested","payload":{"startedAt":"2026-01-01"}}')`);
   const pending = { code: "projection_pending" };
   const check = async (client: PoolClient) => {
-    await assertPgEventReadIndexReady(client, scope, repoId, 7);
+    await pgEventReadIndexGate(client, scope, repoId, 7);
     await pgDefaultEventSummaryGate(client, scope, repoId);
     await pgDispatchPageTimeGate(client, scope, repoId);
   };
@@ -269,17 +270,22 @@ test("pending rows are visible on the next checkout, including rollback and inde
       pool,
       async (client) => {
         assert.ok(first === client, "the test must reuse the same physical connection");
-        await assertPgEventReadIndexReady(client, scope, "other", 7);
+        const loan = pgReadSessionPool(() => client);
+        for (const change of [{ tenantId: "other" }, { projectId: "other" }, { policyEpoch: 2 }]) {
+          const sibling = { ...scope, ...change };
+          await withPostgresTransaction(loan, (tx) => pgEventReadIndexGate(tx, sibling, repoId, 7), sibling, snapshot);
+        }
+        await pgEventReadIndexGate(client, scope, "other", 7);
         await pgDefaultEventSummaryGate(client, scope, "other");
         await pgDispatchPageTimeGate(client, scope, "other");
         await assert.rejects(pgDefaultEventSummaryGate(client, scope, repoId, 5), {
           ...pending,
           message: "Event read-index backfill is pending",
         });
-        await assert.rejects(assertPgEventReadIndexReady(client, scope, repoId), pending);
+        await assert.rejects(pgEventReadIndexGate(client, scope, repoId), pending);
         await assert.rejects(pgDefaultEventSummaryGate(client, scope, repoId), pending);
         await assert.rejects(pgDispatchPageTimeGate(client, scope, repoId), pending);
-        await assert.rejects(assertPgEventReadIndexReady(client, scope, repoId), pending);
+        await assert.rejects(pgEventReadIndexGate(client, scope, repoId), pending);
       },
       scope,
       snapshot,
@@ -289,13 +295,13 @@ test("pending rows are visible on the next checkout, including rollback and inde
   await withPostgresTransaction(
     pool,
     async (client) => {
-      await assertPgEventReadIndexReady(client, scope, repoId);
+      await pgEventReadIndexGate(client, scope, repoId);
       await assert.rejects(pgDefaultEventSummaryGate(client, scope, repoId, 5), {
         ...pending,
         message: "Default event summaries are not backfilled",
       });
-      await assert.rejects(assertPgEventReadIndexReady(client, scope, repoId, 6), pending);
-      await assert.rejects(assertPgEventReadIndexReady(client, scope, repoId, 7), pending);
+      await assert.rejects(pgEventReadIndexGate(client, scope, repoId, 6), pending);
+      await assert.rejects(pgEventReadIndexGate(client, scope, repoId, 7), pending);
       await assert.rejects(pgDefaultEventSummaryGate(client, scope, repoId), pending);
       await assert.rejects(pgDispatchPageTimeGate(client, scope, repoId), pending);
     },
@@ -309,7 +315,7 @@ test("pending rows are visible on the next checkout, including rollback and inde
     async (client) => {
       await check(client);
       await db.query("UPDATE ha_events SET read_index_version=6");
-      await assert.rejects(assertPgEventReadIndexReady(client, scope, repoId, 7), pending);
+      await assert.rejects(pgEventReadIndexGate(client, scope, repoId, 7), pending);
     },
     scope,
     { readOnly: true },
@@ -317,9 +323,23 @@ test("pending rows are visible on the next checkout, including rollback and inde
   await withPostgresTransaction(
     pool,
     async (client) => {
-      await assertPgEventReadIndexReady(client, scope, repoId, 6);
-      await assertPgEventReadIndexReady(client, scope, repoId);
-      await assert.rejects(assertPgEventReadIndexReady(client, scope, repoId, 7), pending);
+      await pgEventReadIndexGate(client, scope, repoId, 6);
+      await pgEventReadIndexGate(client, scope, repoId);
+      await assert.rejects(pgEventReadIndexGate(client, scope, repoId, 7), pending);
+    },
+    scope,
+    snapshot,
+  );
+  await db.query("UPDATE ha_events SET event_json=event_json");
+  // Commit callbacks can issue fresh SQL on the same connection before release.
+  await withPostgresTransaction(
+    db,
+    async (client) => {
+      await check(client);
+      afterPostgresCommit(client, async () => {
+        await client.query("UPDATE ha_events SET read_index_version=4");
+        await assert.rejects(pgEventReadIndexGate(client, scope, repoId), pending);
+      });
     },
     scope,
     snapshot,
@@ -337,4 +357,30 @@ test("pending rows are visible on the next checkout, including rollback and inde
     scope,
     { isolationLevel: "repeatable read" },
   );
+});
+
+test("the snapshot gate agrees with the physical version check during mixed-version upgrades without pending indexes", async (t) => {
+  const pg = await fixture(t);
+  await seedTasks(pg.adminPool);
+  await pg.adminPool.query(
+    "DROP INDEX ha_events_fleet_pending, ha_events_read_index_pending_v5, ha_events_read_index_pending_v6",
+  );
+  for (const floor of [4, 5, 6, 7]) {
+    await pg.adminPool.query("UPDATE ha_events SET read_index_version=$1 WHERE revision=2", [floor]);
+    await pg.adminPool.query("UPDATE ha_events SET read_index_version=GREATEST(6,$1::int) WHERE revision=1", [floor]);
+    await withPostgresTransaction(
+      pg.pool,
+      async (client) => {
+        for (const version of [5, 6, 7, 5] as const) {
+          for (const probe of [assertPgEventReadIndexReady, pgEventReadIndexGate]) {
+            if (version > floor)
+              await assert.rejects(probe(client, scope, repoId, version), { code: "projection_pending" });
+            else await probe(client, scope, repoId, version);
+          }
+        }
+      },
+      scope,
+      snapshot,
+    );
+  }
 });

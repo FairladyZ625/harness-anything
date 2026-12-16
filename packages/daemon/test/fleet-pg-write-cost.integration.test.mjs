@@ -241,6 +241,7 @@ test(
       const warm = samples.filter((row) => row.label.endsWith("-" + i));
       assert.equal(warm.length, Object.keys(budgets).length);
       const total = warm.reduce((sum, row) => sum + row.sql, 0);
+      assert.ok(warm.reduce((sum, row) => sum + row.readiness, 0) <= 3, "redundant event readiness probes");
       assert.ok(total <= 650, `warm iteration ${i} used ${total} statements`);
     }
     for (const row of samples) {

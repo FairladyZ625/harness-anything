@@ -1,5 +1,5 @@
 import { readPgFactsInTransaction } from "./pg-fact-reads.ts";
-import { assertPgEventReadIndexReady } from "./pg-event-read-index-migration.ts";
+import { pgEventReadIndexGate } from "./pg-event-read-index-migration.ts";
 import type { PoolClient } from "pg";
 import type {
   TaskProjectionQueries,
@@ -34,7 +34,7 @@ export function pgKnowledgeQueries(
   const read = <Result>(operation: (client: PoolClient) => Promise<Result>) =>
     withPostgresTransaction(options.pool, operation, scope, { isolationLevel: "repeatable read" });
   const anchors = async (client: PoolClient, refs?: readonly string[]): Promise<readonly FactAnchorRow[]> => {
-    await assertPgEventReadIndexReady(client, scope, repoId);
+    await pgEventReadIndexGate(client, scope, repoId);
     const rows = await client.query<{ value: FactProjectionRow; op_id: string }>(
       `SELECT f.value,(SELECT e.op_id FROM ha_events e WHERE e.tenant_id=f.tenant_id AND e.project_id=f.project_id AND e.policy_epoch=f.policy_epoch AND e.repo_id=$5
         AND (cardinality($4::text[])=0 OR e.readers && $4::text[]) AND

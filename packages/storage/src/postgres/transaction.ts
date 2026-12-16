@@ -56,7 +56,7 @@ interface TransactionWork {
   readonly claims?: PostgresScopeClaims;
   readSnapshot?: object;
 }
-const committedWork = new WeakMap<PoolClient, TransactionWork>();
+const committedWork = new WeakMap<PoolClient, TransactionWork | undefined>();
 const commitGuard = new AsyncLocalStorage<() => Promise<void>>();
 
 /** Identity of the immutable snapshot shared by the owner and its savepoint readers. */
@@ -195,7 +195,7 @@ export async function withPostgresTransaction<T>(
     }
     throw error;
   } finally {
-    committedWork.delete(client);
+    committedWork.set(client, undefined);
     if (!returned) client.release();
     client.removeListener("error", onConnectionError);
     client.removeListener("notice", onNotice);
