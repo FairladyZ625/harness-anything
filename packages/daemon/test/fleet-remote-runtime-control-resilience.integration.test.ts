@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { openSqliteEventStore } from "@harness-anything/storage";
 import {
   reduceRuntimeSession,
@@ -887,23 +887,25 @@ test(
 );
 
 // Consolidated from fleet-terminal-recovery.integration.test.ts
-test(
-  "edge terminal task settlement rejects a changed node owner",
-  { timeout: 120_000 },
-  fleetTerminalRecoveryCases.case_1,
-);
-for (const restart of fleetTerminalRecoveryCases.loop_1_items) {
+describe("fleet-terminal-recovery", { concurrency: 2 }, () => {
   test(
-    `edge terminal outcome recovers after center disconnect (restart=${restart})`,
+    "edge terminal task settlement rejects a changed node owner",
     { timeout: 120_000 },
-    fleetTerminalRecoveryCases.loop_1_case_1(restart),
+    fleetTerminalRecoveryCases.case_1,
   );
-}
-test(
-  "edge sync / reconcile settles an exited task runtime after its 12h execution credential expired",
-  { timeout: 120_000 },
-  fleetTerminalRecoveryCases.case_2,
-);
+  for (const restart of fleetTerminalRecoveryCases.loop_1_items) {
+    test(
+      `edge terminal outcome recovers after center disconnect (restart=${restart})`,
+      { timeout: 120_000 },
+      fleetTerminalRecoveryCases.loop_1_case_1(restart),
+    );
+  }
+  test(
+    "edge sync / reconcile settles an exited task runtime after its 12h execution credential expired",
+    { timeout: 120_000 },
+    fleetTerminalRecoveryCases.case_2,
+  );
+});
 
 // Consolidated from fleet-settled-identity.integration.test.ts
 test(

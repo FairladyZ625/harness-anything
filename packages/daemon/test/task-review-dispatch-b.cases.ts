@@ -83,6 +83,7 @@ export const case_08: CaseFn = async () => {
     guiDelivery: true,
     closeoutProfile: "standard",
     create: { riskTier: "low" },
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -113,7 +114,7 @@ export const case_08: CaseFn = async () => {
 };
 
 export const case_09: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const before = await showTask(f, taskId);
@@ -150,7 +151,7 @@ export const case_09: CaseFn = async () => {
 };
 
 export const case_10: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const initialDispatch = f.events().find((event) => event.type === "runtime_dispatch_requested");
@@ -194,7 +195,7 @@ export const case_10: CaseFn = async () => {
 };
 
 export const case_11: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const task2 = "task-completion-review-batch",
@@ -235,6 +236,7 @@ export const case_11: CaseFn = async () => {
 export const case_12: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -291,7 +293,7 @@ export const case_12: CaseFn = async () => {
 };
 
 export const case_13: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { autoSubmit: false });
+  const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
   const runDecision = (action: Parameters<typeof f.run>[0]) => f.cell().run(action, withPolicyGroup(owner, "admin"));
   try {
     await f.install();
@@ -356,7 +358,7 @@ export const case_13: CaseFn = async () => {
 };
 
 export const case_14: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { autoSubmit: false });
+  const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
   const runDecision = (action: Parameters<typeof f.run>[0]) => f.cell().run(action, withPolicyGroup(owner, "admin"));
   try {
     await f.install();
@@ -474,6 +476,7 @@ export const case_15: CaseFn = () => {
 export const case_16: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -502,6 +505,7 @@ export const case_17: CaseFn = async () => {
     closeoutProfile: "standard",
     catalogModel: "Deepseek-V4.1-Flash",
     agentModel: "deepseek-v4.1-flash",
+    uniqueCut: true,
   });
   try {
     await f.install("review-first");
@@ -538,6 +542,7 @@ export const case_18: CaseFn = async () => {
     closeoutProfile: "standard",
     catalogModel: "Deepseek-V4.1-Flash",
     agentModel: "deepseek-v4.1-flash",
+    uniqueCut: true,
   });
   try {
     await f.install("review-first");
@@ -572,6 +577,7 @@ export const case_19: CaseFn = async () => {
     closeoutProfile: "standard",
     autoSubmit: false,
     autoProviderSession: true,
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -653,6 +659,7 @@ export const case_20: CaseFn = async () => {
     autoSubmit: false,
     autoProviderSession: true,
     failProviderResume: true,
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -736,7 +743,7 @@ export const case_20: CaseFn = async () => {
 };
 
 export const case_21: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const receipt = await f.run({ kind: "task-dispatch-review", taskIds: [taskId] });
@@ -787,7 +794,7 @@ export const case_21: CaseFn = async () => {
 };
 
 export const case_22: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const receipt = await f.run({ kind: "task-dispatch-review", taskIds: [taskId] });
@@ -846,6 +853,7 @@ export const case_25: CaseFn = async () => {
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
     create: { presetId: "standard-task", riskTier: "high" },
+    uniqueCut: true,
   });
   try {
     await f.install();
@@ -951,7 +959,7 @@ export const case_25: CaseFn = async () => {
 };
 
 export const case_26: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const second = await f.run({
@@ -984,7 +992,7 @@ export const case_26: CaseFn = async () => {
 };
 
 export const case_27: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const planned = "task-completion-review-planned";

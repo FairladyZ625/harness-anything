@@ -244,6 +244,7 @@ export const loop_1_case_1 = (restart: Loop1Item): CaseFn => {
           workspaceRoot,
           method: "repo.agentRuntime.spawn",
           action: {},
+          waitTimeoutMs: 2_000,
         }),
         daemonGeneration: 1,
         daemonRoute: {
