@@ -53,7 +53,7 @@ function reclaimer() {
   };
 }
 
-describe("fleet-transport-scale", { concurrency: 2 }, () => {
+describe("fleet-transport-scale", () => {
   test("production Fleet TLS entry sustains 3/10/32 Git-less edge processes across eight repos without duplicate writes", async (t) => {
     const fixture = await scaleFixture(t);
     t.after(() => fixture.close());

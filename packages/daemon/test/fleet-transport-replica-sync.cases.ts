@@ -217,13 +217,12 @@ export const case_1: CaseFn = async (suite) => {
       assert.ok(authTriggerCalls > triggersBeforeRecovery, "auth recovery runs triggers");
       assert.equal(watch.confirmFailure(repoId), null, "auth recovery clears confirmFailure");
 
-      // Now advance the center to a new revision -> must invalidate short-circuit and re-materialize!
-      const created = await f.command(nodeId, {
-        kind: "task-create",
-        taskId: "task-p13-advance",
-        title: "Advance cut",
+      // Now advance the center by a single commit -> must invalidate short-circuit and re-materialize once!
+      const advanced = await f.command(nodeId, {
+        kind: "task-start",
+        taskId: "task-login-retry",
       });
-      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      assert.equal(advanced.outcome, "applied", JSON.stringify(advanced));
       await waitForState(
         () => authConfirmedSuccesses >= 1 && authMaterializeCalls >= 2,
         "new revision re-materializes and confirms",

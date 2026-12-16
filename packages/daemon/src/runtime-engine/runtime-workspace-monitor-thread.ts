@@ -1,3 +1,4 @@
+import { AsyncResource } from "node:async_hooks";
 import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
 import { Worker } from "node:worker_threads";
 import { runtimeErrorCode, runtimeErrorMessage } from "./runtime-spawn-errors.ts";
@@ -42,6 +43,7 @@ interface SharedWorkerHost {
 
 let sharedHost: SharedWorkerHost | null = null;
 let nextMonitorId = 1;
+const monitorHostAsyncScope = new AsyncResource("runtime-workspace-monitor-host");
 
 async function waitWithGrace(promise: Promise<void>): Promise<"done" | "timeout"> {
   let graceTimer: NodeJS.Timeout | null = null;
@@ -179,8 +181,12 @@ export function openRuntimeWorkspaceMonitor(
   append: (record: WorkspaceMonitorObservation) => void,
 ): { readonly ready: Promise<void>; readonly close: () => Promise<number | null> } {
   const lastActivity = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT * 2)),
-    host = sharedHost && !sharedHost.isExited() ? sharedHost : (sharedHost = createSharedWorkerHost()),
-    id = nextMonitorId++;
+    host =
+      sharedHost && !sharedHost.isExited()
+        ? sharedHost
+        : (sharedHost = monitorHostAsyncScope.runInAsyncScope(createSharedWorkerHost)),
+    id = nextMonitorId++,
+    boundAppend = AsyncResource.bind(append, "runtime-workspace-monitor-observation");
   let resolveReady!: () => void,
     resolveClosed!: () => void,
     closePromise: Promise<number | null> | null = null;
@@ -192,7 +198,7 @@ export function openRuntimeWorkspaceMonitor(
     }),
     entry: SharedMonitorEntry = {
       id,
-      append,
+      append: boundAppend,
       resolveReady,
       resolveClosed,
       lastRecordedAt: -Infinity,

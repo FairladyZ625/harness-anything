@@ -134,7 +134,7 @@ function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 }
 
-describe("manifest-resume", { concurrency: 2 }, () => {
+describe("manifest-resume", () => {
   for (const legacy of [false, true]) {
     test(`${legacy ? "legacy" : "assessed"} frozen resume survives json/schema/unreadable manifests; changed amendment refuses`, async (t) => {
       const { f, closeout } = await deliveryFixture(t),
@@ -482,7 +482,7 @@ describe("manifest-resume", { concurrency: 2 }, () => {
 
   test(
     "submit and amend dispatch their own frozen cuts without owner forward",
-    { timeout: submitDispatchTimeoutMs },
+    { timeout: submitWorktreeTimeoutMs },
     async () => {
       const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
       try {
@@ -491,6 +491,7 @@ describe("manifest-resume", { concurrency: 2 }, () => {
         writeFileSync(reportPath, "Corrected job=41; SQL range 0–336h.\n");
         await f.submit();
         assert.equal(f.launches.length, 1);
+        await f.cell().settlePendingMaterialization("amend submit cut preparation");
         const closeoutPath = path.join(f.root, "harness", f.packagePath, "closeout.md");
         writeFileSync(
           closeoutPath,
@@ -877,7 +878,7 @@ describe("manifest-resume", { concurrency: 2 }, () => {
   });
 });
 
-describe("submit-risk-manifest-dispatch-b", { concurrency: 2 }, () => {
+describe("submit-risk-manifest-dispatch-b", () => {
   test(
     "resumed submit keeps frozen reviewer over settings and recovers dispatch through dispatch-review",
     {
@@ -947,12 +948,13 @@ describe("submit-risk-manifest-dispatch-b", { concurrency: 2 }, () => {
 
   test(
     "amending an in-review cut dispatches the reviewer for the replaced cut once, through the forward's path",
-    { timeout: submitDispatchTimeoutMs },
+    { timeout: submitWorktreeTimeoutMs },
     async () => {
       const f = await fixture(false, true, false, false, false, { uniqueCut: true });
       try {
         await f.install();
         assert.equal(f.launches.length, 1, "the forward dispatches the first cut's reviewer");
+        await f.cell().settlePendingMaterialization("amend in-review cut preparation");
         const closeoutPath = path.join(f.root, "harness", f.packagePath, "closeout.md");
         writeFileSync(
           closeoutPath,
@@ -1016,7 +1018,7 @@ describe("submit-risk-manifest-dispatch-b", { concurrency: 2 }, () => {
 
   test(
     "an amendment after the prior review was cancelled dispatches the replacement cut",
-    { timeout: submitDispatchTimeoutMs },
+    { timeout: submitWorktreeTimeoutMs },
     async () => {
       const f = await fixture(false, true, false, false, false, { autoSubmit: false, uniqueCut: true });
       try {
@@ -1066,7 +1068,7 @@ describe("submit-risk-manifest-dispatch-b", { concurrency: 2 }, () => {
 
   test(
     "an amendment whose cut is unchanged after its review was cancelled reopens the review seat",
-    { timeout: submitDispatchTimeoutMs },
+    { timeout: submitWorktreeTimeoutMs },
     async () => {
       // The T6 field path: the cancelled reviewer settles without archiving its mission/dispatch
       // documents (a lost owner stream is the deterministic local shape), so the next amendment

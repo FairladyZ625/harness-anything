@@ -481,7 +481,9 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         };
       if (config.defaultWriterEpochFence) configureWriterEpochStorage(config.defaultWriterEpochFence, config.storage);
       cell = await withProjectionSqlHeartbeat(bootstrap.readyWatchdogState, () =>
-        withRepoCellWriteSlot(runWriteTurn, () => openRepoWriterCell(input, { close: async () => undefined } as never)),
+        withRepoCellWriteSlot(runBackgroundWriteTurn, () =>
+          openRepoWriterCell(input, { close: async () => undefined } as never),
+        ),
       );
       const readyStatus = cell.status();
       postStatus({
@@ -533,11 +535,11 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       };
     }
 
-    async function runWriteTurn<T>(work: () => T | PromiseLike<T>): Promise<T> {
-      const enclosingRequestId = requestContext.getStore(),
-        request = enclosingRequestId ? activeRequests.get(enclosingRequestId) : undefined,
-        requestId = request ? enclosingRequestId : undefined,
-        turn = request?.runtimeWriteTurns?.at(-1);
+    async function executeWriteTurn<T>(
+      requestId: string | undefined,
+      turn: RuntimeWriteTurnTiming | undefined,
+      work: () => T | PromiseLike<T>,
+    ): Promise<T> {
       try {
         const slot = (await asyncCapability("acquireWriteSlot", { requestId })) as NonNullable<
           RepoWriterRequestV1["writeRequest"]
@@ -557,6 +559,18 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       } finally {
         if (turn) turn.finishedAtMs ??= monotonicMs();
       }
+    }
+
+    function runBackgroundWriteTurn<T>(work: () => T | PromiseLike<T>): Promise<T> {
+      return executeWriteTurn(undefined, undefined, work);
+    }
+
+    function runWriteTurn<T>(work: () => T | PromiseLike<T>): Promise<T> {
+      const enclosingRequestId = requestContext.getStore(),
+        request = enclosingRequestId ? activeRequests.get(enclosingRequestId) : undefined,
+        requestId = request ? enclosingRequestId : undefined,
+        turn = request?.runtimeWriteTurns?.at(-1);
+      return executeWriteTurn(requestId, turn, work);
     }
 
     function queueWriteTurn(): void {
