@@ -20,11 +20,15 @@ for (const ordering of ["fault-before-exit", "exit-before-fault"] as const) {
         scheduled: Array<() => void | Promise<void>> = [],
         published = Promise.withResolvers<{ code: number | null; error: unknown; reason: string | null }>();
       mkdirSync(cwd);
-      let onExit: ((code: number | null) => void) | undefined, nextWork: (() => void) | undefined;
+      let onExit: ((code: number | null) => void) | undefined,
+        nextWork: (() => void) | undefined,
+        monitorId: number | undefined;
       const worker = Object.assign(new EventEmitter(), {
         unref: () => undefined,
         terminate: async () => 1,
-        postMessage: () => undefined,
+        postMessage: (message: { readonly kind?: string; readonly id?: number }) => {
+          if (message.kind === "open") monitorId = message.id;
+        },
       });
       t.mock.method(workerThreads, "Worker", function FakeWorker() {
         return worker;
@@ -64,7 +68,11 @@ for (const ordering of ["fault-before-exit", "exit-before-fault"] as const) {
         const emitFault = () => {
           if (channel === "worker-error") worker.emit("error", fault);
           else
-            worker.emit("message", { kind: "workspace_observation_failed", code: fault.code, message: fault.message });
+            worker.emit("message", {
+              kind: "observation",
+              id: monitorId!,
+              record: { kind: "workspace_observation_failed", code: fault.code, message: fault.message },
+            });
         };
         if (ordering === "fault-before-exit") emitFault();
         onExit!(0);
