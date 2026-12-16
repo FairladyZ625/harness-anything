@@ -190,6 +190,7 @@ test("timeout forcibly reaps a child that ignores SIGTERM before publishing term
       rootDir: fixture.rootDir,
       userRoot: fixture.userRoot,
       timeoutMs: 2_000,
+      terminationGraceMs: 1_500,
       publish: async () => {
         throw new Error("not reached");
       },
@@ -217,8 +218,13 @@ test("timeout forcibly reaps a child that ignores SIGTERM before publishing term
     // service's SIGKILL escalation. Poll the file with a bound: fs.watch delivery is best-effort,
     // and a dropped event used to leave this test waiting until the CI file watchdog killed it.
     if (process.platform !== "win32") {
-      await waitFor("SIGTERM handled by timeout fixture", () => existsSync(termPath), Boolean);
-      assert.equal(readFileSync(termPath, "utf8"), "yes");
+      const termSeen = await waitFor(
+        "SIGTERM handled by timeout fixture",
+        () => readOptionalText(termPath),
+        (value) => value === "yes",
+        1_500,
+      );
+      assert.equal(termSeen, "yes");
     }
     const terminal = await waitFor(
       "timeout terminal receipt",
@@ -250,6 +256,7 @@ test("close forcibly reaps a child that ignores SIGTERM within a fixed bound", a
       rootDir: fixture.rootDir,
       userRoot: fixture.userRoot,
       timeoutMs: 5_000,
+      terminationGraceMs: 1_500,
       publish: async () => {
         throw new Error("not reached");
       },
@@ -275,8 +282,13 @@ test("close forcibly reaps a child that ignores SIGTERM within a fixed bound", a
     // observable in flight. On POSIX the handler writes term.seen and returns without exiting;
     // poll it with a bound instead of trusting an fs.watch event that may be dropped.
     if (process.platform !== "win32") {
-      await waitFor("SIGTERM handled by close fixture", () => existsSync(termPath), Boolean);
-      assert.equal(readFileSync(termPath, "utf8"), "yes");
+      const termSeen = await waitFor(
+        "SIGTERM handled by close fixture",
+        () => readOptionalText(termPath),
+        (value) => value === "yes",
+        1_500,
+      );
+      assert.equal(termSeen, "yes");
     }
     await closing;
     assert.equal(service.status(started.runId).outcome, "outcome_unknown");
@@ -481,6 +493,13 @@ function readChildPid(pidPath: string): number | undefined {
   try {
     const pid = Number(readFileSync(pidPath, "utf8"));
     return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function readOptionalText(targetPath: string): string | undefined {
+  try {
+    return readFileSync(targetPath, "utf8");
   } catch {
     return undefined;
   }
