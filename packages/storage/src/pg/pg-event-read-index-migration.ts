@@ -10,7 +10,7 @@ import {
   validateStorageReadWindow,
 } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
-import { withPostgresTransaction } from "../postgres/transaction.ts";
+import { postgresReadSnapshot, withPostgresTransaction } from "../postgres/transaction.ts";
 import {
   PG_OCCURRED_AT_MS_INVALID_SENTINEL,
   POSTGRES_EVENT_REF_INDEX_SCHEMA_STATEMENTS,
@@ -615,22 +615,47 @@ export function eventRefIndexGrantDdl(): readonly string[] {
   );
 }
 
+interface EventReadiness {
+  version: number;
+  summary?: boolean;
+  dispatchTime?: boolean;
+}
+
+// RLS uses these three claims. All three probes are repo-wide, independent of reader filters.
+const snapshotReadiness = new WeakMap<object, Map<string, EventReadiness>>();
+function eventReadiness(client: PoolClient, scope: PgProjectionScope, repoId: string) {
+  const snapshot = postgresReadSnapshot(client);
+  if (!snapshot) return undefined;
+  let scopes = snapshotReadiness.get(snapshot);
+  if (!scopes) snapshotReadiness.set(snapshot, (scopes = new Map()));
+  const key = JSON.stringify([scope.tenantId, scope.projectId, scope.policyEpoch, repoId]);
+  let ready = scopes.get(key);
+  if (!ready) scopes.set(key, (ready = { version: 0 }));
+  return ready;
+}
+
+const scopedEvents = "FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4";
+
 /** An incomplete dispatch key migration cannot serve an ordered, complete history page. */
 export async function pgDispatchPageTimeGate(
   client: PoolClient,
   scope: PgProjectionScope,
   repoId: string,
 ): Promise<void> {
-  const pending = await client.query(
-    `SELECT 1 FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4
-      AND ${dispatchPagePending} ORDER BY revision LIMIT 1`,
-    [scope.tenantId, scope.projectId, scope.policyEpoch, repoId],
-  );
+  const ready = eventReadiness(client, scope, repoId);
+  if (ready?.dispatchTime) return;
+  const pending = await client.query(`SELECT 1 ${scopedEvents} AND ${dispatchPagePending} ORDER BY revision LIMIT 1`, [
+    scope.tenantId,
+    scope.projectId,
+    scope.policyEpoch,
+    repoId,
+  ]);
   if (pending.rows.length) {
     const error = new Error("Dispatch page time index backfill is pending");
     Object.defineProperty(error, "code", { value: "projection_pending" });
     throw error;
   }
+  if (ready) ready.dispatchTime = true;
 }
 
 export async function assertPgEventReadIndexReady(
@@ -639,31 +664,60 @@ export async function assertPgEventReadIndexReady(
   repoId: string,
   minimumVersion: 5 | 6 | 7 = 5,
 ): Promise<void> {
-  const pending = await client.query(
-    `SELECT 1 FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4
-      AND read_index_version<${minimumVersion} LIMIT 1`,
-    [scope.tenantId, scope.projectId, scope.policyEpoch, repoId],
+  const ready = eventReadiness(client, scope, repoId);
+  if (ready && ready.version >= minimumVersion) return;
+  const values = [scope.tenantId, scope.projectId, scope.policyEpoch, repoId];
+  // Overview asks for v5 before v7. The empty v7 partial index proves both in one seek.
+  // During expansion, a v5/v6 row cannot answer the weaker question for the whole scope.
+  const version = ready?.version === 0 ? 7 : minimumVersion;
+  const pending = await client.query<{ read_index_version: number }>(
+    `SELECT read_index_version ${scopedEvents} AND read_index_version<${version} LIMIT 1`,
+    values,
   );
+  if (pending.rows.length && pending.rows[0]!.read_index_version >= minimumVersion) {
+    const older = await client.query(
+      `SELECT 1 ${scopedEvents} AND read_index_version<${minimumVersion} LIMIT 1`,
+      values,
+    );
+    if (!older.rows.length) {
+      if (ready) ready.version = minimumVersion;
+      return;
+    }
+  }
   if (pending.rows.length)
     throw Object.assign(new Error("Event read-index backfill is pending"), { code: "projection_pending" });
+  if (ready) ready.version = Math.max(ready.version, version);
 }
 
-/** Default readiness uses its own pending index; legacy fleet readiness certifies a different column. */
+/** Summary-only callers retain their independent gate. Page reads also need the v5 index. */
 export async function pgDefaultEventSummaryGate(
   client: PoolClient,
   scope: PgProjectionScope,
   repoId: string,
+  requiredIndex?: 5,
 ): Promise<void> {
-  const pending = await client.query(
-    `SELECT 1 FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4
-      AND default_summary_json IS NULL LIMIT 1`,
+  const ready = eventReadiness(client, scope, repoId);
+  const checkIndex = requiredIndex !== undefined && (ready?.version ?? 0) < requiredIndex;
+  if (ready?.summary) {
+    if (checkIndex) await assertPgEventReadIndexReady(client, scope, repoId);
+    return;
+  }
+  // Separate EXISTS keep both partial indexes usable and preserve the version error's precedence.
+  const result = await client.query<{ index_pending?: boolean; summary_pending: boolean }>(
+    `SELECT ${checkIndex ? `EXISTS(SELECT 1 ${scopedEvents} AND read_index_version<5) AS index_pending,` : ""}
+       EXISTS(SELECT 1 ${scopedEvents} AND default_summary_json IS NULL) AS summary_pending`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, repoId],
   );
-  if (pending.rows.length) {
+  const row = result.rows[0]!;
+  if (row.index_pending)
+    throw Object.assign(new Error("Event read-index backfill is pending"), { code: "projection_pending" });
+  if (ready && checkIndex) ready.version = Math.max(ready.version, 5);
+  if (row.summary_pending) {
     const error = new Error("Default event summaries are not backfilled");
     Object.defineProperty(error, "code", { value: "projection_pending" });
     throw error;
   }
+  if (ready) ready.summary = true;
 }
 
 /** Drain historical default summaries in independently committed 64-row transactions. */

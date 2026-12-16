@@ -84,3 +84,14 @@ export function pgTableRowsVisited(plans: readonly unknown[], table: string): nu
       0,
     );
 }
+
+/** Count statements, including a combined probe only once. Never expose the server log. */
+export function pgReadinessCount(log: string): number {
+  return log
+    .split(/^[^\n]*?LOG:\s+(?:statement|execute [^:]+): /gmu)
+    .filter((sql) =>
+      /^SELECT\b[\s\S]*?\bFROM ha_events WHERE tenant_id=\$1 AND project_id=\$2 AND policy_epoch=\$3 AND repo_id=\$4\s+AND (?:read_index_version<|default_summary_json IS NULL|event_type='runtime_dispatch_requested' AND dispatch_activity_epoch_ms IS NULL)/u.test(
+        sql,
+      ),
+    ).length;
+}

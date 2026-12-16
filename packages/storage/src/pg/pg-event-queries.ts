@@ -381,8 +381,7 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
         if (typeof fields === "object" && "taskIds" in fields) {
           const taskIds = [...new Set(fields.taskIds)].filter((taskId) => taskId.length > 0);
           if (taskIds.length === 0) return { ...cut, events: [], hasMore: false };
-          await assertPgEventReadIndexReady(client, claims, repoId);
-          await pgDefaultEventSummaryGate(client, claims, repoId);
+          await pgDefaultEventSummaryGate(client, claims, repoId, 5);
           const selected: CanonicalEventSummary[] = [];
           for (const taskId of taskIds) {
             const result = await client.query<{ revision: string; summary_json: string }>(
@@ -495,8 +494,7 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
             ...(fleetActivity === undefined ? {} : { fleetActivity }),
           };
         }
-        await assertPgEventReadIndexReady(client, claims, repoId);
-        await pgDefaultEventSummaryGate(client, claims, repoId);
+        await pgDefaultEventSummaryGate(client, claims, repoId, 5);
         const upperPredicate = beforeRevision === undefined ? "" : "AND revision < $9",
           sqlOrder = scanOrder === "asc" ? "ASC" : "DESC",
           result = await client.query<{ revision: string; summary_json: string }>(

@@ -54,9 +54,15 @@ class SyncRepWaitInterruptedError extends Error {
 interface TransactionWork {
   readonly pending: (() => Promise<void>)[];
   readonly claims?: PostgresScopeClaims;
+  readSnapshot?: object;
 }
-const committedWork = new WeakMap<PoolClient, TransactionWork | undefined>();
+const committedWork = new WeakMap<PoolClient, TransactionWork>();
 const commitGuard = new AsyncLocalStorage<() => Promise<void>>();
+
+/** Identity of the immutable snapshot shared by the owner and its savepoint readers. */
+export function postgresReadSnapshot(client: PoolClient): object | undefined {
+  return committedWork.get(client)?.readSnapshot;
+}
 
 /** Bind the request's CAS to every real transaction owner, including maintenance and epoch writes. */
 export function withPostgresCommitGuard<T>(guard: () => Promise<void>, operation: () => Promise<T>): Promise<T> {
@@ -120,7 +126,18 @@ export async function withPostgresTransaction<T>(
   client.on("notice", onNotice);
   const inherited = committedWork.get(client),
     pending = inherited?.pending ?? [];
-  committedWork.set(client, { pending, claims: claims && { ...claims } });
+  // A borrowed BEGIN is a no-op. Only the physical owner can guarantee stable reads,
+  // and a writable repeatable-read transaction still sees its own writes.
+  const work: TransactionWork = {
+    pending,
+    claims: claims && { ...claims },
+    readSnapshot: inherited
+      ? inherited.readSnapshot
+      : options?.readOnly && options.isolationLevel === "repeatable read"
+        ? {}
+        : undefined,
+  };
+  committedWork.set(client, work);
   try {
     if (!inherited) await ensurePoolDialectCapabilities(pool, client);
     await client.query(
@@ -137,7 +154,13 @@ export async function withPostgresTransaction<T>(
         outer.policyEpoch !== claims.policyEpoch)
     )
       await setPostgresClaims(client, claims);
-    const result = await operation(client);
+    let result: T;
+    try {
+      result = await operation(client);
+    } finally {
+      // Deferred commit work can start a different transaction on this same connection.
+      work.readSnapshot = undefined;
+    }
     if (connectionError) throw connectionError;
     if (options?.rollbackOnly?.(result)) {
       await client.query("ROLLBACK");
@@ -172,7 +195,7 @@ export async function withPostgresTransaction<T>(
     }
     throw error;
   } finally {
-    if (!inherited) committedWork.set(client, undefined);
+    committedWork.delete(client);
     if (!returned) client.release();
     client.removeListener("error", onConnectionError);
     client.removeListener("notice", onNotice);
