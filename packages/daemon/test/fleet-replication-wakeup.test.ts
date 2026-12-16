@@ -11,11 +11,54 @@ import { readCenterReplicationBatch } from "../src/daemon-host/fleet/center-list
 import {
   REPLICATION_WAKE_CHANNEL,
   createReplicationWakeHub,
+  createWriteReplicationSequence,
   encodeReplicationWakeHint,
   parseReplicationWakeHint,
   watchLedgerFiles,
   type ReplicationWakeHub,
 } from "../src/daemon-host/fleet/replication-wakeup.ts";
+
+import { REPO_WRITER_PROTOCOL_VERSION, writerReceiptValue } from "../src/daemon-host/repo-writer-protocol.ts";
+
+test("only matching applied commits skip the Fleet head read and wake subscribers at the event revision", () => {
+  const hints: { repoId: string; headRevision: number }[] = [];
+  let reads = 0;
+  const sequence = createWriteReplicationSequence(
+    () => {
+      reads++;
+      return { sequence: 12, revision: 53 };
+    },
+    {
+      publishHint: (hint) => {
+        hints.push(hint);
+      },
+    },
+  );
+  const receipt = (opId: string, revision: number, outcome = "applied") =>
+    writerReceiptValue({
+      schema: "harness-repo-writer-receipt/v1",
+      protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
+      requestId: "request",
+      outcome: "ok",
+      committed: { opId: "accepted", revision: 42, sequence: 9 },
+      value: { opId, revision, outcome },
+    });
+  const applied = receipt("accepted", 42);
+  assert.equal(sequence("repo", applied), 9);
+  assert.equal(reads, 0);
+  assert.deepEqual(hints, [{ repoId: "repo", headRevision: 42 }]);
+  const legacy = JSON.parse(JSON.stringify(applied));
+  assert.deepEqual(legacy, { opId: "accepted", revision: 42, outcome: "applied" });
+  for (const unmatched of [legacy, receipt("other", 42), receipt("accepted", 43)])
+    assert.equal(sequence("repo", unmatched), 12);
+  for (const outcome of ["op_rejected", "indeterminate", "no_changes"])
+    assert.equal(sequence("repo", receipt("accepted", 42, outcome)), null);
+  assert.equal(reads, 3);
+  assert.deepEqual(
+    hints.map((hint) => hint.headRevision),
+    [42, 53, 53, 53],
+  );
+});
 
 const SEED = 0x43d222a8;
 

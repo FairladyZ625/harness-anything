@@ -1,6 +1,7 @@
 import { watch, existsSync, type FSWatcher } from "node:fs";
 import path from "node:path";
 import { consumeKnownError, resolveHarnessLayout } from "@harness-anything/kernel";
+import { writerReplicationSequence } from "../repo-writer-protocol.ts";
 import type { ReplicationPosition } from "@harness-anything/storage";
 
 /** Shared reconcile for every idle stream of one repository. */
@@ -458,3 +459,24 @@ export function createReplicationWakeHub(options: ReplicationWakeHubOptions = {}
 }
 
 export type ReplicationWakeHub = ReturnType<typeof createReplicationWakeHub>;
+
+export function createWriteReplicationSequence(
+  readHead: (repoId: string) => Pick<ReplicationPosition, "revision" | "sequence">,
+  hub: Pick<ReplicationWakeHub, "publishHint">,
+) {
+  return (repoId: string, receipt: unknown): number | null => {
+    if (!receipt || typeof receipt !== "object" || !("outcome" in receipt) || receipt.outcome !== "applied")
+      return null;
+    const sequence = writerReplicationSequence in receipt ? receipt[writerReplicationSequence] : undefined;
+    const head =
+      typeof sequence === "number" &&
+      Number.isSafeInteger(sequence) &&
+      sequence > 0 &&
+      "revision" in receipt &&
+      typeof receipt.revision === "number"
+        ? { revision: receipt.revision, sequence }
+        : readHead(repoId);
+    hub.publishHint({ repoId, headRevision: head.revision });
+    return head.sequence;
+  };
+}

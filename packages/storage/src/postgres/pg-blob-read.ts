@@ -53,6 +53,34 @@ export async function resolvePgContentBlobRow(
   return body;
 }
 
+/** Transaction-local S3 read-through for all projection consumers, including decision search.
+ * Row visibility and storage backend checks still precede get(), even for a freshly uploaded SHA. */
+export function withAppendedBlobs(
+  store: ContentBlobStore,
+  scope: { readonly tenantId: string; readonly projectId: string },
+  blobs: ReadonlyMap<string, { readonly body: Uint8Array }>,
+): ContentBlobStore {
+  return {
+    backend: store.backend,
+    get: async (address, options) => {
+      options?.signal?.throwIfAborted();
+      const blob = blobs.get(address.sha256);
+      if (
+        blob &&
+        address.tenantId === scope.tenantId &&
+        address.projectId === scope.projectId &&
+        options?.expectedSize === blob.body.byteLength
+      )
+        return blob.body;
+      return store.get(address, options);
+    },
+    put: store.put.bind(store),
+    getRange: store.getRange.bind(store),
+    exists: store.exists.bind(store),
+    stat: store.stat.bind(store),
+  };
+}
+
 /**
  * Single-blob dual-read under an active RLS-scoped transaction client.
  * PG RLS is always checked first; returns `null` if invisible or absent without touching S3.

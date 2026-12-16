@@ -53,6 +53,8 @@ export interface CanonicalPublicationIdentity {
   readonly cut: CanonicalEventCut;
 }
 export type CanonicalEventAppendReceipt = {
+  /** Position allocated for this commit, independent of the final event revision. */
+  readonly replicationSequence?: number | null;
   readonly status: "applied";
   readonly event: CanonicalEventV1;
   readonly revision: number;

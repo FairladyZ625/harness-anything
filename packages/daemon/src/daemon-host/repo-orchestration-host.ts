@@ -105,7 +105,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       activeRequests = new Map<string, { abort: AbortController; runtimeWriteTurns?: RuntimeWriteTurnTiming[] }>(),
       pendingRequests = new Set<Promise<void>>(),
       activePresets = new Set<string>(),
-      requestContext = new AsyncLocalStorage<string>(),
+      requestContext = commits.requestContext,
       fleetBackupRequestContext = new AsyncLocalStorage<string>(),
       fleetBackupSpans = new WeakMap<object, string>();
     let draining = false;
@@ -165,7 +165,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         const handle = () =>
           withRepoCellWriteSlot(
             runWriteTurn,
-            () => requestContext.run(message.requestId, () => handleRequest(message)),
+            () => requestContext.run({ id: message.requestId }, () => handleRequest(message)),
             queueWriteTurn,
           );
         const operation = message.writeRequest
@@ -442,7 +442,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     }
 
     async function runWriteTurn<T>(work: () => T | PromiseLike<T>): Promise<T> {
-      const enclosingRequestId = requestContext.getStore(),
+      const enclosingRequestId = requestContext.getStore()?.id,
         request = enclosingRequestId ? activeRequests.get(enclosingRequestId) : undefined,
         requestId = request ? enclosingRequestId : undefined,
         turn = request?.runtimeWriteTurns?.at(-1);
@@ -468,7 +468,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     }
 
     function queueWriteTurn(): void {
-      const requestId = requestContext.getStore(),
+      const requestId = requestContext.getStore()?.id,
         request = requestId ? activeRequests.get(requestId) : undefined;
       if (!request) return;
       request.runtimeWriteTurns?.push({ queuedAtMs: monotonicMs() });
@@ -644,6 +644,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           executionStartedAtMs,
           queueObservation?.head ?? undefined,
           runtimeWriteTurns,
+          requestContext.getStore()?.committed,
         );
       } catch (error) {
         consumeKnownError(error);
@@ -926,6 +927,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     executionStartedAtMs?: number,
     queueHead?: RepoCellWriteQueueHead,
     runtimeWriteTurns?: readonly RuntimeWriteTurnTiming[],
+    committed?: RepoWriterReceiptV1["committed"],
   ): void {
     parentPort!.postMessage({
       schema: "harness-repo-writer-receipt/v1",
@@ -938,6 +940,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
       ...(queueHead === undefined ? {} : { queueHead }),
       ...(runtimeWriteTurns === undefined ? {} : { runtimeWriteTurns }),
+      ...(committed && { committed }),
     } satisfies RepoWriterReceiptV1);
   }
 

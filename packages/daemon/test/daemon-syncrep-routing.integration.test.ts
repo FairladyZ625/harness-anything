@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import test, { describe } from "node:test";
 import { Worker } from "node:worker_threads";
+import { writerReplicationSequence } from "../src/daemon-host/repo-writer-protocol.ts";
 import { taskLifecycleWritePlan } from "@harness-anything/kernel";
 import {
   type CanonicalEventAppendReceipt,
@@ -156,6 +157,12 @@ describe("daemon-syncrep-routing", () => {
         );
         console.log("S3_STAGE", "baseline-receipt");
         assert.equal(baseline.outcome, "applied", JSON.stringify(baseline));
+        const position = await fixture.adminPool.query(
+          "SELECT sequence FROM ha_replication_positions WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND last_op_id=$4",
+          [storage.scope.tenantId, storage.scope.projectId, repoId, baseline.opId],
+        );
+        assert.equal(position.rowCount, 1);
+        assert.equal(Reflect.get(baseline, writerReplicationSequence), Number(position.rows[0].sequence));
         await cell.settlePendingMaterialization("baseline");
         // Warm every reader lane outside the measured interruption window.
         await Promise.all(

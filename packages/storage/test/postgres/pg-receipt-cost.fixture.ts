@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
+import { compileFactWrite } from "@harness-anything/kernel";
+import { canonicalEventSummary } from "@harness-anything/kernel/internal/domain/canonical-event-summary.ts";
+import { fact } from "../store/relation-graph-projection.fixtures.ts";
+import { S3ContentBlobStore } from "../../src/postgres/s3-content-blob-store.ts";
+import { startLocalS3Fixture } from "./s3-mock-server.fixture.ts";
 import { canonicalEventWritePlan } from "../../src/store/task-event-store.ts";
 import { createPgStorageBackend } from "../../src/pg/backend.ts";
 import { pgReplicationPage } from "../../src/postgres/pg-replication.ts";
@@ -26,7 +31,9 @@ export async function assertReceiptCost(pool: Pool, admin: Pool, scope: Postgres
     };
   const first = entry(requested("dispatch-cost", "session-cost"), 1),
     last = entry(started("session-cost"), 2);
-  await eventStore.append({ ...last, preceding: [first] }, 0, fence);
+  const initial = { ...last, preceding: [first] };
+  assert.equal((await eventStore.append(initial, 0, fence)).replicationSequence, 1);
+  assert.equal((await eventStore.append(initial, 0, fence)).replicationSequence, null, "replay allocates no position");
   // Same tenant, repo, policy and confirmed sequence. An array-membership scan cannot prune this history.
   await admin.query(
     `INSERT INTO ha_command_outcomes
@@ -47,8 +54,19 @@ export async function assertReceiptCost(pool: Pool, admin: Pool, scope: Postgres
   for (const candidate of [beat, task]) {
     statements.length = 0;
     const start = performance.now();
-    await eventStore.append(candidate, candidate.event.workspaceRevision - 1, fence);
+    const receipt = await eventStore.append(candidate, candidate.event.workspaceRevision - 1, fence);
+    assert.equal(receipt.replicationSequence, receipt.revision - 1, "two initial events share one commit");
     const elapsed = performance.now() - start;
+    assert.equal(statements.filter((sql) => sql.includes("FROM ha_command_outcomes")).length, 1);
+    assert.equal(statements.filter((sql) => sql.includes("INSERT INTO ha_decision_read_status")).length, 0);
+    assert.ok(
+      statements.some(
+        (sql) =>
+          sql.includes("FROM ha_projection_meta") &&
+          sql.includes("ha_projection_values") &&
+          sql.includes("ha_decision_read_status"),
+      ),
+    );
     const setup = statements.filter((sql) => /synchronous_commit|statement_timeout|transaction_timeout/u.test(sql));
     setupCounts.push(setup.length);
     console.log(
@@ -129,4 +147,47 @@ export async function assertReceiptCost(pool: Pool, admin: Pool, scope: Postgres
     JSON.stringify(visits),
   );
   assert.deepEqual(setupCounts, [1, 1]);
+}
+
+export async function assertWriteTurn(pool: Pool, scope: PostgresEventStoreScope) {
+  const repoId = "fact-append",
+    s3 = await startLocalS3Fixture(),
+    blobStore = new S3ContentBlobStore(s3.config()),
+    statements: string[] = [],
+    traced = tracedPgReads(pool, [], (sql) => {
+      statements.push(sql.trim());
+      return false;
+    }),
+    { eventStore } = createPgStorageBackend({ pool: traced, repoId, scope, blobStore }),
+    write = compileFactWrite({ event: fact(1) });
+  try {
+    await eventStore.append(write, 0, { repoId, holderId: "writer", epoch: 1 });
+    assert.equal(
+      statements.filter((sql) => /^INSERT INTO ha_events\b/u.test(sql) && sql.includes("default_summary_json")).length,
+      1,
+    );
+    assert.equal(statements.filter((sql) => /^UPDATE ha_events\b/u.test(sql)).length, 0);
+    assert.deepEqual(
+      s3.requests.map((request) => request.method),
+      ["HEAD", "PUT"],
+    );
+    const result = await withPostgresTransaction(
+      pool,
+      (client) =>
+        client.query(
+          "SELECT default_summary_json FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND revision=1",
+          [scope.tenantId, scope.projectId, repoId],
+        ),
+      scope,
+    );
+    assert.deepEqual(JSON.parse(result.rows[0].default_summary_json), canonicalEventSummary(write.event));
+    // No body survives the append. A subsequent read must resolve the persisted claim.
+    const blob = write.blobs[0]!;
+    const bytes = await eventStore.execute({ operation: "content", sha256: blob.sha256 });
+    assert.deepEqual(bytes, Uint8Array.from(blob.body));
+    assert.equal(s3.requests.at(-1)?.method, "GET");
+  } finally {
+    await blobStore.close();
+    await s3.close();
+  }
 }

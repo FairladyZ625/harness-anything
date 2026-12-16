@@ -413,7 +413,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         event_type: eventType,
         event_json: eventJson,
         summary_json: summaryJson,
-        default_summary_json: null,
+        default_summary_json: params[16] ?? null,
         event_digest: eventDigest,
         occurred_at: occurredAt,
         actor_refs: actorRefs,
@@ -693,7 +693,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
     }
 
     // Projection meta queries & upserts
-    if (sql.startsWith("SELECT schema_version FROM ha_projection_meta")) {
+    if (sql.startsWith("SELECT schema_version") && sql.includes("FROM ha_projection_meta")) {
       const [t, p, ep] = params as [string, string, number];
       const row = st.projectionMeta.get(scopeKey(t, p, ep));
       return { rows: row ? [{ schema_version: row.schema_version }] : [], rowCount: row ? 1 : 0 };

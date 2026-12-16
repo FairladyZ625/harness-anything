@@ -809,6 +809,7 @@ describe("pg-daemon-ports", () => {
       await t.test(
         "PG accepts documents without publishing files or Git when materialization is disabled",
         async () => {
+          let publications = 0;
           const id = "pg-disabled-tree",
             root = join(fixture.root, id),
             logical = "context/disabled.md",
@@ -816,6 +817,9 @@ describe("pg-daemon-ports", () => {
               rootDir: root,
               repoId: id,
               storage: { ...storage, scope: { ...storage.scope, projectId: id }, materialize: false },
+              onMaterializationHealthChange: () => {
+                publications++;
+              },
             });
           try {
             const receipt = disabled.append(docBundle(disabled, "database only", 1, "disabled-document", logical));
@@ -828,9 +832,12 @@ describe("pg-daemon-ports", () => {
             assert.equal(disabled.materializationHealth().pendingWalEvents, 0);
             assert.equal(existsSync(resolveHarnessLayout(root).authoredRoot), false);
             assert.throws(() => disabled.materialize({ paths: [logical] }), /disabled/u);
+            assert.equal(publications, 1);
+            disabled.append(docBundle(disabled, "second", 2, "next-document", "context/next.md"));
           } finally {
             await disabled.drain();
           }
+          assert.equal(publications, 1, "append must not enqueue an automatic disabled-tree settlement");
         },
       );
       for (const named of [false, true])

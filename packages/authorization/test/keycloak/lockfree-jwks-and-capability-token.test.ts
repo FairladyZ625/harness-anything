@@ -13,7 +13,7 @@ import { authoritySessionFor, centerCredentialFor } from "../../src/keycloak/iss
 import { OidcSessionService } from "../../src/keycloak/oidc-session-service.ts";
 import { BoundedTtlCache } from "../../src/keycloak/bounded-cache.ts";
 import { ExecutionCapabilityAuthority } from "../../src/keycloak/execution-capability-token.ts";
-import { verifyFleetHuman } from "../../src/keycloak/oidc-fleet-principal.ts";
+import { verifyFleetHuman, verifyFleetReplica } from "../../src/keycloak/oidc-fleet-principal.ts";
 import type { KeycloakSessionHost } from "../../src/keycloak/session-host.ts";
 import type { OidcLoginAuthority, OidcSessionStorePort, RuntimeExecutionPrincipal } from "@harness-anything/kernel";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
@@ -205,7 +205,9 @@ test("Evidence 1: hung admin/device serialize queue never blocks concurrent flee
 });
 
 test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak HTTP calls, and rejects stale claimFence / writerEpoch / revocation epochs", async () => {
-  let httpCalls = 0;
+  let httpCalls = 0,
+    owner = "person-worker";
+  const runtime = new KeycloakAuthorityRuntime();
   const adapter = new KeycloakPolicyAdapter(
     { url: "https://center.example.test", realm: "harness", resourceServerClientId: "harness-center" },
     async (input) => {
@@ -219,7 +221,7 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
             attributes: {
               harness_device: JSON.stringify({
                 nodeId: "edge-7",
-                personId: "person-worker",
+                personId: owner,
                 systemName: "edge-7",
                 displayName: "Edge 7",
                 platform: "linux",
@@ -235,6 +237,8 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
       if (target.includes("/users?q=")) return Response.json([]);
       return new Response(null, { status: 204 });
     },
+    undefined,
+    runtime,
   );
 
   const nowMs = Date.now();
@@ -293,6 +297,17 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
   }
   assert.equal(httpCalls, 1, "warm-cache worker RPC authentication must make 0 additional Keycloak HTTP calls");
 
+  for (let index = 0; index < 10; index += 1) {
+    assert.deepEqual(
+      await adapter.readExecutionPrincipal("admin-token", principal.dispatchId, {
+        nowMs: nowMs + index * 100,
+        hostSettlement: true,
+      }),
+      principal,
+    );
+  }
+  assert.equal(httpCalls, 1, "warm runtime ingress shares the verified owner");
+
   // Negative control A: task lease preempted (claimFence changed) -> unexpired token immediately rejected!
   await assert.rejects(
     adapter.authenticateExecutionCredential("admin-token", token, {
@@ -321,8 +336,22 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
     },
   );
 
+  const read = (at: number) => adapter.readExecutionPrincipal("admin-token", principal.dispatchId, { nowMs: at });
+  const rejected = { code: "execution_credential_rejected" };
+  owner = "transferred";
+  await assert.rejects(read(nowMs + 31_000), rejected);
+  assert.equal(httpCalls, 2, "expired node status must be refreshed");
+  await assert.rejects(read(nowMs + 31_001), rejected);
+  assert.equal(httpCalls, 2, "a cached different owner must still be denied");
+  owner = principal.personId;
+  runtime.jwks.evictNode("edge-7");
+  await read(nowMs + 31_002);
+  await read(nowMs + 31_003);
+  assert.equal(httpCalls, 3, "a successful owner refresh warms subsequent reads");
+
   // Negative control C: node revocation advances policyEpoch -> unexpired token immediately rejected!
   await adapter.revokeNodeConsent("admin-token", "edge-7");
+  await assert.rejects(read(nowMs + 31_004), { ...rejected, executionRejectionReason: "revoked" });
   await assert.rejects(
     adapter.authenticateExecutionCredential("admin-token", token, { nowMs: nowMs + 1_000 }),
     (error: unknown) => {
@@ -332,6 +361,48 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
       return true;
     },
   );
+});
+
+test("a cached execution owner never authenticates a different replica service account", async () => {
+  const url = "https://idp.example",
+    realm = "harness",
+    clientId = "harness-center",
+    now = Date.now(),
+    runtime = new KeycloakAuthorityRuntime(),
+    { signToken, jwk } = await makeSigningRealm(url + "/realms/" + realm);
+  runtime.jwks.setCachedNodeStatus(url, realm, "edge", { personId: "owner", active: true }, now);
+  const humanAccessToken = await signToken({ aud: clientId, sub: "wrong-subject", azp: "harness-node-edge" });
+  let userLookups = 0;
+  await assert.rejects(
+    verifyFleetReplica({
+      auth: { transportKind: "fleet-tls", humanAccessToken, nodePrincipal: { nodeId: "edge", personId: "owner" } },
+      url,
+      issuerUrl: url,
+      realm,
+      clientId,
+      now,
+      jwksVerifier: runtime.jwks,
+      adminAccessToken: "admin-token",
+      readNode: async () => ({ personId: "owner", state: "active", revocation: "complete" }),
+      fetch: async (input) => {
+        if (String(input).endsWith("/certs")) return Response.json({ keys: [jwk] });
+        if (String(input).includes("/clients?"))
+          return Response.json([
+            {
+              id: "edge",
+              clientId: "harness-node-edge",
+              enabled: true,
+              serviceAccountsEnabled: true,
+              fullScopeAllowed: false,
+            },
+          ]);
+        userLookups++;
+        return Response.json({ id: "registered-subject", enabled: true });
+      },
+    }),
+    { code: "fleet_replica_credential_rejected" },
+  );
+  assert.equal(userLookups, 1);
 });
 
 test("Evidence 3: edge offline replicaOnly read grace vs online write fail-closed and explicit 401/revoked rejection", async (t) => {
@@ -779,6 +850,7 @@ test("post-restart readExecutionPrincipal admits verified hostSettlement fallbac
   };
   let legacyClients: Record<string, unknown>[] = [];
   let clientSeq = 0;
+  let duringNodeRead: (() => void) | undefined;
 
   const fetchMock: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -803,6 +875,7 @@ test("post-restart readExecutionPrincipal admits verified hostSettlement fallbac
         return Response.json(matched);
       }
       if (clientId === `harness-node-${nodeId}`) {
+        duringNodeRead?.();
         if (!nodeRecord) return Response.json([]);
         return Response.json([
           {
@@ -854,6 +927,34 @@ test("post-restart readExecutionPrincipal admits verified hostSettlement fallbac
     );
     return { runtime, adapter };
   };
+
+  for (const revoke of [
+    (rt: KeycloakAuthorityRuntime) => rt.revokePerson(personId, now),
+    (rt: KeycloakAuthorityRuntime) => rt.revokeNode(nodeId, now),
+    (rt: KeycloakAuthorityRuntime) => rt.executionCapabilities.revokeDispatch(dispatchId, now),
+    (rt: KeycloakAuthorityRuntime) => rt.revocations.bumpPolicyEpoch(),
+  ]) {
+    const { runtime, adapter } = makeRestartedAdapter();
+    const principal = { ...fallbackPrincipal, expiresAt: new Date(now + 60_000).toISOString() };
+    await adapter.issueExecutionCredential("admin-token", principal);
+    const read = () => adapter.readExecutionPrincipal("admin-token", dispatchId, { hostSettlement: true, nowMs: now });
+    await read();
+    revoke(runtime);
+    await assert.rejects(read(), { code: "execution_credential_rejected", executionRejectionReason: "revoked" });
+  }
+
+  const racing = makeRestartedAdapter();
+  await racing.adapter.issueExecutionCredential("admin-token", {
+    ...fallbackPrincipal,
+    expiresAt: new Date(now + 60_000).toISOString(),
+  });
+  duringNodeRead = () => racing.runtime.revokeNode(nodeId, now);
+  await assert.rejects(racing.adapter.readExecutionPrincipal("admin-token", dispatchId, { nowMs: now }), {
+    code: "execution_credential_rejected",
+    executionRejectionReason: "revoked",
+  });
+  assert.equal(racing.runtime.jwks.getCachedNodeStatus("https://idp.example", "harness", nodeId, now), undefined);
+  duringNodeRead = undefined;
 
   // 1. Direct ExecutionCapabilityAuthority.readPrincipal must reject revoked dispatch even on cache miss (!entry).
   const { runtime: rtRevoked, adapter: adapterRevoked } = makeRestartedAdapter();

@@ -108,49 +108,44 @@ export async function authenticateRuntimeExecutionCredential(
     nowMs,
     ...(options?.currentFence ? { currentFence: options.currentFence } : {}),
   });
-  if (typeof principal.source === "object" && principal.source.kind === "node") {
-    const nodeId = principal.source.nodeId;
-    const jwks = center.runtime?.jwks;
-    const cachedNode = jwks?.getCachedNodeStatus(center.url, center.realm, nodeId, nowMs);
-    if (cachedNode !== undefined) {
-      if (!cachedNode.active || cachedNode.personId !== principal.personId) {
-        throw executionCredentialRejected("scope", {
-          dispatchId: principal.dispatchId,
-          role: principal.role,
-          detail: `Node ${nodeId} ownership moved away from ${principal.personId} (current owner: ${cachedNode.personId || "unassigned"}).`,
-        });
-      }
-      return principal;
-    }
-    const node = await center.provider.readNode(center.accessToken, nodeId);
-    const active = node !== undefined && node.state === "active" && node.revocation === "complete";
-    if (jwks && node !== undefined) {
-      jwks.setCachedNodeStatus(center.url, center.realm, nodeId, { personId: node.personId, active }, nowMs);
-    }
-    if (!active || node.personId !== principal.personId) {
-      throw executionCredentialRejected("scope", {
-        dispatchId: principal.dispatchId,
-        role: principal.role,
-        detail: `Node ${nodeId} ownership moved away from ${principal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
-      });
-    }
-  }
+  await enforceActiveNodeOwner(center, principal, nowMs);
   return principal;
 }
 
-async function enforceActiveNodeOwner(center: ExecutionCenter, principal: RuntimeExecutionPrincipal): Promise<void> {
+// Only a verified, epoch-checked capability can reuse a bounded owner lookup.
+// A post-restart settlement reconstructed from the ledger needs a fresh owner.
+async function enforceActiveNodeOwner(
+  center: ExecutionCenter,
+  principal: RuntimeExecutionPrincipal,
+  verifiedAt?: number,
+): Promise<void> {
   if (typeof principal.source !== "object" || principal.source.kind !== "node") return;
-  const node = await center.provider.readNode(center.accessToken, principal.source.nodeId);
-  if (node?.personId !== principal.personId || node.state !== "active" || node.revocation !== "complete") {
+  const { nodeId } = principal.source,
+    jwks = center.runtime?.jwks;
+  if (!jwks) throw executionCredentialRejected("authentication", { dispatchId: principal.dispatchId });
+  let status =
+    verifiedAt === undefined ? undefined : jwks.getCachedNodeStatus(center.url, center.realm, nodeId, verifiedAt);
+  if (!status) {
+    const epoch = jwks.revocations.currentPolicyEpoch();
+    const node = await center.provider.readNode(center.accessToken, nodeId);
+    // A transfer during the HTTP request invalidates the response as well as the old cache entry.
+    if (jwks.revocations.isPolicyEpochStale(epoch))
+      throw executionCredentialRejected("revoked", { dispatchId: principal.dispatchId, role: principal.role });
+    if (node) {
+      status = { personId: node.personId, active: node.state === "active" && node.revocation === "complete" };
+      if (verifiedAt !== undefined) jwks.setCachedNodeStatus(center.url, center.realm, nodeId, status, verifiedAt);
+    }
+  }
+  if (!status?.active || status.personId !== principal.personId) {
     throw executionCredentialRejected("scope", {
       dispatchId: principal.dispatchId,
       role: principal.role,
-      detail: `Node ${principal.source.nodeId} ownership moved away from ${principal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
+      detail: `Node ${nodeId} ownership moved away from ${principal.personId} (current owner: ${status?.personId ?? "unassigned"}).`,
     });
   }
 }
 
-async function verifyHostSettlementFallback(
+async function verifyStoredNodePrincipal(
   center: ExecutionCenter,
   dispatchId: string,
   fallback: RuntimeExecutionPrincipal,
@@ -169,10 +164,11 @@ async function verifyHostSettlementFallback(
       detail: `Host settlement fallback for dispatch ${fallback.dispatchId} requires a verified node source.`,
     });
   }
-  const revocations = center.runtime?.executionCapabilities.revocations ?? center.runtime?.revocations;
+  const revocations = center.runtime?.revocations;
   if (
     revocations &&
     (revocations.isDispatchRevoked(dispatchId, nowMs) ||
+      (fallback.policyEpoch !== undefined && revocations.isPolicyEpochStale(fallback.policyEpoch)) ||
       revocations.isPersonRevokedAt(fallback.personId, undefined, nowMs) ||
       revocations.isNodeRevokedAt(fallback.source.nodeId, undefined, nowMs))
   ) {
@@ -200,7 +196,7 @@ export async function readRuntimeExecutionPrincipal(
     nowMs,
   });
   if (localPrincipal !== undefined) {
-    await enforceActiveNodeOwner(center, localPrincipal);
+    await enforceActiveNodeOwner(center, localPrincipal, nowMs);
     return localPrincipal;
   }
   return readLegacyExecutionPrincipal(center, dispatchId, options);
@@ -224,7 +220,7 @@ async function readLegacyExecutionPrincipal(
   if (!Array.isArray(clients) || clients.length > 1) throw executionCredentialRejected("revoked", { dispatchId });
   if (clients.length === 0) {
     if (options?.hostSettlement && options.hostSettlementFallback) {
-      return verifyHostSettlementFallback(center, dispatchId, options.hostSettlementFallback, nowMs);
+      return verifyStoredNodePrincipal(center, dispatchId, options.hostSettlementFallback, nowMs);
     }
     throw executionCredentialRejected("revoked", { dispatchId });
   }
@@ -268,15 +264,8 @@ async function readLegacyExecutionPrincipal(
       dispatchId: principal.dispatchId,
       role: principal.role,
     });
-  if (typeof principal.source === "object" && principal.source.kind === "node") {
-    const node = await center.provider.readNode(center.accessToken, principal.source.nodeId);
-    if (node?.personId !== principal.personId)
-      throw executionCredentialRejected("scope", {
-        dispatchId: principal.dispatchId,
-        role: principal.role,
-        detail: `Node ${principal.source.nodeId} ownership moved away from ${principal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
-      });
-  }
+  if (typeof principal.source === "object" && principal.source.kind === "node")
+    return verifyStoredNodePrincipal(center, dispatchId, principal, nowMs);
   return principal;
 }
 

@@ -185,7 +185,10 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
             writerFence: fence(),
           }) as CanonicalEventAppendReceipt);
       for (const [logical, digest] of acceptedClaims) acceptedRetired.set(logical, digest);
-      void tree?.request();
+      // Disabled authored trees have no files to settle. The explicit no-tree policy
+      // still certifies the cut, and explicit settlement still checks the writer fence.
+      if (options.storage.materialize !== false || options.storage.nodeTaskMaterializationPolicy === "none")
+        void tree?.request();
       return receipt;
     },
     appendRejection: (rejection) => {

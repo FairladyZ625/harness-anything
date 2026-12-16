@@ -28,6 +28,7 @@ import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellAttachProgress, RepoCellBinding, RepoCellStatus } from "./repo-cell-types.ts";
 import {
   REPO_WRITER_PROTOCOL_VERSION,
+  writerReceiptValue,
   deserializeWriterError,
   serializableRepoCellBinding,
   serializableIdentityAuthorization,
@@ -498,7 +499,7 @@ export async function openWriterSupervisor(
           if (message.queueHead !== undefined) operation.operation?.noteQueueHead(message.queueHead);
           status = { ...status, queueDepth: Math.max(0, (status.queueDepth ?? 1) - 1) };
           publishMetricsStatus();
-          if (message.outcome === "ok") operation.resolve(message.value);
+          if (message.outcome === "ok") operation.resolve(writerReceiptValue(message));
           else operation.reject(deserializeWriterError(message.error!));
           armIdle();
           return;

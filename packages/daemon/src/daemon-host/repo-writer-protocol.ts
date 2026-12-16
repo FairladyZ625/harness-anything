@@ -98,7 +98,12 @@ export interface RuntimeWriteTurnTiming {
   finishedAtMs?: number;
 }
 
+// Keep the PG position on the internal IPC envelope. A symbol survives daemon
+// object spreads without adding a field to the closed JSON WriteReceipt schema.
+export const writerReplicationSequence = Symbol("writerReplicationSequence");
+
 export interface RepoWriterReceiptV1 {
+  readonly committed?: { readonly opId: string; readonly revision: number; readonly sequence: number };
   readonly schema: "harness-repo-writer-receipt/v1";
   readonly protocolVersion: typeof REPO_WRITER_PROTOCOL_VERSION;
   readonly requestId: string;
@@ -115,6 +120,21 @@ export interface RepoWriterReceiptV1 {
   readonly finishedAtMs?: number;
   /** The write that held the queue when this request was appended; absent when it did not wait. */
   readonly queueHead?: RepoCellWriteQueueHead;
+}
+
+/** Only the command that returned this exact append may advertise its position. */
+export function writerReceiptValue({ committed, value }: RepoWriterReceiptV1): unknown {
+  if (
+    committed &&
+    value &&
+    typeof value === "object" &&
+    "opId" in value &&
+    value.opId === committed.opId &&
+    "revision" in value &&
+    value.revision === committed.revision
+  )
+    Object.assign(value, { [writerReplicationSequence]: committed.sequence });
+  return value;
 }
 
 export interface RepoWriterCancelV1 {

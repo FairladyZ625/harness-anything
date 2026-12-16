@@ -49,7 +49,7 @@ import {
   assertPgProjectionSchemaVersion,
 } from "./pg-projection-schema.ts";
 import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
-import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
+import { readPgContentBlobDual, withAppendedBlobs } from "../postgres/pg-blob-read.ts";
 import { runFoldAsync } from "../projection/algebraic-delta/delta-ops.ts";
 import { foldCanonicalEvent } from "../projection/algebraic-delta/fold-event.ts";
 import { createPgFoldReadResolver, executePgDeltaOps } from "./pg-delta-driver.ts";
@@ -134,7 +134,7 @@ export async function materializePgProjectionEvent(
   scope: PgProjectionScope,
   input: PgProjectionEventInput,
 ): Promise<PgProjectionMaterializationReceipt> {
-  await admitProjectionGeneration(client, scope);
+  const ready = await admitProjectionGeneration(client, scope);
   const replay = await pgEventShapeReplayInput(
     client,
     scope,
@@ -143,17 +143,30 @@ export async function materializePgProjectionEvent(
     input.readContentBlob,
   );
   if (replay) return rebuildPgProjection(client, scope, replay);
-  const receipt = await materializeProjectionEvent(client, scope, input);
+  const receipt = await materializeProjectionEvent(client, scope, input, {
+    decisionReadStatusReady: ready?.decision_ready,
+    terminalMembershipReady: ready?.terminal_ready,
+  });
   await fillPgDefaultEventSummaries(client, scope, [pgDefaultEventSummaryEntry(input.event, input.sourceRevision)]);
   return receipt;
 }
 
-async function admitProjectionGeneration(client: PoolClient, scope: PgProjectionScope): Promise<void> {
-  const result = await client.query<{ schema_version: number }>(
-    "SELECT schema_version FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'",
-    [scope.tenantId, scope.projectId, scope.policyEpoch],
+// Keep readiness scoped to this transaction. The status key and two exact PK probes
+// share the generation read, including the projection's reader visibility predicate.
+async function admitProjectionGeneration(client: PoolClient, scope: PgProjectionScope) {
+  const result = await client.query<{ schema_version: number; decision_ready: boolean; terminal_ready: boolean }>(
+    `SELECT schema_version,
+       EXISTS (SELECT 1 FROM ha_decision_read_status WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3) AS decision_ready,
+       (SELECT count(*)=2 FROM ha_projection_values
+        WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-index' AND owner_id=''
+          AND entity_id IN ('v2','history-v1') AND (cardinality($4::text[])=0 OR readers && $4::text[])
+          AND value=CASE entity_id WHEN 'v2' THEN '{"version":2}' ELSE '{"version":1}' END) AS terminal_ready
+     FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, [...(scope.readers ?? [])]],
   );
-  assertPgProjectionSchemaVersion(result.rows[0]?.schema_version);
+  const row = result.rows[0];
+  assertPgProjectionSchemaVersion(row?.schema_version);
+  return row;
 }
 
 interface MaterializeProjectionEventOptions {
@@ -209,8 +222,13 @@ async function materializeProjectionEvent(
 export async function materializePgProjectionEvents(
   client: PoolClient,
   scope: PgProjectionScope,
-  input: { readonly revision: number; readonly events: readonly PersistedCanonicalEventV1[] },
-  blobStore?: ContentBlobStore,
+  input: {
+    readonly revision: number;
+    readonly events: readonly PersistedCanonicalEventV1[];
+    /** Only the append hook supplies this map, after inserting summaries and admitting claims. */
+    readonly appendedBlobs?: ReadonlyMap<string, { readonly body: Uint8Array }>;
+  },
+  store?: ContentBlobStore,
   options: { readonly admitLiveRelationCycles?: boolean } = {},
 ): Promise<void> {
   if (!Number.isSafeInteger(input.revision) || input.revision < 0)
@@ -218,9 +236,10 @@ export async function materializePgProjectionEvents(
   const last = input.events.at(-1);
   if (last && last.workspaceRevision !== input.revision)
     throw new Error("projection event batch does not end at its declared ledger head");
-  const readContentBlob = (sha256: string): Promise<Uint8Array | null> =>
-    readPgContentBlobDual(client, scope, sha256, blobStore);
-  await admitProjectionGeneration(client, scope);
+  const blobs = input.appendedBlobs,
+    blobStore = store && blobs?.size ? withAppendedBlobs(store, scope, blobs) : store,
+    readContentBlob = (sha256: string) => readPgContentBlobDual(client, scope, sha256, blobStore),
+    ready = await admitProjectionGeneration(client, scope);
   const replay = await pgEventShapeReplayInput(client, scope, input.events, input.revision, readContentBlob);
   if (replay) {
     await rebuildPgProjection(client, scope, { ...replay, blobStore });
@@ -228,14 +247,15 @@ export async function materializePgProjectionEvents(
   }
   // Upgrade membership once in the accepting transaction; each event below still
   // settles its lifecycle/relation neighborhood against the current projection.
-  await initializePgDecisionReadStatus(client, scope);
-  await initializePgTerminalMaterialization(
-    client,
-    scope,
-    input.events[0]?.workspaceRevision ?? input.revision,
-    undefined,
-    blobStore,
-  );
+  if (!ready?.decision_ready) await initializePgDecisionReadStatus(client, scope);
+  if (!ready?.terminal_ready)
+    await initializePgTerminalMaterialization(
+      client,
+      scope,
+      input.events[0]?.workspaceRevision ?? input.revision,
+      undefined,
+      blobStore,
+    );
   const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>();
   for (const event of input.events)
     await materializeProjectionEvent(
@@ -260,11 +280,12 @@ export async function materializePgProjectionEvents(
     scope,
     [...artifacts.values()].filter((entry) => entry !== null),
   );
-  await fillPgDefaultEventSummaries(
-    client,
-    scope,
-    input.events.map((event) => pgDefaultEventSummaryEntry(event, event.workspaceRevision)),
-  );
+  if (!blobs)
+    await fillPgDefaultEventSummaries(
+      client,
+      scope,
+      input.events.map((event) => pgDefaultEventSummaryEntry(event, event.workspaceRevision)),
+    );
 }
 
 /** Rebuild the projection from an ordered canonical event stream. Existing projection rows are discarded. */
