@@ -247,7 +247,69 @@ export async function seedBuiltinSchedules(input: {
   }
 }
 
-if (!isMainThread && workerData?.kind === "ledger-backup-verification" && parentPort) {
+if (!isMainThread && workerData?.kind === "ledger-backup-verification" && !workerData?.pooled && parentPort) {
+  parentPort.once("message", async (input: BackupVerification) => {
+    let phase = "prepare";
+    try {
+      const backupStartedAt = performance.now(),
+        reusedSnapshot = existingSnapshotIsVerified(input.backupDir);
+      // The bulk copy runs before the writer cut; capture then copies only what changed since.
+      phase = "stage";
+      const stage = reusedSnapshot
+        ? undefined
+        : stageLedgerBackup({ rootInput: input.rootDir, backupDir: input.backupDir });
+      parentPort!.postMessage({ kind: "prepared" } satisfies BackupWorkerMessage);
+      // Even a reused snapshot must pass the current writer and occurrence claim fence.
+      await new Promise<void>((resolve) => parentPort!.once("message", () => resolve()));
+      let captureMs = 0,
+        captureCopiedFiles = 0;
+      phase = "snapshot";
+      const captureStartedAt = performance.now(),
+        snapshotCaptured = (capture?: LedgerBackupCapture) => {
+          captureMs = reusedSnapshot ? 0 : Math.round(performance.now() - captureStartedAt);
+          captureCopiedFiles = capture?.copiedFiles ?? 0;
+          parentPort!.postMessage({ kind: "captured" } satisfies BackupWorkerMessage);
+          phase = "validation";
+        };
+      if (reusedSnapshot) snapshotCaptured();
+      const manifest = reusedSnapshot ? null : backupRepo({ ...input, stage, onSnapshotCaptured: snapshotCaptured }),
+        backupMs = Math.round(performance.now() - backupStartedAt);
+      phase = "drill";
+      const drillStartedAt = performance.now();
+      await drillRepoBackup({ rootDir: input.rootDir, backupDir: input.backupDir });
+      const drillMs = Math.round(performance.now() - drillStartedAt);
+      phase = "cleanup";
+      const cleanupStartedAt = performance.now(),
+        retention = applyLedgerBackupRetention({
+          backupRoot: input.backupRoot,
+          now: input.now,
+          policy: input.policy,
+          protectedDirs: [input.backupDir],
+        }),
+        cleanupMs = Math.round(performance.now() - cleanupStartedAt);
+      parentPort!.postMessage({
+        kind: "result",
+        result: {
+          reusedSnapshot,
+          bytes: manifest?.files.reduce((total, file) => total + file.size, 0) ?? 0,
+          backupMs,
+          captureMs,
+          captureCopiedFiles,
+          drillMs,
+          cleanupMs,
+          retention,
+        },
+      } satisfies BackupWorkerMessage);
+      parentPort!.close();
+    } catch (error) {
+      throw new Error(`ledger-backup ${phase} failed: ${error instanceof Error ? error.message : String(error)}`, {
+        cause: error,
+      });
+    }
+  });
+}
+
+if (!isMainThread && workerData?.kind === "ledger-backup-verification" && workerData?.pooled === true && parentPort) {
   const port = parentPort;
   let captureWaiter: {
     readonly id: number;

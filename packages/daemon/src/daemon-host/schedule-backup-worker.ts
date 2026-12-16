@@ -163,14 +163,33 @@ function backupWorkerUrl(): URL {
   return new URL(`./schedule-builtin-executor${path.extname(import.meta.filename)}`, import.meta.url);
 }
 
-function backupWorkerOptions(): WorkerOptions {
+function backupWorkerOptions(pooled: boolean): WorkerOptions {
   return {
     name: "schedule-backup",
-    workerData: { kind: "ledger-backup-verification" },
+    workerData: pooled ? { kind: "ledger-backup-verification", pooled: true } : { kind: "ledger-backup-verification" },
     execArgv: process.execArgv.filter(
       (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",
     ),
   };
+}
+
+function armBackupExecutionDeadline(
+  worker: Pick<ScheduleBackupWorkerLike, "terminate">,
+  executionLimitMs: number,
+  onTimeout: (timeoutError: Error) => boolean,
+  onTerminateError: (error: Error) => void,
+): ReturnType<typeof setTimeout> {
+  const deadline = setTimeout(() => {
+    const timeoutError = new Error(`backup worker exceeded ${executionLimitMs}ms execution limit`);
+    if (!onTimeout(timeoutError)) return;
+    // Reject capture only after exit: releasing the writer while a worker can still
+    // copy live source would let a later capture overlap an abandoned executor.
+    void worker.terminate().catch((error: unknown) => {
+      onTerminateError(error instanceof Error ? error : new Error(String(error)));
+    });
+  }, executionLimitMs);
+  deadline.unref?.();
+  return deadline;
 }
 
 function spawnDefaultBackupWorker(url: URL, options: WorkerOptions): ScheduleBackupWorkerLike {
@@ -239,7 +258,7 @@ export function createScheduleBackupWorkerPool(options?: {
 
   const ensureWorker = (): ScheduleBackupWorkerLike => {
     if (worker) return worker;
-    const current = createWorker(workerUrl, backupWorkerOptions());
+    const current = createWorker(workerUrl, backupWorkerOptions(true));
     const exited = Promise.withResolvers<void>();
     liveWorkerExits = [...liveWorkerExits, exited.promise];
     worker = current;
@@ -286,20 +305,22 @@ export function createScheduleBackupWorkerPool(options?: {
     const captured = Promise.withResolvers<void>();
     const workerDone = Promise.withResolvers<void>();
     const settled = Promise.withResolvers<void>();
-    const deadline = setTimeout(() => {
-      if (inFlight !== jobState) return;
-      jobState.failure = new Error(`backup worker exceeded ${job.executionLimitMs}ms execution limit`);
-      if (worker === current) {
-        clearIdleTimer();
-        worker = null;
-      }
-      // Reject capture only after exit: releasing the writer while a worker can still
-      // copy live source would let a later capture overlap an abandoned executor.
-      void current.terminate().catch((error: unknown) => {
-        handleWorkerTerminated(current, error instanceof Error ? error : new Error(String(error)));
-      });
-    }, job.executionLimitMs);
-    deadline.unref?.();
+    const deadline = armBackupExecutionDeadline(
+      current,
+      job.executionLimitMs,
+      (timeoutError) => {
+        if (inFlight !== jobState) return false;
+        jobState.failure = timeoutError;
+        if (worker === current) {
+          clearIdleTimer();
+          worker = null;
+        }
+        return true;
+      },
+      (error) => {
+        handleWorkerTerminated(current, error);
+      },
+    );
 
     const jobState: InFlightBackupJob = {
       id,
@@ -647,7 +668,7 @@ export function finishLedgerBackup(
   const prepared = Promise.withResolvers<void>(),
     captured = Promise.withResolvers<void>(),
     finished = Promise.withResolvers<BackupVerificationResult>(),
-    worker = new spawnWorker(backupWorkerUrl(), backupWorkerOptions());
+    worker = new spawnWorker(backupWorkerUrl(), backupWorkerOptions(false));
   worker.on("message", (message: BackupWorkerMessage) => {
     if (message.kind === "prepared") prepared.resolve();
     else if (message.kind === "captured") captured.resolve();
@@ -665,11 +686,15 @@ export function finishLedgerBackup(
   worker.once("exit", (code) => {
     fail(failure ?? new Error(`backup worker exited ${code} without a result`));
   });
-  const deadline = setTimeout(() => {
-    failure = new Error(`backup worker exceeded ${executionLimitMs}ms execution limit`);
-    void worker.terminate().catch(fail);
-  }, executionLimitMs);
-  deadline.unref?.();
+  const deadline = armBackupExecutionDeadline(
+    worker,
+    executionLimitMs,
+    (timeoutError) => {
+      failure = timeoutError;
+      return true;
+    },
+    fail,
+  );
   const capture = prepared.promise.then(() =>
     runSnapshot(() => {
       if (failure) throw failure;

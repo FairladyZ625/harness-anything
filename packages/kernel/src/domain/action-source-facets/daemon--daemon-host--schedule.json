@@ -29,31 +29,17 @@
         "order": 1245
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#createScheduleBackupWorkerPool.pump.deadline:46a0cfc780d5e57f8e776a1a91b99160",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/daemon-host/schedule-backup-worker.ts#ScheduleBackupWorkerLike.terminate",
-        "order": 20016
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#createScheduleBackupWorkerPool.pump.deadline:9c35e66656d0ae3cf4533879c61eb000",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
-        "order": 20017
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#finishLedgerBackup.deadline:7d8dcb1c41db312950562cd3055ceac1",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#armBackupExecutionDeadline.deadline:f2a1d0d624ff7e4328b3d962d904228f",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
         "order": 1192
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#finishLedgerBackup.deadline:f4f67a0092ae65b768463d9ff4bc7057",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#armBackupExecutionDeadline.deadline:f4f67a0092ae65b768463d9ff4bc7057",
         "route": "daemon-local-state",
         "role": "technical-port",
-        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "port": "packages/daemon/src/daemon-host/schedule-backup-worker.ts#ScheduleBackupWorkerLike.terminate",
         "order": 1191
       },
       {
@@ -62,6 +48,13 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
         "order": 1193
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-builtin-executor.ts#<module>:74bbf4d4372d5c6828f6a19fabe5115f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.once",
+        "order": 1231
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-builtin-executor.ts#existingSnapshotIsVerified:06e7696e2f030ee6ddd23e6c99b1360d",
