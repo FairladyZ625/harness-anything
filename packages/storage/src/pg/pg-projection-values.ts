@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { checkedPageLimit } from "./pg-query-page.ts";
 import { assertPgReadIndexReady } from "./pg-read-index-migration.ts";
-import { assertPgEventReadIndexReady } from "./pg-event-read-index-migration.ts";
+import { pgEventReadIndexGate } from "./pg-event-read-index-migration.ts";
 import type { RuntimeSession, RuntimeSessionReadQuery } from "@harness-anything/kernel";
 import { runtimeSessionInActivityWindow } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { canonicalJson } from "../projection/iso-timestamp-sql.ts";
@@ -257,7 +257,7 @@ export async function listPgRuntimeSessions(
     query.observedBefore !== undefined
   )
     await assertPgReadIndexReady(client, scope, "runtime-session");
-  if (query.executionOwnerNodeId !== undefined) await assertPgEventReadIndexReady(client, scope, repoId);
+  if (query.executionOwnerNodeId !== undefined) await pgEventReadIndexGate(client, scope, repoId);
   const statement = pgRuntimeSessionReadStatement(scope, repoId, query, getClientDialectCapabilities(client)),
     result = await client.query<{ value: string }>(statement.text, [...statement.values]);
   // inFlightOnly uses the bounded current-set table; all other ranges are indexed in SQL.

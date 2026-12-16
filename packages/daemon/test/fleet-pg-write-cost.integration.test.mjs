@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { runtimeDefinitionSnapshotArtifact } from "@harness-anything/kernel";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
+import { pgReadinessCount } from "../../storage/test/postgres/pg-explain.fixture.ts";
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { withDaemonObservation } from "../src/daemon-host/daemon-operation.ts";
 import { runFleetUploadClient } from "../src/daemon-host/fleet/peer.ts";
@@ -102,6 +103,7 @@ test(
       const row = {
         label,
         sql: queries.length,
+        readiness: pgReadinessCount(bytes.toString()),
         authSQL: statements(admissionEnd - offset).length,
         verifies: verify.mock.callCount() - calls,
         saves: queries.filter((q) => q.startsWith("SAVEPOINT")).length,
@@ -239,6 +241,7 @@ test(
       const warm = samples.filter((row) => row.label.endsWith("-" + i));
       assert.equal(warm.length, Object.keys(budgets).length);
       const total = warm.reduce((sum, row) => sum + row.sql, 0);
+      assert.ok(warm.reduce((sum, row) => sum + row.readiness, 0) <= 3, "redundant event readiness probes");
       assert.ok(total <= 650, `warm iteration ${i} used ${total} statements`);
     }
     for (const row of samples) {

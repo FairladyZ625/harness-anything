@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ import { createPgTaskQueryReader } from "../../storage/src/pg/pg-task-query-read
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { QUERY_SETTINGS_BASE } from "../../storage/test/postgres/pg-task-event-parity.fixture.ts";
 import { readAuthoredNode } from "../../storage/src/authored-node-read.ts";
-import { reportPgVersion } from "../../storage/test/postgres/pg-explain.fixture.ts";
+import { pgReadinessCount, reportPgVersion } from "../../storage/test/postgres/pg-explain.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { readTaskRuntimeContext } from "../src/daemon-host/task-runtime-context-read.ts";
 import { READ_WORK_ID, READ_WORK_LEAF_ID as taskId } from "./fixtures/g38-read-ledger.mjs";
@@ -132,6 +132,9 @@ test("runtime context preserves the complete v3 response within one bounded Post
     writeFileSync(path.join(root, "harness/harness.yaml"), QUERY_SETTINGS_BASE);
     await reportPgVersion(fixture.pool, "runtime-context");
     await seed(fixture, root);
+    await fixture.adminPool.query("ALTER DATABASE postgres SET log_parameter_max_length = 0");
+    await fixture.adminPool.query("ALTER DATABASE postgres SET log_statement = 'all'");
+    const log = path.join(fixture.root, "postgres.log");
     reader = createPgTaskQueryReader({ scope, repoId }, ({ responsePort, ready, state, path }) => {
       worker = new Worker(new URL("./fixtures/runtime-context-pg-worker.mjs", import.meta.url), {
         workerData: {
@@ -185,7 +188,9 @@ test("runtime context preserves the complete v3 response within one bounded Post
         claims: stats[3],
       };
     };
+    const offset = statSync(log).size;
     const { value, ...counts } = measure();
+    counts.readiness = pgReadinessCount(readFileSync(log).subarray(offset).toString());
     const times = Array.from({ length: 7 }, () => {
       const warm = measure();
       assert.deepEqual(warm.value, value);
@@ -205,6 +210,7 @@ test("runtime context preserves the complete v3 response within one bounded Post
     assert.match(value.reviewerNote, /closeout-reviewer/u);
     // Original trace: 47 projection RPCs, 384 SQL statements, 44 cut reads.
     assert.equal(counts.cuts, 1);
+    assert.equal(counts.readiness, 1);
     assert.ok(counts.rpc <= 18, JSON.stringify(counts));
     assert.ok(counts.queries <= 110);
     stats[4] = 1;

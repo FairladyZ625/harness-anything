@@ -4,7 +4,7 @@ import {
   personalPinsFromNewest,
   pinRetirementEventTypes,
 } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
-import { assertPgEventReadIndexReady, pgImportedTaskPinPredicate } from "./pg-event-read-index-migration.ts";
+import { pgEventReadIndexGate, pgImportedTaskPinPredicate } from "./pg-event-read-index-migration.ts";
 import type { PgTaskProjectionSourceOptions } from "./pg-task-source.ts";
 import { getClientDialectCapabilities } from "../postgres/dialect.ts";
 
@@ -14,7 +14,7 @@ export async function readPgPersonalPins(
   personId: string,
   watermark: number,
 ): Promise<readonly PinnedEntityProjectionRow[]> {
-  await assertPgEventReadIndexReady(client, scope, repoId);
+  await pgEventReadIndexGate(client, scope, repoId);
   const visibility = `(tenant_id,project_id,repo_id,policy_epoch)=($1,$2,$3,$4)
      AND (cardinality($5::text[])=0 OR readers && $5::text[]) AND revision <= $7`;
   const { rows } = await client.query<{ entity_ref: string; occurred_at: string; event_type: string }>(
@@ -71,7 +71,7 @@ export async function readPgEntityOrigins(
   entities: readonly EntityProjectionRow[],
 ): Promise<readonly EntityProjectionRow[]> {
   if (entities.length === 0) return entities;
-  await assertPgEventReadIndexReady(client, scope, repoId);
+  await pgEventReadIndexGate(client, scope, repoId);
   const result = await client.query<{ id: string; person_id: string | null; node_id: string | null }>(
     getClientDialectCapabilities(client).supportsLateralJoin
       ? `SELECT requested.id, origin.actor_person_id AS person_id, origin.fleet_node_id AS node_id

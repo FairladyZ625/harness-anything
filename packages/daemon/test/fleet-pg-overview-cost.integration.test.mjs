@@ -9,6 +9,7 @@ import { readFleetLeasesAsync } from "@harness-anything/application/queries";
 import { validateFleetOverview } from "../src/daemon-host/fleet/fleet-overview-read.ts";
 import { runtimeDefinitionSnapshotArtifact } from "@harness-anything/kernel";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
+import { pgReadinessCount } from "../../storage/test/postgres/pg-explain.fixture.ts";
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { runFleetUploadClient } from "../src/daemon-host/fleet/peer.ts";
 import { runtimeDispatchIdentity } from "../src/daemon-host/task-dispatch-recovery.ts";
@@ -111,6 +112,12 @@ function readSample(fd, offset, length) {
   const time = (index) => Date.parse(entries[index][1].replace(" ", "T") + "Z");
   return {
     sql: sql.length,
+    readiness: pgReadinessCount(
+      entries
+        .slice(first + 1, last)
+        .map((m) => m[0])
+        .join(""),
+    ),
     begin: sql.filter((q) => q.startsWith("BEGIN")).length,
     cuts: sql.filter((q) => q.includes("watermark::text")).length,
     ms: time(last) - time(first),
@@ -183,6 +190,7 @@ test("Fleet overview and latest dispatches bound PostgreSQL reads per page", { t
     const fleet = row.name === "overview";
     assert.equal(row.begin, fleet ? 1 : 2);
     assert.equal(row.cuts, row.begin);
+    assert.equal(row.readiness, 1, row.name);
     assert.ok(row.sql <= (fleet ? 17 : 20), `${row.name}: ${row.sql} statements`);
     assert.equal(row.readerIPC, fleet ? 0 : 2);
     assert.equal(row.pgIPC, fleet ? 0 : 8);
