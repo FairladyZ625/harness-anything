@@ -978,8 +978,8 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             storage: context.input.storage,
             buildDraining: context.input.buildDraining,
             onDeliverySettled: context.input.onRepoStatusChange,
-            onNodeDisconnected: () => {
-              void context.scheduleScheduler.refresh().catch(consumeKnownError);
+            onNodeDisconnected: (nodeId) => {
+              void context.scheduleScheduler.notifyNodeDisconnected(nodeId).catch(consumeKnownError);
               context.triggerCenterReviewFallback?.("fleet-node-disconnected");
             },
             recordTraffic: context.input.recordTraffic,

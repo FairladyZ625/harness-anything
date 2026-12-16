@@ -1841,3 +1841,99 @@ test("a previously unregistered builtin resumes normal scheduling once registere
     await scheduler.close();
   }
 });
+
+test("notifyNodeDisconnected only refreshes repos referencing that node and preserves builtin recovery rejections", async () => {
+  const { offlineNodeGraceMs } = scheduleOrphanReapPolicy.defaultValue,
+    claimedAt = "2026-12-16T08:00:00.000Z",
+    clock = fakeClock(new Date(Date.parse(claimedAt) + offlineNodeGraceMs + 60_000).toISOString()),
+    stuckBuiltin = schedule("builtin-ledger-backup");
+  stuckBuiltin.spec.target = { kind: "builtin", builtinId: "ledger-backup" };
+  stuckBuiltin.status.activeRun = {
+    occurrenceId: "occ-builtin-1",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "local",
+    claimFence: "claim-builtin-rejected",
+    attemptIndex: 0,
+  };
+  const edgeRun = schedule("remote-agent-job");
+  edgeRun.status.automaticEvaluatedThrough = claimedAt;
+  edgeRun.status.activeRun = {
+    occurrenceId: "occ-edge-1",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "edge-node-a",
+    claimFence: "claim-edge-a",
+    attemptIndex: 0,
+    dispatchId: "dispatch-edge-a",
+    runtimeSessionId: "runtime-edge-a",
+  };
+  let edgeOnline = true;
+  const localStuckRepo = fixtureRepo("local-stuck-builtin", "local", [stuckBuiltin]),
+    centerEdgeRepo = fixtureRepo("center-edge-repo", "remote-center", [edgeRun]),
+    originalRun = localStuckRepo.cell.run;
+  let allowSettle = false;
+  localStuckRepo.cell.run = async (action, binding, signal) => {
+    if (action.kind === "schedule-settle" && !allowSettle) {
+      localStuckRepo.actions.push("schedule-settle");
+      return {
+        outcome: "op_rejected",
+        opId: "op:rejected-builtin",
+        code: "authorization_denied",
+        origin: "daemon",
+        evidence: "rejection:authorization_denied",
+      } as Awaited<ReturnType<RepoCell["run"]>>;
+    }
+    return originalRun(action, binding, signal);
+  };
+  const warnings: string[] = [],
+    originalWarn = console.warn;
+  console.warn = (message?: unknown) => warnings.push(String(message));
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([
+      [localStuckRepo.repoId, localStuckRepo.cell],
+      [centerEdgeRepo.repoId, centerEdgeRepo.cell],
+    ]),
+    localBinding,
+    assignedNodeOnline: (_repoId, nodeId) => (nodeId === "edge-node-a" ? edgeOnline : false),
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-settle").length, 1);
+    const localListsAfterStart = localStuckRepo.actions.filter((k) => k === "schedule-list").length;
+    const centerListsAfterStart = centerEdgeRepo.actions.filter((k) => k === "schedule-list").length;
+
+    // 1. Disconnecting an unrelated node must trigger 0 list reads and 0 settle writes on any repo.
+    await scheduler.notifyNodeDisconnected("edge-node-unrelated");
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-list").length, localListsAfterStart);
+    assert.equal(centerEdgeRepo.actions.filter((k) => k === "schedule-list").length, centerListsAfterStart);
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-settle").length, 1);
+
+    // 2. Disconnecting edge-node-a refreshes ONLY center-edge-repo and reaps its orphan,
+    //    without touching local-stuck-builtin or clearing its rejection latch.
+    edgeOnline = false;
+    await scheduler.notifyNodeDisconnected("edge-node-a");
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-list").length, localListsAfterStart);
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-settle").length, 1);
+    assert.equal(centerEdgeRepo.settledActions.length, 1);
+    assert.equal(edgeRun.status.activeRun, null);
+
+    // 3. Non-auth background refresh ({ preserveRejections: true }) keeps the rejection latch intact.
+    await scheduler.refresh(localStuckRepo.repoId, { preserveRejections: true });
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-settle").length, 1);
+
+    // 4. Positive control: explicit refresh (e.g. post-login) clears the latch and settles once.
+    allowSettle = true;
+    await scheduler.refresh(localStuckRepo.repoId);
+    assert.equal(localStuckRepo.actions.filter((k) => k === "schedule-settle").length, 2);
+    assert.equal(stuckBuiltin.status.activeRun, null);
+  } finally {
+    console.warn = originalWarn;
+    await scheduler.close();
+  }
+});

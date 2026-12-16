@@ -348,6 +348,18 @@ export async function openWriterSupervisor(
         if (closed) throw new Error("RepoWriterCell is closed");
         if (!worker && status.state === "attached") return false as T;
       }
+      // Clean hibernation already verified materializationHealth().state === "ok" and drained the store;
+      // no writes can enqueue while hibernated, so settling a clean hibernated writer is a proven no-op.
+      if (method === "settlePendingMaterialization") {
+        await ready;
+        if (closed) throw new Error("RepoWriterCell is closed");
+        if (
+          !worker &&
+          status.state === "attached" &&
+          (status.materialization === null || status.materialization.state === "ok")
+        )
+          return undefined as T;
+      }
       users++;
       clearTimeout(idleTimer);
       try {

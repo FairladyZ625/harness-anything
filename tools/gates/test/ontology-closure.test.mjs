@@ -1700,6 +1700,7 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       initialAttachConcurrency: 4,
       sqliteOrchestrationShardCount: 4,
       mirrorMaterializationConcurrency: 2,
+      mirrorMaterializationIdleTimeoutMs: 300_000,
       shutdownDeadlineMs: 30_000,
       drainRecheckMs: 1_000,
       fleetDrainDeadlineMs: 30 * 60_000,
@@ -1816,7 +1817,10 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
     ],
     [
       "packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts",
-      ["daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationConcurrency"],
+      [
+        "daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationConcurrency",
+        "daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationIdleTimeoutMs",
+      ],
     ],
     ["packages/daemon/src/daemon-host/runtime-dispatch-evidence.ts", ["daemonRuntimePolicy.defaultValue.evidence"]],
     [

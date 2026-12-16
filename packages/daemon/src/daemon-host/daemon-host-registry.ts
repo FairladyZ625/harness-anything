@@ -227,7 +227,7 @@ export async function performOpenRegistered(
           }
         : {}),
       onAttemptTerminal: (terminal: RuntimeAttemptTerminal) => {
-        void context.scheduleScheduler.refresh(repo.repoId);
+        void context.scheduleScheduler.refresh(repo.repoId, { preserveRejections: true });
         // Settlement closes the task's slot before this attempt's detached session wait returns:
         // a finished runtime must not keep holding maxConcurrent against its successor.
         context.onAutoClaimTrigger?.(
