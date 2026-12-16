@@ -143,7 +143,7 @@ export function pgRuntimeSessionReadStatement(
   capabilities: PgDialectCapabilities = STANDARD_POSTGRES_DIALECT_CAPABILITIES,
 ): { readonly text: string; readonly values: readonly unknown[] } {
   const values: unknown[] = [scope.tenantId, scope.projectId, scope.policyEpoch, [...(scope.readers ?? [])]];
-  if (query.inFlightOnly)
+  if (query.inFlightOnly && query.providerSessionId === undefined)
     // Current-set projection maintained by the same write transaction: sized by what is running
     // now, never by the settled sessions' index entries.
     return {
@@ -167,21 +167,26 @@ export function pgRuntimeSessionReadStatement(
     };
   const sessionParameter = query.runtimeSessionId === undefined ? undefined : bind(query.runtimeSessionId);
   if (sessionParameter) where.push(`v.entity_id=${sessionParameter}`);
-  if (query.unsettledOnly) where.push("v.runtime_outcome IS NULL");
+  if (query.unsettledOnly || query.inFlightOnly) where.push("v.runtime_outcome IS NULL");
   if (query.nonExitedOnly)
-    where.push(`EXISTS (SELECT 1 FROM ha_projection_values active
-    JOIN ha_projection_values address ON address.tenant_id=active.tenant_id AND address.project_id=active.project_id
-      AND address.policy_epoch=active.policy_epoch AND address.model='dispatch-lifecycle-session' AND address.owner_id=''
-      AND address.value=${capabilities.supportsExtendedJsonb ? "to_jsonb(active.entity_id)::text" : "to_json(active.entity_id)::text"}
-    WHERE active.tenant_id=v.tenant_id AND active.project_id=v.project_id AND active.policy_epoch=v.policy_epoch
-      AND active.model='dispatch-lifecycle-active' AND address.entity_id=v.entity_id
-      AND EXISTS (SELECT 1 FROM jsonb_array_elements(ha_read_index_json(active.value)->'attempts') attempt
-        WHERE attempt->>'dispatchId'=ha_read_index_json(active.value)->>'currentDispatchId'
-          AND attempt->>'runtimeSessionId'=v.entity_id)
-      AND (cardinality($4::text[])=0 OR active.readers && $4::text[])
-      AND (cardinality($4::text[])=0 OR address.readers && $4::text[]))`);
+    // Resolve current attempts once. Joining on the serialized group id first walks both
+    // address and session history under RLS, even when only one group is active.
+    where.push(`v.entity_id=ANY(ARRAY(
+      WITH active AS MATERIALIZED (
+        SELECT entity_id, (SELECT attempt->>'runtimeSessionId'
+          FROM jsonb_array_elements(ha_read_index_json(g.value)->'attempts') attempt
+          WHERE attempt->>'dispatchId'=ha_read_index_json(g.value)->>'currentDispatchId' LIMIT 1) AS session_id
+        FROM ha_projection_values g
+        WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='dispatch-lifecycle-active'
+          AND (cardinality($4::text[])=0 OR readers && $4::text[])
+      )
+      SELECT active.session_id FROM active JOIN ha_projection_values address
+        ON address.tenant_id=$1 AND address.project_id=$2 AND address.policy_epoch=$3
+        AND address.model='dispatch-lifecycle-session' AND address.owner_id='' AND address.entity_id=active.session_id
+        AND address.value=${capabilities.supportsExtendedJsonb ? "to_jsonb(active.entity_id)::text" : "to_json(active.entity_id)::text"}
+        AND (cardinality($4::text[])=0 OR address.readers && $4::text[])))`);
   if (query.providerSessionId !== undefined)
-    where.push(`ha_read_index_json(v.value)->>'providerSessionId'=${bind(query.providerSessionId)}`);
+    where.push(`v.runtime_provider_session_id=${bind(query.providerSessionId)}`);
   const observed = "v.order_at";
   for (const [boundary, operator] of [
     [query.observedAfter, ">="],
@@ -249,7 +254,8 @@ export async function listPgRuntimeSessions(
   repoId: string,
   query: RuntimeSessionReadQuery = {},
 ): Promise<readonly RuntimeSession[]> {
-  if (
+  if (query.providerSessionId !== undefined) await assertPgReadIndexReady(client, scope, "runtime-session", 4);
+  else if (
     query.unsettledOnly ||
     query.nonExitedOnly ||
     query.activitySince !== undefined ||

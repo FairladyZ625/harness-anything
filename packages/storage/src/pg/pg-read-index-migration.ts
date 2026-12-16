@@ -8,6 +8,11 @@ import { POSTGRES_SCOPE_COLUMNS_SQL } from "../postgres/scope-schema.ts";
 import type { PoolClient } from "pg";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
+// Match each reader's partial index exactly. Only provider lookups need v4 during backfill.
+const pendingProjection = (runtimeVersion: 3 | 4) =>
+  `(model='runtime-session' AND read_index_version<${runtimeVersion})
+    OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`;
+
 /** Additive v5 expansion. Current and previous writers share these materialization triggers.
  * Keep them after the previous-binary window (2026-11-18): current writes still require them.
  * Backfill runs as bounded management transactions; canonical text is never converted to JSONB.
@@ -34,6 +39,7 @@ export function readIndexDdl(
       (tenant_id,project_id,policy_epoch,session_id,task_id)`,
     addCol("runtime_liveness", "text"),
     addCol("runtime_outcome", "text"),
+    addCol("runtime_provider_session_id", "text"),
     addCol("read_index_version", "smallint NOT NULL DEFAULT 0"),
     addCol("order_at", "text"),
     addCol("order_revision", "bigint"),
@@ -55,6 +61,7 @@ export function readIndexDdl(
         IF NEW.model='runtime-session' THEN
           NEW.runtime_liveness := v->>'liveness';
           NEW.runtime_outcome := v->>'outcome';
+          NEW.runtime_provider_session_id := NULLIF(v->>'providerSessionId', '');
           NEW.order_at := left(v->>'lastObservedAt',19)||'.'||rpad(left(split_part(split_part(v->>'lastObservedAt','.',2),'Z',1),3),3,'0');
         ELSIF NEW.model='pin' THEN NEW.order_at := v->>'pinnedAt';
         ELSIF NEW.model='lease-interval' THEN
@@ -64,7 +71,7 @@ export function readIndexDdl(
         ELSIF NEW.model='relation-write' THEN
           NEW.fact_edge := starts_with(v->>'ownerRef','fact/') OR starts_with(v->>'targetRef','fact/');
         END IF;
-        NEW.read_index_version := CASE WHEN NEW.model='runtime-session' THEN 3 ELSE 1 END;
+        NEW.read_index_version := CASE WHEN NEW.model='runtime-session' THEN 4 ELSE 1 END;
         RETURN NEW;
       END $function$`,
     ...dialectCreateTriggerStatements(capabilities, {
@@ -103,22 +110,22 @@ export function readIndexDdl(
       whenSql: "OLD.model='runtime-session'",
       functionCall: "ha_runtime_session_task_fields()",
     }),
-    `CREATE INDEX IF NOT EXISTS ha_projection_read_index_pending_v3 ON ha_projection_values
-      (tenant_id,project_id,policy_epoch,model,owner_id,entity_id)
-      WHERE (model='runtime-session' AND read_index_version<3)
-         OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`,
-    // Readiness and backfill both use the v3 predicate, including previous writers.
+    ...([3, 4] as const).map(
+      (version) => `CREATE INDEX IF NOT EXISTS ha_projection_read_index_pending_v${version} ON ha_projection_values
+        (tenant_id,project_id,policy_epoch,model,owner_id,entity_id) WHERE ${pendingProjection(version)}`,
+    ),
     "DROP INDEX IF EXISTS ha_projection_read_index_pending",
     "DROP INDEX IF EXISTS ha_projection_read_index_pending_v2",
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_unsettled_order ON ha_projection_values
       (tenant_id,project_id,policy_epoch,entity_id,owner_id) WHERE model='runtime-session' AND runtime_outcome IS NULL`,
-    // A resume names its native provider session. The expression is built with the schema, so no
-    // backfill or readiness state; queries must repeat ha_read_index_json(value) verbatim.
+    // Keep the expression index for the previous reader until the next contract migration.
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_provider_session ON ha_projection_values
       (tenant_id,project_id,policy_epoch,(ha_read_index_json(value)->>'providerSessionId'),entity_id)
       WHERE model='runtime-session' AND owner_id=''`,
-    // Materialized scalar timestamp: non-LEAKPROOF expression indexes (ha_read_index_json)
-    // cannot be pushed below runtime RLS policies by non-superuser roles.
+    // Scalar keys allow index conditions below RLS without marking JSON parsing leakproof.
+    `CREATE INDEX IF NOT EXISTS ha_projection_runtime_provider_session_v2 ON ha_projection_values
+      (tenant_id,project_id,policy_epoch,runtime_provider_session_id,entity_id)
+      WHERE model='runtime-session' AND owner_id='' AND runtime_provider_session_id IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS ha_projection_runtime_observed_at ON ha_projection_values
       (tenant_id,project_id,policy_epoch,order_at,entity_id)
       WHERE model='runtime-session' AND owner_id=''`,
@@ -143,8 +150,7 @@ export function readIndexDdl(
         WITH batch AS (
           SELECT tenant_id,project_id,policy_epoch,model,owner_id,entity_id FROM ha_projection_values
           WHERE tenant_id=tenant AND project_id=project AND policy_epoch=epoch
-            AND ((model='runtime-session' AND read_index_version<3)
-              OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0))
+            AND (${pendingProjection(4)})
           ORDER BY model,owner_id,entity_id LIMIT 64 FOR UPDATE
         ), filled AS (
           UPDATE ha_projection_values p SET value=p.value FROM batch b
@@ -172,11 +178,11 @@ export async function assertPgReadIndexReady(
   client: PoolClient,
   scope: PgProjectionScope,
   model: string,
+  runtimeVersion: 3 | 4 = 3,
 ): Promise<void> {
   const pending = await client.query(
     `SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-      AND model=$4 AND ((model='runtime-session' AND read_index_version<3)
-        OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)) LIMIT 1`,
+      AND model=$4 AND (${pendingProjection(runtimeVersion)}) LIMIT 1`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, model],
   );
   if (pending.rows.length)
