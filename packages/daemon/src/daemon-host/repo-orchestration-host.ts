@@ -102,7 +102,14 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void }
       >(),
       runtimeProcesses = new Map<string, RuntimeProcessListeners>(),
-      activeRequests = new Map<string, { abort: AbortController; runtimeWriteTurns?: RuntimeWriteTurnTiming[] }>(),
+      activeRequests = new Map<
+        string,
+        {
+          abort: AbortController;
+          runtimeWriteTurns?: RuntimeWriteTurnTiming[];
+          committed?: RepoWriterReceiptV1["committed"];
+        }
+      >(),
       pendingRequests = new Set<Promise<void>>(),
       activePresets = new Set<string>(),
       requestContext = new AsyncLocalStorage<string>(),
@@ -191,7 +198,10 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         input: RepoCellOpenInput = {
           ...config,
           canonicalWriter: ({ writerFence }) =>
-            commits.forFence(writerFence as () => NonNullable<RepoCellBinding["writerEpochFence"]>),
+            commits.forFence(writerFence as () => NonNullable<RepoCellBinding["writerEpochFence"]>, () => {
+              const id = requestContext.getStore();
+              return id ? activeRequests.get(id) : undefined;
+            }),
           bootstrap: config.bootstrap
             ? {
                 ...config.bootstrap,
@@ -644,6 +654,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           executionStartedAtMs,
           queueObservation?.head ?? undefined,
           runtimeWriteTurns,
+          activeRequests.get(request.requestId)?.committed,
         );
       } catch (error) {
         consumeKnownError(error);
@@ -926,6 +937,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     executionStartedAtMs?: number,
     queueHead?: RepoCellWriteQueueHead,
     runtimeWriteTurns?: readonly RuntimeWriteTurnTiming[],
+    committed?: RepoWriterReceiptV1["committed"],
   ): void {
     parentPort!.postMessage({
       schema: "harness-repo-writer-receipt/v1",
@@ -938,6 +950,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       ...(finishedAtMs === undefined ? {} : { finishedAtMs }),
       ...(queueHead === undefined ? {} : { queueHead }),
       ...(runtimeWriteTurns === undefined ? {} : { runtimeWriteTurns }),
+      ...(committed && { committed }),
     } satisfies RepoWriterReceiptV1);
   }
 

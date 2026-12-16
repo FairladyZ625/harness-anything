@@ -1466,6 +1466,7 @@ import { resolveRuntimeInstanceCandidates } from "../src/daemon-host/runtime-spa
         } as unknown as Snapshot,
         read = { snapshot, packagePath, status: "ready", watermark: 2, sourceRevision: 2 },
         calls: unknown[] = [],
+        checks = { preparation: 0, service: 0, completed: 0 },
         readiness = {
           closeout: "ready",
           closeoutPath: `${packagePath}/closeout.md`,
@@ -1482,7 +1483,10 @@ import { resolveRuntimeInstanceCandidates } from "../src/daemon-host/runtime-spa
           operationId: () => "facade-op",
           store: { readContentBlob: () => null, publication: () => "published" },
           completeRetryCommand: () => "ha task complete task",
-          completionContext: () => readiness,
+          completionContext: () => {
+            checks.preparation++;
+            return readiness;
+          },
           completionStopped,
           completionSettlement,
           lifecycleReceipt: () => ({ outcome: "applied", opId: "completed-op" }),
@@ -1491,12 +1495,20 @@ import { resolveRuntimeInstanceCandidates } from "../src/daemon-host/runtime-spa
             ...(value as Record<string, unknown>),
             steps,
           }),
-          service: { read: async () => read },
+          service: {
+            read: async () => {
+              checks.service++;
+              return read;
+            },
+          },
           projection: {
             read: () => read,
             getEntity: () => null,
             readTaskChildCounts: () => ({}),
-            readTaskCompletion: () => null,
+            readTaskCompletion: () => {
+              checks.completed++;
+              return null;
+            },
             readPresetSnapshot: () => ({ status: "ready", snapshot: { profile: { outputShape: "repository-diff" } } }),
             readRelationQuery: (query: { readonly relationType?: string }) =>
               query.relationType === "produces"
@@ -1539,6 +1551,7 @@ import { resolveRuntimeInstanceCandidates } from "../src/daemon-host/runtime-spa
       } as RepoCellBinding)) as unknown as Record<string, unknown>;
       // No reconcile action is issued on the task's behalf, and completion is not stopped on a
       // witness that no longer exists.
+      assert.deepEqual(checks, { preparation: 1, service: 1, completed: 1 });
       assert.deepEqual(calls, [{ kind: "task-complete", taskId: "task", executionId: "execution" }]);
       assert.notEqual(receipt.code, "code_doc_missing");
       assert.notEqual(receipt.outcome, "op_rejected");

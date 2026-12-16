@@ -132,7 +132,7 @@ import { createNodeSessionStatus } from "./node-session-status.ts";
 import { createReplicaStatusTracker } from "./replica-status.ts";
 import { acquireBaseBackupForRepo, createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
 import { SNAPSHOT_SLOT_COUNT } from "./basebackup-guard.ts";
-import { createReplicationWakeHub } from "./replication-wakeup.ts";
+import { createReplicationWakeHub, createWriteReplicationSequence } from "./replication-wakeup.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "./forwarding-intent.ts";
 import { fleetErrorCode, sendReplicationAuthFault } from "./center-listener-errors.ts";
 import { centerSqliteBaseBackupCacheDirectory } from "./center-sqlite-basebackup-cache.ts";
@@ -294,13 +294,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     markDaemonOperationPhase(commandClassForAction(action.kind) === "repo-read" ? "projection-read" : "write-queue");
     return runCenterWriter(repoId, action, auth);
   };
-  const writeReplicationSequence = (repoId: string, receipt: unknown): number | null => {
-    if (!(typeof receipt === "object" && receipt !== null && "outcome" in receipt && receipt.outcome === "applied"))
-      return null;
-    const head = readReplicationHead(repoId);
-    wakeHub.publishHint({ repoId, headRevision: head.revision });
-    return head.sequence;
-  };
+  const writeReplicationSequence = createWriteReplicationSequence(readReplicationHead, wakeHub);
   // A Fleet request opId is correlation, not the stored command id. Keep a bounded, process-local
   // request -> canonical-op mapping so a caller that lost the response can recover the committed
   // receipt by its request id. Losing this map on restart only drops the correlation; the write

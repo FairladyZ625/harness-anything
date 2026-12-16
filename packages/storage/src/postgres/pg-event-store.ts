@@ -17,7 +17,10 @@ import {
   type CanonicalEventStore,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
-import { canonicalEventFleetSummary } from "@harness-anything/kernel/internal/domain/canonical-event-summary.ts";
+import {
+  canonicalEventFleetSummary,
+  canonicalEventSummary,
+} from "@harness-anything/kernel/internal/domain/canonical-event-summary.ts";
 import {
   canonicalEventContentClaims,
   canonicalEventCut,
@@ -70,7 +73,11 @@ export interface PostgresAppendHooks {
   /** A3 updates its projection and watermark using this same transaction/client. Never commit here. */
   readonly project?: (
     client: PoolClient,
-    value: { readonly revision: number; readonly events: readonly CanonicalEventV1[] },
+    value: {
+      readonly revision: number;
+      readonly events: readonly CanonicalEventV1[];
+      readonly appendedBlobs: ReadonlyMap<string, { readonly body: Uint8Array }>;
+    },
   ) => Promise<void>;
 }
 export interface PostgresAppendResult {
@@ -230,7 +237,7 @@ export async function executePostgresAppend(
   // Serialize and validate immutable input before entering the repository lock.
   const prepared = input.bundle ? prepareBundle(input.bundle, repoId) : null,
     events = prepared?.events ?? [],
-    blobs = prepared?.blobs ?? [],
+    blobs = prepared ? [...prepared.blobs.values()] : [],
     claims = prepared?.claims ?? [],
     opId = input.bundle?.event.opId ?? input.rejection!.opId,
     intentDigest = prepared?.intentDigest ?? input.rejection!.intentDigest,
@@ -256,8 +263,6 @@ export async function executePostgresAppend(
           capabilities.supportsTransactionDurationGuc ? ", set_config('transaction_timeout','0',true)" : ""
         }`,
       );
-      const prior = await readOutcome(client, scope, { repoId, opId });
-      if (prior) return replayOutcome(client, scope, repoId, prior, intentDigest);
       if (!capabilities.supportsOnConflict) {
         // MERGE INTO skips BEFORE triggers when ha_repo_heads already exists; acquire the
         // repository-wide authority SHARE lock first so append and migration keep authority -> head order.
@@ -293,14 +298,16 @@ export async function executePostgresAppend(
       if (!locked)
         throw new TaskEventStoreError("revision_conflict", "PostgreSQL repository head is outside the active scope");
 
+      // A separate READ COMMITTED statement sees the winner after any wait on the head.
+      // Already settled commands remain replayable during migration freezes.
+      const previous = await readOutcome(client, scope, { repoId, opId });
+      if (previous) return replayOutcome(client, scope, repoId, previous, intentDigest);
+
       if (!migrationWritable(locked.migration_control ?? null))
         throw new TaskEventStoreError(
           "revision_conflict",
           "storage_migration_read_only: recover the persisted migration before writing",
         );
-
-      const previous = await readOutcome(client, scope, { repoId, opId });
-      if (previous) return replayOutcome(client, scope, repoId, previous, intentDigest);
 
       const currentEpoch = Number(locked.writer_epoch);
       if (fence.epoch < currentEpoch)
@@ -388,12 +395,12 @@ export async function executePostgresAppend(
 
       const recordedAt = new Date().toISOString();
       for (const event of events) {
-        const parsedEvent = JSON.parse(event.eventJson) as CanonicalEventV1;
+        const { parsedEvent } = event;
         await client.query(
           `INSERT INTO ha_events
               (tenant_id,project_id,repo_id,revision,op_id,event_id,event_type,event_json,summary_json,event_digest,occurred_at,
-               actor_refs,entity_refs,readers,policy_epoch,recorded_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+               actor_refs,entity_refs,readers,policy_epoch,recorded_at,default_summary_json)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
           [
             scope.tenantId,
             scope.projectId,
@@ -413,6 +420,7 @@ export async function executePostgresAppend(
             scope.readers,
             scope.policyEpoch,
             recordedAt,
+            JSON.stringify(canonicalEventSummary(parsedEvent)),
           ],
         );
         await updateDocumentHeads(client, scope, repoId, parsedEvent);
@@ -500,7 +508,8 @@ export async function executePostgresAppend(
       );
       await hooks.project?.(client, {
         revision,
-        events: events.map(({ eventJson }) => JSON.parse(eventJson) as CanonicalEventV1),
+        events: events.map(({ parsedEvent }) => parsedEvent),
+        appendedBlobs: prepared?.blobs ?? new Map(),
       });
       signal?.throwIfAborted();
       await client.query("SELECT pg_notify('ha_event_ledger_changed', $1)", [
@@ -932,6 +941,7 @@ function prepareBundle(bundle: CanonicalWriteBundle, repoId: string) {
         eventId: event.eventId,
         eventType: event.type,
         eventJson,
+        parsedEvent: JSON.parse(eventJson) as CanonicalEventV1,
         eventDigest: `sha256:${sha256Text(eventJson)}`,
         occurredAt: event.occurredAt,
         actorRefs: [event.actor.principal.personId, event.actor.executor?.id].filter(
@@ -956,7 +966,7 @@ function prepareBundle(bundle: CanonicalWriteBundle, repoId: string) {
   }
   return {
     events,
-    blobs: [...blobs.values()],
+    blobs,
     claims: [...claims.values()],
     intentDigest: `sha256:${sha256Text(JSON.stringify(events.map(({ eventJson }) => eventJson)))}`,
     headDigest: canonicalEventCut(repoId, bundle.event).headDigest,

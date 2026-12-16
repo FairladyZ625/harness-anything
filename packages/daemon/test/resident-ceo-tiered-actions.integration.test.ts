@@ -1385,31 +1385,11 @@ test(
       "applied",
     );
 
-    // Set up task_active_inflight: active + running worker dispatch
+    // Claim the task now. Start its short-lived worker just before the in-flight check.
     assert.equal(
       (await host.run(repoId, { kind: "task-start", taskId: "task_active_inflight" }, bobAuth)).outcome,
       "applied",
     );
-    const inflightSpawn = await host.spawnRuntime(
-      repoId,
-      {
-        agentId: "delegated-worker",
-        taskId: "task_active_inflight",
-        prompt: "HOLD_OPEN_WORKER keep dispatch running",
-        dispatchKey: "dk-inflight-worker",
-      },
-      bobAuth,
-    );
-    await eventuallyValue(async () => {
-      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_inflight" }, bobAuth);
-      return read.status === "ready" &&
-        read.dispatches.some(
-          (row) => row.lifecycle?.groupPhase !== "closed" && row.lifecycle?.policy?.groupSettled === false,
-        )
-        ? true
-        : null;
-    }, "task_active_inflight dispatch becomes visible and unsettled");
-
     // Set up task_cancelled_nonreusable: cancelled
     assert.equal(
       (
@@ -1549,6 +1529,27 @@ test(
     assert.equal(releasedAfter.lease?.phase, "held");
 
     // 3. Negative 1: active + in-flight dispatch -> resident_ceo_task_dispatch_active
+    // The stub exits after 30 s. Do not spend that window preparing the other tasks.
+    const inflightSpawn = await host.spawnRuntime(
+      repoId,
+      {
+        agentId: "delegated-worker",
+        taskId: "task_active_inflight",
+        prompt: "HOLD_OPEN_WORKER keep dispatch running",
+        dispatchKey: "dk-inflight-worker",
+      },
+      bobAuth,
+    );
+    await eventuallyValue(async () => {
+      const read = await host.read(repoId, "repo.task.dispatches", { taskId: "task_active_inflight" }, bobAuth);
+      return read.status === "ready" &&
+        read.dispatches.some(
+          (row) => row.lifecycle?.groupPhase !== "closed" && row.lifecycle?.policy?.groupSettled === false,
+        )
+        ? true
+        : null;
+    }, "task_active_inflight dispatch becomes visible and unsettled");
+
     const chat3 = await ceo("chat", { message: "尝试对有在飞派工的 task_active_inflight 补派" });
     const r3 = (chat3.actionReceipts ?? []) as readonly ReceiptItem[];
     assert.equal(r3[0]?.outcome, "denied", JSON.stringify(chat3));

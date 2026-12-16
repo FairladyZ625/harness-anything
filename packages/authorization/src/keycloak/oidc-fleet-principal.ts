@@ -102,18 +102,16 @@ export async function verifyFleetReplica<T extends IdentityAuthenticationContext
       return null;
     }
     const cachedNode = verifier.getCachedNodeStatus(input.url, input.realm, node.nodeId, input.now);
-    if (cachedNode !== undefined) {
-      if (
-        !cachedNode.active ||
-        cachedNode.personId !== node.personId ||
-        (cachedNode.serviceAccountUserId !== undefined && cachedNode.serviceAccountUserId !== subjectClaim)
-      )
-        throw reject();
+    if (cachedNode && (!cachedNode.active || cachedNode.personId !== node.personId)) throw reject();
+    // Execution ownership alone does not authenticate a replica service account.
+    if (cachedNode?.serviceAccountUserId !== undefined) {
+      if (cachedNode.serviceAccountUserId !== subjectClaim) throw reject();
       return {
         ...input.auth,
         fleetReplicaPrincipal: { nodeId: node.nodeId, personId: cachedNode.personId, expiresAt },
       };
     }
+    const epoch = verifier.revocations.currentPolicyEpoch();
     const adminAccessToken = input.adminAccessToken ?? (await input.getAdminAccessToken?.());
     if (!adminAccessToken) throw reject();
     const clientResponse = await request(
@@ -149,6 +147,7 @@ export async function verifyFleetReplica<T extends IdentityAuthenticationContext
       .catch((cause: unknown) =>
         Promise.reject(transportFailure(cause, "Keycloak could not be reached to verify the Fleet node registration.")),
       );
+    if (verifier.revocations.isPolicyEpochStale(epoch)) throw reject();
     if (
       !current ||
       current.personId !== node.personId ||

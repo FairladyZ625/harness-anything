@@ -267,6 +267,7 @@ export function postgresEventLedgerSchemaStatements(
       REFERENCES ha_repo_heads (tenant_id, project_id, repo_id)
   )`,
     dialectAddColumnIfNotExistsSql(capabilities, "ha_events", "summary_json", "text"),
+    dialectAddColumnIfNotExistsSql(capabilities, "ha_events", "default_summary_json", "text"),
     `CREATE INDEX IF NOT EXISTS ha_events_type_revision_idx
     ON ha_events (tenant_id, project_id, repo_id, event_type, revision DESC)`,
     `CREATE INDEX IF NOT EXISTS ha_events_occurred_at_idx

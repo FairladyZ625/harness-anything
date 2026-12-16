@@ -130,10 +130,17 @@ export function makePostgresTaskEventStore(options: PostgresTaskEventCapabilityO
     signal?: AbortSignal,
   ): Promise<CanonicalEventAppendReceipt> => {
     signal?.throwIfAborted();
-    await executePostgresAppend(pool, scope, { repoId, writerFence, expectedRevision, bundle }, options, signal);
+    const { replicationSequence } = await executePostgresAppend(
+      pool,
+      scope,
+      { repoId, writerFence, expectedRevision, bundle },
+      options,
+      signal,
+    );
     return {
       status: "applied",
       event: bundle.event,
+      replicationSequence: replicationSequence === null ? null : Number(replicationSequence),
       revision: bundle.event.workspaceRevision,
       commitSha: null,
       cut: canonicalEventCut(repoId, bundle.event),
