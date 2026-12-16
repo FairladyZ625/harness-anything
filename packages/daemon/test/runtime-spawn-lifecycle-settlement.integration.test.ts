@@ -792,21 +792,31 @@ test(
         });
         assert.ok(exit, "runtime exit listener must be attached before the provider exits");
         exit(0);
-        await eventually(() =>
-          makeTaskEventReader({ repoId: "runtime-lease-generation", rootDir: root })
-            .read()
-            .events.some(
-              (event) =>
-                event.type === "runtime_session_outcome_observed" &&
-                event.payload.runtimeSessionId === receipt.runtimeSessionId,
-            ),
+        const outcomeEvent = await eventuallyValue(
+          () =>
+            makeTaskEventReader({ repoId: "runtime-lease-generation", rootDir: root })
+              .read()
+              .events.find(
+                (event) =>
+                  event.type === "runtime_session_outcome_observed" &&
+                  event.payload.runtimeSessionId === receipt.runtimeSessionId,
+              ) ?? null,
         );
-        const projection = makeTaskProjection({
+        const lease = (() => {
+          const projection = makeTaskProjection({
             rootDir: root,
+            projectionPath: path.join(root, ".harness/cache/runtime-lease-generation-observer.sqlite"),
             eventStore: makeTaskEventReader({ repoId: "runtime-lease-generation", rootDir: root }),
-          }),
-          lease = projection.read(taskId).snapshot.lease;
-        projection.close();
+          });
+          try {
+            projection.catchUp();
+            const read = projection.read(taskId);
+            assert.ok(read.watermark >= outcomeEvent.workspaceRevision);
+            return read.snapshot.lease;
+          } finally {
+            projection.close();
+          }
+        })();
         assert.equal(lease?.phase, "held", "a stale dispatch must not release the lease generation that replaced it");
         assert.equal(lease?.executionId, executionId);
       } finally {
@@ -1224,25 +1234,33 @@ test(
         }
       });
       cell = await open("re-adopt-lost", newFence);
-      await eventually(() =>
-        makeTaskEventReader({ repoId, rootDir: root })
-          .read()
-          .events.some(
-            (event) =>
-              event.type === "runtime_session_outcome_observed" &&
-              event.payload.runtimeSessionId === lostReceipt.runtimeSessionId,
-          ),
+      const lostOutcomeEvent = await eventuallyValue(
+        () =>
+          makeTaskEventReader({ repoId, rootDir: root })
+            .read()
+            .events.find(
+              (event) =>
+                event.type === "runtime_session_outcome_observed" &&
+                event.payload.runtimeSessionId === lostReceipt.runtimeSessionId,
+            ) ?? null,
       );
       rmSync(path.join(root, ".harness", "runtime", "dispatches", "runtime-sessions.json"), { force: true });
       const lostDispatches = await cell.read("repo.task.dispatches", { taskId }),
         lostRow = lostDispatches.dispatches.find((row) => row.dispatchId === lostDispatchId),
-        lostProjection = makeTaskProjection({
-          rootDir: root,
-          eventStore: makeTaskEventReader({ repoId, rootDir: root }),
-        });
-      lostProjection.catchUp();
-      const lostSession = lostProjection.readRuntimeSession(String(lostReceipt.runtimeSessionId))!;
-      lostProjection.close();
+        lostSession = (() => {
+          const lostProjection = makeTaskProjection({
+            rootDir: root,
+            projectionPath: path.join(parent, "runtime-re-adopt-lost-observer.sqlite"),
+            eventStore: makeTaskEventReader({ repoId, rootDir: root }),
+          });
+          try {
+            lostProjection.catchUp();
+            assert.ok(lostProjection.readCut().watermark >= lostOutcomeEvent.workspaceRevision);
+            return lostProjection.readRuntimeSession(String(lostReceipt.runtimeSessionId))!;
+          } finally {
+            lostProjection.close();
+          }
+        })();
       assert.ok(lostRow, "lost dispatch row missing after daemon restart");
       // Public dispatch status comes from the canonical lifecycle outcome.
       assert.deepEqual(
@@ -1403,13 +1421,19 @@ test(
         process.kill(hostPid, "SIGKILL");
         await eventually(() => waitReturned);
         await wait;
-        const projection = makeTaskProjection({
-          rootDir: root,
-          eventStore: makeTaskEventReader({ repoId, rootDir: root }),
-        });
-        projection.catchUp();
-        const session = projection.readRuntimeSession(String(receipt.runtimeSessionId))!;
-        projection.close();
+        const session = (() => {
+          const projection = makeTaskProjection({
+            rootDir: root,
+            projectionPath: path.join(parent, `runtime-host-loss-${afterResult}-${adopted}-observer.sqlite`),
+            eventStore: makeTaskEventReader({ repoId, rootDir: root }),
+          });
+          try {
+            projection.catchUp();
+            return projection.readRuntimeSession(String(receipt.runtimeSessionId))!;
+          } finally {
+            projection.close();
+          }
+        })();
         assert.deepEqual(
           { liveness: session.liveness, outcome: session.outcome, exitCode: session.exitCode },
           { liveness: "exited", outcome: "unknown", exitCode: null },
