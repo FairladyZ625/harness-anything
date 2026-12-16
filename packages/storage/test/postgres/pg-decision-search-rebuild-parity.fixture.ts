@@ -577,6 +577,9 @@ export async function assertPgAuditSkipsUnusedEventReadIndexesAndSummaries(
       fixture.adminPool,
       async (client) => {
         const schema = "ha_skip_event_idx_test";
+        // A replay schema starts empty. Unqualified drops could otherwise resolve to public.
+        await client.query("CREATE INDEX ha_projection_values_lookup ON public.ha_projection_values(entity_id)");
+        await client.query("CREATE INDEX ha_events_dispatch_page ON public.ha_events(dispatch_started_at)");
         await client.query(`CREATE SCHEMA "${schema}"`);
         await client.query(
           `CREATE TABLE "${schema}".ha_events (LIKE ha_events INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`,
@@ -584,6 +587,13 @@ export async function assertPgAuditSkipsUnusedEventReadIndexesAndSummaries(
         await client.query(`CREATE TABLE "${schema}".ha_event_entity_refs (LIKE ha_event_entity_refs INCLUDING ALL)`);
         await client.query(`SET LOCAL search_path TO "${schema}", public`);
         await ensurePgProjectionSchema(client, { indexBuild: "isolated", skipEventReadIndexes: true });
+        assert.equal(
+          (
+            await client.query(`SELECT count(*)::int AS retained FROM pg_indexes WHERE schemaname='public'
+            AND indexname IN ('ha_projection_values_lookup','ha_events_dispatch_page')`)
+          ).rows[0].retained,
+          2,
+        );
 
         const eventIndexes = (
           await client.query<{ readonly indexname: string }>(

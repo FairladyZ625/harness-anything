@@ -298,8 +298,6 @@ export function postgresEventLedgerSchemaStatements(
     CHECK ((status = 'accepted_durable' AND rejection_code IS NULL)
         OR (status = 'rejected' AND rejection_code IS NOT NULL))
   )`,
-    `CREATE INDEX IF NOT EXISTS ha_command_outcomes_members_gin_idx
-    ON ha_command_outcomes USING gin (member_op_ids)`,
     dialectAddColumnIfNotExistsSql(
       capabilities,
       "ha_command_outcomes",
@@ -308,6 +306,8 @@ export function postgresEventLedgerSchemaStatements(
     ),
     `CREATE INDEX IF NOT EXISTS ha_command_outcomes_last_revision_idx
     ON ha_command_outcomes (tenant_id,project_id,repo_id,policy_epoch,last_revision) WHERE last_revision IS NOT NULL`,
+    // Both receipt readers seek the range and check scalar membership on the resulting command.
+    "DROP INDEX IF EXISTS ha_command_outcomes_members_gin_idx",
     `CREATE INDEX IF NOT EXISTS ha_command_outcomes_null_seq_idx
     ON ha_command_outcomes (tenant_id,project_id,repo_id) WHERE replication_sequence IS NULL`,
     /* @gate-identity state-store/task.source.storage.src.postgres.event-ledger-schema.postgres-database */ `CREATE TABLE IF NOT EXISTS ha_content_blobs (
@@ -400,6 +400,22 @@ export function postgresEventLedgerSchemaStatements(
     UPDATE ha_command_outcomes SET replication_sequence=0
     WHERE replication_sequence IS NULL AND (SELECT confirmed FROM proof)`,
   ];
+}
+
+/** Both schema owners run one statement at a time in autocommit on serving PostgreSQL. */
+export async function applyOnlineSchemaStatement(client: PoolClient, statement: string): Promise<void> {
+  const index = /^CREATE INDEX IF NOT EXISTS ([a-z0-9_]+)/u.exec(statement)?.[1];
+  if (index) {
+    // An interrupted concurrent build leaves an invalid index that IF NOT EXISTS would keep.
+    const existing = await client.query<{ indisvalid: boolean }>(
+      "SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass($1)",
+      [index],
+    );
+    if (existing.rows[0]?.indisvalid === false) await client.query(`DROP INDEX CONCURRENTLY ${index}`);
+    await client.query(statement.replace("CREATE INDEX IF NOT EXISTS", "CREATE INDEX CONCURRENTLY IF NOT EXISTS"));
+  } else {
+    await client.query(statement.replace(/^DROP INDEX IF EXISTS /u, "DROP INDEX CONCURRENTLY IF EXISTS "));
+  }
 }
 
 /** Detect the target dialect once and apply the event-ledger schema statements in order. */

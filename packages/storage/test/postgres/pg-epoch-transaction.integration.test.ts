@@ -1048,12 +1048,19 @@ describe("pg-runtime-ddl-migration", () => {
       assert.equal(bootstrapApply.ok, true);
       assert.equal(bootstrapApply.effectiveSchemaOwner, roles.schemaOwner);
       assert.equal(bootstrapApply.migrationRequired, false);
+      const membershipIndex = async () =>
+        (await fixture.adminPool.query("SELECT to_regclass('ha_command_outcomes_members_gin_idx') AS name")).rows[0]
+          .name;
+      assert.equal(await membershipIndex(), null);
 
       // Simulate blue-green upgrade onto a legacy pre-PR-#4929 database missing ha_content_blobs.storage_backend.
       const legacyBody = Buffer.from("legacy-inline-blob-preserved-across-online-ddl");
       const legacySha = sha256Bytes(legacyBody);
       await fixture.adminPool.query(`SET ROLE "${roles.schemaOwner}"`);
       try {
+        await fixture.adminPool.query(
+          "CREATE INDEX ha_command_outcomes_members_gin_idx ON ha_command_outcomes USING gin (member_op_ids)",
+        );
         await fixture.adminPool.query("DROP INDEX ha_command_outcomes_last_revision_idx");
         await fixture.adminPool.query("DROP TABLE ha_content_blobs");
         await fixture.adminPool.query(`CREATE TABLE ha_content_blobs (
@@ -1156,9 +1163,10 @@ describe("pg-runtime-ddl-migration", () => {
 
       const indexes = await fixture.adminPool.query(
         `SELECT indexrelid::regclass::text AS name FROM pg_index WHERE indisvalid AND indisready
-           AND indexrelid IN ('ha_command_outcomes_last_revision_idx'::regclass,'ha_command_outcomes_members_gin_idx'::regclass)`,
+           AND indexrelid IN ('ha_command_outcomes_last_revision_idx'::regclass,'ha_command_outcomes_pkey'::regclass)`,
       );
-      assert.equal(indexes.rowCount, 2, "online upgrade supports both the current and previous receipt readers");
+      assert.equal(indexes.rowCount, 2, "both receipt readers seek the command range and primary key");
+      assert.equal(await membershipIndex(), null);
       const postCheck = await migratePostgresSchema({ connectionString: managementUrl, mode: "check" });
       assert.equal(postCheck.ok, true);
       assert.equal(postCheck.migrationRequired, false);
