@@ -101,6 +101,7 @@ export interface RuntimeWriteTurnTiming {
 // Keep the PG position on the internal IPC envelope. A symbol survives daemon
 // object spreads without adding a field to the closed JSON WriteReceipt schema.
 export const writerReplicationSequence = Symbol("writerReplicationSequence");
+export const writerLedgerCut = Symbol("writerLedgerCut");
 
 export interface RepoWriterReceiptV1 {
   readonly committed?: { readonly opId: string; readonly revision: number; readonly sequence: number };

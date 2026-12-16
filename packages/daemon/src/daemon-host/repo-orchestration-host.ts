@@ -24,6 +24,7 @@ import {
   deserializeWriterError,
   serializableRepoCellBinding,
   serializeWriterError,
+  writerLedgerCut,
   type RepoWriterBootstrapV1,
   type RepoWriterCanonicalStoreCall,
   type SerializedWriterErrorV1,
@@ -48,6 +49,87 @@ import {
   configureWriterEpochStorage,
 } from "@harness-anything/storage";
 
+const NON_LEDGER_WRITER_METHODS = new Set<RepoWriterRequestV1["method"]>([
+  "settlePendingMaterialization",
+  "hasBuiltinExecutor",
+  "backup",
+  "pruneReplicationLog",
+  "fleetBackup",
+]);
+
+/** Select the authoritative post-write cut without adding keys to closed JSON receipts. */
+export function pickWriterReceiptCut(
+  value: unknown,
+  committedCut?: RepoWriterStatusV1["ledgerCut"],
+): RepoWriterStatusV1["ledgerCut"] | undefined {
+  if (committedCut !== undefined) return committedCut;
+  if (value !== null && typeof value === "object") {
+    const symbolCut = (value as { readonly [writerLedgerCut]?: RepoWriterStatusV1["ledgerCut"] })[writerLedgerCut];
+    if (symbolCut !== undefined) return symbolCut;
+    const explicitCut = (value as { readonly cut?: RepoWriterStatusV1["ledgerCut"] }).cut;
+    if (explicitCut !== undefined) return explicitCut;
+  }
+  return undefined;
+}
+
+/** Plan whether a finished request needs a post-request cell status/cut publication. */
+export function postRequestCutPlan(options: {
+  readonly method: RepoWriterRequestV1["method"];
+  readonly value: unknown;
+  readonly receiptCut: RepoWriterStatusV1["ledgerCut"] | undefined;
+  readonly lastPublishedStatus?: RepoCellStatus;
+}):
+  | { readonly action: "skip" }
+  | { readonly action: "publish"; readonly receiptCut: RepoWriterStatusV1["ledgerCut"] | undefined } {
+  if (NON_LEDGER_WRITER_METHODS.has(options.method)) return { action: "skip" };
+  const { receiptCut, lastPublishedStatus, value } = options;
+  if (
+    receiptCut === undefined &&
+    lastPublishedStatus?.state === "attached" &&
+    lastPublishedStatus.projectionReadable === true &&
+    value !== null &&
+    typeof value === "object"
+  ) {
+    const record = value as { readonly schema?: unknown; readonly outcome?: unknown; readonly status?: unknown };
+    // Never skip `op_rejected`: a fatal/rollback rejection latches the in-worker cell to "unavailable",
+    // and publishing status when latched or at an unchanged head triggers 0 replica.ledgerCut() calls.
+    const nonMutating =
+      record.schema === "agent-dispatch-preview/v1" ||
+      record.outcome === "no_changes" ||
+      (record.status === "settled_no_write" && record.outcome === "applied");
+    if (nonMutating) return { action: "skip" };
+  }
+  return { action: "publish", receiptCut };
+}
+
+/** Resolve the post-write ledger cut from the committed/receipt cut, falling back to replica.ledgerCut() only on mismatch. */
+export function resolveCompletedLedgerCut(options: {
+  readonly repoId: string;
+  readonly status: RepoCellStatus;
+  readonly publishedHead: { generation: number | null; revision: number | undefined } | undefined;
+  readonly receiptCut?: RepoWriterStatusV1["ledgerCut"];
+  readonly readFallbackCut: () => RepoWriterStatusV1["ledgerCut"];
+}): {
+  readonly nextPublishedHead: { generation: number | null; revision: number | undefined } | undefined;
+  readonly ledgerCutPatch: { readonly ledgerCut?: RepoWriterStatusV1["ledgerCut"] };
+} {
+  const { repoId, status, publishedHead, receiptCut, readFallbackCut } = options;
+  if (status.state !== "attached" || status.projectionReadable !== true)
+    return { nextPublishedHead: publishedHead, ledgerCutPatch: {} };
+  if (publishedHead?.generation === status.generation && publishedHead.revision === status.ledgerRevision)
+    return { nextPublishedHead: publishedHead, ledgerCutPatch: {} };
+  // Successful receipts already contain the committed digest. Reuse it only at this exact head;
+  // an intervening background append still requires the writer's current cut.
+  const cut =
+    receiptCut?.repoId === repoId && receiptCut.revision === status.ledgerRevision ? receiptCut : readFallbackCut();
+  if (cut === null || cut === undefined)
+    return { nextPublishedHead: publishedHead, ledgerCutPatch: { ledgerCut: null } };
+  return {
+    nextPublishedHead: { generation: status.generation, revision: status.ledgerRevision },
+    ledgerCutPatch: { ledgerCut: { repoId: cut.repoId, revision: cut.revision, headDigest: cut.headDigest } },
+  };
+}
+
 /** Host lifecycle and preparation stay in the daemon; only canonical commits cross into the Worker. */
 export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBootstrapV1): void {
   const nativePost = worker.postMessage.bind(worker),
@@ -58,6 +140,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     >();
   if (bootstrap.config.defaultWriterEpochFence) trackWriterEpochDescriptor(bootstrap.config.defaultWriterEpochFence);
   let receive: ((message: unknown) => void) | undefined;
+  let lastPublishedStatus: RepoCellStatus | undefined;
   const parentPort = {
     on: (_event: string, listener: (message: unknown) => void) => {
       receive = listener;
@@ -108,6 +191,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           abort: AbortController;
           runtimeWriteTurns?: RuntimeWriteTurnTiming[];
           committed?: RepoWriterReceiptV1["committed"];
+          committedCut?: RepoWriterStatusV1["ledgerCut"];
         }
       >(),
       pendingRequests = new Set<Promise<void>>(),
@@ -417,18 +501,16 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     // Recovery and close can retire the writer handles before their queue notifications finish.
     // Only an attached cell owns a completed readable cut; other states retain the last published cut.
     function completedLedgerCut(status: RepoCellStatus, receiptCut?: RepoWriterStatusV1["ledgerCut"]) {
-      if (!cell || status.state !== "attached" || status.projectionReadable !== true) return {};
-      if (publishedHead?.generation === status.generation && publishedHead.revision === status.ledgerRevision)
-        return {};
-      // Successful receipts already contain the committed digest. Reuse it only at this exact head;
-      // an intervening background append still requires the writer's current cut.
-      const cut =
-        receiptCut?.repoId === bootstrap.config.repoId && receiptCut.revision === status.ledgerRevision
-          ? receiptCut
-          : cell.replica.ledgerCut();
-      if (cut === null || cut === undefined) return { ledgerCut: null };
-      publishedHead = { generation: status.generation, revision: status.ledgerRevision };
-      return { ledgerCut: { repoId: cut.repoId, revision: cut.revision, headDigest: cut.headDigest } };
+      if (!cell) return {};
+      const resolved = resolveCompletedLedgerCut({
+        repoId: bootstrap.config.repoId,
+        status,
+        publishedHead,
+        receiptCut,
+        readFallbackCut: () => cell!.replica.ledgerCut(),
+      });
+      publishedHead = resolved.nextPublishedHead;
+      return resolved.ledgerCutPatch;
     }
     function publishCellStatus(kind: "cut" | "status", receiptCut?: RepoWriterStatusV1["ledgerCut"]): void {
       const status = cell!.status();
@@ -642,9 +724,15 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         }
         // A drain that lands while this request is in flight closes the cell and posts "closed" itself.
         // Settlement already pushes updated follower health via onMaterializationHealthChange when publication runs;
-        // avoid re-polling projection/ledger cuts after idle settle requests.
-        if (cell && request.method !== "settlePendingMaterialization")
-          publishCellStatus("cut", (value as { readonly cut?: RepoWriterStatusV1["ledgerCut"] } | null)?.cut);
+        // avoid re-polling projection/ledger cuts after idle/non-mutating requests.
+        const active = activeRequests.get(request.requestId),
+          cutPlan = postRequestCutPlan({
+            method: request.method,
+            value,
+            receiptCut: pickWriterReceiptCut(value, active?.committedCut),
+            lastPublishedStatus,
+          });
+        if (cell && cutPlan.action === "publish") publishCellStatus("cut", cutPlan.receiptCut);
         postReceipt(
           request.requestId,
           value,
@@ -654,7 +742,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           executionStartedAtMs,
           queueObservation?.head ?? undefined,
           runtimeWriteTurns,
-          activeRequests.get(request.requestId)?.committed,
+          active?.committed,
         );
       } catch (error) {
         consumeKnownError(error);
@@ -994,6 +1082,8 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
   }
 
   function postStatus(status: Omit<RepoWriterStatusV1, "schema" | "protocolVersion">): void {
+    if (status.kind === "closed") lastPublishedStatus = undefined;
+    else if (status.status) lastPublishedStatus = status.status;
     parentPort!.postMessage({
       schema: "harness-repo-writer-status/v1",
       protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
