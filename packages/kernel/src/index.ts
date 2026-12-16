@@ -172,6 +172,7 @@ export {
   decideDocWriteCriteria,
   docSyncWritePlan,
   inspectDocCandidate,
+  isRouteOwnedReadOnlyProjection,
   documentPath,
   isDocEvent,
   isTaskEvent,

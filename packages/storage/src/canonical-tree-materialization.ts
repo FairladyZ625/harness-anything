@@ -3,7 +3,13 @@ import type { HarnessLayout } from "@harness-anything/kernel/internal/layout/ind
 import { decisionDirectoryFiles, decisionDirectoryRetirements } from "./store/decision-directory-settlement.ts";
 import { localGitWorktreeSettlement } from "./store/local-version-control-system.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, type Stats } from "node:fs";
-import { sha256Bytes } from "@harness-anything/kernel";
+import {
+  documentPath,
+  isRouteOwnedReadOnlyProjection,
+  resolveDocRoute,
+  sha256Bytes,
+  type MaterializationSettlement,
+} from "@harness-anything/kernel";
 import type { NodeTaskMaterializationPolicy } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import {
   writeFileDurably,
@@ -13,7 +19,6 @@ import {
   type WriteFence,
 } from "./durable-file.ts";
 import { projectedDocumentMode } from "./document-node-kind.ts";
-import type { MaterializationSettlement } from "@harness-anything/kernel";
 
 export interface DegradedSymbolicLinkDiagnostic {
   readonly path: string;
@@ -66,6 +71,10 @@ function invalidateParentDirCache(
 function documentDigest(target: string, stat: Stats): string | null {
   if (stat.isSymbolicLink()) return sha256Bytes(readlinkSync(target, { encoding: "buffer" }));
   return stat.isFile() ? sha256Bytes(readFileSync(target)) : null;
+}
+
+function isReadOnlyProjectionPath(logical: string): boolean {
+  return isRouteOwnedReadOnlyProjection(resolveDocRoute(documentPath(logical)));
 }
 
 /** The shared fleet materialization owner; canonical absence removes only previously owned paths. */
@@ -234,9 +243,11 @@ export function applyCanonicalTree(input: {
         local === null ||
         ((hasMaterializationBaseline || input.selectedPaths !== undefined) && local !== previous.entries[logical])
       ) {
-        dirtyPaths.push(logical);
-        delete stats[logical];
-        continue;
+        if (!targetStat.isFile() || symbolicLink || !isReadOnlyProjectionPath(logical)) {
+          dirtyPaths.push(logical);
+          delete stats[logical];
+          continue;
+        }
       }
     }
     const bytes = input.readContent(logical);
@@ -290,7 +301,12 @@ export function applyCanonicalTree(input: {
       delete symbolicLinkPointers[logical];
       continue;
     }
-    if (target === null || targetStat === null || documentDigest(target, targetStat) !== previousSha) {
+    if (
+      target === null ||
+      targetStat === null ||
+      (documentDigest(target, targetStat) !== previousSha &&
+        !(targetStat.isFile() && isReadOnlyProjectionPath(logical)))
+    ) {
       dirtyPaths.push(logical);
       delete stats[logical];
       continue;
@@ -327,7 +343,7 @@ export function applyCanonicalTree(input: {
   for (const [logical, expectedSha] of historicalCandidates) {
     const target = treeTarget(root, logical, parentDirCache);
     if (target === null || !lstatSync(target, { throwIfNoEntry: false })?.isFile()) continue;
-    if (sha256Bytes(readFileSync(target)) !== expectedSha) {
+    if (sha256Bytes(readFileSync(target)) !== expectedSha && !isReadOnlyProjectionPath(logical)) {
       dirtyPaths.push(logical);
       continue;
     }

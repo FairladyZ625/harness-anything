@@ -36,7 +36,7 @@ import * as fleetGuiReplicaScopeCases from "./fleet-gui-replica-scope.cases.ts";
 
 const actor = { principal: { personId: "person-one" }, executor: null } as const;
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options?: { readonly includeDoneProjections?: boolean }) {
   const plans = new Map<string, string>();
   const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true, {}, async (rootDir) => {
     const store = makeTaskEventStore({ rootDir, repoId: "lease-repo" }),
@@ -74,6 +74,22 @@ async function fixture(t: TestContext) {
               mediaType: "text/markdown",
               policyId: "markdown-body-replaceable/v1",
             },
+            ...(taskId === "task_done_mirror" && options?.includeDoneProjections
+              ? [
+                  {
+                    path: `${packagePath}/INDEX.md`,
+                    body: "# Canonical task_done_mirror INDEX\n",
+                    mediaType: "text/markdown",
+                    policyId: "markdown-body-replaceable/v1",
+                  },
+                  {
+                    path: `${packagePath}/executions/exe_done.md`,
+                    body: "# Canonical task_done_mirror execution\n",
+                    mediaType: "text/markdown",
+                    policyId: "markdown-body-replaceable/v1",
+                  },
+                ]
+              : []),
             ...(taskId === "task_held_mirror"
               ? [
                   {
@@ -342,6 +358,40 @@ test(
     const retried = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
     assert.equal(retried.outcome, "no_changes", JSON.stringify(retried));
     assert.equal(readFileSync(heldNotes, "utf8"), "Held package body\n");
+  },
+);
+
+test(
+  "switching remote-edge policy to include_done auto-rebuilds drifted INDEX.md and executions/*.md without local conflicts",
+  { timeout: 180_000 },
+  async (t) => {
+    const { edge } = await fixture(t, { includeDoneProjections: true }),
+      one = await edge("node-one"),
+      donePlan = one.file("task_done_mirror"),
+      doneDir = path.dirname(donePlan),
+      doneIndex = path.join(doneDir, "INDEX.md"),
+      doneExec = path.join(doneDir, "executions", "exe_done.md");
+    assert.equal(existsSync(doneIndex), false, "in_flight starts without terminal projections");
+
+    mkdirSync(path.dirname(doneExec), { recursive: true });
+    writeFileSync(doneIndex, "# Drifted local INDEX\n");
+    writeFileSync(doneExec, "# Drifted local execution\n");
+
+    const reconciled = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(reconciled.outcome, "applied", JSON.stringify(reconciled));
+    assert.equal(reconciled.warnings ?? undefined, undefined, JSON.stringify(reconciled));
+    assert.equal(readFileSync(doneIndex, "utf8"), "# Canonical task_done_mirror INDEX\n");
+    assert.equal(readFileSync(doneExec, "utf8"), "# Canonical task_done_mirror execution\n");
+
+    // Negative check: drifting both INDEX.md and authored task_plan.md on prune still protects task_plan.md.
+    const canonicalPlan = readFileSync(donePlan, "utf8");
+    writeFileSync(doneIndex, "# Drifted before in_flight\n");
+    writeFileSync(donePlan, canonicalPlan + "\nLocal authored edit\n");
+    const conflict = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(conflict.outcome, "pending", JSON.stringify(conflict));
+    assert.match(JSON.stringify(conflict.warnings), /task_plan\.md/u);
+    assert.doesNotMatch(JSON.stringify(conflict.warnings), /INDEX\.md/u);
+    assert.equal(readFileSync(donePlan, "utf8"), canonicalPlan + "\nLocal authored edit\n");
   },
 );
 

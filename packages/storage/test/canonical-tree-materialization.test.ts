@@ -249,3 +249,45 @@ test(
     assert.equal(readFileSync(path.join(external, "keep"), "utf8"), "outside");
   },
 );
+
+test(
+  "symlinked or directory-colliding route-owned read-only projections remain in dirtyPaths and are never overwritten",
+  { skip: symlinkSkip },
+  (t) => {
+    const { root, file, apply } = tree(t);
+    const indexPath = "tasks/task_sym/INDEX.md";
+    const execPath = "tasks/task_sym/executions/exe_1.md";
+    const outside = path.join(root, "outside-target.md");
+    writeFileSync(outside, "external target\n");
+
+    apply([
+      [indexPath, "# Canonical Index\n"],
+      [execPath, "# Canonical Exec\n"],
+    ]);
+
+    unlinkSync(file(indexPath));
+    symlinkSync(outside, file(indexPath));
+    unlinkSync(file(execPath));
+    mkdirSync(file(execPath));
+    writeFileSync(path.join(file(execPath), "keep.md"), "local dir entry\n");
+
+    const upsertConflict = apply(
+      [
+        [indexPath, "# Updated Canonical Index\n"],
+        [execPath, "# Updated Canonical Exec\n"],
+      ],
+      { selectedPaths: [indexPath, execPath] },
+    );
+    assert.deepEqual(upsertConflict.dirtyPaths, [indexPath, execPath]);
+    assert.equal(lstatSync(file(indexPath)).isSymbolicLink(), true);
+    assert.equal(readlinkSync(file(indexPath)), outside);
+    assert.equal(readFileSync(outside, "utf8"), "external target\n");
+    assert.equal(lstatSync(file(execPath)).isDirectory(), true);
+    assert.equal(readFileSync(path.join(file(execPath), "keep.md"), "utf8"), "local dir entry\n");
+
+    const pruneConflict = apply([], { selectedPaths: [indexPath, execPath] });
+    assert.deepEqual(pruneConflict.dirtyPaths, [indexPath, execPath]);
+    assert.equal(lstatSync(file(indexPath)).isSymbolicLink(), true);
+    assert.equal(lstatSync(file(execPath)).isDirectory(), true);
+  },
+);
