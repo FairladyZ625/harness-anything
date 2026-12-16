@@ -59,6 +59,9 @@ const builtinExecutors: Readonly<Record<string, BuiltinExecutor>> = Object.freez
   "ledger-backup": executeLedgerBackup,
 });
 
+/** Built-in target ids registered with an in-process executor on this daemon. */
+export const registeredBuiltinExecutorIds: ReadonlySet<string> = new Set(Object.keys(builtinExecutors));
+
 /**
  * Execute a claimed builtin after its claim leaves the write queue. Only runSnapshot
  * enters the queue for live-source capture. Validation, drill and retention run on a temporary
@@ -73,7 +76,10 @@ export async function executeBuiltinScheduleOccurrence<Receipt extends WriteRece
 }): Promise<Receipt> {
   const active = input.schedule.status.activeRun,
     target = input.schedule.spec.target,
-    executor = target.kind === "builtin" ? builtinExecutors[target.builtinId] : undefined;
+    executor =
+      target.kind === "builtin" && registeredBuiltinExecutorIds.has(target.builtinId)
+        ? builtinExecutors[target.builtinId]
+        : undefined;
   if (target.kind !== "builtin" || !active)
     throw new Error(`Schedule ${input.schedule.scheduleId} has no built-in occurrence to execute.`);
   // Every terminal branch settles the occurrence — a thrown executor error becomes the settle

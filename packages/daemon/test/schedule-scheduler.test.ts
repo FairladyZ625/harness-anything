@@ -1671,3 +1671,173 @@ test("reaping a local unlinked claim releases single_flight so the next due occu
     await scheduler.close();
   }
 });
+
+test("unregistered/retired builtin schedules never arm timers, record missed, or wake the writer while registered builtins still run", async () => {
+  const clock = fakeClock("2026-08-27T10:05:00.000Z"),
+    retired = createScheduleV1({
+      scheduleId: "builtin-ci-observe",
+      name: "Retired CI observe",
+      mode: "detect",
+      spec: {
+        trigger: { kind: "interval", everyMs: 60_000, anchorAt: "2026-08-27T10:00:00.000Z" },
+        target: { kind: "builtin", builtinId: "ci-observe" },
+        mission: "Retired builtin.",
+      },
+      actor,
+      occurredAt: "2026-08-27T10:00:00.000Z",
+    }) as MutableSchedule,
+    protoTarget = createScheduleV1({
+      scheduleId: "builtin-proto-probe",
+      name: "Prototype key probe",
+      mode: "detect",
+      spec: {
+        trigger: { kind: "interval", everyMs: 60_000, anchorAt: "2026-08-27T10:00:00.000Z" },
+        target: { kind: "builtin", builtinId: "constructor" },
+        mission: "Prototype key must not match builtinExecutors.",
+      },
+      actor,
+      occurredAt: "2026-08-27T10:00:00.000Z",
+    }) as MutableSchedule,
+    registered = builtinSchedule(),
+    retiredRepo = fixtureRepo("fleet-clean", "local", [retired, protoTarget]),
+    healthyRepo = fixtureRepo("canonical", "local", [registered]),
+    warnings: string[] = [],
+    originalWarn = console.warn;
+  let hasBuiltinExecutorCalls = 0;
+  const origCheck = retiredRepo.cell.hasBuiltinExecutor;
+  retiredRepo.cell.hasBuiltinExecutor = async (claimFence) => {
+    hasBuiltinExecutorCalls += 1;
+    return origCheck(claimFence);
+  };
+  console.warn = (message?: unknown) => warnings.push(String(message));
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([
+      [retiredRepo.repoId, retiredRepo.cell],
+      [healthyRepo.repoId, healthyRepo.cell],
+    ]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    // Retired/unregistered builtins must not arm a 60s timer, write schedule-missed, fire schedule-run-now,
+    // or probe hasBuiltinExecutor. Only the registered ledger-backup (10:30, 25m away) arms a timer.
+    assert.deepEqual(retiredRepo.fired, []);
+    assert.deepEqual(retiredRepo.missed, []);
+    assert.deepEqual(retiredRepo.actions, ["schedule-list"]);
+    assert.equal(hasBuiltinExecutorCalls, 0);
+    assert.equal(clock.liveTimers().length, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 25 * 60_000);
+    assert.equal(
+      warnings.filter((line) => line.includes("fleet-clean:builtin-ci-observe") && line.includes("ci-observe")).length,
+      1,
+      "unregistered builtin warns once",
+    );
+
+    // Repeated refreshes across 60s boundaries emit zero additional warnings and zero write actions.
+    clock.value = "2026-08-27T10:06:00.000Z";
+    await scheduler.refresh("fleet-clean");
+    clock.value = "2026-08-27T10:07:00.000Z";
+    await scheduler.refresh("fleet-clean");
+    assert.deepEqual(retiredRepo.fired, []);
+    assert.deepEqual(retiredRepo.missed, []);
+    assert.equal(
+      retiredRepo.actions.filter((kind) => kind !== "schedule-list").length,
+      0,
+      "unregistered builtins must never trigger writer actions",
+    );
+    assert.equal(hasBuiltinExecutorCalls, 0);
+    assert.equal(
+      warnings.filter((line) => line.includes("fleet-clean:builtin-ci-observe")).length,
+      1,
+      "warning must not repeat on subsequent refreshes",
+    );
+
+    // When the sibling repo's registered ledger-backup ticks at 10:30, it fires normally AND
+    // fleet-clean is NOT re-listed (hasCachedDueOrMissed ignores unregistered builtins).
+    const retiredListCallsBeforeTick = retiredRepo.actions.length;
+    clock.value = "2026-08-27T10:30:00.000Z";
+    clock.liveTimers()[0]!.callback();
+    await waitUntil(() => healthyRepo.fired.length === 1);
+    assert.deepEqual(healthyRepo.fired, ["builtin-ledger-backup"]);
+    assert.deepEqual(retiredRepo.fired, []);
+    assert.deepEqual(retiredRepo.missed, []);
+    assert.equal(
+      retiredRepo.actions.length,
+      retiredListCallsBeforeTick,
+      "sibling tick must not re-fetch schedule-list for a repo whose only overdue rows are unregistered builtins",
+    );
+  } finally {
+    console.warn = originalWarn;
+    await scheduler.close();
+  }
+});
+
+test("a previously unregistered builtin resumes normal scheduling once registered or updated", async () => {
+  const clock = fakeClock("2026-08-27T10:00:00.000Z"),
+    custom = createScheduleV1({
+      scheduleId: "builtin-custom-probe",
+      name: "Custom builtin",
+      mode: "detect",
+      spec: {
+        trigger: { kind: "interval", everyMs: 60_000, anchorAt: "2026-08-27T10:00:00.000Z" },
+        target: { kind: "builtin", builtinId: "custom-probe" },
+        mission: "Custom builtin.",
+      },
+      actor,
+      occurredAt: "2026-08-27T10:00:00.000Z",
+    }) as MutableSchedule,
+    repo = fixtureRepo("custom-builtin", "local", [custom]),
+    warnings: string[] = [],
+    originalWarn = console.warn;
+  let registered = false;
+  console.warn = (message?: unknown) => warnings.push(String(message));
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[repo.repoId, repo.cell]]),
+    localBinding,
+    builtinRegistered: (builtinId) => registered && builtinId === "custom-probe",
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(clock.liveTimers().length, 0);
+    assert.deepEqual(repo.fired, []);
+    assert.equal(warnings.length, 1);
+
+    // Once registered, refresh arms and fires the schedule normally.
+    registered = true;
+    await scheduler.refresh(repo.repoId);
+    assert.equal(clock.liveTimers().length, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 60_000);
+    clock.value = "2026-08-27T10:01:00.000Z";
+    clock.liveTimers()[0]!.callback();
+    await waitUntil(() => repo.fired.length === 1);
+    assert.deepEqual(repo.fired, ["builtin-custom-probe"]);
+
+    // If updated to a different unregistered builtin, it stops arming again; updating to a registered one resumes.
+    registered = false;
+    custom.spec = {
+      ...custom.spec,
+      target: { kind: "builtin", builtinId: "other-retired" },
+    };
+    await scheduler.refresh(repo.repoId);
+    assert.equal(clock.liveTimers().length, 0);
+    assert.equal(warnings.length, 2);
+
+    custom.spec = {
+      ...custom.spec,
+      target: { kind: "builtin", builtinId: "custom-probe" },
+    };
+    registered = true;
+    await scheduler.refresh(repo.repoId);
+    assert.equal(clock.liveTimers().length, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 60_000);
+  } finally {
+    console.warn = originalWarn;
+    await scheduler.close();
+  }
+});

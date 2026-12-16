@@ -24,6 +24,7 @@ import {
 } from "./protocol/daemon-protocol-validate-results.ts";
 import { fleetEdgeBackoffMs } from "./fleet-edge-task.ts";
 import { cellCodedError, cellErrorCode } from "./repo-cell-errors.ts";
+import { registeredBuiltinExecutorIds } from "./schedule-builtin-executor.ts";
 import { scheduleOutcomeFromRuntime } from "./schedule-runtime-outcome.ts";
 import type { RepoCell, RepoCellBinding } from "./repo-cell-types.ts";
 
@@ -104,6 +105,8 @@ export function makeScheduleScheduler(input: {
    * Unset or throwing means eligible, which keeps the pre-existing claim behaviour.
    */
   readonly agentRuntimeEligible?: (repoId: string, rootDir: string, agentId: string) => boolean;
+  /** Whether a built-in target id is registered on this daemon. Defaults to the static builtin executor registry. */
+  readonly builtinRegistered?: (builtinId: string) => boolean;
   readonly now?: () => string;
   readonly setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
   readonly clearTimer?: (timer: TimerHandle) => void;
@@ -113,12 +116,14 @@ export function makeScheduleScheduler(input: {
     setTimer = input.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs)),
     clearTimer = input.clearTimer ?? clearTimeout,
     readConfigText = input.readConfigText ?? ((configPath: string) => readFileSync(configPath, "utf8")),
+    builtinRegistered = input.builtinRegistered ?? ((builtinId: string) => registeredBuiltinExecutorIds.has(builtinId)),
     attempted = new Set<string>(),
     humanBlocked = new Map<string, number>(),
     sessionBlocked = new Map<string, number>(),
     builtinRecoveryRejected = new Set<string>(),
     orphanReapRejected = new Set<string>(),
     runtimeIneligibleLogged = new Set<string>(),
+    unregisteredBuiltinLogged = new Set<string>(),
     repoStates = new Map<string, CachedRepoScheduleState>(),
     reads = new WeakSet<RepoCell>(),
     delayed = new WeakMap<
@@ -396,6 +401,8 @@ export function makeScheduleScheduler(input: {
         for (const key of builtinRecoveryRejected)
           if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
         for (const key of orphanReapRejected) if (key.startsWith(`${repoId}:`)) setDelete.call(orphanReapRejected, key);
+        for (const key of unregisteredBuiltinLogged)
+          if (key.startsWith(`${repoId}:`)) setDelete.call(unregisteredBuiltinLogged, key);
       }
     }
 
@@ -414,7 +421,7 @@ export function makeScheduleScheduler(input: {
         cached.rootDir !== rootDir ||
         (cached.sessionBlockedUntil !== null && cached.sessionBlockedUntil <= observedMs) ||
         (cached.orphanReapWakeAt !== null && cached.orphanReapWakeAt <= observedMs) ||
-        (scope.includeDueAt !== undefined && hasCachedDueOrMissed(cached, scope.includeDueAt));
+        (scope.includeDueAt !== undefined && hasCachedDueOrMissed(cached, scope.includeDueAt, builtinRegistered));
 
       return [{ repoId, cell, mode, rootDir, generation, target, cached, needsFetch }];
     });
@@ -764,6 +771,10 @@ export function makeScheduleScheduler(input: {
               setDelete.call(builtinRecoveryRejected, key);
           for (const key of orphanReapRejected)
             if (key.startsWith(`${repoId}:`) && !activeOrphanReapKeys.has(key)) setDelete.call(orphanReapRejected, key);
+          const resolvedSchedulePrefixes = new Set(resolvedSchedules.map((row) => `${repoId}:${row.scheduleId}:`));
+          for (const key of unregisteredBuiltinLogged)
+            if (key.startsWith(`${repoId}:`) && ![...resolvedSchedulePrefixes].some((prefix) => key.startsWith(prefix)))
+              setDelete.call(unregisteredBuiltinLogged, key);
         }
 
         repoState = {
@@ -804,6 +815,23 @@ export function makeScheduleScheduler(input: {
         const builtin = schedule.spec.target.kind === "builtin",
           key = `${repoId}:${schedule.scheduleId}`;
         if (mode === "remote-edge" && builtin) continue;
+        if (builtin && schedule.spec.target.kind === "builtin") {
+          const logPrefix = `${key}:`,
+            logKey = `${logPrefix}${schedule.spec.target.builtinId}`;
+          if (schedule.state === "armed" && !builtinRegistered(schedule.spec.target.builtinId)) {
+            if (!unregisteredBuiltinLogged.has(logKey)) {
+              for (const existing of unregisteredBuiltinLogged)
+                if (existing.startsWith(logPrefix)) setDelete.call(unregisteredBuiltinLogged, existing);
+              unregisteredBuiltinLogged.add(logKey);
+              console.warn(
+                `[schedule-scheduler] ${key} skipped: builtin ${schedule.spec.target.builtinId} is not registered on this daemon.`,
+              );
+            }
+            continue;
+          }
+          for (const existing of unregisteredBuiltinLogged)
+            if (existing.startsWith(logPrefix)) setDelete.call(unregisteredBuiltinLogged, existing);
+        }
         if (mode === "remote-center" && !builtin) {
           if (
             schedule.spec.target.kind === "agent" &&
@@ -936,9 +964,19 @@ async function withinPass<T>(read: Promise<T>, deadline: number): Promise<T> {
   }
 }
 
-function hasCachedDueOrMissed(cached: CachedRepoScheduleState, observedAt: string): boolean {
+function hasCachedDueOrMissed(
+  cached: CachedRepoScheduleState,
+  observedAt: string,
+  builtinRegistered: (builtinId: string) => boolean,
+): boolean {
   return cached.schedules.some((schedule) => {
-    const evaluated = evaluateSchedule(cached.target, schedule, observedAt, cached.admissionWindowMs);
+    const skippedBuiltin =
+      schedule.state !== "invalid" &&
+      schedule.spec.target.kind === "builtin" &&
+      (cached.mode === "remote-edge" || !builtinRegistered(schedule.spec.target.builtinId));
+    const evaluated = skippedBuiltin
+      ? { due: null, missed: null }
+      : evaluateSchedule(cached.target, schedule, observedAt, cached.admissionWindowMs);
     return evaluated.missed !== null || (evaluated.due !== null && evaluated.due.wakeAt <= observedAt);
   });
 }
