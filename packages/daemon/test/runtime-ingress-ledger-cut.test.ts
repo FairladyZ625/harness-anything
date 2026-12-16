@@ -223,7 +223,6 @@ test("pickWriterReceiptCut and postRequestCutPlan handle all write, non-ledger, 
 
   for (const value of [
     { outcome: "no_changes" },
-    { outcome: "op_rejected" },
     { schema: "agent-dispatch-preview/v1", outcome: "applied" },
     { status: "settled_no_write", outcome: "applied" },
   ]) {
@@ -237,6 +236,61 @@ test("pickWriterReceiptCut and postRequestCutPlan handle all write, non-ledger, 
       { action: "skip" },
     );
   }
+
+  // Positive control: op_rejected may latch the in-worker cell from "attached" -> "unavailable"
+  // (e.g. fatal invalid_store or rollback error) and MUST publish status rather than skipping.
+  for (const method of ["run", "runtimeIngress"] as const) {
+    for (const value of [
+      { outcome: "op_rejected", code: "invalid_store" },
+      { status: "settled_no_write", outcome: "op_rejected", code: "invalid_store" },
+    ]) {
+      assert.deepEqual(
+        postRequestCutPlan({
+          method,
+          value,
+          receiptCut: undefined,
+          lastPublishedStatus: attached,
+        }),
+        { action: "publish", receiptCut: undefined },
+        `${method} op_rejected must publish status so a latch to unavailable is never hidden`,
+      );
+    }
+  }
+
+  // Latch publication triggers 0 replica.ledgerCut() calls both when latched (unavailable)
+  // and on a negative-control non-latching op_rejected (attached at unchanged head).
+  let latchFallbackCalls = 0;
+  for (const statusAfterReject of [
+    {
+      ...attached,
+      state: "unavailable" as const,
+      projectionReadable: true,
+      causeClass: "data-shape" as const,
+      lastError: "invalid store",
+    },
+    {
+      ...attached,
+      state: "unavailable" as const,
+      projectionReadable: false,
+      causeClass: "projection" as const,
+      lastError: "corrupt projection",
+    },
+    attached,
+  ]) {
+    const resolved = resolveCompletedLedgerCut({
+      repoId: "repo-cut-test",
+      status: statusAfterReject,
+      publishedHead: { generation: 1, revision: 5 },
+      receiptCut: undefined,
+      readFallbackCut: () => {
+        latchFallbackCalls += 1;
+        return committed;
+      },
+    });
+    assert.deepEqual(resolved.ledgerCutPatch, {});
+    assert.deepEqual(resolved.nextPublishedHead, { generation: 1, revision: 5 });
+  }
+  assert.equal(latchFallbackCalls, 0);
 
   // Latch recovery: unavailable cell recovering on read-only task-list MUST still publish cut.
   assert.deepEqual(

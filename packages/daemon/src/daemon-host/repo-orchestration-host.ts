@@ -56,7 +56,6 @@ const NON_LEDGER_WRITER_METHODS = new Set<RepoWriterRequestV1["method"]>([
   "pruneReplicationLog",
   "fleetBackup",
 ]);
-const SKIP_CUT_RECEIPT_OUTCOMES = new Set(["no_changes", "op_rejected"]);
 
 /** Select the authoritative post-write cut without adding keys to closed JSON receipts. */
 export function pickWriterReceiptCut(
@@ -92,9 +91,11 @@ export function postRequestCutPlan(options: {
     typeof value === "object"
   ) {
     const record = value as { readonly schema?: unknown; readonly outcome?: unknown; readonly status?: unknown };
+    // Never skip `op_rejected`: a fatal/rollback rejection latches the in-worker cell to "unavailable",
+    // and publishing status when latched or at an unchanged head triggers 0 replica.ledgerCut() calls.
     const nonMutating =
       record.schema === "agent-dispatch-preview/v1" ||
-      SKIP_CUT_RECEIPT_OUTCOMES.has(String(record.outcome)) ||
+      record.outcome === "no_changes" ||
       (record.status === "settled_no_write" && record.outcome === "applied");
     if (nonMutating) return { action: "skip" };
   }
