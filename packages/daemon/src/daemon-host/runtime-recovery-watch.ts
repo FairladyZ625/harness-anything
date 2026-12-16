@@ -63,6 +63,7 @@ const DETERMINISTIC_CONFIRM_CODES = new Set([
   "oidc_device_expired",
   "oidc_session_unavailable",
   "execution_credential_rejected",
+  "runtime_fallback_schedule_missing",
   "fleet_edge_config_invalid",
   "fleet_edge_config_missing",
   "EISDIR",
@@ -115,12 +116,18 @@ export function deterministicReplicaConfirmFailure(error: unknown): ReplicaConfi
 /** A transient failure clears on the next confirmed position; one that outlives this is an owner's problem. */
 export const RUNTIME_RECOVERY_STUCK_AFTER_MS = daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs;
 
-/** Permanent credential rejections cannot self-heal on later 15s replica confirmation ticks. */
+const PERMANENT_RUNTIME_RECOVERY_CODES = new Set([
+  "execution_credential_rejected",
+  "runtime_fallback_schedule_missing",
+]);
+
+/** Permanent recovery failures cannot self-heal on later 15s replica confirmation ticks. */
 export function isPermanentRuntimeRecoveryError(error: unknown): boolean {
-  return runtimeErrorCode(error) === "execution_credential_rejected";
+  const code = runtimeErrorCode(error);
+  return code !== null && PERMANENT_RUNTIME_RECOVERY_CODES.has(code);
 }
 
-/** Excludes permanent credential rejections so replica confirmation is not blocked in a 15s loop. */
+/** Excludes permanent recovery failures so replica confirmation is not blocked in a 15s loop. */
 export function retryableRuntimeRecoveryError(results: readonly RuntimeRecoveryResult[]): Error | null {
   return runtimeRecoveryError(
     results.filter((result) => result.outcome !== "failed" || !isPermanentRuntimeRecoveryError(result.error)),

@@ -376,3 +376,77 @@ test("settled temp maintenance is independent of runtime adoption", async () => 
     removeTempRepository(rootDir);
   }
 });
+
+test("spawner.adopt schedules startup settled temp sweep once across retries and does not schedule after close", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "runtime-spawner-adopt-sweep-once-"));
+  t.after(() => removeTempRepository(rootDir));
+
+  const settled = "runtime_0123456789abcdef01234567",
+    scheduledTasks: Promise<void>[] = [],
+    reclaimed: string[] = [];
+  let listCalls = 0,
+    activeReads = 0,
+    sessionReads = 0;
+
+  const spawner = makeRuntimeSpawner({
+    repoId: "repository",
+    rootDir,
+    now: () => "2026-12-16T00:00:00.000Z",
+    schedule: (work) => {
+      scheduledTasks.push(Promise.resolve().then(work));
+    },
+    listRuntimeTempSessionIds: () => {
+      listCalls += 1;
+      return [settled];
+    },
+    reclaimSettledRuntimeTempDirectories: (ids) => {
+      reclaimed.push(...ids);
+      return [];
+    },
+    remote: {
+      readDispatchLifecycle: async (query) => {
+        if (query.by === "active") {
+          activeReads += 1;
+          if (activeReads === 1) throw new Error("Fleet response timeout");
+          return emptyDispatchLifecycleRead();
+        }
+        if (query.by === "session") {
+          sessionReads += 1;
+          return lifecycleReadFor([
+            {
+              runtimeSessionId: settled,
+              dispatchId: "dispatch-settled",
+              instanceId: "provider-a",
+              attemptSettled: true,
+              groupSettled: true,
+            },
+          ])(query);
+        }
+        return emptyDispatchLifecycleRead();
+      },
+    },
+  } as unknown as RuntimeSpawnerInput);
+
+  // First adopt fails transiently, yet still schedules and completes the one-time startup sweep (negative control).
+  await assert.rejects(() => spawner.adopt(), /Fleet response timeout/u);
+  await Promise.all(scheduledTasks);
+  assert.equal(scheduledTasks.length, 1, "first adopt() must schedule the startup temp sweep once");
+  assert.equal(listCalls, 1, "first adopt() must enumerate temp dirs once");
+  assert.equal(sessionReads, 1, "first adopt() must check settled lifecycle once");
+  assert.deepEqual(reclaimed, [settled], "first adopt() must reclaim settled temp dir once");
+
+  // Subsequent adopt() retries must NOT re-schedule sweepSettledRuntimeTempDirectories.
+  await spawner.adopt();
+  await spawner.adopt();
+  await Promise.all(scheduledTasks);
+  assert.equal(activeReads, 3, "all 3 adopt() invocations ran active lifecycle reads");
+  assert.equal(scheduledTasks.length, 1, "repeated adopt() retries must not re-schedule temp sweep");
+  assert.equal(listCalls, 1, "repeated adopt() retries must not re-enumerate temp dirs");
+  assert.equal(sessionReads, 1, "repeated adopt() retries must not re-fire by:session Fleet RPCs");
+
+  // Closing the spawner prevents any post-close adopt() from scheduling a sweep.
+  await spawner.close();
+  assert.deepEqual(await spawner.adopt(), []);
+  await Promise.all(scheduledTasks);
+  assert.equal(scheduledTasks.length, 1, "closed spawner must not schedule temp sweep");
+});

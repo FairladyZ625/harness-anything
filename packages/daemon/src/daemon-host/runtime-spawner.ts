@@ -239,6 +239,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
   const ownsModelSlotQueue = input.modelSlotQueue === undefined;
   const activeQueries = activeRuntimeQueries(activeRuntimeHandles);
   let fallbackClosed = false;
+  let startupTempSweepScheduled = false;
   const fallbackAbort = new AbortController();
   const spawnAttempt = releaseFailedTaskClaim(spawnClaimAttempt);
   const extracted: RuntimeSpawnerContext = {
@@ -1944,7 +1945,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       onPrepared?: (dispatchId: string, runtimeSessionId: string) => void,
     ) => spawnAttempt(payload, binding, { trustedSchedule: scheduled, onPrepared }),
     adopt: (onProgress?: (completed: number) => void) => {
-      input.schedule(() => sweepSettledRuntimeTempDirectories(extracted));
+      if (!startupTempSweepScheduled && !fallbackClosed) {
+        startupTempSweepScheduled = true;
+        input.schedule(() => sweepSettledRuntimeTempDirectories(extracted));
+      }
       return adoptRuntimes(extracted, onProgress);
     },
     awaitInFlightRecovery: (runtimeSessionId?: string) => awaitInFlightRuntimeRecovery(extracted, runtimeSessionId),
@@ -1967,6 +1971,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       closeRuntimes: () => closeRuntimes(extracted),
       markClosed: () => {
         fallbackClosed = true;
+        startupTempSweepScheduled = false;
       },
       unregisterTaskThreadObserver,
     }),

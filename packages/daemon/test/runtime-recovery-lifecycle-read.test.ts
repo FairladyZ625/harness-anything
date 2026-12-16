@@ -23,6 +23,7 @@ import {
   sweepSettledRuntimeTempDirectories,
 } from "../src/daemon-host/runtime-spawn-adoption.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
+import { scheduleFallbackContinuation } from "../src/daemon-host/runtime-spawn-fallback.ts";
 import type { RuntimeBinding } from "../src/daemon-host/runtime-spawn-types.ts";
 import { lifecycleReadFor } from "./dispatch-lifecycle-read.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -220,6 +221,203 @@ test("permanent execution_credential_rejected stops infinite 15s recovery loops 
     }),
   );
   assert.equal(confirmFailure?.code, "execution_credential_rejected");
+});
+
+test("permanent runtime_fallback_schedule_missing stops infinite recovery loops while transient runtime_event_missing stays retryable", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "runtime-recovery-missing-schedule-")),
+    loggedErrors: string[] = [],
+    originalError = console.error;
+  t.after(() => {
+    console.error = originalError;
+    removeTempRepository(rootDir);
+  });
+  console.error = ((line: unknown) => {
+    loggedErrors.push(String(line));
+  }) as typeof console.error;
+
+  const dispatchId = dispatchHex(9011),
+    runtimeSessionId = runtimeHex(9011);
+  const stream = openDispatchStream(rootDir, {
+    dispatchId,
+    runtimeSessionId,
+    taskId: null,
+    executionId: null,
+    instanceId: "edge-worker",
+    startedAt: "2026-12-16T00:00:00.000Z",
+    dispatchOpId: `op-${dispatchId}`,
+    kindId: "codex",
+    permissionMode: "bypass",
+    cwd: rootDir,
+    binding: edgeBinding,
+    prompt: "Fallback recovery probe",
+    model: "gpt-5.6-sol",
+    reasoningEffort: null,
+    fallbackAttempt: {
+      attemptGroupId: dispatchId,
+      attemptIndex: 0,
+      rootDispatchKey: "missing-schedule-key",
+      originalMission: "Fallback recovery probe",
+      candidates: [{ instance: "edge-worker" }, { instance: "edge-backup" }],
+    },
+  });
+  stream.appendAttemptOutcome(
+    {
+      attemptGroupId: dispatchId,
+      attemptIndex: 0,
+      classification: "provider_quota",
+      reason: "quota exhausted",
+      provider: { instance: "edge-worker", model: "gpt-5.6-sol", kind: "codex" },
+    },
+    "2026-12-16T00:00:01.000Z",
+  );
+
+  const baseLifecycle = lifecycleReadFor([
+    {
+      runtimeSessionId,
+      dispatchId,
+      instanceId: "edge-worker",
+      owner: `node:${edgeNode.nodeId}`,
+      attemptSettled: true,
+      groupSettled: false,
+      fallbackPending: true,
+      successorAdmissible: true,
+      stopProof: "proven_stopped",
+    },
+  ]);
+
+  let activeReadCount = 0,
+    dispatchReadCount = 0,
+    reconcileFallbackCalls = 0;
+  const lifecycleEvents: { readonly event?: string; readonly code?: string }[] = [];
+
+  const makeContext = () => {
+    const dispatchState = createRuntimeInstanceDispatchState();
+    const context = {
+      dispatchState,
+      processes: new Map(),
+      exiting: new Set(),
+      runtimeSpawnError: (code: string, message: string) => Object.assign(new Error(message), { code }),
+      reconcileFallback: async (targetDispatchId: string) => {
+        reconcileFallbackCalls += 1;
+        await scheduleFallbackContinuation({
+          context,
+          dispatchId: targetDispatchId,
+          launch: async () => assert.fail("missing canonical schedule must not launch"),
+        });
+      },
+      input: {
+        rootDir,
+        now: () => "2026-12-16T00:00:05.000Z",
+        runtimeNode: edgeNode,
+        runtimeInstances: () => [{ instanceId: "edge-worker" }],
+        recordLifecycle: (event: { readonly event?: string; readonly code?: string }) => {
+          lifecycleEvents.push(event);
+        },
+        remote: {
+          readDispatchLifecycle: async (query: DispatchLifecycleQuery) => {
+            if (query.by === "active") activeReadCount += 1;
+            if (query.by === "dispatch") dispatchReadCount += 1;
+            const read = await baseLifecycle(query);
+            return {
+              ...read,
+              rows: read.rows.map((row) => ({ ...row, successor: { ...row.successor, schedule: null } })),
+            };
+          },
+        },
+      },
+    } as unknown as RuntimeSpawnerContext;
+    return context;
+  };
+
+  const context1 = makeContext(),
+    observedRecoveryFailures: unknown[] = [];
+  let adoptedOnce = false,
+    firstResults: Awaited<ReturnType<typeof adoptRuntimes>> = [];
+
+  for (let tick = 0; tick < 5; tick += 1) {
+    await runReplicaConfirmedRound({
+      reconcile: async () => {
+        if (!adoptedOnce) {
+          const results = await adoptRuntimes(context1),
+            retryable = retryableRuntimeRecoveryError(results);
+          firstResults = results;
+          if (retryable) throw retryable;
+          adoptedOnce = true;
+        }
+      },
+      observeRecovery: (failures) => {
+        observedRecoveryFailures.push(...failures);
+      },
+      triggers: [],
+    });
+  }
+
+  assert.equal(firstResults.length, 1);
+  assert.equal(firstResults[0]?.outcome, "failed");
+  assert.equal(
+    (firstResults[0]?.error as { readonly code?: unknown } | undefined)?.code,
+    "runtime_fallback_schedule_missing",
+  );
+  assert.equal(
+    isPermanentRuntimeRecoveryError(firstResults[0]?.error),
+    true,
+    "runtime_fallback_schedule_missing must be classified as permanent",
+  );
+  assert.equal(
+    retryableRuntimeRecoveryError(firstResults),
+    null,
+    "retryableRuntimeRecoveryError must exclude runtime_fallback_schedule_missing",
+  );
+  assert.equal(adoptedOnce, true, "permanent missing fallback schedule must let adoptedOnce flip to true");
+  assert.deepEqual(observedRecoveryFailures, []);
+  assert.equal(reconcileFallbackCalls, 1, "scheduleFallbackContinuation must run only once");
+  assert.equal(dispatchReadCount, 1, "by:dispatch lifecycle query must run only once");
+  assert.equal(context1.dispatchState?.readActiveLoads().size, 0, "slot reservation must be released");
+
+  const adoptionState = JSON.parse(readFileSync(dispatchAdoptionStatePath(rootDir), "utf8")) as {
+    unrecoverable?: Record<string, { readonly code?: string }>;
+  };
+  assert.equal(
+    adoptionState.unrecoverable?.[dispatchId]?.code,
+    "runtime_fallback_schedule_missing",
+    "permanent missing fallback schedule must persist in adoption-settled.json",
+  );
+
+  // Repeat on the same context and after restart: never re-hits scheduleFallbackContinuation.
+  const secondRun = await adoptRuntimes(context1),
+    restartedRun = await adoptRuntimes(makeContext());
+  assert.equal(secondRun[0]?.outcome, "failed");
+  assert.equal(restartedRun[0]?.outcome, "failed");
+  assert.equal(
+    reconcileFallbackCalls,
+    1,
+    "persisted unrecoverable state skips re-running scheduleFallbackContinuation",
+  );
+  assert.equal(dispatchReadCount, 1, "persisted unrecoverable state skips repeated by:dispatch queries");
+  assert.equal(activeReadCount, 3, "only the 3 direct adoptRuntimes calls query by:active");
+  assert.equal(
+    lifecycleEvents.filter((entry) => entry.event === "runtime_recovery_failed").length,
+    1,
+    "persisted unrecoverable state must not spam duplicate runtime_recovery_failed events",
+  );
+  assert.equal(deterministicReplicaConfirmFailure(firstResults[0]?.error)?.code, "runtime_fallback_schedule_missing");
+
+  // Negative controls: transient runtime_event_missing, dispatch_lifecycle_pending, and Fleet response timeout stay retryable.
+  for (const transientError of [
+    Object.assign(new Error("Dispatch lifecycle dispatch_abc is not ready."), { code: "runtime_event_missing" }),
+    Object.assign(new Error("Fallback lifecycle is not ready."), { code: "dispatch_lifecycle_pending" }),
+    new Error("Fleet response timeout"),
+  ]) {
+    assert.equal(
+      isPermanentRuntimeRecoveryError(transientError),
+      false,
+      `transient error must remain retryable: ${transientError.message}`,
+    );
+    const retryable = retryableRuntimeRecoveryError([
+      { runtimeSessionId, dispatchId, outcome: "failed", error: transientError },
+    ]);
+    assert.ok(retryable !== null, `retryableRuntimeRecoveryError must keep transient error: ${transientError.message}`);
+  }
 });
 
 test("hundreds of preserved historical dispatches/*.jsonl stay O(1) across repeated adoptRuntimes calls and restart", async (t) => {

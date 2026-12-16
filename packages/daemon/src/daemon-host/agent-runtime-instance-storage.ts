@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -657,4 +658,54 @@ export function formatRuntimeInstanceShowSummary(
     ? `modelCatalog: ${modelCatalogReadiness.code ?? "ready"}${modelCatalogReadiness.hint ? ` · ${modelCatalogReadiness.hint}` : ""}\n`
     : "";
   return `${prefix}runtime-instance-show: ${instanceId}\ntier: ${instance.tier}\nmodels: ${instance.models.join(", ")}\navailableModels: ${instance.availableModels?.join(", ") ?? "(not probed)"}\ncredentialSource: ${instance.credentialSource}\nauth: ${authReadinessLabel(instance.authReadiness)}\npermissionMode: ${instance.permissionMode}\nmcpPolicy: ${instance.mcpPolicy ?? "unsupported"}${instance.quota ? `\nquota: ${formatSubscriptionQuotaSummary(instance.quota)}` : ""}`;
+}
+
+const RECLAIM_PERMISSION_RETRY_CODES = new Set<unknown>(["EACCES", "EPERM", "ENOTEMPTY"]);
+
+function relaxEntryPermissions(entry: string): void {
+  const stat = lstatSync(entry, { throwIfNoEntry: false });
+  if (!stat || stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    if ((stat.mode & 0o700) !== 0o700) chmodSync(entry, (stat.mode & 0o777) | 0o700);
+    for (const child of readdirSync(entry)) relaxEntryPermissions(path.join(entry, child));
+    return;
+  }
+  if (stat.isFile() && (stat.mode & 0o200) === 0) chmodSync(entry, (stat.mode & 0o777) | 0o200);
+}
+
+function attemptTempCleanup(operation: () => void): Error | null {
+  try {
+    operation();
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+/** Lists spawner-minted per-run session temp directory names across runtime instances. */
+export function listRuntimeTempSessionIdsInRoot(
+  instancesRoot: string,
+  configs: readonly Pick<RuntimeInstanceConfig, "instanceId" | "isolationState">[],
+  sessionPattern: RegExp,
+): string[] {
+  const runtimeSessionIds = new Set<string>();
+  for (const config of configs) {
+    for (const namespace of ["hooks", ...(config.isolationState === "enforced" ? ["tmp"] : [])]) {
+      const instanceTmpRoot = path.join(instancesRoot, config.instanceId, namespace);
+      if (!existsSync(instanceTmpRoot)) continue;
+      for (const entry of readdirSync(instanceTmpRoot, { withFileTypes: true }))
+        if (entry.isDirectory() && sessionPattern.test(entry.name)) runtimeSessionIds.add(entry.name);
+    }
+  }
+  return [...runtimeSessionIds].sort();
+}
+
+/** Retries temp-directory cleanup once after relaxing owner modes strictly inside `target` without following symlinks. */
+export function retryTempCleanupAfterRelaxingReadOnlyModes(target: string, operation: () => void): void {
+  const firstError = attemptTempCleanup(operation);
+  if (firstError === null) return;
+  const code = (firstError as { readonly code?: unknown }).code;
+  if (!RECLAIM_PERMISSION_RETRY_CODES.has(code)) throw firstError;
+  relaxEntryPermissions(target);
+  operation();
 }
