@@ -9,8 +9,9 @@ import type { PoolClient } from "pg";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
 // Match each reader's partial index exactly. Only provider lookups need v4 during backfill.
+const pendingRuntime = (version: 3 | 4) => `model='runtime-session' AND read_index_version<${version}`;
 const pendingProjection = (runtimeVersion: 3 | 4) =>
-  `(model='runtime-session' AND read_index_version<${runtimeVersion})
+  `(${pendingRuntime(runtimeVersion)})
     OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)`;
 
 /** Additive v5 expansion. Current and previous writers share these materialization triggers.
@@ -178,17 +179,34 @@ export async function assertPgReadIndexReady(
   client: PoolClient,
   scope: PgProjectionScope,
   model: string,
-  runtimeVersion: 3 | 4 = 3,
 ): Promise<void> {
-  // Other models keep version zero. A plain LIMIT can predict an early match and scan
-  // the whole table when the pending set is empty. Seek in the backfill index's order.
   const pending = await client.query(
     `SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-      AND model=$4 AND (${pendingProjection(runtimeVersion)}) ORDER BY owner_id,entity_id LIMIT 1`,
+      AND model=$4 AND ((model='runtime-session' AND read_index_version<3)
+        OR (model IN ('pin','lease-interval','relation-write') AND read_index_version=0)) LIMIT 1`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, model],
   );
   if (pending.rows.length)
     throw Object.assign(new Error(`Projection read-index backfill is pending for ${model}`), {
       code: "projection_pending",
     });
+}
+
+// Other models keep version zero. A plain LIMIT can predict an early match and scan
+// the entire table for an empty pending set. Seek in the backfill index's order.
+export async function pgRuntimeSessionIndexGate(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  version: 3 | 4,
+): Promise<void> {
+  const pending = await client.query(
+    `SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+      AND ${pendingRuntime(version)} ORDER BY owner_id,entity_id LIMIT 1`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch],
+  );
+  if (pending.rows.length) {
+    const error = new Error("Projection read-index backfill is pending for runtime-session");
+    Object.defineProperty(error, "code", { value: "projection_pending" });
+    throw error;
+  }
 }
