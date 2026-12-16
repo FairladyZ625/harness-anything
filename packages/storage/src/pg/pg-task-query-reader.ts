@@ -62,14 +62,15 @@ export function withStorageWriteRequestSync<T>(
       ? bindStorageWriteRequest(request)
       : { owner: activeStorageWriteRequest(), repoId: request.readRepoId, active: true };
   finishPgReads();
-  let succeeded = false;
+  let rollback = false;
   try {
-    const result = writeRequests.run(bound, operation);
-    succeeded = true;
-    return result;
+    return writeRequests.run(bound, operation);
+  } catch (error) {
+    rollback = true;
+    throw error;
   } finally {
     bound.active = false;
-    bound.session?.finish(!succeeded);
+    bound.session?.finish(rollback);
   }
 }
 
@@ -86,15 +87,16 @@ export async function withStorageWriteRequest<T>(
 ): Promise<T> {
   const bound = bindStorageWriteRequest(request, exclusiveRepoId);
   finishPgReads();
-  let succeeded = false;
+  let rollback = false;
   try {
-    const result = await writeRequests.run(bound, operation);
-    succeeded = true;
-    return result;
+    return await writeRequests.run(bound, operation);
+  } catch (error) {
+    rollback = true;
+    throw error;
   } finally {
     // Detached publication callbacks may inherit the async context, but no longer own this request.
     bound.active = false;
-    bound.session?.finish(!succeeded);
+    bound.session?.finish(rollback);
   }
 }
 

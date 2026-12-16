@@ -8,7 +8,11 @@ import { createPgTaskProjectionSource, type PgProjectionCut } from "./pg-task-so
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import { PG_TASK_QUERY_METHODS } from "./pg-task-query-contract.ts";
 import { createPgStorageBackend } from "./backend.ts";
-import { makePostgresTaskEventStore, type PostgresTaskEventStoreRequest } from "../postgres/pg-task-event-store.ts";
+import {
+  makePostgresTaskEventStore,
+  type PostgresTaskEventStoreRequest,
+  type PostgresTaskEventStoreResult,
+} from "../postgres/pg-task-event-store.ts";
 import type { CanonicalEventV1, LeaseV1 } from "@harness-anything/kernel";
 import { changePgLease } from "./pg-lease-cas.ts";
 import { initializePgTerminalMaterialization } from "./pg-query-model-materialize.ts";
@@ -110,7 +114,7 @@ function startWorker(
     sessionCut: PgProjectionCut | undefined,
     abortOnError = false;
   let ledger: ReturnType<typeof makePostgresTaskEventStore> | undefined;
-  let snapshotHead: ReturnType<NonNullable<typeof ledger>["execute"]> | undefined;
+  let snapshotHead: PostgresTaskEventStoreResult | undefined;
   let sessionEnd: ((rollback: boolean) => void) | undefined, sessionCompletion: Promise<boolean> | undefined;
   const pending = new Set<Promise<void>>();
   const requestOwners = new Set<NonNullable<PgQueryWorkerRequest["writeRequest"]>>();
@@ -441,12 +445,13 @@ function startWorker(
           throw new Error("canonical operations cannot run inside a projection read session");
         const backend = snapshotStore ? { eventStore: snapshotStore } : storage;
         const operation = () => backend.eventStore.execute(value);
-        const invoke = () => (options.canonical ? options.canonical(value, operation) : operation());
-        respond(
-          request.id,
-          input.state,
-          snapshotStore && value.operation === "head" ? await (snapshotHead ??= invoke()) : await invoke(),
-        );
+        const readHead = snapshotStore && value.operation === "head";
+        const result =
+          readHead && snapshotHead !== undefined
+            ? snapshotHead
+            : await (options.canonical ? options.canonical(value, operation) : operation());
+        if (readHead) snapshotHead = result;
+        respond(request.id, input.state, result);
         return;
       }
       const reading = request.op === "single" || request.op === "query",
