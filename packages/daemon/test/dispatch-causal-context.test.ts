@@ -33,6 +33,36 @@ function stub(overrides: Record<string, unknown> = {}): TaskProjection {
   const readIndex = projection.readTaskIndex;
   return {
     ...projection,
+    // The entity query includes the same incoming edges, and readDecisions hydrates
+    // owned claim relations in relation-id order on both stores.
+    readRelationQuery: (query) => {
+      const read = projection.readRelationQuery(query);
+      if (!query?.entity) return read;
+      const derives = projection.readTaskRelationsByTargets([query.entity], "derives");
+      return { ...derives, rows: [...read.rows, ...derives.rows] };
+    },
+    readDecisions: (ids, withBody) => {
+      const read = projection.readDecisions(ids, withBody);
+      return {
+        ...read,
+        decisions: read.decisions.map((decision) => ({
+          ...decision,
+          relations:
+            decision.relations ??
+            projection.readRelationQuery({ source: `decision/${decision.decisionId}` }).rows.map((edge) => ({
+              relation_id: edge.relationId,
+              source: edge.sourceRef,
+              target: edge.targetRef,
+              type: edge.relationType,
+              direction: edge.direction,
+              state: edge.state,
+              strength: edge.strength,
+              origin: edge.origin,
+              rationale: edge.rationale,
+            })),
+        })),
+      };
+    },
     readTaskIndex: (query) => {
       const read = readIndex(query);
       return {

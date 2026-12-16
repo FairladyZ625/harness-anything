@@ -202,6 +202,8 @@ export interface TaskProjection {
   readonly readForTaskContractMigration: (taskId: string) => TaskProjectionRead;
   readonly readTaskIdsForTaskContractMigration: () => readonly string[];
   readonly list: (query?: TaskProjectionListQuery) => TaskProjectionListRead;
+  /** The requested task and its visible parent chain at one cut. No descendants. */
+  readonly readTaskAncestorIndex?: (taskId: string) => ReturnType<TaskProjection["readTaskIndex"]>;
   readonly readTaskIndex: (
     query?: TaskProjectionListQuery,
   ) => import("./projection-reads.ts").TaskIndexProjectionRead & { readonly page: ProjectionPage | null };
@@ -264,6 +266,10 @@ export interface TaskProjection {
   readonly readDocumentBatch?: (paths: readonly string[]) => readonly DocumentProjectionRead[];
   /** Historical object-store read used by `ha doc show`; active projection reads stay worktree-scoped. */
   readonly readDocumentHistory?: (path: string) => DocumentProjectionRead;
+  /** Metadata including historical documents, in input order at one cut. */
+  readonly readDocumentMetadataBatch?: (
+    paths: readonly string[],
+  ) => readonly ReturnType<TaskProjection["readDocumentMetadata"]>[];
   readonly readDocumentMetadata: (path: string) => Omit<DocumentProjectionRead, "document"> & {
     readonly document: { readonly path: string; readonly workspaceRevision: number } | null;
   };
@@ -393,6 +399,10 @@ export interface TaskProjection {
     readonly watermark: number;
     readonly sourceRevision: number;
   };
+  /** One event witness per requested revision in input order at one cut. */
+  readonly readEventWitnessBatch?: (
+    revisions: readonly number[],
+  ) => readonly ReturnType<TaskProjection["readEventWitness"]>[];
   readonly readEventWitness: (
     revision: number,
   ) => Pick<CanonicalEventV1, "workspaceRevision" | "occurredAt" | "actor" | "source"> | null;

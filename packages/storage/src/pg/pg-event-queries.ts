@@ -15,6 +15,7 @@ import {
   validateStorageReadWindow,
 } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { assertPgEventReadIndexReady, pgDefaultEventSummaryGate } from "./pg-event-read-index-migration.ts";
+import { pinnedReadCut } from "./pg-read-savepoint.ts";
 import { assertPgProjectionSchemaVersion } from "./pg-projection-schema.ts";
 import type { AgentRuntimeEventV1, CanonicalEventV1 } from "@harness-anything/kernel";
 import { normalizeHistoricalEvent } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
@@ -330,23 +331,26 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
       claims,
       { isolationLevel: "repeatable read" },
     );
-  const readEventWitness: PgTaskProjectionSource["readEventWitness"] = (revision) =>
+  const readEventWitnessBatch: PgTaskProjectionSource["readEventWitnessBatch"] = (revisions) =>
     withPostgresTransaction(
       options.pool,
       async (client) => {
         const cut = await readCutInTransaction(client, claims, readers, repoId),
-          rows = await readEventRowsInTransaction(client, claims, readers, repoId, "revision = $6 AND revision <= $7", [
-            revision,
-            cut.watermark,
-          ]);
-        if (!rows[0]) return null;
-        const event = JSON.parse(rows[0].event_json) as CanonicalEventV1;
-        return {
-          workspaceRevision: event.workspaceRevision,
-          occurredAt: event.occurredAt,
-          actor: event.actor,
-          source: event.source,
-        };
+          rows = await readEventRowsInTransaction(
+            client,
+            claims,
+            readers,
+            repoId,
+            "revision = ANY($6::bigint[]) AND revision <= $7",
+            [[...new Set(revisions)], cut.watermark],
+          );
+        const witnesses = new Map(
+          rows.map(({ event_json }) => {
+            const { workspaceRevision, occurredAt, actor, source } = JSON.parse(event_json) as CanonicalEventV1;
+            return [workspaceRevision, { workspaceRevision, occurredAt, actor, source }] as const;
+          }),
+        );
+        return revisions.map((revision) => witnesses.get(revision) ?? null);
       },
       claims,
       { isolationLevel: "repeatable read" },
@@ -573,7 +577,8 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
     readRuntimeSessionEvents,
     readRuntimeSessionEventsByType,
     readEventList,
-    readEventWitness,
+    readEventWitness: async (revision: number) => (await readEventWitnessBatch([revision]))[0]!,
+    readEventWitnessBatch,
     readEventSummaries,
     readOperation,
     readTaskOperation,
@@ -648,6 +653,8 @@ export async function readCutInTransaction(
   readers: readonly string[],
   repoId: string,
 ): Promise<PgProjectionCut> {
+  const pinned = pinnedReadCut(client, claims, readers, repoId);
+  if (pinned) return pinned;
   const result = await client.query<{ watermark: string; schema_version: number }>(
     `SELECT watermark::text,schema_version FROM ha_projection_meta
      WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND projection_name = 'task/v1'`,

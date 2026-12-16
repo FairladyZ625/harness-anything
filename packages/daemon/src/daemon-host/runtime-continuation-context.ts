@@ -1,4 +1,5 @@
-import type { TaskProjection } from "@harness-anything/kernel";
+import { readLatestRuntimeArchive } from "@harness-anything/application/internal/queries/runtime-result-read.ts";
+import type { TaskProjection, TaskProjectionRead } from "@harness-anything/kernel";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import { scrubProviderValue } from "./dispatch-stream.ts";
@@ -58,43 +59,21 @@ export function latestRuntimeContinuationSeed(
   taskId: string,
   executionIds: readonly string[],
   excludeDispatchId: string | null = null,
-  knownPackagePath?: string | null,
+  taskRead?: TaskProjectionRead,
 ): RuntimeContinuationSeed | null {
-  // Raw read: the seed only needs the package path; it never consumes presentation status.
-  const packagePath =
-    knownPackagePath !== undefined ? knownPackagePath : projection.read(taskId, false, false).packagePath;
-  if (packagePath === null) return null;
-  const rows = [...new Set(executionIds)]
-    .flatMap((executionId) => projection.readRuntimeDispatchesByTaskExecution(taskId, executionId))
-    .filter(({ event }) => event.payload.dispatchId !== excludeDispatchId)
-    .sort((left, right) => left.event.occurredAt.localeCompare(right.event.occurredAt));
-  for (const row of [...rows].reverse()) {
-    const document = projection.readDocument(
-      `${packagePath}/artifacts/dispatches/${row.event.payload.dispatchId}.json`,
-    ).document;
-    if (document === null) continue;
-    const value: unknown = JSON.parse(document.body);
-    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-    const archive = value as {
-      readonly schema?: unknown;
-      readonly lastConclusion?: unknown;
-      readonly exitHead?: unknown;
-      readonly classification?: unknown;
-      readonly reason?: unknown;
-    };
-    if (archive.schema !== "runtime-dispatch/v1") continue;
-    return {
-      dispatchId: row.event.payload.dispatchId,
-      lastConclusion:
-        typeof archive.classification === "string"
-          ? `${archive.classification}: ${typeof archive.reason === "string" ? compactProgressText(archive.reason, 768) : "none recorded"}`
-          : typeof archive.lastConclusion === "string"
-            ? compactProgressText(archive.lastConclusion, 768)
-            : null,
-      exitHead: typeof archive.exitHead === "string" ? archive.exitHead : null,
-    };
-  }
-  return null;
+  const latest = readLatestRuntimeArchive(projection, taskId, executionIds, excludeDispatchId, taskRead);
+  if (latest === null) return null;
+  const { dispatchId, archive } = latest;
+  return {
+    dispatchId,
+    lastConclusion:
+      typeof archive.classification === "string"
+        ? `${archive.classification}: ${typeof archive.reason === "string" ? compactProgressText(archive.reason, 768) : "none recorded"}`
+        : typeof archive.lastConclusion === "string"
+          ? compactProgressText(archive.lastConclusion, 768)
+          : null,
+    exitHead: typeof archive.exitHead === "string" ? archive.exitHead : null,
+  };
 }
 
 /** A task worktree can be absent on an edge or for a task package; that is a measured unavailable value. */

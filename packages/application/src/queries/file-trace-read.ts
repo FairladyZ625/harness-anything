@@ -374,6 +374,7 @@ interface TraceGraph {
 
 /** The shared reverse walk for `ha trace` and dispatch injection: one Git process, bounded indexed reads. */
 function traceGraph(input: {
+  readonly cut?: ProjectionCut;
   readonly projection: TraceProjection;
   readonly paths: readonly string[];
   readonly maxCommits: number;
@@ -382,7 +383,7 @@ function traceGraph(input: {
   readonly sectionRows: number;
 }): TraceGraph {
   const { projection, paths, sectionRows } = input,
-    reads: ProjectionCut[] = [projection.readCut()];
+    reads: ProjectionCut[] = [input.cut ?? projection.readCut()];
   const history: GitHistoryOutcome =
     input.gitHistory === null
       ? { availability: "unavailable", reason: "git_worktree_unavailable", message: "No host Git history port." }
@@ -753,6 +754,7 @@ export interface PassiveTraceSelection {
  * (rejected whyNot first) and `maxFacts` live Facts. Rendering and the byte budget stay with the caller.
  */
 export function selectPassiveTraceContext(input: {
+  readonly cut?: ProjectionCut;
   readonly projection: TraceProjection;
   readonly planBody: string;
   readonly gitHistory: GitHistoryPort | null;
@@ -767,6 +769,7 @@ export function selectPassiveTraceContext(input: {
   if (paths.length === 0) return null;
   const graph = traceGraph({
     projection: input.projection,
+    cut: input.cut,
     paths,
     maxCommits: input.maxCommits ?? DEFAULT_TRACE_COMMITS * 2,
     gitHistory: input.gitHistory,

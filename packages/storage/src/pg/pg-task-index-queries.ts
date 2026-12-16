@@ -16,6 +16,7 @@ import { checkedPageLimit } from "./pg-query-page.ts";
 
 export type PgTaskIndexQueries = AsyncQueries<
   | "readTaskIndex"
+  | "readTaskAncestorIndex"
   | "readTaskChildCounts"
   | "readTaskStatuses"
   | "readTaskExists"
@@ -71,6 +72,7 @@ export async function readScopedTaskIds(
   scope: { readonly tenantId: string; readonly projectId: string; readonly policyEpoch: number },
   readers: readonly string[],
   rootTaskId: string,
+  ancestorsOnly = false,
 ): Promise<string[]> {
   const visible = `tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
     AND (cardinality($4::text[])=0 OR readers && $4::text[])`,
@@ -78,7 +80,10 @@ export async function readScopedTaskIds(
     AND (cardinality($4::text[])=0 OR child.readers && $4::text[])`,
     parentVisible = `parent.tenant_id=$1 AND parent.project_id=$2 AND parent.policy_epoch=$3
     AND (cardinality($4::text[])=0 OR parent.readers && $4::text[])`,
-    capabilities = getClientDialectCapabilities(client);
+    capabilities = getClientDialectCapabilities(client),
+    selection = ancestorsOnly
+      ? "SELECT task_id FROM ancestors"
+      : "SELECT task_id FROM descendants UNION SELECT task_id FROM ancestors";
   const result = await client.query<{ task_id: string }>(
     capabilities.supportsLateralJoin
       ? `WITH RECURSIVE descendants(task_id) AS (
@@ -92,7 +97,7 @@ export async function readScopedTaskIds(
              SELECT task_id,parent_task_id FROM ha_task_snapshots WHERE ${visible} AND task_id=child.parent_id OFFSET 0
            ) parent
          )
-         SELECT task_id FROM descendants UNION SELECT task_id FROM ancestors`
+         ${selection}`
       : `WITH RECURSIVE descendants(task_id) AS (
            SELECT task_id FROM ha_task_snapshots WHERE ${visible} AND task_id=$5
            UNION SELECT child.task_id FROM descendants parent
@@ -102,7 +107,7 @@ export async function readScopedTaskIds(
            UNION SELECT parent.task_id,parent.parent_task_id FROM ancestors child
              JOIN ha_task_snapshots parent ON ${parentVisible} AND parent.task_id=child.parent_id
          )
-         SELECT task_id FROM descendants UNION SELECT task_id FROM ancestors`,
+         ${selection}`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, readers, rootTaskId],
   );
   return result.rows.map(({ task_id }) => task_id);
@@ -200,7 +205,11 @@ export function pgTaskIndexQueries(
         );
         return Object.fromEntries(result.rows.map(({ parent_id, count }) => [parent_id, Number(count)]));
       }),
-    readTaskIndex: (query = {}) =>
+    readTaskAncestorIndex: (taskId) => taskIndex(true)({ scopeRootTaskId: taskId }),
+    readTaskIndex: taskIndex(false),
+  };
+  function taskIndex(ancestorsOnly: boolean): PgTaskIndexQueries["readTaskIndex"] {
+    return (query = {}) =>
       read(async (client) => {
         await assertPgTaskParentIndexReady(client, scope);
         const cut = await readCutInTransaction(client, scope, readers, options.repoId),
@@ -211,7 +220,7 @@ export function pgTaskIndexQueries(
             : "task_status";
         let scopedTaskIds: string[] | undefined;
         if (query.scopeRootTaskId !== undefined) {
-          scopedTaskIds = await readScopedTaskIds(client, scope, readers, query.scopeRootTaskId);
+          scopedTaskIds = await readScopedTaskIds(client, scope, readers, query.scopeRootTaskId, ancestorsOnly);
           values.push(scopedTaskIds);
           where.push(`task_id=ANY($${values.length}::text[])`);
         }
@@ -341,8 +350,8 @@ export function pgTaskIndexQueries(
           warnings: [],
           rows,
         } satisfies ReturnType<TaskProjectionQueries["readTaskIndex"]>;
-      }),
-  };
+      });
+  }
 }
 
 interface PgIndexAttribution {

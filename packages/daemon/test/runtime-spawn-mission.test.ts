@@ -169,7 +169,7 @@ test("continuation seed selects the newest archived dispatch across task executi
     ]),
     projection = {
       read: () => ({ packagePath: "tasks/task_x" }),
-      readRuntimeDispatchesByTaskExecution: (_taskId: string, executionId: string) => rows.get(executionId) ?? [],
+      readRuntimeDispatchesByTaskIds: () => [...rows.values()].flat().map(({ event }) => event),
       readDocument: (documentPath: string) => ({
         document: {
           body: JSON.stringify({
@@ -204,12 +204,10 @@ test("continuation seed selects the newest archived dispatch across task executi
 test("a malformed latest dispatch archive surfaces its parse error instead of falling back to older context", () => {
   const projection = {
     read: () => ({ packagePath: "tasks/task_x" }),
-    readRuntimeDispatchesByTaskExecution: () => [
+    readRuntimeDispatchesByTaskIds: () => [
       {
-        event: {
-          payload: { taskId: "task_x", executionId: "execution_x", dispatchId: "dispatch_0123456789abcdef01234567" },
-          occurredAt: "2026-10-22T00:00:00Z",
-        },
+        payload: { taskId: "task_x", executionId: "execution_x", dispatchId: "dispatch_0123456789abcdef01234567" },
+        occurredAt: "2026-10-22T00:00:00Z",
       },
     ],
     readDocument: () => ({ document: { body: "{" } }),

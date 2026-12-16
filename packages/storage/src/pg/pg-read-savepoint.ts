@@ -1,6 +1,33 @@
 import type { Pool, PoolClient, QueryResult } from "pg";
 import { borrowPostgresCommitWork } from "../postgres/transaction.ts";
 
+import type { PgProjectionCut } from "./pg-task-source.ts";
+import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
+
+interface PinnedReadCut {
+  readonly scope: PgProjectionScope;
+  readonly repoId: string;
+  readonly cut: PgProjectionCut;
+}
+
+// Only a borrowed savepoint wrapper can carry a pinned cut. Physical pool clients are reused
+// across transactions and must never carry a prior session's watermark or reader identity.
+const sessionCuts = new WeakMap<PoolClient, PinnedReadCut>();
+
+export function pinnedReadCut(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  readers: readonly string[],
+  repoId: string,
+) {
+  const session = sessionCuts.get(client);
+  if (!session || session.repoId !== repoId || session.scope !== scope) return undefined;
+  const allowed = session.scope.readers ?? [];
+  return allowed.length === readers.length && allowed.every((reader, i) => reader === readers[i])
+    ? session.cut
+    : undefined;
+}
+
 const clientLocks = new WeakMap<PoolClient, Promise<void>>();
 
 async function acquireClientLock(client: PoolClient): Promise<() => void> {
@@ -21,14 +48,17 @@ async function acquireClientLock(client: PoolClient): Promise<() => void> {
 }
 
 /** Adapt one physical snapshot to the projection source's transaction calls, serialized per client. */
-export function pgReadSessionPool(owner: () => PoolClient): Pool {
+export function pgReadSessionPool(owner: () => PoolClient, pinned?: () => PinnedReadCut | undefined): Pool {
   return {
     connect: async () => {
       const client = owner();
       const unlock = await acquireClientLock(client);
       try {
         const active = owner();
-        return borrowPostgresCommitWork(await borrowPgReadClient(active, unlock), active);
+        const borrowed = borrowPostgresCommitWork(await borrowPgReadClient(active, unlock), active);
+        const session = pinned?.();
+        if (session) sessionCuts.set(borrowed, session);
+        return borrowed;
       } catch (error) {
         unlock();
         throw error;

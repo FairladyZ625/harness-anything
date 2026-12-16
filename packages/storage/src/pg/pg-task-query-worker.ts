@@ -4,7 +4,7 @@ import { readCutInTransaction } from "./pg-event-queries.ts";
 import type { MessagePort } from "node:worker_threads";
 import type { Pool, PoolClient } from "pg";
 import { consumeKnownError } from "@harness-anything/kernel";
-import { createPgTaskProjectionSource } from "./pg-task-source.ts";
+import { createPgTaskProjectionSource, type PgProjectionCut } from "./pg-task-source.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import { PG_TASK_QUERY_METHODS } from "./pg-task-query-contract.ts";
 import { createPgStorageBackend } from "./backend.ts";
@@ -105,7 +105,8 @@ function startWorker(
   let blobStore: ReturnType<typeof createContentBlobStore> | undefined;
   let backend: ReturnType<typeof createPgStorageBackend>;
   let source: ReturnType<typeof createPgTaskProjectionSource> | null = null,
-    sessionClient: PoolClient | null = null;
+    sessionClient: PoolClient | null = null,
+    sessionCut: PgProjectionCut | undefined;
   let sessionEnd: ((rollback: boolean) => void) | undefined, sessionCompletion: Promise<boolean> | undefined;
   const pending = new Set<Promise<void>>();
   const requestOwners = new Set<NonNullable<PgQueryWorkerRequest["writeRequest"]>>();
@@ -176,10 +177,13 @@ function startWorker(
       );
     }
     source = createPgTaskProjectionSource({
-      pool: pgReadSessionPool(() => {
-        if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
-        return sessionClient;
-      }),
+      pool: pgReadSessionPool(
+        () => {
+          if (!sessionClient) throw new Error("PostgreSQL query requested outside a reader session");
+          return sessionClient;
+        },
+        () => sessionCut && { scope: input.scope, repoId: input.repoId, cut: sessionCut },
+      ),
       scope: input.scope,
       repoId: input.repoId,
       path: input.path,
@@ -439,13 +443,19 @@ function startWorker(
             sessionClient = client;
             client.on("error", fail);
             try {
-              await readCutInTransaction(client, input.scope, [...(input.scope.readers ?? [])], input.repoId);
+              sessionCut = await readCutInTransaction(
+                client,
+                input.scope,
+                [...(input.scope.readers ?? [])],
+                input.repoId,
+              );
               options.readSessions?.begin(client);
               begun.resolve();
               return await ending.promise;
             } finally {
               options.readSessions?.end(client);
               client.removeListener("error", fail);
+              sessionCut = undefined;
               sessionClient = null;
             }
           },

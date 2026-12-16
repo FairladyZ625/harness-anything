@@ -1,5 +1,4 @@
-import { readTaskAncestry } from "@harness-anything/application/internal/task-ancestry-read.ts";
-import { readTaskReadSet } from "@harness-anything/application/internal/task-read-set-service.ts";
+import { readTaskReadBasis } from "@harness-anything/application/internal/task-read-set-service.ts";
 import { planGoalSummary } from "@harness-anything/application/internal/queries/work-read.ts";
 export { planGoalSummary };
 import type { DecisionProjectionRow, TaskProjectionQueries, TaskProjectionRead } from "@harness-anything/kernel";
@@ -86,6 +85,7 @@ export function assembleTaskCausalContext(input: {
   readonly taskId: string;
   /** Caller-supplied raw task read on the same projection cut to avoid redundant `projection.read` hops. */
   readonly taskRead?: TaskProjectionRead;
+  readonly basis?: ReturnType<typeof readTaskReadBasis>;
   /**
    * Host read and local dispatch entries pass their Git port (or null without a source worktree) to
    * add the passive reverse trace of the task plan's code paths; the handoff store passes nothing
@@ -94,14 +94,9 @@ export function assembleTaskCausalContext(input: {
   readonly gitHistory?: GitHistoryPort | null;
 }): string | null {
   const { projection, taskId } = input,
-    ancestry = readTaskAncestry(projection, taskId),
-    readSet = readTaskReadSet(projection, taskId, ancestry),
+    { ancestry, readSet, derives } = input.basis ?? readTaskReadBasis(projection, taskId),
     ancestors = ancestry.rows,
-    reads: ProjectionCut[] = [
-      projection.readCut(),
-      ...ancestry.reads,
-      ...(input.taskRead === undefined ? [] : [input.taskRead]),
-    ];
+    reads: ProjectionCut[] = [readSet.projectionCut, ...(input.taskRead === undefined ? [] : [input.taskRead])];
   if (readSet.blocked) {
     throw Object.assign(new Error(readSet.blockedReasons.map((reason) => reason.detail).join(" ")), {
       code: "content_not_ready",
@@ -114,7 +109,7 @@ export function assembleTaskCausalContext(input: {
   for (const entry of readSet.entries) {
     if (entry.whyIncluded.source !== "ancestor") continue;
     const path = entry.locator!;
-    const plan = projection.readDocument(path);
+    const plan = ancestry.bodies?.get(path) ?? projection.readDocument(path);
     reads.push(plan);
     if (plan.document === null || plan.status !== "ready" || plan.watermark < plan.sourceRevision) {
       throw Object.assign(new Error(`Required ancestor plan is unavailable: ${path}`), { code: "content_not_ready" });
@@ -128,19 +123,17 @@ export function assembleTaskCausalContext(input: {
     });
   }
   const parent = ancestors[0] ?? null,
-    work = ancestors.find((row) => row.taskClass === "work") ?? ancestors.at(-1) ?? null,
-    derives = projection.readTaskRelationsByTargets([`task/${taskId}`], "derives");
-  reads.push(derives);
+    work = ancestors.find((row) => row.taskClass === "work") ?? ancestors.at(-1) ?? null;
   const derivingAnchor = new Map<string, string>(),
     decisionIds: string[] = [];
-  for (const edge of derives.rows) {
+  for (const edge of derives) {
     if (edge.state !== "active" || edge.direction !== "directed") continue;
     const anchor = /^decision\/([^/]+)\/([^/]+)$/u.exec(edge.sourceRef);
     if (anchor === null) continue;
     derivingAnchor.set(anchor[1]!, anchor[2]!);
     if (!decisionIds.includes(anchor[1]!)) decisionIds.push(anchor[1]!);
   }
-  const decisionRead = decisionIds.length === 0 ? null : projection.readDecisions(decisionIds);
+  const decisionRead = decisionIds.length === 0 ? null : projection.readDecisions(decisionIds, false);
   if (decisionRead !== null) reads.push(decisionRead);
   const decisions = new Map((decisionRead?.decisions ?? []).map((row) => [row.decisionId, row] as const)),
     factRefs: string[] = [];
@@ -153,15 +146,15 @@ export function assembleTaskCausalContext(input: {
     ].slice(0, MAX_EVIDENCE_ANCHORS);
     for (const claim of anchors) {
       if (factRefs.length >= MAX_FACTS) break;
-      const read = projection.readRelationQuery({
-        source: `decision/${decisionId}/${claim.id}`,
-        relationType: "evidenced-by",
-        state: "active",
-        limit: MAX_FACTS,
-      });
-      reads.push(read);
-      for (const edge of read.rows)
-        if (edge.targetRef.startsWith("fact/") && !factRefs.includes(edge.targetRef)) factRefs.push(edge.targetRef);
+      // Both stores hydrate decision relations in relation-id order. The old per-anchor
+      // page limit applied before deduplication, including non-fact targets.
+      const source = `decision/${decisionId}/${claim.id}`;
+      let count = 0;
+      for (const edge of decision.relations) {
+        if (edge.source !== source || edge.type !== "evidenced-by" || edge.state !== "active") continue;
+        if (edge.target.startsWith("fact/") && !factRefs.includes(edge.target)) factRefs.push(edge.target);
+        if (++count === MAX_FACTS) break;
+      }
     }
   }
   const factRead = factRefs.length === 0 ? null : projection.searchFacts({ refs: factRefs.slice(0, MAX_FACTS) });
@@ -173,24 +166,14 @@ export function assembleTaskCausalContext(input: {
   const workPlan = work === null ? undefined : inheritedPlans.get(`task/${work.taskId}`),
     workGoal = workPlan === undefined ? null : planGoalSummary(workPlan.body),
     effectiveStandingPolicies = listEffectiveStandingPolicies(projection, reads);
-  let cachedPlanBody: string | null | undefined,
-    cachedSelfPackagePath: string | null | undefined = ancestry.packagePath ?? input.taskRead?.packagePath ?? null;
-  const readSelfPlanBody = (): string | null => {
-    if (cachedPlanBody !== undefined) return cachedPlanBody;
-    if (cachedSelfPackagePath === null) {
-      const self = projection.readTaskIndex({ taskIds: [taskId] });
-      reads.push(self);
-      cachedSelfPackagePath = self.rows.find((row) => row.taskId === taskId)?.packagePath ?? null;
-    }
-    if (cachedSelfPackagePath === null || typeof projection.readDocument !== "function") {
-      cachedPlanBody = null;
-      return null;
-    }
-    const plan = projection.readDocument(`${cachedSelfPackagePath}/task_plan.md`);
-    reads.push(plan);
-    cachedPlanBody = plan.document?.body ?? null;
-    return cachedPlanBody;
-  };
+  const packagePath = ancestry.packagePath ?? input.taskRead?.packagePath,
+    path = packagePath == null ? null : `${packagePath}/task_plan.md`,
+    plan =
+      path && (input.gitHistory !== undefined || effectiveStandingPolicies.length > 0)
+        ? (ancestry.bodies?.get(path) ?? projection.readDocument(path))
+        : null;
+  if (plan) reads.push(plan);
+  const planBody = plan?.document?.body ?? null;
   const standingMatch =
     effectiveStandingPolicies.length === 0
       ? { kept: [] as DetailLine[], keptRefs: [] as string[], omitted: [] as string[] }
@@ -198,7 +181,7 @@ export function assembleTaskCausalContext(input: {
           projection,
           taskId,
           effectiveStandingPolicies,
-          readSelfPlanBody(),
+          planBody,
           [...(decisionRead?.decisions ?? [])],
           reads,
           input.taskRead,
@@ -213,7 +196,7 @@ export function assembleTaskCausalContext(input: {
           decisionIds.slice(0, MAX_DECISIONS),
           servedFactRefs,
           reads,
-          readSelfPlanBody(),
+          planBody,
         );
   requireSameProjectionCut("dispatch causal context", reads);
   if (
@@ -310,7 +293,7 @@ export function assembleTaskCausalContext(input: {
     ]),
   ];
   const deferredPolicyRefs = standingMatch.omitted.filter((ref) => !refs.includes(ref));
-  const authorization = decisionExecutionSurface(decisionRead?.decisions ?? [], derives.rows),
+  const authorization = decisionExecutionSurface(decisionRead?.decisions ?? [], derives),
     factsNote = servedFactRefs.length > 0 || (passive?.facts.length ?? 0) > 0 ? FACTS_NOTE : null;
   let remainingInlineBytes = 16 * 1024;
   const inherited = ancestors
@@ -411,6 +394,7 @@ function readPassiveTrace(
     taskId,
     planBody,
     gitHistory,
+    cut: reads[0],
     excludeDecisionIds: forwardDecisionIds,
     excludeFactRefs: forwardFactRefs,
     maxDecisions: MAX_TRACE_DECISIONS,

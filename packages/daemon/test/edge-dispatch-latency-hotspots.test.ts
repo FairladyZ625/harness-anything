@@ -15,6 +15,7 @@ import {
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instance-types.ts";
 import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-context.ts";
 import { createFleetWorkspacePreflightCache } from "../src/daemon-host/fleet-edge-git-preflight.ts";
+import { latestRuntimeContinuationSeed } from "../src/daemon-host/runtime-continuation-context.ts";
 import { readTaskRuntimeContext } from "../src/daemon-host/task-runtime-context-read.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -158,12 +159,10 @@ test("readTaskRuntimeContext calls projection.read at most once while preserving
           },
         };
       },
-      readRuntimeDispatchesByTaskExecution: () => [
+      readRuntimeDispatchesByTaskIds: () => [
         {
-          event: {
-            occurredAt: "2026-12-13T00:01:00.000Z",
-            payload: { dispatchId: "dispatch_prev" },
-          },
+          occurredAt: "2026-12-13T00:01:00.000Z",
+          payload: { executionId: "exe_prev", dispatchId: "dispatch_prev" },
         },
       ],
       getEntity: () => null,
@@ -203,6 +202,64 @@ test("readTaskRuntimeContext calls projection.read at most once while preserving
   } finally {
     removeTempRepository(root);
   }
+});
+
+test("missing archives use one fallback batch, preserving execution order on ties and rejecting cut drift", () => {
+  const event = (executionId: string, dispatchId: string) => ({
+    occurredAt: "2026-12-13T00:01:00.000Z",
+    payload: { executionId, dispatchId },
+  });
+  const seen: string[][] = [];
+  let revision = 7;
+  const projection = {
+    readRuntimeDispatchesByTaskIds: () => [
+      event("current", "valid"),
+      event("current", "missing"),
+      event("prior", "older"),
+      event("unrelated", "foreign"),
+    ],
+    readDocument: (path: string) => {
+      assert.match(path, /missing\.json$/u);
+      return { ...cut(), document: null };
+    },
+    readDocumentBatch: (paths: string[]) => {
+      seen.push(paths);
+      return paths.map(() => ({
+        ...cut(revision),
+        document: { body: JSON.stringify({ schema: "runtime-dispatch/v1" }) },
+      }));
+    },
+  } as unknown as TaskProjection;
+  const latest = () =>
+    latestRuntimeContinuationSeed(projection, "task_x", ["prior", "current", "prior"], null, makeTaskRead("task_x"));
+  assert.equal(latest()?.dispatchId, "valid");
+  assert.deepEqual(seen, [
+    ["tasks/task_x/artifacts/dispatches/valid.json", "tasks/task_x/artifacts/dispatches/older.json"],
+  ]);
+  revision++;
+  assert.throws(latest, /multiple event projection cuts/u);
+});
+
+test("a batched ancestor walk rejects cycles, invisible parents and plans at a different cut", () => {
+  const row = (taskId: string, parentTaskId: string | null) => ({
+    taskId,
+    parentTaskId,
+    packagePath: `tasks/${taskId}`,
+  });
+  const walk = (rows: ReturnType<typeof row>[]) =>
+    assembleTaskCausalContext({
+      taskId: "leaf",
+      projection: {
+        readTaskAncestorIndex: () => ({ ...cut(), rows }),
+        readRelationQuery: () => ({ ...cut(), rows: [] }),
+        readDocumentBatch: (paths: string[]) =>
+          paths.map((path, i) => ({ ...cut(7 + i), document: { path, workspaceRevision: 7 } })),
+      } as unknown as TaskProjection,
+    });
+  const leaf = row("leaf", "work");
+  assert.throws(() => walk([row("work", "leaf"), leaf]), /cycle at leaf/u);
+  assert.throws(() => walk([leaf]), /Required ancestor work is missing/u);
+  assert.throws(() => walk([row("work", null), leaf]), /multiple event projection cuts/u);
 });
 
 test("createFleetWorkspacePreflightCache dedupes within 60s, single-flights, invalidates on git mutation/error/expiry/clear", async () => {
