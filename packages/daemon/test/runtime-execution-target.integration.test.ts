@@ -968,12 +968,12 @@ const canonicalize = (target) => {
     return String(target);
   }
 };
-if (workerData?.shutdownGate && canonicalize(workerData?.cwd) !== ${JSON.stringify(repoRoot)}) {
+if (workerData?.shutdownGate) {
   Atomics.store(new Int32Array(workerData.shutdownGate), 2, 1);
   const NativeWorker = threads.Worker;
   threads.Worker = class extends NativeWorker {
     constructor(url, options = {}) {
-      const isMonitor = canonicalize(options.workerData?.cwd) === ${JSON.stringify(repoRoot)};
+      const isMonitor = options.name === "workspace-monitor";
       if (isMonitor) Atomics.store(new Int32Array(workerData.shutdownGate), 3, 1);
       super(url, options);
       if (isMonitor) {
@@ -983,7 +983,7 @@ if (workerData?.shutdownGate && canonicalize(workerData?.cwd) !== ${JSON.stringi
           Atomics.store(gate, 5, Atomics.load(new Int32Array(workerData.stopChurn), 1));
         });
         this.postMessage = (message, ...args) => {
-          if (message !== "close") return post(message, ...args);
+          if (message?.kind !== "close") return post(message, ...args);
           Atomics.store(gate, 0, 1);
           Atomics.notify(gate, 0);
           void Promise.resolve(Atomics.waitAsync(gate, 1, 0).value).then(() => post(message, ...args));
@@ -997,7 +997,7 @@ const nativeWatch = fs.watch;
 fs.watch = function(target, options, listener) {
   const watcher = nativeWatch.call(this, target, options, listener);
   if (canonicalize(target) === ${JSON.stringify(repoRoot)} && (options?.recursive || process.platform === "linux")) {
-    if (canonicalize(workerData?.cwd) === ${JSON.stringify(repoRoot)}) fs.writeFileSync(${JSON.stringify(watcherReady)}, "ready");
+    if (!workerData?.shutdownGate) fs.writeFileSync(${JSON.stringify(watcherReady)}, "ready");
     else parentPort.postMessage({ schema: "test-recursive-workspace-watch" });
   }
   return watcher;
