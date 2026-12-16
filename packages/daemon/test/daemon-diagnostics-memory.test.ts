@@ -258,6 +258,51 @@ test("closing memory ledger or worker observer makes subsequent sample() a safe 
   assert.doesNotThrow(() => nonRoot.sample());
 });
 
+interface CollectorResult {
+  readonly reply: { readonly status: string; readonly stack: readonly unknown[] };
+  readonly code: number;
+}
+
+function startCollectorRun(
+  stackWorkerUrl: URL,
+  workerStderr: string[],
+  label: string,
+): {
+  readonly collector: Worker;
+  readonly done: Promise<CollectorResult>;
+  readonly isSettled: () => boolean;
+} {
+  const collector = new Worker(stackWorkerUrl, { name: "stack-collector", stderr: true });
+  collector.stderr.setEncoding("utf8");
+  collector.stderr.on("data", (chunk: string) => {
+    workerStderr.push(chunk);
+  });
+  let settled = false;
+  let reply: { readonly status: string; readonly stack: readonly unknown[] } | undefined;
+  let workerError: unknown = null;
+  const done = new Promise<CollectorResult>((resolve, reject) => {
+    collector.on("message", (msg: { readonly status: string; readonly stack: readonly unknown[] }) => {
+      reply = msg;
+    });
+    collector.on("error", (err) => {
+      workerError = err;
+    });
+    collector.once("exit", (code) => {
+      settled = true;
+      if (workerError !== null) {
+        reject(workerError);
+        return;
+      }
+      if (reply === undefined) {
+        reject(new Error(`${label} exited with code=${code} before posting reply; stderr=${workerStderr.join("")}`));
+        return;
+      }
+      resolve({ reply, code });
+    });
+  });
+  return { collector, done, isSettled: () => settled };
+}
+
 test("stack-collector disconnects Inspector session and exits cleanly without terminate() on capture and cancel", async () => {
   const stackWorkerUrl = new URL("../src/daemon-host/daemon-stack-worker.ts", import.meta.url);
   const warnings: string[] = [];
@@ -266,26 +311,18 @@ test("stack-collector disconnects Inspector session and exits cleanly without te
   };
   process.on("warning", onWarning);
   try {
+    const workerStderr: string[] = [];
     for (const mode of ["capture", "cancel"] as const) {
-      const collector = new Worker(stackWorkerUrl, { name: "stack-collector" });
-      const exited = once(collector, "exit");
-      const messaged = once(collector, "message");
-      let settled = false;
-      const markSettled = () => {
-        settled = true;
-      };
-      void messaged.then(markSettled, markSettled);
-      void exited.then(markSettled, markSettled);
+      const { collector, done, isSettled } = startCollectorRun(stackWorkerUrl, workerStderr, `${mode} mode`);
       if (mode === "cancel") {
         collector.postMessage({ type: "cancel" });
       } else {
         // Keep lightweight JS turns active until Debugger.pause interrupts the main thread.
-        while (!settled) {
+        while (!isSettled()) {
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
       }
-      const [reply] = (await messaged) as [{ status: string; stack: unknown[] }];
-      const [code] = (await exited) as [number];
+      const { reply, code } = await done;
       assert.equal(code, 0, `${mode} mode expected clean exit code 0, got code=${code}`);
       if (mode === "cancel") {
         assert.equal(reply.status, "unavailable_before_deadline");
@@ -302,21 +339,18 @@ test("stack-collector disconnects Inspector session and exits cleanly without te
     };
     pump();
     try {
-      const workerStderr: string[] = [];
       for (const delayMs of [0, 10, 25, 35, 45]) {
-        const collector = new Worker(stackWorkerUrl, { name: "stack-collector", stderr: true });
-        collector.stderr.setEncoding("utf8");
-        collector.stderr.on("data", (chunk: string) => {
-          workerStderr.push(chunk);
-        });
-        const exited = once(collector, "exit");
-        const messaged = once(collector, "message");
+        const { collector, done } = startCollectorRun(stackWorkerUrl, workerStderr, `delay=${delayMs}ms`);
         const timer = setTimeout(() => {
           collector.postMessage({ type: "cancel" });
         }, delayMs);
-        const [reply] = (await messaged) as [{ status: string; stack: unknown[] }];
-        clearTimeout(timer);
-        const [code] = (await exited) as [number];
+        let reply: CollectorResult["reply"];
+        let code: number;
+        try {
+          ({ reply, code } = await done);
+        } finally {
+          clearTimeout(timer);
+        }
         assert.equal(code, 0, `delay=${delayMs}ms expected clean exit code 0, got code=${code}`);
         assert.ok(
           reply.status === "unavailable_before_deadline" ||

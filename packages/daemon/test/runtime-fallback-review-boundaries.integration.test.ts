@@ -62,7 +62,7 @@ import {
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { executionId, fixture, owner, taskId } from "./task-completion-review.fixture.ts";
 
-describe("runtime-fallback-boundaries-core", { concurrency: 2 }, () => {
+describe("runtime-fallback-boundaries-core", () => {
   test(
     "doc-only task review fallback on a symlinked authoredRoot preserves task-package cwd and completes review registration",
     { timeout: 120_000, skip: process.platform === "win32" ? "requires POSIX symlink semantics" : false },
@@ -1049,7 +1049,7 @@ describe("runtime-fallback-boundaries-core", { concurrency: 2 }, () => {
 });
 
 // Consolidated verbatim from packages/daemon/test/runtime-review-terminal-recovery.integration.test.ts
-describe("runtime-review-terminal-recovery", { concurrency: 2 }, () => {
+describe("runtime-review-terminal-recovery", () => {
   const reviewRecoveryTimeoutMs = process.platform === "win32" ? 120_000 : 20_000;
 
   for (const recovery of ["exit", "recorded-exit", "terminal"] as const) {

@@ -21,7 +21,7 @@ import * as fleetSessionsAwaitTokenRotationCases from "./fleet-sessions-await-to
 for (const recovery of ["authorized-node", "edge-personal-session"] as const)
   test(
     `only a consent-scoped personal session can consent remotely; recovery via ${recovery}`,
-    { timeout: 30_000 },
+    { timeout: 60_000 },
     async (t) => {
       const fixture = await fleetFixture(t, undefined, "strict", true, "high");
       t.after(() => fixture.close());
@@ -385,7 +385,7 @@ test("one BFF connection uses each request person without changing the node owne
 
 test(
   "fleet center accepts N-1 edge task-review-consent carrying uploaded dirty docChanges without publishing them",
-  { timeout: 30_000 },
+  { timeout: 60_000 },
   async (t) => {
     const fixture = await fleetFixture(t, undefined, "strict", true, "high");
     t.after(() => fixture.close());

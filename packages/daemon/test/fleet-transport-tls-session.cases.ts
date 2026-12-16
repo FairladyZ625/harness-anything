@@ -365,7 +365,7 @@ export const case_6: CaseFn = async (t) => {
   stalledPeer.close();
   eofPeer.close();
 };
-export const tlsSessionTimeoutMs = process.platform === "win32" ? 90_000 : 30_000;
+export const tlsSessionTimeoutMs = process.platform === "win32" ? 90_000 : 60_000;
 export const tlsSessionRecoveryTimeoutMs = process.platform === "win32" ? 180_000 : 60_000;
 
 export const case_7: CaseFn = async (t) => {

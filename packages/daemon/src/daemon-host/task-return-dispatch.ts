@@ -188,7 +188,13 @@ export function nodeReworkDispatchCandidate(
 /** The plain-principal view of a session binding: the loop acts on the principal's standing
  * authorization, never on the reviewer session's execution credential. */
 function principalBinding(binding: RepoCellBinding): RepoCellBinding {
-  return { ...binding, actor: { principal: binding.actor.principal, executor: null } };
+  const {
+    authorizationDecision: _staleAuth,
+    delegatedExecutionToken: _staleToken,
+    executionPrincipal: _staleExec,
+    ...rest
+  } = binding;
+  return { ...rest, actor: { principal: binding.actor.principal, executor: null } };
 }
 
 /**

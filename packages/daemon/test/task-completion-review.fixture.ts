@@ -1024,11 +1024,20 @@ export async function fixture(
       const pending = pendingProviders.at(-1)!;
       pending.output?.(`${JSON.stringify({ type: "thread.started", thread_id: "review-provider-session" })}\n`);
     },
-    waitForLaunches: (count: number) => {
+    waitForLaunches: (count: number, timeoutMs = 30_000) => {
       if (launches.length >= count) return Promise.resolve();
-      return new Promise<void>((resolve) => {
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          launchWaiters.delete(waiter);
+          reject(
+            new Error(
+              `waitForLaunches(${count}) timed out after ${timeoutMs}ms; observed ${launches.length} launch(es)`,
+            ),
+          );
+        }, timeoutMs);
         const waiter = () => {
           if (launches.length < count) return;
+          clearTimeout(timer);
           launchWaiters.delete(waiter);
           resolve();
         };
@@ -1095,15 +1104,22 @@ export async function fixture(
     },
     close: async () => {
       for (const pending of pendingProviders) pending.exit?.(1);
-      await cell.close();
-      for (const stop of runtimeStops) await stop();
-      // The shared realm outlives each disposable ledger. Its deterministic dispatch clients
-      // must not retain a prior fixture's execution identity after that ledger is removed.
-      for (const event of events())
-        if (event.type === "runtime_dispatch_requested")
-          policyTestRealm.keycloak.nodeClients.delete(`harness-execution-${event.payload.dispatchId}`);
-      await eventsReader?.drain();
-      removeTempRepository(root);
+      let closeError: unknown = null;
+      try {
+        await cell.close();
+      } catch (error) {
+        closeError = error;
+      } finally {
+        for (const stop of runtimeStops) await stop().catch(() => {});
+        // The shared realm outlives each disposable ledger. Its deterministic dispatch clients
+        // must not retain a prior fixture's execution identity after that ledger is removed.
+        for (const event of events())
+          if (event.type === "runtime_dispatch_requested")
+            policyTestRealm.keycloak.nodeClients.delete(`harness-execution-${event.payload.dispatchId}`);
+        await eventsReader?.drain().catch(() => {});
+        removeTempRepository(root);
+      }
+      if (closeError !== null) throw closeError;
     },
   };
 }
