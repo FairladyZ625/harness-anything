@@ -163,7 +163,10 @@ import { credentialPort } from "./agent-runtime-credential-port.ts";
 import { runtimeInstanceCredentialService } from "./runtime-instance-credentials.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { openRuntimeRecoveryWatch, runReplicaConfirmedRound } from "./runtime-recovery-watch.ts";
-import { applyFleetMirrorCutInWorker } from "./fleet-mirror-materialization-worker.ts";
+import {
+  applyFleetMirrorCutInWorker,
+  closeFleetMirrorMaterializationWorkers,
+} from "./fleet-mirror-materialization-worker.ts";
 import { openDecisionProviderService } from "./decision-provider.ts";
 import { openDecisionPointExecutorFactory } from "./decision-point-executor.ts";
 import { createNodeRetirement } from "./fleet/node-retirement.ts";
@@ -1488,6 +1491,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ["managed-rbac.stop", () => managedRbac.stop()],
         ["fleet-center-restore-retry.close", () => fleetCenterRestoreRetry ?? Promise.resolve()],
         ["lifecycle.close", () => lifecycle.close()],
+        ["fleet-mirror-workers.close", () => closeFleetMirrorMaterializationWorkers()],
         ["fleet-mirror-caches.close", async () => closeFleetMirrorCaches()],
         ["watermark-read-cache.clear", async () => watermarkReadCache.clear()],
       ]);
