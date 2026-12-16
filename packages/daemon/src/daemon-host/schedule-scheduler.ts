@@ -664,11 +664,10 @@ export function makeScheduleScheduler(input: {
                   } else if (decision.decision === "reap") {
                     let rawSettlement: Awaited<ReturnType<ScheduleTarget["execute"]>>;
                     try {
-                      rawSettlement = await target.execute({
-                        kind: "schedule-settle",
+                      rawSettlement = await executeCenterRecoverySettlement({
+                        target,
                         scheduleId: schedule.scheduleId,
                         claimFence: active.claimFence,
-                        outcome: "unknown",
                         endedAt: observedAt,
                         force: true,
                         detail: decision.detail,
@@ -730,11 +729,10 @@ export function makeScheduleScheduler(input: {
                 if (!(await cell.hasBuiltinExecutor(active.claimFence))) {
                   let rawSettlement: Awaited<ReturnType<ScheduleTarget["execute"]>>;
                   try {
-                    rawSettlement = await target.execute({
-                      kind: "schedule-settle",
+                    rawSettlement = await executeCenterRecoverySettlement({
+                      target,
                       scheduleId: schedule.scheduleId,
                       claimFence: active.claimFence,
-                      outcome: "unknown",
                       endedAt: observedAt,
                       detail: "In-process builtin executor absent after center restart; resume durable checkpoint.",
                       idempotencyKey: `builtin-recovery:${active.claimFence}`,
@@ -998,6 +996,27 @@ async function listSchedules(target: ScheduleTarget): Promise<readonly ScheduleL
   const schedules = parseScheduleListReceipt(receipt);
   if (!schedules) throw new Error("Schedule list receipt evidence is invalid.");
   return schedules;
+}
+
+function executeCenterRecoverySettlement(input: {
+  readonly target: ScheduleTarget;
+  readonly scheduleId: string;
+  readonly claimFence: string;
+  readonly endedAt: string;
+  readonly detail: string;
+  readonly idempotencyKey: string;
+  readonly force?: boolean;
+}): Promise<Readonly<Record<string, unknown>>> {
+  return input.target.execute({
+    kind: "schedule-settle",
+    scheduleId: input.scheduleId,
+    claimFence: input.claimFence,
+    outcome: "unknown",
+    endedAt: input.endedAt,
+    ...(input.force ? { force: true } : {}),
+    detail: input.detail,
+    idempotencyKey: input.idempotencyKey,
+  });
 }
 
 function evaluateSchedule(
