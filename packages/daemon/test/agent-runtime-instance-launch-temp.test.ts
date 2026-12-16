@@ -1,7 +1,17 @@
 // harness-test-tier: contract
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -207,29 +217,123 @@ test("a reclaim the filesystem refuses returns the failure instead of swallowing
       codex: {},
       auth: { mode: "api-key", credentialRef: "credential:v1:codex-reclaim-refused" },
     });
-    for (const session of [sessionA, sessionB]) {
-      await store.prepareLaunch("codex-reclaim-refused", {
-        cwd: "/workspace/repo",
-        prompt: session,
-        runtimeSessionId: session,
-      });
-    }
-    // A directory holding content and without write permission refuses recursive removal for
-    // its owner: the reclaim returns that refusal (the terminal body records it; the startup
-    // sweep retries) while the sibling session still reclaims normally.
+    store.create({
+      schemaVersion: 2,
+      instanceId: "codex-reclaim-sibling",
+      name: "Codex Reclaim Sibling",
+      kindId: "codex",
+      installationId: observed.installationId,
+      providerId: "openai",
+      models: ["gpt-5.6-sol"],
+      defaultModel: "gpt-5.6-sol",
+      enabled: true,
+      codex: {},
+      auth: { mode: "api-key", credentialRef: "credential:v1:codex-reclaim-sibling" },
+    });
+    await store.prepareLaunch("codex-reclaim-refused", {
+      cwd: "/workspace/repo",
+      prompt: sessionA,
+      runtimeSessionId: sessionA,
+    });
+    await store.prepareLaunch("codex-reclaim-sibling", {
+      cwd: "/workspace/repo",
+      prompt: sessionB,
+      runtimeSessionId: sessionB,
+    });
+    // Locking the parent tmp root (outside the per-session target) refuses directory unlink
+    // for its owner without allowing reclaim to chmod outside target: reclaim returns that
+    // refusal while the sibling instance's session still reclaims normally.
+    const lockedTmpParent = path.join(userRoot, "runtime-instances", "codex-reclaim-refused", "tmp");
     const lockedRoot = sessionTemp(userRoot, "codex-reclaim-refused", sessionA);
     mkdirSync(path.join(lockedRoot, "scratch"));
     writeFileSync(path.join(lockedRoot, "scratch", "payload.txt"), "one-off fixture");
-    chmodSync(lockedRoot, 0o500);
-    const refused = store.reclaimRuntimeTempDirectory("codex-reclaim-refused", sessionA);
-    assert.equal(refused instanceof Error, true);
-    assert.equal(typeof (refused as NodeJS.ErrnoException).message, "string");
-    assert.equal(existsSync(sessionTemp(userRoot, "codex-reclaim-refused", sessionA)), true);
-    assert.equal(store.reclaimRuntimeTempDirectory("codex-reclaim-refused", sessionB), null);
-    assert.equal(existsSync(sessionTemp(userRoot, "codex-reclaim-refused", sessionB)), false);
-    // Unlock for the cleanup below.
-    chmodSync(sessionTemp(userRoot, "codex-reclaim-refused", sessionA), 0o700);
+    chmodSync(lockedTmpParent, 0o500);
+    try {
+      const refused = store.reclaimRuntimeTempDirectory("codex-reclaim-refused", sessionA);
+      assert.equal(refused instanceof Error, true);
+      assert.equal(typeof (refused as NodeJS.ErrnoException).message, "string");
+      assert.equal(existsSync(sessionTemp(userRoot, "codex-reclaim-refused", sessionA)), true);
+      assert.equal(store.reclaimRuntimeTempDirectory("codex-reclaim-sibling", sessionB), null);
+      assert.equal(existsSync(sessionTemp(userRoot, "codex-reclaim-sibling", sessionB)), false);
+    } finally {
+      // Unlock for the cleanup below.
+      chmodSync(lockedTmpParent, 0o700);
+    }
   } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
+test("reclaim removes 0555/0444 read-only subtrees inside session temp without chmodding or deleting symlink targets", async () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-runtime-reclaim-readonly-"));
+  const outsideRoot = path.join(userRoot, "outside-target");
+  const outsideDir = path.join(outsideRoot, "readonly-dir");
+  const outsideFile = path.join(outsideRoot, "readonly-file.txt");
+  const outsideNestedFile = path.join(outsideDir, "nested.txt");
+  try {
+    const store = openRuntimeInstanceStore({
+      userRoot,
+      discover: () => [observed],
+      resolveCredential: () => "instance-secret",
+    });
+    store.create({
+      schemaVersion: 2,
+      instanceId: "codex-readonly",
+      name: "Codex ReadOnly",
+      kindId: "codex",
+      installationId: observed.installationId,
+      providerId: "openai",
+      models: ["gpt-5.6-sol"],
+      defaultModel: "gpt-5.6-sol",
+      enabled: true,
+      codex: {},
+      auth: { mode: "api-key", credentialRef: "credential:v1:codex-readonly" },
+    });
+    await store.prepareLaunch("codex-readonly", {
+      cwd: "/workspace/repo",
+      prompt: sessionA,
+      runtimeSessionId: sessionA,
+    });
+
+    // Outside read-only targets referenced only by symlinks inside session temp.
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(outsideFile, "outside-file-content");
+    writeFileSync(outsideNestedFile, "outside-nested-content");
+    chmodSync(outsideFile, 0o444);
+    chmodSync(outsideNestedFile, 0o444);
+    chmodSync(outsideDir, 0o555);
+
+    // Real read-only subdirectories and files inside the per-session temp directory.
+    const sessionRoot = sessionTemp(userRoot, "codex-readonly", sessionA);
+    const readonlySubdir = path.join(sessionRoot, "lab-sync-EKrpOT", "workspace", "oss");
+    const readonlyLeaf = path.join(readonlySubdir, "readonly.txt");
+    mkdirSync(readonlySubdir, { recursive: true });
+    writeFileSync(readonlyLeaf, "read-only artifact");
+    symlinkSync(outsideFile, path.join(sessionRoot, "outside-file-link"));
+    symlinkSync(outsideDir, path.join(sessionRoot, "outside-dir-link"));
+    chmodSync(readonlyLeaf, 0o444);
+    chmodSync(readonlySubdir, 0o555);
+    chmodSync(path.dirname(readonlySubdir), 0o555);
+
+    const result = store.reclaimRuntimeTempDirectory("codex-readonly", sessionA);
+    assert.equal(result, null, "reclaim must succeed on read-only 0555/0444 subtrees inside session temp");
+    assert.equal(existsSync(sessionRoot), false, "session temp directory must be completely removed");
+
+    // Negative control: symlink targets outside the session temp dir must remain untouched.
+    assert.equal(existsSync(outsideFile), true, "outside symlinked file must not be deleted");
+    assert.equal(readFileSync(outsideFile, "utf8"), "outside-file-content");
+    assert.equal(existsSync(outsideDir), true, "outside symlinked directory must not be deleted");
+    assert.equal(existsSync(outsideNestedFile), true, "file inside outside symlinked dir must not be deleted");
+    assert.equal(readFileSync(outsideNestedFile, "utf8"), "outside-nested-content");
+    if (process.platform !== "win32") {
+      assert.equal(lstatSync(outsideFile).mode & 0o777, 0o444, "outside symlinked file mode must not be relaxed");
+      assert.equal(lstatSync(outsideDir).mode & 0o777, 0o555, "outside symlinked dir mode must not be relaxed");
+      assert.equal(lstatSync(outsideNestedFile).mode & 0o777, 0o444, "outside nested file mode must not be relaxed");
+    }
+  } finally {
+    if (existsSync(outsideDir)) chmodSync(outsideDir, 0o700);
+    if (existsSync(outsideNestedFile)) chmodSync(outsideNestedFile, 0o600);
+    if (existsSync(outsideFile)) chmodSync(outsideFile, 0o600);
     removeTempRepository(userRoot);
   }
 });
@@ -269,7 +373,25 @@ test("the settled-session sweep reclaims only settled per-run directories it own
       codex: {},
       auth: { mode: "subscription" },
     });
-    for (const session of [sessionA, sessionB, sessionC, sessionD]) {
+    store.create({
+      schemaVersion: 2,
+      instanceId: "codex-sweep-locked",
+      name: "Codex Sweep Locked",
+      kindId: "codex",
+      installationId: observed.installationId,
+      providerId: "openai",
+      models: ["gpt-5.6-sol"],
+      defaultModel: "gpt-5.6-sol",
+      enabled: true,
+      codex: {},
+      auth: { mode: "api-key", credentialRef: "credential:v1:codex-sweep-locked" },
+    });
+    await store.prepareLaunch("codex-sweep-locked", {
+      cwd: "/workspace/repo",
+      prompt: sessionA,
+      runtimeSessionId: sessionA,
+    });
+    for (const session of [sessionB, sessionC, sessionD]) {
       await store.prepareLaunch("codex-sweep", {
         cwd: "/workspace/repo",
         prompt: session,
@@ -283,31 +405,35 @@ test("the settled-session sweep reclaims only settled per-run directories it own
     const sweepTmpRoot = path.join(userRoot, "runtime-instances", "codex-sweep", "tmp");
     mkdirSync(path.join(sweepTmpRoot, "operator-notes"));
     writeFileSync(path.join(sweepTmpRoot, "runtime_ffffffffffffffffffffffff"), "a file, not a session directory\n");
-    // sessionA: settled but locked (the failure the sweep retries every start); sessionB:
-    // still live; sessionC: settled; sessionD: settled.
-    const lockedRoot = sessionTemp(userRoot, "codex-sweep", sessionA);
+    // sessionA: settled but parent tmp root is locked (cannot unlink without chmodding outside target);
+    // sessionB: still live; sessionC: settled; sessionD: settled.
+    const lockedTmpParent = path.join(userRoot, "runtime-instances", "codex-sweep-locked", "tmp");
+    const lockedRoot = sessionTemp(userRoot, "codex-sweep-locked", sessionA);
     mkdirSync(path.join(lockedRoot, "scratch"));
     writeFileSync(path.join(lockedRoot, "scratch", "payload.txt"), "one-off fixture");
-    chmodSync(lockedRoot, 0o500);
-    assert.deepEqual(
-      store.listRuntimeTempSessionIds(),
-      [sessionA, sessionB, sessionC, sessionD].sort(),
-      "the sweep enumerates only spawner-minted session directories in enforced instances",
-    );
-    const failures = store.reclaimSettledRuntimeTempDirectories([sessionA, sessionC, sessionD]);
-    assert.deepEqual(
-      failures.map((failure) => [failure.instanceId, failure.runtimeSessionId]),
-      [["codex-sweep", sessionA]],
-    );
-    assert.equal(failures[0]?.error instanceof Error, true);
-    assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionA)), true, "locked directory stays");
-    assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionB)), true, "live session stays");
-    assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionC)), false, "settled session reclaimed");
-    assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionD)), false, "settled session reclaimed");
-    assert.equal(existsSync(operatorSession), true, "another instance's directories stay");
-    assert.equal(existsSync(path.join(sweepTmpRoot, "operator-notes")), true, "non-session entries stay");
-    // Unlock for the cleanup below.
-    chmodSync(sessionTemp(userRoot, "codex-sweep", sessionA), 0o700);
+    chmodSync(lockedTmpParent, 0o500);
+    try {
+      assert.deepEqual(
+        store.listRuntimeTempSessionIds(),
+        [sessionA, sessionB, sessionC, sessionD].sort(),
+        "the sweep enumerates only spawner-minted session directories in enforced instances",
+      );
+      const failures = store.reclaimSettledRuntimeTempDirectories([sessionA, sessionC, sessionD]);
+      assert.deepEqual(
+        failures.map((failure) => [failure.instanceId, failure.runtimeSessionId]),
+        [["codex-sweep-locked", sessionA]],
+      );
+      assert.equal(failures[0]?.error instanceof Error, true);
+      assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep-locked", sessionA)), true, "locked directory stays");
+      assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionB)), true, "live session stays");
+      assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionC)), false, "settled session reclaimed");
+      assert.equal(existsSync(sessionTemp(userRoot, "codex-sweep", sessionD)), false, "settled session reclaimed");
+      assert.equal(existsSync(operatorSession), true, "another instance's directories stay");
+      assert.equal(existsSync(path.join(sweepTmpRoot, "operator-notes")), true, "non-session entries stay");
+    } finally {
+      // Unlock for the cleanup below.
+      chmodSync(lockedTmpParent, 0o700);
+    }
   } finally {
     removeTempRepository(userRoot);
   }

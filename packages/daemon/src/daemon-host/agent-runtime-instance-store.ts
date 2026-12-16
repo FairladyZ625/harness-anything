@@ -53,6 +53,7 @@ import {
   formatRuntimeInstanceListSummary,
   formatRuntimeInstanceShowSummary,
   installationEntryMatches,
+  listRuntimeTempSessionIdsInRoot,
   migrateLegacyInstallationIdentities,
   missingInstallationHint,
   providerAuthFile,
@@ -60,6 +61,7 @@ import {
   publicConfig,
   readRecordedInstallationsFile,
   requireWitnessedInstallation,
+  retryTempCleanupAfterRelaxingReadOnlyModes,
   runtimeBaseUrl,
   runtimeInstanceKindConfig,
   sharedProviderDirectory,
@@ -1722,10 +1724,13 @@ export function openRuntimeInstanceStore(input: {
     if (!config) return null;
     try {
       for (const namespace of ["hooks", ...(config.isolationState === "enforced" ? ["tmp"] : [])]) {
-        /* @gate-identity non-state/environment-io.53e36032a7e7b1b3 */
-        rmSync(path.join(instancesRoot, config.instanceId, namespace, runtimeSessionId), {
-          recursive: true,
-          force: true,
+        const target = path.join(instancesRoot, config.instanceId, namespace, runtimeSessionId);
+        retryTempCleanupAfterRelaxingReadOnlyModes(target, () => {
+          /* @gate-identity non-state/environment-io.53e36032a7e7b1b3 */
+          rmSync(path.join(instancesRoot, config.instanceId, namespace, runtimeSessionId), {
+            recursive: true,
+            force: true,
+          });
         });
       }
       return null;
@@ -1738,16 +1743,7 @@ export function openRuntimeInstanceStore(input: {
   /** Names the local per-run temp directories. The startup sweep point-reads these names so
    *  its cost follows local directories instead of every session the repository ever ran. */
   function listRuntimeTempSessionIds(): string[] {
-    const runtimeSessionIds = new Set<string>();
-    for (const config of read()) {
-      for (const namespace of ["hooks", ...(config.isolationState === "enforced" ? ["tmp"] : [])]) {
-        const instanceTmpRoot = path.join(instancesRoot, config.instanceId, namespace);
-        if (!existsSync(instanceTmpRoot)) continue;
-        for (const entry of readdirSync(instanceTmpRoot, { withFileTypes: true }))
-          if (entry.isDirectory() && runtimeTempSessionPattern.test(entry.name)) runtimeSessionIds.add(entry.name);
-      }
-    }
-    return [...runtimeSessionIds].sort();
+    return listRuntimeTempSessionIdsInRoot(instancesRoot, read(), runtimeTempSessionPattern);
   }
 
   /** Reclaims only directories named by the caller's repository-scoped terminal session set.

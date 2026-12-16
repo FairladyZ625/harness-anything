@@ -686,6 +686,6 @@ test("fallback refuses a local stream plan when the canonical schedule is missin
       dispatchId: replayDispatchId,
       launch: async () => assert.fail("local plan cannot launch"),
     }),
-    { code: "runtime_event_missing" },
+    { code: "runtime_fallback_schedule_missing" },
   );
 });

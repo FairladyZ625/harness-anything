@@ -716,7 +716,8 @@ export async function scheduleFallbackContinuation(args: {
   // Replay durable exhaustion bytes first; only an exhausted terminal can close a waiting_backoff group.
   if (isExhaustedDispatchTerminal(stream.terminalOutcome) && (await publishTerminal(stream.terminalOutcome!))) return;
   const plan = lifecycle.successor.schedule;
-  if (!plan) throw runtimeSpawnError("runtime_event_missing", `Fallback ${args.dispatchId} has no schedule data.`);
+  if (!plan)
+    throw runtimeSpawnError("runtime_fallback_schedule_missing", `Fallback ${args.dispatchId} has no schedule data.`);
   const notBeforeMs = Date.parse(plan.notBeforeAt);
   const signal = context.closeSignal;
   if (signal?.aborted) return;
