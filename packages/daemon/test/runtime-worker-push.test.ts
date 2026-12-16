@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -828,6 +828,29 @@ test("the task-push entry supplies the dispatching person to the missing-identit
     else process.env.GIT_CONFIG_SYSTEM = previousSystem;
   }
   assert.equal(refExists(bare, "refs/heads/task_push_person"), true, "the fallback identity was accepted");
+});
+
+test("golden bare and canonical templates disable git background maintenance and contain no lock files", (context) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-golden-config-")),
+    bare = path.join(root, "remote.git"),
+    canonical = path.join(root, "project");
+  context.after(() => removeTempRepository(root));
+  cloneGoldenBareAndRepo(bare, canonical);
+  for (const repoDir of [bare, canonical]) {
+    assert.equal(git(repoDir, "config", "--get", "gc.auto").trim(), "0");
+    assert.equal(git(repoDir, "config", "--get", "maintenance.auto").trim(), "false");
+  }
+  const collectLockFiles = (dir: string): string[] => {
+    const found: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) found.push(...collectLockFiles(full));
+      else if (entry.isFile() && entry.name.endsWith(".lock")) found.push(full);
+    }
+    return found;
+  };
+  assert.deepEqual(collectLockFiles(bare), []);
+  assert.deepEqual(collectLockFiles(path.join(canonical, ".git")), []);
 });
 
 function git(root, ...args) {
