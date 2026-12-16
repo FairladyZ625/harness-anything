@@ -317,3 +317,59 @@ test("hibernating writer ignores late closed status during drain and retains att
   assert.equal(created.length, 2);
   await supervisor.close();
 });
+
+test("settlePendingMaterialization skips cold-starting a cleanly hibernated writer, but still wakes when degraded or live", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = new Writer(),
+    second = new Writer();
+  const { supervisor, created } = await open(first, [second]);
+
+  // 1. Live writer forwards settlePendingMaterialization normally.
+  assert.equal(await supervisor.request("settlePendingMaterialization", "live-check"), "live-check");
+  assert.equal(first.writes.length, 1);
+  assert.equal(first.writes[0]!.method, "settlePendingMaterialization");
+
+  // Publish clean materialization health and let writer hibernate.
+  first.emit("message", {
+    schema: "harness-repo-writer-status/v1",
+    kind: "status",
+    status: { ...input, state: "attached", generation: 1, queueDepth: 0, materialization: { state: "ok" } },
+  });
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  await turn();
+  assert.equal(first.terminated, 1);
+  assert.equal(created.length, 1);
+
+  // 2. Cleanly hibernated writer answers settlePendingMaterialization as a no-op without spawning.
+  assert.equal(await supervisor.request("settlePendingMaterialization", "fleet center close"), undefined);
+  assert.equal(created.length, 1, "clean hibernated writer must not cold-start for settlePendingMaterialization");
+
+  // 3. Negative control: degraded materialization health on a hibernated writer MUST still wake a fresh writer.
+  const degradedOld = new Writer(),
+    degradedNext = new Writer();
+  const degraded = await open(degradedOld, [degradedNext]);
+  degradedOld.emit("message", {
+    schema: "harness-repo-writer-status/v1",
+    kind: "status",
+    status: {
+      ...input,
+      state: "attached",
+      generation: 1,
+      queueDepth: 0,
+      materialization: { state: "degraded", pendingCount: 1 },
+    },
+  });
+  t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
+  await turn();
+  assert.equal(degradedOld.terminated, 1);
+  assert.equal(
+    await degraded.supervisor.request("settlePendingMaterialization", "recover-degraded"),
+    "recover-degraded",
+  );
+  assert.equal(degraded.created.length, 2, "degraded materialization must wake a writer to settle");
+  assert.equal(degradedNext.writes.length, 1);
+  assert.equal(degradedNext.writes[0]!.method, "settlePendingMaterialization");
+
+  await supervisor.close();
+  await degraded.supervisor.close();
+});

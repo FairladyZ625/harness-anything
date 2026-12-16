@@ -640,6 +640,29 @@ describe("schedule-builtin-executor", () => {
           },
         );
         assert.equal(nonOwner.code, "authentication_required", JSON.stringify(nonOwner));
+
+        // Positive control: once an authorized local operator signs in, the daemon settles the
+        // orphaned builtin activeRun cleanly via hostBinding instead of failing with authorization_denied.
+        await host.close();
+        host = undefined;
+        signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
+        host = await openDaemonHost({ daemonId: "orphan-builtin-test", userRoot });
+        await host.attachmentsSettled();
+        const ownerAuth = {
+          transportKind: "unix-socket" as const,
+          unixSocketOwnerBoundary: {
+            ownerUid: process.getuid?.() ?? 0,
+            source: "unix-socket-filesystem-owner-boundary" as const,
+          },
+        };
+        const shown = (await host.run(
+          repoId,
+          { kind: "schedule-show", scheduleId: builtinLedgerBackupScheduleId },
+          ownerAuth,
+        )) as { readonly schedule?: ScheduleV1 };
+        const settledSchedule = shown.schedule;
+        assert.equal(settledSchedule?.status.activeRun, null, "signed-in daemon must clear orphaned builtin activeRun");
+        assert.equal(settledSchedule?.status.lastRun?.outcome, "unknown");
       } finally {
         await cell?.close();
         await host?.close();

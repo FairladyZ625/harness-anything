@@ -82,8 +82,8 @@ export async function restoreSavedFleetCenter(
         storage: input.storage,
         buildDraining: input.buildDraining,
         onDeliverySettled: input.onRepoStatusChange,
-        onNodeDisconnected: () => {
-          void hostContext.scheduleScheduler.refresh().catch(consumeKnownError);
+        onNodeDisconnected: (nodeId) => {
+          void hostContext.scheduleScheduler.notifyNodeDisconnected(nodeId).catch(consumeKnownError);
           triggerCenterReviewFallback?.("fleet-node-disconnected");
         },
         recordTraffic: input.recordTraffic,

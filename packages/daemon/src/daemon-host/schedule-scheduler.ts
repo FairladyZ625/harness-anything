@@ -201,22 +201,44 @@ export function makeScheduleScheduler(input: {
     await refresh();
   };
 
-  const refresh = (repoId?: string): Promise<void> => {
+  const refresh = (repoId?: string, options?: { readonly preserveRejections?: boolean }): Promise<void> => {
+    const preserveRejections = options?.preserveRejections === true;
     // Explicit invalidations supersede the retry clock. Timer retries keep their own streak.
     if (repoId === undefined) {
       retryAt.clear();
-      builtinRecoveryRejected.clear();
-      orphanReapRejected.clear();
+      if (!preserveRejections) {
+        builtinRecoveryRejected.clear();
+        orphanReapRejected.clear();
+      }
       for (const cell of input.cells.values()) WeakMap.prototype.delete.call(delayed, cell);
     } else {
       mapDelete.call(retryAt, repoId);
-      for (const key of builtinRecoveryRejected)
-        if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
-      for (const key of orphanReapRejected) if (key.startsWith(`${repoId}:`)) setDelete.call(orphanReapRejected, key);
+      if (!preserveRejections) {
+        for (const key of builtinRecoveryRejected)
+          if (key.startsWith(`${repoId}:`)) setDelete.call(builtinRecoveryRejected, key);
+        for (const key of orphanReapRejected) if (key.startsWith(`${repoId}:`)) setDelete.call(orphanReapRejected, key);
+      }
       const cell = input.cells.get(repoId);
       if (cell) WeakMap.prototype.delete.call(delayed, cell);
     }
     return enqueueWork("refresh", repoId === undefined ? "all" : [repoId]);
+  };
+
+  const notifyNodeDisconnected = (nodeId: string): Promise<void> => {
+    if (!started || closed) return Promise.resolve();
+    const affected: string[] = [];
+    for (const [repoId, cell] of input.cells) {
+      const { mode, state } = cell.status();
+      if (state !== "attached" || mode === "remote-edge") continue;
+      const cached = repoStates.get(repoId);
+      if (!cached || cached.pending || cachedReferencesNode(cached, nodeId)) {
+        affected.push(repoId);
+        mapDelete.call(retryAt, repoId);
+        WeakMap.prototype.delete.call(delayed, cell);
+      }
+    }
+    if (affected.length === 0) return Promise.resolve();
+    return enqueueWork("refresh", affected);
   };
 
   const close = (): Promise<void> => {
@@ -946,7 +968,15 @@ export function makeScheduleScheduler(input: {
     };
   }
 
-  return { start, refresh, close };
+  return { start, refresh, notifyNodeDisconnected, close };
+}
+
+function cachedReferencesNode(cached: CachedRepoScheduleState, nodeId: string): boolean {
+  return cached.schedules.some((schedule) => {
+    if (schedule.state === "invalid") return false;
+    const active = schedule.status.activeRun as ScheduleActiveRunV1 | null;
+    return active?.nodeId === nodeId || schedule.assignedNodeId === nodeId;
+  });
 }
 
 const readDeadline = cellCodedError("projection_pending", "Schedule read deferred");

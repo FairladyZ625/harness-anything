@@ -50,7 +50,8 @@ interface PooledMaterializationWorker {
 
 const setDelete = Set.prototype.delete;
 const materializationWorkerConcurrency = daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationConcurrency;
-const materializationWorkerIdleMs = daemonRuntimePolicy.defaultValue.daemon.shutdownDeadlineMs;
+export const MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS =
+  daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationIdleTimeoutMs;
 const materializationWorkerUrl = new URL(
   `./fleet-mirror-materialization-worker${path.extname(import.meta.filename)}`,
   import.meta.url,
@@ -80,7 +81,7 @@ export function createFleetMirrorMaterializationWorkerPool(
 ) {
   const pooled = options.pooled !== false;
   const concurrency = Math.max(1, options.concurrency ?? materializationWorkerConcurrency);
-  const idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? materializationWorkerIdleMs);
+  const idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS);
   const spawnWorker = options.spawnWorker ?? Worker;
   const pool: PooledMaterializationWorker[] = [];
   const inFlight = new Set<{ readonly generation: number; readonly settled: Promise<void> }>();

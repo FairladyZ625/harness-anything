@@ -87,6 +87,8 @@ function createRestoreFixture(options?: { readonly registerRepo?: boolean }) {
   let restoreFailed = false;
   let closing = false;
 
+  const disconnectedNodes: string[] = [];
+  let unscopedRefreshCalls = 0;
   const hostContext = {
     input: {
       userRoot,
@@ -122,7 +124,12 @@ function createRestoreFixture(options?: { readonly registerRepo?: boolean }) {
       throw new Error("unused");
     },
     scheduleScheduler: {
-      refresh: async () => undefined,
+      refresh: async () => {
+        unscopedRefreshCalls += 1;
+      },
+      notifyNodeDisconnected: async (nodeId: string) => {
+        disconnectedNodes.push(nodeId);
+      },
     },
     get fleetCenter() {
       return fleetCenter;
@@ -145,6 +152,8 @@ function createRestoreFixture(options?: { readonly registerRepo?: boolean }) {
     root,
     records,
     resumedPorts,
+    disconnectedNodes,
+    unscopedRefreshCalls: () => unscopedRefreshCalls,
     closeController,
     hostContext: hostContext as unknown as DaemonHostApiContext,
     markRestoreFailed: (value: boolean) => {
@@ -398,4 +407,26 @@ test("retry stops without overwriting when hostContext.fleetCenter is set extern
   assert.deepEqual(duplicateOutcome, { restoreFailed: false });
   assert.equal(racing.hostContext.fleetCenter, racingExternal);
   assert.equal(closedDuplicate, true);
+});
+
+test("restored fleet center routes onNodeDisconnected to notifyNodeDisconnected without unscoped refresh", async (t) => {
+  const f = createRestoreFixture();
+  t.after(() => removeTempRepository(f.root));
+
+  let capturedOnNodeDisconnected: ((nodeId: string) => void) | undefined;
+  const outcome = await restoreSavedFleetCenter(f.hostContext, () => undefined, {
+    prepareAdmission: async (request) => {
+      capturedOnNodeDisconnected = request.onNodeDisconnected;
+      return f.prepareStub();
+    },
+    startAdmission: async () => ({
+      center: makeFakeCenter(9645),
+      stateRoot: path.join(f.root, "user", "fleet"),
+    }),
+  });
+  assert.deepEqual(outcome, { restoreFailed: false });
+  assert.equal(typeof capturedOnNodeDisconnected, "function");
+  capturedOnNodeDisconnected!("edge-node-42");
+  assert.deepEqual(f.disconnectedNodes, ["edge-node-42"]);
+  assert.equal(f.unscopedRefreshCalls(), 0, "node disconnect must not trigger unscoped scheduleScheduler.refresh()");
 });

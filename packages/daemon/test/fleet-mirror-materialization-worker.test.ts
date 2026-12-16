@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { localSettings, resolveHarnessLayout, sha256Text, type TaskProjectionQueries } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
@@ -20,6 +21,7 @@ import {
   applyFleetMirrorCutInWorker,
   closeFleetMirrorMaterializationWorkers,
   createFleetMirrorMaterializationWorkerPool,
+  MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS,
   type FleetMirrorMaterializationInput,
 } from "../src/daemon-host/fleet-mirror-materialization-worker.ts";
 import type { ReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -851,4 +853,57 @@ test("empty changedPaths fast path skips projection scans and marker rewrites fo
   // 8. Direct viewId lookup returns no_view cleanly when no replica generation exists.
   const noView = applyFleetMirrorCut(viewRoot, "repo-fast", workspaceRoot, "replica-confirmed", { viewId: "node-1" });
   assert.equal(noView.outcome, "no_view");
+});
+
+test("default pool uses mirrorMaterializationIdleTimeoutMs (300s), reuses warm worker across 90s gaps, evicts at 300s, and terminates immediately on close()", async (t) => {
+  assert.equal(
+    MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS,
+    daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationIdleTimeoutMs,
+  );
+  assert.equal(MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS, 300_000);
+  assert.ok(
+    MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS > daemonRuntimePolicy.defaultValue.daemon.shutdownDeadlineMs,
+    "idle retention TTL must not be conflated with daemon shutdownDeadlineMs",
+  );
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const created: FakeMaterializationWorker[] = [];
+  const Spawn = function (this: unknown, url: string | URL, options: WorkerOptions) {
+    const worker = new FakeMaterializationWorker(url, options);
+    created.push(worker);
+    worker.onPostMessage = (message) => {
+      if ((message as { readonly kind: string }).kind === "materialize") {
+        queueMicrotask(() => worker.emit("message", { kind: "result", result: okResult(99) }));
+      }
+    };
+    return worker as unknown as Worker;
+  } as unknown as new (url: string | URL, options: WorkerOptions) => Worker;
+
+  const pool = createFleetMirrorMaterializationWorkerPool({ spawnWorker: Spawn });
+  try {
+    await pool.materialize(baseInput("canonical"));
+    assert.equal(created.length, 1);
+    assert.equal(pool.size(), 1);
+
+    // 90s gap (3x old 30s shutdownDeadlineMs) keeps the warm worker alive -> 0 respawns!
+    t.mock.timers.tick(90_000);
+    await pool.materialize(baseInput("canonical"));
+    assert.equal(created.length, 1, "active cuts 90s apart must reuse the warm pooled worker");
+    assert.equal(created[0]!.terminated, false);
+
+    // After a full 300s of true inactivity, the idle worker retires cleanly to 0 RAM.
+    t.mock.timers.tick(MATERIALIZATION_WORKER_IDLE_TIMEOUT_MS);
+    await created[0]!.terminatedPromise;
+    assert.equal(pool.size(), 0);
+
+    // Subsequent cut spawns a fresh worker, and close() terminates it immediately before the 300s TTL.
+    await pool.materialize(baseInput("canonical"));
+    assert.equal(created.length, 2);
+    assert.equal(pool.size(), 1);
+    await pool.close();
+    assert.equal(created[1]!.terminated, true, "close() must terminate idle workers immediately");
+    assert.equal(pool.size(), 0);
+  } finally {
+    await pool.close();
+  }
 });

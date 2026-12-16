@@ -654,10 +654,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       if (!schedule || validateScheduleV1(schedule).length)
         throw hostCodedError("invalid_schedule", "Schedule execution requires its canonical creator identity.");
       const centerForcedSettle = action.kind === "schedule-settle" && action.force === true;
-      const current =
-        (schedule.spec.target.kind === "builtin" && action.kind === "schedule-settle") || centerForcedSettle
-          ? system
-          : await hostBinding(rootDir, { transportKind: "unix-socket" });
+      // Canonical `schedule-settle` always requires an authenticated operator binding; passing
+      // `localSystemBinding` guarantees `authorization_denied` inside the writer (and wakes idle
+      // writers for nothing when unsigned). Builtin and forced center settlements skip the creator
+      // match so any authorized local operator can clear an orphaned claim.
+      const current = await hostBinding(rootDir, { transportKind: "unix-socket" });
       if (
         schedule.spec.target.kind !== "builtin" &&
         !centerForcedSettle &&
@@ -1819,7 +1820,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               meta?.heartbeatOnly === true
                 ? []
                 : [
-                    () => scheduleScheduler.refresh(repo.repoId),
+                    () => scheduleScheduler.refresh(repo.repoId, { preserveRejections: true }),
                     () => {
                       extracted.onAutoClaimTrigger("replica-confirmed");
                       return Promise.resolve();
