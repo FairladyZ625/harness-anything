@@ -8,6 +8,8 @@ parentPort!.ref();
 const session = new Session(),
   scriptUrls = new Map<string, string>();
 let finished = false;
+let resuming = false;
+let cancelledDuringResume = false;
 const finish = (status: string, stack: unknown[] = []): void => {
   if (finished) return;
   finished = true;
@@ -18,11 +20,19 @@ const finish = (status: string, stack: unknown[] = []): void => {
   parentPort!.close();
 };
 parentPort!.on("message", (message: { readonly type?: string }) => {
-  if (message?.type === "cancel") finish("unavailable_before_deadline");
+  if (message?.type !== "cancel") return;
+  // If Debugger.paused already paused the main thread and Debugger.resume is in flight,
+  // wait for Debugger.resume's callback before disconnecting so the main thread resumes cleanly.
+  if (resuming) {
+    cancelledDuringResume = true;
+    return;
+  }
+  finish("unavailable_before_deadline");
 });
 session.on("Debugger.scriptParsed", ({ params }) => scriptUrls.set(params.scriptId, params.url));
 session.on("Debugger.paused", ({ params }) => {
-  if (finished) return;
+  if (finished || resuming) return;
+  resuming = true;
   const stack = params.callFrames.slice(0, 32).map((frame) => ({
     functionName: frame.functionName,
     url: scriptUrls.get(frame.location.scriptId) ?? frame.url,
@@ -30,6 +40,10 @@ session.on("Debugger.paused", ({ params }) => {
     columnNumber: frame.location.columnNumber ?? 0,
   }));
   session.post("Debugger.resume", (error) => {
+    if (cancelledDuringResume) {
+      finish(error ? `resume_failed: ${error.message}` : "unavailable_before_deadline");
+      return;
+    }
     finish(error ? `resume_failed: ${error.message}` : "captured", stack);
   });
 });

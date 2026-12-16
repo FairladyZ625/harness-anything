@@ -815,7 +815,7 @@ export const case_22: CaseFn = async () => {
 };
 
 export const case_23: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const receipt = await f.run({ kind: "task-dispatch-review", taskIds: [taskId] });
@@ -832,7 +832,7 @@ export const case_23: CaseFn = async () => {
 };
 
 export const case_24: CaseFn = async () => {
-  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard" });
+  const f = await fixture(false, true, false, false, false, { closeoutProfile: "standard", uniqueCut: true });
   try {
     await f.install();
     const receipt = await f.run({ kind: "task-dispatch-review", taskIds: [taskId] });

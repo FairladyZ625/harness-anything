@@ -79,7 +79,7 @@ describe("task-execution-arrangement.integration.test.ts", () => {
   const arrange = (f: F, extra: Receipt = {}) =>
     f.run({ kind: "task-rework", taskId, ...cut(f), takeover: true, reason: "这一轮由我安排", ...extra });
 
-  describe("task-execution-arrangement-core", { concurrency: 2 }, () => {
+  describe("task-execution-arrangement-core", () => {
     test("owner first reserves only the returned round; duplicate takeover does not dispatch and the next submission restores automatic rework", async () => {
       const f = await fixture(false, true, false, false, false, { autoSubmit: false });
       try {
@@ -706,7 +706,7 @@ describe("task-execution-arrangement.integration.test.ts", () => {
 });
 
 describe("task-review-dispatch.integration.test.ts", () => {
-  describe("task-review-dispatch-concurrent", { concurrency: 2 }, () => {
+  describe("task-review-dispatch-concurrent", () => {
     test(
       "a review dispatch runs in an immutable snapshot, so a relative workspace link cannot reach the canonical root",
       { timeout: taskReviewDispatchCasesA.reviewDispatchTimeoutMs },
