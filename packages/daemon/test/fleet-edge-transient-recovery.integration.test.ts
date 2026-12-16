@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { createServer as createTlsServer, type TLSSocket } from "node:tls";
@@ -16,6 +16,7 @@ import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-confi
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { CAUSAL_CONTEXT_MAX_BYTES } from "../src/daemon-host/dispatch-causal-context.ts";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { mirroredPlanContract } from "../src/daemon-host/fleet-edge-review-helpers.ts";
 import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
@@ -1370,6 +1371,7 @@ test(
 for (const probe of [
   { name: "task absent", code: "task_read_failed", message: /Task context is unavailable/u },
   { name: "package absent", code: "runtime_task_package_unavailable", message: /exactly one/u },
+  { name: "index drifted", code: "runtime_instance_not_found", message: /unavailable-instance/u },
   { name: "plan missing", code: "runtime_instance_not_found", message: /unavailable-instance/u },
   {
     name: "plan unreadable",
@@ -1385,9 +1387,9 @@ for (const probe of [
     code: "runtime_task_package_unavailable",
     message: /readable mirrored task contract/u,
   },
-  { name: "contract unresolved", code: "runtime_task_package_unavailable", message: /scaffold is not resolvable/u },
+  { name: "contract drifted", code: "runtime_instance_not_found", message: /unavailable-instance/u },
 ]) {
-  const verb = probe.name.endsWith("missing") ? "refreshes" : "rejects";
+  const verb = probe.name.endsWith("missing") || probe.name.endsWith("drifted") ? "refreshes" : "rejects";
   test(`edge task context ${verb} ${probe.name}`, { timeout: causalContextTimeoutMs }, async (t) => {
     const fixture = await fleetFixture(t, ["tasks/task-fleet-fleet"], [], "local", "# English\n# 中文\n");
     t.after(() => fixture.close());
@@ -1433,11 +1435,18 @@ for (const probe of [
     fixture.track(resident.close);
     applyFleetMirrorCut(viewRoot, fixture.subject.repoId, workspaceRoot, "pull");
     const packageRoot = path.join(workspaceRoot, "harness/tasks/task-fleet-fleet"),
+      indexPath = path.join(packageRoot, "INDEX.md"),
       missionPath = path.join(packageRoot, "artifacts/missions/probe.md"),
-      contractPath = path.join(packageRoot, "task-contract.json");
+      contractPath = path.join(packageRoot, "task-contract.json"),
+      canonicalIndex = readFileSync(indexPath, "utf8"),
+      canonicalContract = readFileSync(contractPath, "utf8");
     assert.match(readFileSync(path.join(packageRoot, "task_plan.md"), "utf8"), /Fleet/u);
     assert.equal(readFileSync(missionPath, "utf8"), "Run the probe.\n");
-    if (probe.name === "package absent") writeFileSync(path.join(packageRoot, "INDEX.md"), "task_id: another-task\n");
+    if (probe.name === "package absent") {
+      rmSync(indexPath);
+      mkdirSync(indexPath);
+    }
+    if (probe.name === "index drifted") writeFileSync(indexPath, "task_id: another-task\n");
     if (probe.name === "plan missing" || probe.name === "plan unreadable") {
       rmSync(path.join(packageRoot, "task_plan.md"));
       if (probe.name === "plan unreadable") mkdirSync(path.join(packageRoot, "task_plan.md"));
@@ -1447,8 +1456,11 @@ for (const probe of [
       if (probe.name === "mission unreadable") mkdirSync(missionPath);
     }
     if (probe.name === "mission empty") writeFileSync(missionPath, " \n");
-    if (probe.name === "contract unreadable") writeFileSync(contractPath, "{");
-    if (probe.name === "contract unresolved") writeFileSync(contractPath, JSON.stringify({ documents: [] }));
+    if (probe.name === "contract unreadable") {
+      rmSync(contractPath);
+      mkdirSync(contractPath);
+    }
+    if (probe.name === "contract drifted") writeFileSync(contractPath, "{");
     const runtime = openFleetEdgeRuntime({
       readBinding: () => fixture.owners.binding(fixture.subject.nodeId),
       readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
@@ -1492,14 +1504,63 @@ for (const probe of [
       (error: unknown) => {
         assert.equal((error as { code?: string }).code, probe.code, (error as Error).stack);
         assert.match((error as Error).message, probe.message);
+        if (probe.name === "package absent") assert.equal(lstatSync(indexPath).isDirectory(), true);
+        if (probe.name === "index drifted") assert.equal(readFileSync(indexPath, "utf8"), canonicalIndex);
         if (probe.name === "plan missing")
           assert.match(readFileSync(path.join(packageRoot, "task_plan.md"), "utf8"), /Fleet/u);
         if (probe.name === "mission missing") assert.equal(readFileSync(missionPath, "utf8"), "Run the probe.\n");
+        if (probe.name === "contract unreadable") assert.equal(lstatSync(contractPath).isDirectory(), true);
+        if (probe.name === "contract drifted") assert.equal(readFileSync(contractPath, "utf8"), canonicalContract);
         return true;
       },
     );
+    if (probe.name === "contract drifted") {
+      writeFileSync(contractPath, JSON.stringify({ documents: [] }));
+      await assert.rejects(
+        runtime.run("repo.agentRuntime.spawn", {
+          taskId: fixture.subject.taskId,
+          missionName: "probe",
+          runtimeInstanceId: "unavailable-instance",
+          cwd: { scope: "repo-root" },
+          dispatchKey: "mirror-probe-unresolved-drift",
+        }),
+        (error: unknown) => {
+          assert.equal((error as { code?: string }).code, "runtime_instance_not_found", (error as Error).stack);
+          assert.match((error as Error).message, /unavailable-instance/u);
+          assert.equal(readFileSync(contractPath, "utf8"), canonicalContract);
+          return true;
+        },
+      );
+    }
   });
 }
+
+test("edge task context rejects unhealed corrupt or unresolved mirrored task contracts", () => {
+  const createError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  for (const probe of [
+    { name: "contract missing", body: null, message: /readable mirrored task contract/u },
+    { name: "contract corrupt JSON", body: "{", message: /readable mirrored task contract/u },
+    {
+      name: "contract empty documents",
+      body: JSON.stringify({ documents: [] }),
+      message: /scaffold is not resolvable/u,
+    },
+    {
+      name: "contract missing readiness descriptor",
+      body: JSON.stringify({ documents: [{ slot: "task.plan", path: "task_plan.md" }] }),
+      message: /scaffold is not resolvable/u,
+    },
+  ]) {
+    assert.throws(
+      () => mirroredPlanContract(probe.body, "task-fleet-fleet", createError),
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, "runtime_task_package_unavailable", probe.name);
+        assert.match((error as Error).message, probe.message, probe.name);
+        return true;
+      },
+    );
+  }
+});
 
 test(
   "the center delivers the task's worktree binding and refuses a second node's dispatch while the lease is held",
