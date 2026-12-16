@@ -560,7 +560,8 @@ export function makeScheduleScheduler(input: {
         const resolvedSchedules: ScheduleListRow[] = [];
         const activeBuiltinRecoveryKeys = new Set<string>();
         const activeOrphanReapKeys = new Set<string>();
-        for (let schedule of schedules) {
+        const settledFences = new Map<string, string>();
+        for (const schedule of schedules) {
           try {
             let runtime: AgentRuntimeSessionResult | null = null;
             if (schedule.state !== "invalid") {
@@ -581,7 +582,7 @@ export function makeScheduleScheduler(input: {
                     `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} runtime read failed: ${errorMessage(error)}`,
                   );
                 }
-                if (runtime?.settlement) {
+                if (runtime?.settlement && (mode === "remote-edge" || active.nodeId === "local")) {
                   const terminal = runtime.settlement;
                   let rejectionCode: string | null;
                   try {
@@ -593,7 +594,6 @@ export function makeScheduleScheduler(input: {
                         claimFence: active.claimFence,
                         outcome: scheduleOutcomeFromRuntime(terminal.outcome, runtime.result?.text ?? null),
                         endedAt: runtime.session.activity.lastObservedAt,
-                        ...(mode !== "remote-edge" && active.nodeId !== "local" ? { force: true } : {}),
                         ...(terminal.reason ? { detail: terminal.reason } : {}),
                         idempotencyKey: `${active.runtimeSessionId}:schedule-terminal-recovery`,
                       }),
@@ -608,37 +608,14 @@ export function makeScheduleScheduler(input: {
                     continue;
                   }
                   if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
-                    let refreshed: readonly ScheduleListRow[];
-                    try {
-                      refreshed = await withinPass(listSchedules(target), deadline);
-                    } catch (error) {
-                      consumeKnownError(error);
-                      repoPending = true;
-                      continue;
-                    }
-                    const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
-                    if (!current) {
-                      repoPending = true;
-                      continue;
-                    }
-                    schedule = current;
-                    const activeClaimFence =
-                      schedule.state === "invalid"
-                        ? null
-                        : ((schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
-                    if (activeClaimFence === active.claimFence) {
-                      // A Fleet edge can see the center's applied receipt before its replica cut
-                      // includes that settlement. Never record single-flight against that stale claim.
-                      repoPending = true;
-                      continue;
-                    }
-                  } else {
-                    console.warn(
-                      `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
-                    );
-                    repoPending = true;
+                    settledFences.set(schedule.scheduleId, active.claimFence);
                     continue;
                   }
+                  console.warn(
+                    `[schedule-scheduler] ${target.repoId}/${schedule.scheduleId} terminal settlement rejected: ${rejectionCode}.`,
+                  );
+                  repoPending = true;
+                  continue;
                 }
               }
             }
@@ -656,6 +633,7 @@ export function makeScheduleScheduler(input: {
                     observedAt,
                     activeNodeOnline,
                     lastObservedAt: runtime?.session.activity.lastObservedAt ?? null,
+                    runtimeSettlement: runtime?.settlement ?? null,
                     policy: scheduleOrphanReapPolicy.defaultValue,
                   });
                   if (decision.decision === "wait") {
@@ -690,35 +668,14 @@ export function makeScheduleScheduler(input: {
                       makeDaemonCommandReceipt("schedule-settle", rawSettlement),
                     );
                     if (!rejectionCode || rejectionCode === "schedule_claim_stale") {
-                      let refreshed: readonly ScheduleListRow[];
-                      try {
-                        refreshed = await withinPass(listSchedules(target), deadline);
-                      } catch (error) {
-                        consumeKnownError(error);
-                        repoPending = true;
-                        continue;
-                      }
-                      const current = refreshed.find(({ scheduleId }) => scheduleId === schedule.scheduleId);
-                      if (!current) {
-                        repoPending = true;
-                        continue;
-                      }
-                      schedule = current;
-                      const activeClaimFence =
-                        schedule.state === "invalid"
-                          ? null
-                          : ((schedule.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
-                      if (activeClaimFence === active.claimFence) {
-                        repoPending = true;
-                        continue;
-                      }
-                    } else {
-                      orphanReapRejected.add(orphanKey);
-                      console.warn(
-                        `[schedule-scheduler] ${repoId}/${schedule.scheduleId} orphan reap rejected: ${rejectionCode}.`,
-                      );
+                      settledFences.set(schedule.scheduleId, active.claimFence);
                       continue;
                     }
+                    orphanReapRejected.add(orphanKey);
+                    console.warn(
+                      `[schedule-scheduler] ${repoId}/${schedule.scheduleId} orphan reap rejected: ${rejectionCode}.`,
+                    );
+                    continue;
                   }
                 }
               } else if (builtin && schedule.status.activeRun) {
@@ -771,6 +728,34 @@ export function makeScheduleScheduler(input: {
             consumeKnownError(error);
             repoPending = true;
             break;
+          }
+        }
+        if (settledFences.size > 0) {
+          try {
+            const refreshedById = new Map(
+              (await withinPass(listSchedules(target), deadline)).map((row) => [row.scheduleId, row] as const),
+            );
+            for (const [scheduleId, priorFence] of settledFences) {
+              const current = refreshedById.get(scheduleId);
+              if (!current) {
+                repoPending = true;
+                continue;
+              }
+              const activeClaimFence =
+                current.state === "invalid"
+                  ? null
+                  : ((current.status.activeRun as ScheduleActiveRunV1 | null)?.claimFence ?? null);
+              if (activeClaimFence === priorFence) {
+                // A Fleet edge can see the center's applied receipt before its replica cut
+                // includes that settlement. Never record single-flight against that stale claim.
+                repoPending = true;
+                continue;
+              }
+              resolvedSchedules.push(current);
+            }
+          } catch (error) {
+            consumeKnownError(error);
+            repoPending = true;
           }
         }
         if (!repoPending) {

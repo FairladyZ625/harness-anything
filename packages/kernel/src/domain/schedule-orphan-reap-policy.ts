@@ -6,7 +6,7 @@ export const scheduleOrphanReapPolicy = {
   ownerRef: "schedule",
   unit: "milliseconds",
   bounds:
-    "Center-only orphan reaping never settles an online node's active run. A linked active run on an offline remote node is reaped as unknown after offlineNodeGraceMs (15m) of silence since runtime.session.activity.lastObservedAt ?? active.claimedAt; an unlinked claim (!active.runtimeSessionId) on an offline remote node or local center is reaped after unlinkedClaimGraceMs (5m) from active.claimedAt.",
+    "Center-only orphan reaping never settles an online node's active run. On an offline remote node, an already-settled runtime (runtime.settlement !== null) is reaped immediately as unknown; a linked active run without settlement is reaped as unknown after offlineNodeGraceMs (15m) of silence since runtime.session.activity.lastObservedAt ?? active.claimedAt; an unlinked claim (!active.runtimeSessionId) on an offline remote node or local center is reaped after unlinkedClaimGraceMs (5m) from active.claimedAt.",
   defaultValue: Object.freeze({
     offlineNodeGraceMs: 900_000,
     unlinkedClaimGraceMs: 300_000,
@@ -35,7 +35,11 @@ export type ScheduleOrphanReapDecision =
   | { readonly decision: "wait"; readonly wakeAtMs: number }
   | {
       readonly decision: "reap";
-      readonly reason: "offline_node" | "unlinked_claim_offline_node" | "unlinked_claim_local";
+      readonly reason:
+        | "settled_remote_runtime"
+        | "offline_node"
+        | "unlinked_claim_offline_node"
+        | "unlinked_claim_local";
       readonly detail: string;
       readonly idempotencyKey: string;
     };
@@ -45,9 +49,10 @@ export function judgeScheduleOrphanReap(input: {
   readonly observedAt: string;
   readonly activeNodeOnline: boolean | undefined;
   readonly lastObservedAt?: string | null;
+  readonly runtimeSettlement?: { readonly outcome: string; readonly reason?: string | null } | null;
   readonly policy?: typeof scheduleOrphanReapPolicy.defaultValue;
 }): ScheduleOrphanReapDecision {
-  const { active, activeNodeOnline } = input,
+  const { active, activeNodeOnline, runtimeSettlement } = input,
     observedMs = Date.parse(input.observedAt),
     { offlineNodeGraceMs, unlinkedClaimGraceMs } = input.policy ?? scheduleOrphanReapPolicy.defaultValue;
   if (!Number.isFinite(observedMs)) return { decision: "keep" };
@@ -55,6 +60,16 @@ export function judgeScheduleOrphanReap(input: {
   if (active.nodeId !== "local") {
     // Never auto-reap an online node or a remote node whose liveness is unknown.
     if (activeNodeOnline !== false) return { decision: "keep" };
+    if (runtimeSettlement) {
+      const reasonText = typeof runtimeSettlement.reason === "string" ? runtimeSettlement.reason.trim() : "",
+        reasonSuffix = reasonText ? ` (${reasonText})` : "";
+      return {
+        decision: "reap",
+        reason: "settled_remote_runtime",
+        detail: `Orphaned settled remote runtime reaped by center: node ${active.nodeId} offline after runtime ${active.runtimeSessionId ?? "unknown"} settled with outcome ${runtimeSettlement.outcome}${reasonSuffix}.`,
+        idempotencyKey: `orphan-reap:${active.claimFence}`,
+      };
+    }
     if (!active.runtimeSessionId) {
       const claimedMs = Date.parse(active.claimedAt);
       if (!Number.isFinite(claimedMs)) return { decision: "keep" };
@@ -98,7 +113,9 @@ export const scheduleOrphanReapJudgments = [
   {
     id: "judgeScheduleOrphanReap",
     symbol: "packages/kernel/src/domain/schedule-orphan-reap-policy.ts#judgeScheduleOrphanReap",
-    inputs: ["active run, observedAt UTC timestamp, activeNodeOnline boolean or undefined, optional lastObservedAt"],
+    inputs: [
+      "active run, observedAt UTC timestamp, activeNodeOnline boolean or undefined, optional lastObservedAt, optional runtimeSettlement",
+    ],
     output: "ScheduleOrphanReapDecision (keep | wait | reap)",
     failureCodes: [],
     explain:

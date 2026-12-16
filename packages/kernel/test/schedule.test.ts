@@ -270,9 +270,65 @@ test("judgeScheduleOrphanReap protects online nodes and reaps offline/unlinked c
       observedAt: new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs * 4).toISOString(),
       activeNodeOnline: true,
       lastObservedAt,
+      runtimeSettlement: { outcome: "succeeded", reason: null },
     }),
     { decision: "keep" },
   );
+  // Negative controls: settled runtime on online or unknown-liveness remote node is never auto-reaped.
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: linkedRemote,
+      observedAt: new Date(Date.parse(lastObservedAt) + 1_000).toISOString(),
+      activeNodeOnline: true,
+      lastObservedAt,
+      runtimeSettlement: { outcome: "succeeded", reason: "Completed." },
+    }),
+    { decision: "keep" },
+  );
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: linkedRemote,
+      observedAt: new Date(Date.parse(lastObservedAt) + 1_000).toISOString(),
+      activeNodeOnline: undefined,
+      lastObservedAt,
+      runtimeSettlement: { outcome: "succeeded", reason: null },
+    }),
+    { decision: "keep" },
+  );
+
+  // Positive controls: settled runtime on an offline remote node is reaped immediately before offlineNodeGraceMs.
+  const reapedSettledWithReason = judgeScheduleOrphanReap({
+    active: linkedRemote,
+    observedAt: new Date(Date.parse(lastObservedAt) + 1_000).toISOString(),
+    activeNodeOnline: false,
+    lastObservedAt,
+    runtimeSettlement: { outcome: "succeeded", reason: "Completed before disconnect." },
+  });
+  assert.equal(reapedSettledWithReason.decision, "reap");
+  if (reapedSettledWithReason.decision === "reap") {
+    assert.equal(reapedSettledWithReason.reason, "settled_remote_runtime");
+    assert.equal(reapedSettledWithReason.idempotencyKey, "orphan-reap:claim_fence_1");
+    assert.match(reapedSettledWithReason.detail, /edge-offline-1/u);
+    assert.match(reapedSettledWithReason.detail, /runtime_1/u);
+    assert.match(reapedSettledWithReason.detail, /succeeded/u);
+    assert.match(reapedSettledWithReason.detail, /Completed before disconnect\./u);
+  }
+  const reapedSettledWithoutReason = judgeScheduleOrphanReap({
+    active: linkedRemote,
+    observedAt: new Date(Date.parse(lastObservedAt) + 1_000).toISOString(),
+    activeNodeOnline: false,
+    lastObservedAt,
+    runtimeSettlement: { outcome: "succeeded", reason: null },
+  });
+  assert.equal(reapedSettledWithoutReason.decision, "reap");
+  if (reapedSettledWithoutReason.decision === "reap") {
+    assert.equal(reapedSettledWithoutReason.reason, "settled_remote_runtime");
+    assert.equal(reapedSettledWithoutReason.idempotencyKey, "orphan-reap:claim_fence_1");
+    assert.match(reapedSettledWithoutReason.detail, /edge-offline-1/u);
+    assert.match(reapedSettledWithoutReason.detail, /runtime_1/u);
+    assert.match(reapedSettledWithoutReason.detail, /succeeded/u);
+    assert.doesNotMatch(reapedSettledWithoutReason.detail, /\b(?:null|undefined)\b/u);
+  }
 
   // Offline remote linked run: wait before grace expiry, reap at/after expiry.
   const linkedDeadline = Date.parse(lastObservedAt) + offlineNodeGraceMs;
