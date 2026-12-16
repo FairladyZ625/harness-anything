@@ -29,6 +29,10 @@ type Projection = Pick<
 >;
 const read = <T>(step: (p: Projection | AsyncProjection<Projection>) => T | Promise<T>) =>
   projectionRead<Projection, T>(step);
+type ReadSourceTypes = (
+  refs: readonly string[],
+  types: readonly string[],
+) => Promise<ReturnType<Projection["readTaskRelationsBySources"]>>;
 
 export function lifecycleByDispatch(result: ReturnType<Projection["readDispatchLifecycle"]>) {
   const byId = new Map(result.status === "ready" ? result.rows.map((row) => [row.attempt.dispatchId, row]) : []);
@@ -40,7 +44,7 @@ export function lifecycleByDispatch(result: ReturnType<Projection["readDispatchL
 
 // The fleet needs the effective lease and title, never a task snapshot or attribution.
 // Only direct blockers can change a raw active task's displayed coordination status.
-function* fleetLeases(filter: FleetLeaseQuery, onNode?: (id: string) => void) {
+function* fleetLeases(filter: FleetLeaseQuery, onNode?: (id: string) => void, readSourceTypes?: ReadSourceTypes) {
   let cursor: string | undefined;
   const leases = [],
     dispatches = [];
@@ -59,13 +63,17 @@ function* fleetLeases(filter: FleetLeaseQuery, onNode?: (id: string) => void) {
     }
     const ids = rows.map((row) => row.taskId),
       refs = ids.map((id) => "task/" + id),
-      dependencies = yield* read((p) => p.readTaskRelationsBySources(refs, "depends-on", true)),
-      awaits = yield* read((p) => p.readTaskRelationsBySources(refs, "awaits", true)),
-      targets = [...new Set(dependencies.rows.flatMap((edge) => /^task\/([^/]+)$/u.exec(edge.targetRef)?.[1] ?? []))],
+      edges = readSourceTypes
+        ? (yield* read(() => readSourceTypes(refs, ["depends-on", "awaits"]))).rows
+        : [
+            ...(yield* read((p) => p.readTaskRelationsBySources(refs, "depends-on", true))).rows,
+            ...(yield* read((p) => p.readTaskRelationsBySources(refs, "awaits", true))).rows,
+          ],
+      targets = [...new Set(edges.flatMap((edge) => /^task\/([^/]+)$/u.exec(edge.targetRef)?.[1] ?? []))],
       statuses = targets.length ? (yield* read((p) => p.readTaskStatuses(targets))).rows : [],
       blocking = blockingOf(
         [...rows, ...statuses.flatMap(({ taskId, status }) => (status === null ? [] : [{ taskId, status }]))],
-        [...dependencies.rows, ...awaits.rows],
+        edges,
       );
     for (const [i, { taskId, title, status, lease }] of rows.entries()) {
       leases.push({
@@ -105,7 +113,7 @@ function* fleetLeases(filter: FleetLeaseQuery, onNode?: (id: string) => void) {
 export const readFleetLeases = (projection: Projection, filter: FleetLeaseQuery) =>
   runProjectionRead(fleetLeases(filter), projection);
 export const readFleetLeasesAsync = (
-  projection: AsyncProjection<Projection>,
+  projection: AsyncProjection<Projection> & { readonly readTaskRelationsBySourceTypes: ReadSourceTypes },
   filter: FleetLeaseQuery,
   onNode?: (id: string) => void,
-) => runAsyncProjectionRead(fleetLeases(filter, onNode), projection);
+) => runAsyncProjectionRead(fleetLeases(filter, onNode, projection.readTaskRelationsBySourceTypes), projection);
