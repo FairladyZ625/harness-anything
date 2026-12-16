@@ -59,9 +59,13 @@ const quota =
   // (`request failed (404)`, missing workspace metadata, a completed connection with no content)
   // stays outside: those are not connection losses and must not switch providers.
   connectionFailure =
-    /\b(?:connection (?:error|refused|reset|closed|aborted|dropped|lost|failed|terminated|interrupted|timed out|timeout)|failed to connect|socket (?:error|hang ?up|closed)|network (?:error|failure|unreachable|is unreachable)|transport (?:error|failure))\b|\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH)\b/iu,
+    /\b(?:connection (?:error|refused|reset|closed|aborted|dropped|lost|failed|terminated|interrupted|timed out|timeout)|failed to connect|socket (?:error|hang ?up|closed)|network (?:error|failure|unreachable|is unreachable)|transport (?:error|failure)|(?:Post|Get|Put|Delete|Patch|Head)\s+"https?:\/\/[^"]+":\s*(?:unexpected\s+)?EOF|unexpected EOF|TLS handshake timeout|i\/o timeout|broken pipe)\b|\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH)\b/iu,
   model = /\b(?:unrecognized[_ -]?model|model[_ -]?not[_ -]?found|unknown[_ -]?model)\b/iu,
-  auth = /\b(?:unauthorized|unauthenticated|authentication failed|invalid[_ -]?(?:api[_ -]?key|token))\b/iu;
+  auth = /\b(?:unauthorized|unauthenticated|authentication failed|invalid[_ -]?(?:api[_ -]?key|token))\b/iu,
+  upstreamForbidden =
+    /\bupstream(?:\s+access)?\s+forbidden\b|\baccess forbidden,\s*please contact (?:your |the )?administrator\b/iu,
+  deepSeekMessages400 = /\bdeepseek messages request failed \(400\)/iu,
+  embeddedUpstreamStatus = /\brequest failed \((5\d\d|429|401)\)|\b(?:http|status)\s*(5\d\d|429)\b/iu;
 
 /** Codex reports a stream reconnect as a plain `error` frame whose message starts with
  * `Reconnecting...`. It is a transport event, not a turn failure: the attempt keeps running, and a
@@ -116,6 +120,12 @@ export function providerFaultFromFrame(
       diagnostic = diagnosticText(detail?.message) ?? (detail ? JSON.stringify(detail) : null);
     return providerFaultFromDiagnostic(responseCode, code, diagnostic, resetAtFrom(detail ?? value));
   }
+  if (kindId === "codex" && value.type === "error") {
+    const diagnostic = diagnosticText(value.message);
+    return diagnostic === null || reconnectFromDiagnostic(diagnostic) !== null
+      ? null
+      : providerFaultFromDiagnostic(null, null, diagnostic, undefined);
+  }
   if (
     kindId === "codex" &&
     (value.type === "item.completed" || value.type === "item.updated") &&
@@ -169,7 +179,10 @@ export function providerFaultFromStderr(kindId: RuntimeInstanceKind, stderr: str
   )
     return fault("print_timeout", normalized);
   const diagnosticFault = providerFaultFromDiagnostic(null, null, normalized, undefined);
-  return diagnosticFault?.code === "unrecognized_model" || diagnosticFault?.code === "auth_failed"
+  return diagnosticFault?.code === "unrecognized_model" ||
+    (diagnosticFault?.code === "auth_failed" &&
+      !upstreamForbidden.test(normalized) &&
+      !/\brequest failed \(401\)/iu.test(normalized))
     ? null
     : diagnosticFault;
 }
@@ -390,7 +403,10 @@ function providerFaultFromDiagnostic(
   resetAt: string | undefined,
 ): RuntimeProviderFault | null {
   const joined = [code, diagnostic].filter((value): value is string => value !== null).join(" "),
-    reason = providerReason(responseCode, joined);
+    reason = providerReason(responseCode, joined),
+    embeddedStatusMatch = responseCode === null ? embeddedUpstreamStatus.exec(joined) : null,
+    effectiveStatus =
+      responseCode ?? (embeddedStatusMatch ? Number(embeddedStatusMatch[1] ?? embeddedStatusMatch[2]) : null);
   if (/^request_unavailable$/iu.test(code ?? "")) return fault("request_unavailable", reason);
   // A connection diagnostic can also carry quota, rate-limit, capacity, broken-stream, or status
   // wording (for example `Connection error, please try again later` or a 429 whose body also says
@@ -399,13 +415,15 @@ function providerFaultFromDiagnostic(
   // stream diagnostics stay below with their existing fault classes.
   if (connectionFailure.test(joined)) return fault("provider_disconnected", reason);
   if (quota.test(joined)) return fault("quota_exhausted", reason, "quota_exhausted", resetAt);
-  if (responseCode === 429 || /rate[_ -]?limit|too many requests/iu.test(joined))
+  if (effectiveStatus === 429 || /rate[_ -]?limit|too many requests/iu.test(joined))
     return fault("rate_limited", reason, "rate_limited", resetAt);
   if (capacity.test(joined)) return fault("server_error", reason);
-  if (incompleteStream.test(joined)) return fault("server_error", reason);
-  if (responseCode !== null && responseCode >= 500 && responseCode <= 599) return fault("server_error", reason);
+  if (incompleteStream.test(joined) || deepSeekMessages400.test(joined)) return fault("server_error", reason);
+  if (effectiveStatus !== null && effectiveStatus >= 500 && effectiveStatus <= 599)
+    return fault("server_error", reason);
   if (model.test(joined)) return fault("unrecognized_model", reason);
-  if (responseCode === 401 || auth.test(joined)) return fault("auth_failed", reason);
+  if (effectiveStatus === 401 || auth.test(joined) || upstreamForbidden.test(joined))
+    return fault("auth_failed", reason);
   return null;
 }
 
