@@ -83,7 +83,9 @@ describe("terminal-materialization", () => {
     fixture.pool.on("connect", (client) => {
       client.query = new Proxy(client.query, {
         apply(target, receiver, args) {
-          if (args[1]?.[3] === "materialization-index") maintenanceQueries.push(args[0]);
+          // Count both the combined admission query and any standalone marker lookups.
+          if (args[1]?.[3] === "materialization-index" || String(args[0]).includes("'materialization-index'"))
+            maintenanceQueries.push(args[0]);
           return Reflect.apply(target, receiver, args);
         },
       });
@@ -137,7 +139,9 @@ describe("terminal-materialization", () => {
         holderId: "fixture",
         epoch: 1,
       });
-      assert.equal(maintenanceQueries.length, 2, "completed materialization indexes are checked once per batch");
+      assert.equal(maintenanceQueries.length, 1, "both markers share the generation read once per batch");
+      for (const key of ["ha_projection_meta", "'v2'", "'history-v1'"])
+        assert.ok(maintenanceQueries[0]!.includes(key), key);
       const currentCut = await backend.eventStore.currentCut();
       await withPostgresTransaction(
         fixture.pool,
