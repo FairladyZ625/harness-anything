@@ -1070,9 +1070,10 @@ const scheduleActionShapes: Readonly<Record<string, Check>> = {
           outcome: one("succeeded", "failed", "unknown", "cancelled"),
           endedAt: isUtcTimestamp,
           detail: bodyText,
+          force: boolean,
           idempotencyKey: text,
         },
-        ["kind", "scheduleId", "claimFence", "outcome", "endedAt"],
+        ["kind", "scheduleId", "outcome"],
       )(value),
     "schedule-missed": (value) =>
       optionalShape(

@@ -692,6 +692,145 @@ describe("schedule-actions", () => {
           assert.equal(disabled.outcome, "applied", JSON.stringify(disabled));
           assert.equal(readFileSync(localPath, "utf8"), local, "materialization preserves the local candidate");
         });
+        await t.test(
+          "cross-node forced settlement unblocks deletion and enforces claimFence & non-executor authority",
+          async () => {
+            const orphanScheduleId = "orphan-recover-probe",
+              claimingEdge = workspaces[loser]!,
+              adminEdge = winnerEdge;
+            const createdOrphan = await claimingEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-create",
+              scheduleId: orphanScheduleId,
+              name: "Orphan recovery probe",
+              mode: "detect",
+              everyMs: 300_000,
+              agentId: "probe-agent",
+              mission: "Verify cross-node forced settlement.",
+              idempotencyKey: "create-orphan-recover-probe",
+            });
+            assert.equal(createdOrphan.outcome, "applied", JSON.stringify(createdOrphan));
+            const claimedOrphan = await claimingEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-run-now",
+              scheduleId: orphanScheduleId,
+              idempotencyKey: "claim-orphan-recover-1",
+            });
+            assert.equal(claimedOrphan.outcome, "applied", JSON.stringify(claimedOrphan));
+
+            // Delete while active is rejected with guidance pointing to `ha schedule settle <id> --force --reason`.
+            const blockedDelete = await adminEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-delete",
+              scheduleId: orphanScheduleId,
+              idempotencyKey: "delete-blocked-1",
+            });
+            assert.equal(blockedDelete.outcome, "op_rejected", JSON.stringify(blockedDelete));
+            const blockedErr = blockedDelete.error as { code?: string; message?: string } | undefined;
+            assert.equal(blockedErr?.code, "schedule_single_flight_active", JSON.stringify(blockedDelete));
+            assert.match(
+              String(blockedErr?.message ?? JSON.stringify(blockedDelete)),
+              new RegExp(`ha schedule settle ${orphanScheduleId} --force --reason`, "u"),
+            );
+
+            // 1. Negative control: cross-node settle without force fails with schedule_claim_stale.
+            const noForce = await adminEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-settle",
+              scheduleId: orphanScheduleId,
+              claimFence: claimedOrphan.claimFence,
+              outcome: "cancelled",
+              endedAt: "2026-12-16T01:55:00.000Z",
+              idempotencyKey: "cross-node-no-force",
+            });
+            assert.equal(noForce.outcome, "op_rejected", JSON.stringify(noForce));
+            assert.equal((noForce.error as { code?: string } | undefined)?.code, "schedule_claim_stale");
+
+            // 2. Negative control: force=true with wrong claimFence fails with schedule_claim_stale.
+            const wrongFence = await adminEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-settle",
+              scheduleId: orphanScheduleId,
+              claimFence: "claim_stale_wrong_fence",
+              outcome: "cancelled",
+              endedAt: "2026-12-16T01:55:00.000Z",
+              force: true,
+              idempotencyKey: "cross-node-wrong-fence",
+            });
+            assert.equal(wrongFence.outcome, "op_rejected", JSON.stringify(wrongFence));
+            assert.equal((wrongFence.error as { code?: string } | undefined)?.code, "schedule_claim_stale");
+
+            // 3. Negative control: force=true from an executor principal MUST be rejected.
+            owners!.signIn(userRoot, adminEdge.subject.nodeId);
+            const executorDenied = await host!.run(
+              repoId,
+              {
+                kind: "schedule-settle",
+                scheduleId: orphanScheduleId,
+                claimFence: claimedOrphan.claimFence,
+                outcome: "cancelled",
+                endedAt: "2026-12-16T01:55:00.000Z",
+                force: true,
+                idempotencyKey: "executor-force-denied",
+              },
+              {
+                ...localAuth,
+                executionPrincipal: {
+                  repoId,
+                  personId: owners!.nodeOwner(adminEdge.subject.nodeId)!,
+                  role: "implementation",
+                  runtimeSessionId: "runtime_worker_1",
+                  dispatchId: "dispatch_worker_1",
+                  taskId: "task_worker_1",
+                  executionId: "exe_worker_1",
+                  source: "local",
+                  expiresAt: "2099-01-01T00:00:00.000Z",
+                },
+              },
+            );
+            assert.equal(executorDenied.outcome, "op_rejected", JSON.stringify(executorDenied));
+            assert.deepEqual(
+              (executorDenied.authorizationDecision as { readonly reasonCodes?: readonly string[] } | undefined)
+                ?.reasonCodes,
+              ["schedule_force_settle_forbidden"],
+              JSON.stringify(executorDenied),
+            );
+
+            // 4 & 7. Positive control: CLI-shaped `ha schedule settle <id> --force --outcome cancelled --reason "..."`
+            // forwarded from another node resolves omitted claimFence & endedAt, clears activeRun, records lastRun,
+            // and unblocks `schedule-delete`.
+            const forcedSettled = await adminEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-settle",
+              scheduleId: orphanScheduleId,
+              outcome: "cancelled",
+              detail: "offline edge retired",
+              force: true,
+              idempotencyKey: "admin-cli-force-settle",
+            });
+            assert.equal(forcedSettled.outcome, "applied", JSON.stringify(forcedSettled));
+            const settledView = await adminEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-show",
+              scheduleId: orphanScheduleId,
+            });
+            const settledSchedule = settledView.schedule as {
+              readonly status: {
+                readonly activeRun: unknown;
+                readonly lastRun: {
+                  readonly outcome: string;
+                  readonly detail?: string;
+                  readonly claimFence: string;
+                } | null;
+              };
+            };
+            assert.equal(settledSchedule.status.activeRun, null);
+            assert.equal(settledSchedule.status.lastRun?.outcome, "cancelled");
+            assert.equal(settledSchedule.status.lastRun?.detail, "offline edge retired");
+            assert.equal(settledSchedule.status.lastRun?.claimFence, claimedOrphan.claimFence);
+
+            const deletedAfterSettle = await adminEdge.runtime.run("repo.schedule.run", {
+              kind: "schedule-delete",
+              scheduleId: orphanScheduleId,
+              reason: "retired after forced settlement",
+              idempotencyKey: "delete-after-force-settle",
+            });
+            assert.equal(deletedAfterSettle.outcome, "applied", JSON.stringify(deletedAfterSettle));
+          },
+        );
       } finally {
         for (const runtime of edgeRuntimes) runtime.close();
         await Promise.all(replicaSyncs.map((sync) => sync.close()));

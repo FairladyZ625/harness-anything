@@ -103,7 +103,7 @@
         "order": 1203
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan.settlement:dfb510408a18ad51e9c3865cb18937e1",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan.settlement:fc1752722863877cea540944bd64ba77",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
@@ -126,6 +126,13 @@
         "route": "daemon:bin",
         "role": "support",
         "order": 1257
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:a505e7bd237ef2cd323610cef8525ca3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
+        "order": 1241
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:ed080b522a34a328fc946f6b121ed736",

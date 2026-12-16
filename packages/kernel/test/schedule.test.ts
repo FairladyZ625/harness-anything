@@ -7,6 +7,7 @@ import {
   validateScheduleV1,
   type ScheduleV1,
 } from "../src/domain/schedule.ts";
+import { judgeScheduleOrphanReap, scheduleOrphanReapPolicy } from "../src/domain/schedule-orphan-reap-policy.ts";
 
 const actor = { principal: { personId: "person-schedule" }, executor: null } as const;
 
@@ -207,4 +208,124 @@ test("new schedule inputs reject retired pins and historical projection removes 
   const { status: _status, ...definition } = schedule;
   assert.deepEqual(projectScheduleHistory(pinnedDefinition), definition);
   assert.deepEqual(validateScheduleV1(projectScheduleHistory(pinned)), []);
+});
+
+test("judgeScheduleOrphanReap protects online nodes and reaps offline/unlinked claims after policy grace windows", () => {
+  const { offlineNodeGraceMs, unlinkedClaimGraceMs } = scheduleOrphanReapPolicy.defaultValue,
+    claimedAt = "2026-12-06T18:00:00.000Z",
+    lastObservedAt = "2026-12-06T18:05:00.000Z",
+    linkedRemote = {
+      occurrenceId: "occurrence_1",
+      kind: "scheduled" as const,
+      scheduledFor: claimedAt,
+      claimedAt,
+      nodeId: "edge-offline-1",
+      claimFence: "claim_fence_1",
+      attemptIndex: 0,
+      dispatchId: "dispatch_1",
+      runtimeSessionId: "runtime_1",
+    },
+    unlinkedRemote = {
+      occurrenceId: "occurrence_2",
+      kind: "scheduled" as const,
+      scheduledFor: claimedAt,
+      claimedAt,
+      nodeId: "edge-offline-1",
+      claimFence: "claim_fence_2",
+      attemptIndex: 0,
+    },
+    unlinkedLocal = { ...unlinkedRemote, nodeId: "local", claimFence: "claim_fence_3" },
+    linkedLocal = { ...linkedRemote, nodeId: "local", claimFence: "claim_fence_4" };
+
+  // Negative controls: online remote node, unknown liveness, and linked local run are never reaped.
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: linkedRemote,
+      observedAt: new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs * 4).toISOString(),
+      activeNodeOnline: true,
+      lastObservedAt,
+    }),
+    { decision: "keep" },
+  );
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: linkedRemote,
+      observedAt: new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs * 4).toISOString(),
+      activeNodeOnline: undefined,
+      lastObservedAt,
+    }),
+    { decision: "keep" },
+  );
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: unlinkedRemote,
+      observedAt: new Date(Date.parse(claimedAt) + unlinkedClaimGraceMs * 4).toISOString(),
+      activeNodeOnline: true,
+    }),
+    { decision: "keep" },
+  );
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: linkedLocal,
+      observedAt: new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs * 4).toISOString(),
+      activeNodeOnline: true,
+      lastObservedAt,
+    }),
+    { decision: "keep" },
+  );
+
+  // Offline remote linked run: wait before grace expiry, reap at/after expiry.
+  const linkedDeadline = Date.parse(lastObservedAt) + offlineNodeGraceMs;
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: linkedRemote,
+      observedAt: new Date(linkedDeadline - 1).toISOString(),
+      activeNodeOnline: false,
+      lastObservedAt,
+    }),
+    { decision: "wait", wakeAtMs: linkedDeadline },
+  );
+  const reapedLinked = judgeScheduleOrphanReap({
+    active: linkedRemote,
+    observedAt: new Date(linkedDeadline).toISOString(),
+    activeNodeOnline: false,
+    lastObservedAt,
+  });
+  assert.equal(reapedLinked.decision, "reap");
+  if (reapedLinked.decision === "reap") {
+    assert.equal(reapedLinked.reason, "offline_node");
+    assert.equal(reapedLinked.idempotencyKey, "orphan-reap:claim_fence_1");
+    assert.match(reapedLinked.detail, /edge-offline-1/u);
+  }
+
+  // Unlinked claim on offline remote node and local unlinked claim follow unlinkedClaimGraceMs.
+  const unlinkedDeadline = Date.parse(claimedAt) + unlinkedClaimGraceMs;
+  assert.deepEqual(
+    judgeScheduleOrphanReap({
+      active: unlinkedRemote,
+      observedAt: new Date(unlinkedDeadline - 1).toISOString(),
+      activeNodeOnline: false,
+    }),
+    { decision: "wait", wakeAtMs: unlinkedDeadline },
+  );
+  const reapedUnlinkedRemote = judgeScheduleOrphanReap({
+    active: unlinkedRemote,
+    observedAt: new Date(unlinkedDeadline).toISOString(),
+    activeNodeOnline: false,
+  });
+  assert.equal(reapedUnlinkedRemote.decision, "reap");
+  if (reapedUnlinkedRemote.decision === "reap") {
+    assert.equal(reapedUnlinkedRemote.reason, "unlinked_claim_offline_node");
+    assert.equal(reapedUnlinkedRemote.idempotencyKey, "orphan-reap:claim_fence_2");
+  }
+  const reapedUnlinkedLocal = judgeScheduleOrphanReap({
+    active: unlinkedLocal,
+    observedAt: new Date(unlinkedDeadline).toISOString(),
+    activeNodeOnline: true,
+  });
+  assert.equal(reapedUnlinkedLocal.decision, "reap");
+  if (reapedUnlinkedLocal.decision === "reap") {
+    assert.equal(reapedUnlinkedLocal.reason, "unlinked_claim_local");
+    assert.equal(reapedUnlinkedLocal.idempotencyKey, "orphan-reap:claim_fence_3");
+  }
 });

@@ -293,7 +293,14 @@ test("observe.tail declares direct admission and named source residency for ever
 
 test("Schedule descriptors derive all three mode routes without a CLI mode branch", () => {
   const byId = new Map(daemonProtocolCommands.map((command) => [command.id, command]));
-  for (const id of ["schedule-create", "schedule-update", "schedule-delete", "schedule-enable", "schedule-disable"])
+  for (const id of [
+    "schedule-create",
+    "schedule-update",
+    "schedule-delete",
+    "schedule-enable",
+    "schedule-disable",
+    "schedule-settle",
+  ])
     assert.deepEqual(byId.get(id)?.admission, {
       local: "direct",
       "remote-proxy": "rejected",

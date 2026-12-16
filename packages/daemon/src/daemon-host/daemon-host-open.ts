@@ -653,12 +653,14 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           .schedule;
       if (!schedule || validateScheduleV1(schedule).length)
         throw hostCodedError("invalid_schedule", "Schedule execution requires its canonical creator identity.");
+      const centerForcedSettle = action.kind === "schedule-settle" && action.force === true;
       const current =
-        schedule.spec.target.kind === "builtin" && action.kind === "schedule-settle"
+        (schedule.spec.target.kind === "builtin" && action.kind === "schedule-settle") || centerForcedSettle
           ? system
           : await hostBinding(rootDir, { transportKind: "unix-socket" });
       if (
         schedule.spec.target.kind !== "builtin" &&
+        !centerForcedSettle &&
         current.actor.principal.personId !== schedule.createdBy.principal.personId
       )
         throw hostCodedError("authentication_required", "The schedule creator must sign in on this device.");

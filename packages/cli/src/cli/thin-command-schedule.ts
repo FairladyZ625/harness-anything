@@ -42,19 +42,8 @@ export function parseSchedule(
     return rejected("missing_field", `Use ha schedule ${args[1] ?? "<command>"} <schedule-id>.`, json);
   const idempotencyKey = flags.one.get("--idempotency-key"),
     retry = idempotencyKey ? { idempotencyKey } : {};
-  if (route.id === "schedule-runs")
-    return accepted(rootDir, repoId, json, {
-      kind: route.id,
-      scheduleId,
-      ...(flags.one.has("--limit") ? { limit: Number(flags.one.get("--limit")) } : {}),
-    });
-  if (route.id === "schedule-delete")
-    return accepted(rootDir, repoId, json, {
-      kind: route.id,
-      scheduleId,
-      ...(flags.one.get("--reason") ? { reason: flags.one.get("--reason") } : {}),
-      ...retry,
-    });
+  const simple = parseScheduleSimple(route.id, rootDir, repoId, json, scheduleId, flags, retry);
+  if (simple) return simple;
   if (route.id === "schedule-update") {
     const mission = flags.one.get("--mission"),
       missionFile = flags.one.get("--mission-file"),
@@ -251,6 +240,43 @@ function parseScheduleRead(
         ...(flags.one.has("--window-hours") ? { windowHours: Number(flags.one.get("--window-hours")) } : {}),
       })
     : rejected(flags.code, flags.nextAction, json);
+}
+
+function parseScheduleSimple(
+  routeId: string,
+  rootDir: SafePath,
+  repoId: string | undefined,
+  json: boolean,
+  scheduleId: string,
+  flags: Extract<ReturnType<typeof readFlags>, { ok: true }>,
+  retry: { readonly idempotencyKey?: string },
+): ThinParseResult | null {
+  if (routeId === "schedule-runs")
+    return accepted(rootDir, repoId, json, {
+      kind: routeId,
+      scheduleId,
+      ...(flags.one.has("--limit") ? { limit: Number(flags.one.get("--limit")) } : {}),
+    });
+  if (routeId === "schedule-delete")
+    return accepted(rootDir, repoId, json, {
+      kind: routeId,
+      scheduleId,
+      ...(flags.one.get("--reason") ? { reason: flags.one.get("--reason") } : {}),
+      ...retry,
+    });
+  if (routeId !== "schedule-settle") return null;
+  const claimFence = flags.one.get("--claim-fence"),
+    outcome = flags.one.get("--outcome") ?? "unknown",
+    reason = flags.one.get("--reason");
+  return accepted(rootDir, repoId, json, {
+    kind: "schedule-settle",
+    scheduleId,
+    ...(claimFence ? { claimFence } : {}),
+    outcome,
+    ...(reason ? { detail: reason } : {}),
+    ...(flags.booleans.has("--force") ? { force: true } : {}),
+    ...retry,
+  });
 }
 
 export function renderScheduleReckon(receipt: Record<string, unknown>): string | null {

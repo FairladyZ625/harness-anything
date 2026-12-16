@@ -308,6 +308,7 @@ const declarations = Object.freeze([
       field("outcome", "string", true, scheduleRunOutcomes),
       field("endedAt", "string", true),
       field("detail"),
+      field("force", "boolean"),
       idempotencyKey,
     ]),
     read: false,
@@ -452,7 +453,8 @@ function compileScheduleAction(
         "delete",
         "schedule/delete-single-flight",
         "schedule_single_flight_active",
-        `Schedule ${schedule.scheduleId} has an active occurrence; settle it before deletion.`,
+        `Schedule ${schedule.scheduleId} has an active occurrence (${schedule.status.activeRun.occurrenceId}); ` +
+          `settle it first with: ha schedule settle ${schedule.scheduleId} --force --reason "..."`,
       );
     const baseBlobSha256 = input.currentDocumentBlobSha256;
     if (typeof baseBlobSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(baseBlobSha256))
@@ -502,7 +504,15 @@ function compileScheduleAction(
     );
   }
   if (id === "record-missed") return missedOccurrences(schedule, revision, input, common);
-  const active = matchingClaim("settle", schedule, action.claimFence, input.source),
+  if (action.force !== undefined && typeof action.force !== "boolean")
+    reject("invalid_command", "Schedule force flag must be a boolean.");
+  const force = action.force === true;
+  if (force && input.actor.executor !== null)
+    reject(
+      "schedule_force_settle_forbidden",
+      `Executor ${input.actor.executor.id} cannot force-settle Schedule ${schedule.scheduleId}; run from a human principal or center daemon.`,
+    );
+  const active = matchingClaim("settle", schedule, action.claimFence, input.source, force),
     outcome = action.outcome as ScheduleRunOutcome;
   if (!scheduleRunOutcomes.includes(outcome) || !timestamp(action.endedAt))
     reject("invalid_command", "Schedule settlement requires one canonical outcome and UTC end time.");
@@ -657,10 +667,13 @@ export function scheduleClaimForSource(
   schedule: ScheduleV1 | undefined,
   claimFence: string,
   source: EntityActionCompileInput["source"],
+  force = false,
 ): NonNullable<ScheduleV1["status"]["activeRun"]> | null {
   const active = schedule?.status.activeRun;
+  if (active?.claimFence !== claimFence) return null;
+  if (force) return active;
   const nodeId = typeof source === "object" && source.kind === "node" ? source.nodeId : "local";
-  return active?.claimFence === claimFence && active.nodeId === nodeId ? active : null;
+  return active.nodeId === nodeId ? active : null;
 }
 
 function matchingClaim(
@@ -668,9 +681,10 @@ function matchingClaim(
   schedule: ScheduleV1,
   fence: unknown,
   source: EntityActionCompileInput["source"],
+  force = false,
 ): NonNullable<ScheduleV1["status"]["activeRun"]> {
   const claimFence = text(fence, "claimFence"),
-    active = scheduleClaimForSource(schedule, claimFence, source);
+    active = scheduleClaimForSource(schedule, claimFence, source, force);
   if (!active)
     rejectCriterion(
       actionId,

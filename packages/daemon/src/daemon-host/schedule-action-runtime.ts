@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
 import {
+  attributeEntityActionCriterion,
   getExecutableEntityAction,
   isScheduleEvent,
   nextScheduleOccurrence,
@@ -119,9 +120,11 @@ export function makeScheduleActionRuntime(
       document = row ? cell.projection.readDocument(`schedules/${scheduleId}.json`).document : null,
       compile = contract.execution.compile;
     if (!compile) throw cell.cellCodedError("invalid_command", `${action.kind} has no Schedule event compiler.`);
+    const compileAction =
+      contract.id === "settle" ? resolveSettleActionInputs(cell, scheduleId, prepared, row?.value ?? null) : prepared;
     const opId = cell.operationId(operationAction, binding, cell.input.repoId, 0),
       compiled = compile({
-        action: prepared,
+        action: compileAction,
         actor: binding.actor,
         source: binding.source,
         session: resolveWriteSessionIdentity(binding, cell.projection),
@@ -510,6 +513,24 @@ function codedScheduleDispatchError(error: unknown): string {
 function resolveScheduleAction(rootDir: string, action: RepoTaskAction): RepoTaskAction {
   const contract = packetContracts[action.kind];
   return contract ? resolvePacketAction(rootDir, action, contract) : action;
+}
+
+function resolveSettleActionInputs(
+  cell: Pick<RepoCellRuntimeContext, "now" | "cellCodedError">,
+  scheduleId: string,
+  action: RepoTaskAction,
+  currentEntity: unknown,
+): RepoTaskAction {
+  const endedAt = typeof action.endedAt === "string" && action.endedAt.trim() ? action.endedAt : cell.now();
+  if (action.claimFence !== undefined || currentEntity === null) return { ...action, endedAt };
+  const active = (currentEntity as ScheduleV1 | undefined)?.status?.activeRun;
+  if (!active?.claimFence)
+    throw attributeEntityActionCriterion(
+      cell.cellCodedError("schedule_claim_stale", `Schedule ${scheduleId} has no active occurrence to settle.`),
+      "settle",
+      "schedule/active-claim-fence",
+    );
+  return { ...action, claimFence: active.claimFence, endedAt };
 }
 
 function scheduleOperationAction(action: RepoTaskAction): RepoTaskAction {

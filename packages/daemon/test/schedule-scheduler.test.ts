@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { DaemonRepoMode, ScheduleV1 } from "@harness-anything/kernel";
+import { scheduleOrphanReapPolicy } from "@harness-anything/kernel";
 import { createScheduleV1 } from "@harness-anything/kernel/internal/domain/schedule.ts";
 import { makeScheduleScheduler } from "../src/daemon-host/schedule-scheduler.ts";
 import type { RepoCell } from "../src/daemon-host/repo-cell.ts";
@@ -1073,6 +1074,7 @@ function fixtureRepo(repoId: string, mode: DaemonRepoMode, schedules: MutableSch
     actions,
     fired,
     missed,
+    settledActions: [] as Array<Readonly<Record<string, unknown>>>,
     listReceipts: [] as Array<Readonly<Record<string, unknown>>>,
     latchOnRejection: false,
     state: "attached" as "attached" | "unavailable",
@@ -1131,6 +1133,7 @@ function fixtureRepo(repoId: string, mode: DaemonRepoMode, schedules: MutableSch
         const active = value.status.activeRun;
         assert.ok(active);
         assert.equal(action.claimFence, active.claimFence);
+        fixture.settledActions.push({ ...action });
         value.status.activeRun = null;
         value.status.lastRun = {
           ...active,
@@ -1140,6 +1143,7 @@ function fixtureRepo(repoId: string, mode: DaemonRepoMode, schedules: MutableSch
               ? Outcome
               : never
             : never,
+          ...(typeof action.detail === "string" ? { detail: action.detail } : {}),
         };
         return { outcome: "applied" };
       }
@@ -1314,5 +1318,194 @@ test("rejected builtin recovery settlement does not retry on a 30s timer until e
   } finally {
     console.warn = originalWarn;
     scheduler.close();
+  }
+});
+
+test("orphan reaper protects online nodes and young offline claims, then reaps offline claims at grace expiry", async () => {
+  const { offlineNodeGraceMs } = scheduleOrphanReapPolicy.defaultValue,
+    claimedAt = "2026-12-06T18:00:00.000Z",
+    lastObservedAt = "2026-12-06T18:02:00.000Z",
+    clock = fakeClock("2026-12-06T18:05:00.000Z"),
+    stuck = schedule("lab-nightly-smoke");
+  stuck.status.automaticEvaluatedThrough = "2026-12-06T18:00:00.000Z";
+  stuck.status.activeRun = {
+    occurrenceId: "occurrence_stuck_1",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "edge-node-41bf",
+    claimFence: "claim_stuck_1",
+    attemptIndex: 0,
+    dispatchId: "dispatch_stuck_1",
+    runtimeSessionId: "runtime_stuck_1",
+  };
+  let edgeOnline = true;
+  const center = fixtureRepo("orphan-center", "remote-center", [stuck]);
+  center.terminalRuntime = {
+    ok: true,
+    status: "ready",
+    session: {
+      runtimeSessionId: "runtime_stuck_1",
+      activity: { lastObservedAt, outcome: null },
+    },
+    result: null,
+    settlement: null,
+  };
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[center.repoId, center.cell]]),
+    localBinding,
+    assignedNodeOnline: () => edgeOnline,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    // 1. Negative control: online node well past offlineNodeGraceMs MUST NOT be reaped.
+    clock.value = new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs * 3).toISOString();
+    await scheduler.start();
+    assert.equal(center.settledActions.length, 0);
+    assert.equal(stuck.status.activeRun?.claimFence, "claim_stuck_1");
+
+    // 2. Negative control: offline node younger than offlineNodeGraceMs MUST NOT be reaped yet;
+    //    instead the scheduler arms its wakeup timer for exact expiry.
+    edgeOnline = false;
+    clock.value = new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs - 60_000).toISOString();
+    await scheduler.refresh(center.repoId);
+    assert.equal(center.settledActions.length, 0);
+    assert.equal(stuck.status.activeRun?.claimFence, "claim_stuck_1");
+    assert.equal(clock.liveTimers().length, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 60_000);
+
+    // 3. Positive control: when the wakeup timer fires at grace expiry, center reaps with force=true.
+    clock.value = new Date(Date.parse(lastObservedAt) + offlineNodeGraceMs).toISOString();
+    clock.liveTimers()[0]!.callback();
+    await waitUntil(() => center.settledActions.length === 1);
+    assert.equal(stuck.status.activeRun, null);
+    assert.equal(stuck.status.lastRun?.outcome, "unknown");
+    assert.equal(stuck.status.lastRun?.claimFence, "claim_stuck_1");
+    assert.equal(center.settledActions[0]?.force, true);
+    assert.equal(center.settledActions[0]?.idempotencyKey, "orphan-reap:claim_stuck_1");
+    assert.match(String(center.settledActions[0]?.detail ?? ""), /edge-node-41bf/u);
+  } finally {
+    await scheduler.close();
+  }
+});
+
+test("center settles an already-settled remote edge runtime with force=true and never auto-reaps on remote-edge", async () => {
+  const { unlinkedClaimGraceMs } = scheduleOrphanReapPolicy.defaultValue,
+    claimedAt = "2026-12-06T18:00:00.000Z",
+    clock = fakeClock(new Date(Date.parse(claimedAt) + unlinkedClaimGraceMs + 60_000).toISOString()),
+    settledEdgeRun = schedule("settled-edge-run"),
+    unlinkedEdgeRun = schedule("unlinked-edge-run"),
+    edgeMirror = schedule("remote-edge-no-reap");
+  settledEdgeRun.status.activeRun = {
+    occurrenceId: "occurrence_terminal_edge",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "edge-disconnected",
+    claimFence: "claim_terminal_edge",
+    attemptIndex: 0,
+    dispatchId: "dispatch_terminal_edge",
+    runtimeSessionId: "runtime_terminal_edge",
+  };
+  unlinkedEdgeRun.status.activeRun = {
+    occurrenceId: "occurrence_unlinked_edge",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "edge-disconnected",
+    claimFence: "claim_unlinked_edge",
+    attemptIndex: 0,
+  };
+  edgeMirror.status.activeRun = {
+    occurrenceId: "occurrence_edge_mirror",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "other-offline-edge",
+    claimFence: "claim_edge_mirror",
+    attemptIndex: 0,
+  };
+  const center = fixtureRepo("center-terminal-and-unlinked", "remote-center", [settledEdgeRun, unlinkedEdgeRun]);
+  center.terminalRuntime = {
+    ok: true,
+    status: "ready",
+    session: {
+      runtimeSessionId: "runtime_terminal_edge",
+      activity: { lastObservedAt: "2026-12-06T18:01:00.000Z", outcome: "succeeded" },
+    },
+    result: { text: "All good\nHARNESS-OUTCOME: succeeded" },
+    settlement: { outcome: "succeeded", reason: "Completed before disconnect." },
+  };
+  const remoteEdge = fixtureRepo("edge-no-reap", "remote-edge", [edgeMirror]);
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([
+      [center.repoId, center.cell],
+      [remoteEdge.repoId, remoteEdge.cell],
+    ]),
+    localBinding,
+    remoteEdgeAction: async (_repoId, _rootDir, action) => remoteEdge.execute(action),
+    assignedNodeOnline: () => false,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(settledEdgeRun.status.activeRun, null);
+    assert.equal(settledEdgeRun.status.lastRun?.outcome, "succeeded");
+    assert.equal(unlinkedEdgeRun.status.activeRun, null);
+    assert.equal(unlinkedEdgeRun.status.lastRun?.outcome, "unknown");
+    assert.equal(center.settledActions.length, 2);
+    assert.equal(center.settledActions[0]?.force, true);
+    assert.equal(center.settledActions[1]?.force, true);
+    assert.equal(center.settledActions[1]?.idempotencyKey, "orphan-reap:claim_unlinked_edge");
+    // Remote-edge scheduler MUST NEVER auto-reap another node's active claim.
+    assert.equal(remoteEdge.settledActions.length, 0);
+    assert.equal(edgeMirror.status.activeRun?.claimFence, "claim_edge_mirror");
+  } finally {
+    await scheduler.close();
+  }
+});
+
+test("reaping a local unlinked claim releases single_flight so the next due occurrence claims and runs", async () => {
+  const { unlinkedClaimGraceMs } = scheduleOrphanReapPolicy.defaultValue,
+    claimedAt = "2026-08-27T10:00:00.000Z",
+    clock = fakeClock("2026-08-27T10:30:00.000Z"),
+    localStuck = schedule("local-unlinked");
+  localStuck.status.automaticEvaluatedThrough = "2026-08-27T10:00:00.000Z";
+  localStuck.status.activeRun = {
+    occurrenceId: "occurrence_local_unlinked",
+    kind: "scheduled",
+    scheduledFor: claimedAt,
+    claimedAt,
+    nodeId: "local",
+    claimFence: "claim_local_unlinked",
+    attemptIndex: 0,
+  };
+  assert.ok(Date.parse(clock.now()) - Date.parse(claimedAt) >= unlinkedClaimGraceMs);
+  const local = fixtureRepo("local-unlinked-reap", "local", [localStuck]);
+  const scheduler = makeScheduleScheduler({
+    cells: new Map([[local.repoId, local.cell]]),
+    localBinding,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  try {
+    await scheduler.start();
+    assert.equal(local.settledActions.length, 1);
+    assert.equal(local.settledActions[0]?.idempotencyKey, "orphan-reap:claim_local_unlinked");
+    assert.equal(localStuck.status.activeRun, null);
+    assert.equal(localStuck.status.lastRun?.outcome, "unknown");
+    assert.equal(clock.liveTimers().length, 1);
+    assert.equal(clock.liveTimers()[0]!.delayMs, 0);
+    clock.liveTimers()[0]!.callback();
+    await waitUntil(() => local.fired.length === 1);
+    assert.deepEqual(local.fired, ["local-unlinked"]);
+    assert.deepEqual(local.missed, []);
+  } finally {
+    await scheduler.close();
   }
 });
