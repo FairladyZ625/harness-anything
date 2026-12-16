@@ -147,8 +147,8 @@ export async function verifyFleetReplica<T extends IdentityAuthenticationContext
       .catch((cause: unknown) =>
         Promise.reject(transportFailure(cause, "Keycloak could not be reached to verify the Fleet node registration.")),
       );
+    if (verifier.revocations.isPolicyEpochStale(epoch)) throw reject();
     if (
-      verifier.revocations.isPolicyEpochStale(epoch) ||
       !current ||
       current.personId !== node.personId ||
       current.state !== "active" ||

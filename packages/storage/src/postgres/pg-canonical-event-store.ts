@@ -85,12 +85,14 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
     fence = () => options.writerFence?.() ?? { repoId: options.repoId, holderId: "direct-store", epoch: 1 };
   let acceptedRetired = new Map<string, string>();
 
+  const materializeTree = () => options.storage.materialize !== false;
+  const certifyCutOnly = options.storage.nodeTaskMaterializationPolicy === "none";
   const tree = options.attachWorktreeMaterializer?.({
     options,
     rootInput,
     cut: currentCut,
     withProjection: reader.withSession,
-    materializeTree: () => options.storage.materialize !== false,
+    materializeTree,
     readContentBlob,
     writable,
     acceptedRetired: () => acceptedRetired,
@@ -168,7 +170,7 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       writable();
       const appendAuthoredRoot = rootInput === undefined ? null : resolveHarnessLayout(rootInput).authoredRoot,
         acceptedClaims = new Map<string, string>();
-      if (tree && options.storage.materialize !== false && appendAuthoredRoot !== null)
+      if (tree && materializeTree() && appendAuthoredRoot !== null)
         for (const member of [...(bundle.preceding ?? []), bundle])
           for (const claim of canonicalDocumentClaims(member.event)) {
             const node = readAuthoredNode(path.join(appendAuthoredRoot, ...claim.path.split("/")));
@@ -187,8 +189,7 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       for (const [logical, digest] of acceptedClaims) acceptedRetired.set(logical, digest);
       // Disabled authored trees have no files to settle. The explicit no-tree policy
       // still certifies the cut, and explicit settlement still checks the writer fence.
-      if (options.storage.materialize !== false || options.storage.nodeTaskMaterializationPolicy === "none")
-        void tree?.request();
+      if (materializeTree() || certifyCutOnly) void tree?.request();
       return receipt;
     },
     appendRejection: (rejection) => {

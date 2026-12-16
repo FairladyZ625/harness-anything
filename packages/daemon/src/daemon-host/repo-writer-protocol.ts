@@ -133,7 +133,7 @@ export function writerReceiptValue({ committed, value }: RepoWriterReceiptV1): u
     "revision" in value &&
     value.revision === committed.revision
   )
-    Object.assign(value, { [writerReplicationSequence]: committed.sequence });
+    return { ...value, [writerReplicationSequence]: committed.sequence };
   return value;
 }
 

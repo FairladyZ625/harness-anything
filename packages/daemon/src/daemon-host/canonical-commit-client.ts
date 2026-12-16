@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { RepoWriterReceiptV1 } from "./repo-writer-protocol.ts";
 import { activeStorageWriteRequest } from "@harness-anything/storage";
 import { MessageChannel, receiveMessageOnPort, type Worker } from "node:worker_threads";
@@ -12,7 +11,6 @@ import type {
 
 /** Host -> writer commit port. The writer never calls back into the host. */
 export function canonicalCommitClient(post: Worker["postMessage"], sharedState?: SharedArrayBuffer) {
-  const requestContext = new AsyncLocalStorage<{ id: string; committed?: RepoWriterReceiptV1["committed"] }>();
   const connection = sharedState ? new Int32Array(sharedState) : undefined;
   let closed = false;
   const call = (request: CanonicalCommitRequest, fence?: WriterEpochFenceDescriptor): unknown => {
@@ -56,14 +54,16 @@ export function canonicalCommitClient(post: Worker["postMessage"], sharedState?:
     }
   };
   return {
-    requestContext,
-    forFence: (writerFence: () => WriterEpochFenceDescriptor) => ({
+    forFence: (
+      writerFence: () => WriterEpochFenceDescriptor,
+      currentRequest?: () => { committed?: RepoWriterReceiptV1["committed"] } | undefined,
+    ) => ({
       append: (bundle: Parameters<CanonicalEventStore["append"]>[0], preparation?: SqliteAppendPreparation) => {
         const receipt = call(
           { operation: "append", bundle, ...(preparation ? { preparation } : {}) },
           writerFence(),
         ) as ReturnType<CanonicalEventStore["append"]>;
-        const request = requestContext.getStore();
+        const request = currentRequest?.();
         if (request && receipt.replicationSequence != null)
           request.committed = {
             opId: receipt.event.opId,

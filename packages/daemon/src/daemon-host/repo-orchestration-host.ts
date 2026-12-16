@@ -102,10 +102,17 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         { readonly resolve: (value: unknown) => void; readonly reject: (error: Error) => void }
       >(),
       runtimeProcesses = new Map<string, RuntimeProcessListeners>(),
-      activeRequests = new Map<string, { abort: AbortController; runtimeWriteTurns?: RuntimeWriteTurnTiming[] }>(),
+      activeRequests = new Map<
+        string,
+        {
+          abort: AbortController;
+          runtimeWriteTurns?: RuntimeWriteTurnTiming[];
+          committed?: RepoWriterReceiptV1["committed"];
+        }
+      >(),
       pendingRequests = new Set<Promise<void>>(),
       activePresets = new Set<string>(),
-      requestContext = commits.requestContext,
+      requestContext = new AsyncLocalStorage<string>(),
       fleetBackupRequestContext = new AsyncLocalStorage<string>(),
       fleetBackupSpans = new WeakMap<object, string>();
     let draining = false;
@@ -165,7 +172,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         const handle = () =>
           withRepoCellWriteSlot(
             runWriteTurn,
-            () => requestContext.run({ id: message.requestId }, () => handleRequest(message)),
+            () => requestContext.run(message.requestId, () => handleRequest(message)),
             queueWriteTurn,
           );
         const operation = message.writeRequest
@@ -191,7 +198,10 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         input: RepoCellOpenInput = {
           ...config,
           canonicalWriter: ({ writerFence }) =>
-            commits.forFence(writerFence as () => NonNullable<RepoCellBinding["writerEpochFence"]>),
+            commits.forFence(writerFence as () => NonNullable<RepoCellBinding["writerEpochFence"]>, () => {
+              const id = requestContext.getStore();
+              return id ? activeRequests.get(id) : undefined;
+            }),
           bootstrap: config.bootstrap
             ? {
                 ...config.bootstrap,
@@ -442,7 +452,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     }
 
     async function runWriteTurn<T>(work: () => T | PromiseLike<T>): Promise<T> {
-      const enclosingRequestId = requestContext.getStore()?.id,
+      const enclosingRequestId = requestContext.getStore(),
         request = enclosingRequestId ? activeRequests.get(enclosingRequestId) : undefined,
         requestId = request ? enclosingRequestId : undefined,
         turn = request?.runtimeWriteTurns?.at(-1);
@@ -468,7 +478,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     }
 
     function queueWriteTurn(): void {
-      const requestId = requestContext.getStore()?.id,
+      const requestId = requestContext.getStore(),
         request = requestId ? activeRequests.get(requestId) : undefined;
       if (!request) return;
       request.runtimeWriteTurns?.push({ queuedAtMs: monotonicMs() });
@@ -644,7 +654,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           executionStartedAtMs,
           queueObservation?.head ?? undefined,
           runtimeWriteTurns,
-          requestContext.getStore()?.committed,
+          activeRequests.get(request.requestId)?.committed,
         );
       } catch (error) {
         consumeKnownError(error);
