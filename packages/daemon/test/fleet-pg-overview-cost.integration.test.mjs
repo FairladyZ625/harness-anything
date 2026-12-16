@@ -190,6 +190,7 @@ test("Fleet overview and latest dispatches bound PostgreSQL reads per page", { t
   assert.equal(samples.find((row) => row.name === "latest").sql, samples.at(-1).sql);
   assert.deepEqual(validateFleetOverview(warm), []);
   await verifyIsolation(pg, storage.scope, taskIds);
+  await verifyBlockingLabels(f, taskIds);
   const device = f.owners.keycloak.nodeClients.get("harness-node-edge-three").attributes;
   device.harness_device = JSON.stringify({ ...JSON.parse(device.harness_device), state: "removed" });
   const retired = await overview();
@@ -221,6 +222,29 @@ test("Fleet overview and latest dispatches bound PostgreSQL reads per page", { t
   f.owners.keycloak.revoke("person-local", repoId, ["fleet-overview-read"]);
   await assert.rejects(overview(), { code: "authorization_denied" });
 });
+
+async function verifyBlockingLabels(f, ids) {
+  for (const [taskId, relationType, targetRef] of [
+    [ids[0], "depends-on", "task/" + ids[1]],
+    [ids[3], "awaits", "person/person-local"],
+  ]) {
+    const result = await f.edgeTaskCommand("edge-one", {
+      kind: "relation-relate",
+      sourceRef: "task/" + taskId,
+      targetRef,
+      relationType,
+      rationale: "acceptance: confirm prerequisite",
+      expectedVersion: 0,
+    });
+    assert.equal(result.outcome, "applied", result.code);
+  }
+  const overview = await f.host.read(repoId, "repo.fleet.overview.read", {}, f.localAuth);
+  const statuses = new Map(overview.nodes.flatMap((node) => node.leases.map((l) => [l.taskId, l.coordinationStatus])));
+  assert.deepEqual(
+    ids.map((id) => statuses.get(id)),
+    ["blocked", "active", "active", "blocked"],
+  );
+}
 
 async function verifyIsolation(pg, scope, ids) {
   const read = (changes, fn) =>
@@ -296,4 +320,5 @@ test("SQLite overview leases match the latest dispatch read on a real reader", {
     assert.equal(lease.dispatchStatus, row.status);
     assert.equal(lease.title, "Overview profile " + taskIds.indexOf(row.taskId));
   }
+  await verifyBlockingLabels(f, taskIds);
 });
