@@ -46,7 +46,7 @@ function* fleetLeases(filter: FleetLeaseQuery, onNode?: (id: string) => void) {
     dispatches = [];
   do {
     // Each nextCursor advances past the last indexed task ID, including expired reservations.
-    const query = { ...filter, includeLease: true, ...(cursor ? { cursor } : {}) };
+    const query = { ...filter, includeLease: filter.leaseOnly, ...(cursor ? { cursor } : {}) };
     const page = yield* read((p) => p.readTaskIndex(query));
     cursor = page.page?.nextCursor ?? undefined;
     const rows = page.rows.flatMap((row: (typeof page.rows)[number] & { readonly lease?: LeaseV1 | null }) =>

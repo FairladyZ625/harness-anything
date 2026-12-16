@@ -858,17 +858,19 @@ export async function readFleetOverviewFromHost(input: {
   }
   for (const id of [...replicaNodeIds, ...sessionNodeIds]) lookupOwner(id);
   // Overlap repository authorization with opening the projection. No lease query runs before admission.
-  const admission = authorizedOrThrow(async () => {
-    if (input.binding.identityAuthorization && input.mode !== "remote-edge")
-      await authorizeTaskScopedRepositoryRead({
-        kind: "repository-read",
-        repoId: input.repoId,
-        cell: input.cell,
-        binding: input.binding,
-        target: null,
-        signal: input.signal,
-      });
-  });
+  const admission =
+    input.binding.identityAuthorization && input.mode !== "remote-edge"
+      ? authorizedOrThrow(() =>
+          authorizeTaskScopedRepositoryRead({
+            kind: "repository-read",
+            repoId: input.repoId,
+            cell: input.cell,
+            binding: input.binding,
+            target: null,
+            signal: input.signal,
+          }),
+        )
+      : Promise.resolve({ ok: true } as const);
   const [, overview] = await Promise.all([
     admission,
     input.cell.withFleetProjection ? input.cell.withFleetProjection(atCut, input.signal) : atCut(),

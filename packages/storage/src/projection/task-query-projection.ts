@@ -186,12 +186,12 @@ export function readTaskChildCounts(
 
 export function readTaskIndexRows(
   db: DatabaseSync,
-  query: TaskProjectionListQuery = {},
+  query: TaskProjectionListQuery & { readonly includeLease?: boolean } = {},
   now = new Date().toISOString(),
 ): { readonly rows: readonly TaskIndexProjectionRow[]; readonly page: ProjectionPage | null } {
   if (query.scopeRootTaskId !== undefined) return readTaskScopeRows(db, query, now);
   if (query.subtreeRootTaskIds !== undefined) return readTaskSubtreeRows(db, query, now);
-  const includeLease = query.leaseOnly && "includeLease" in query && query.includeLease === true;
+  const includeLease = query.leaseOnly && query.includeLease;
   const values: (string | number | null)[] = [],
     where: string[] = [],
     field = (jsonPath: string) => `json_extract(task_snapshot.snapshot_json, '${jsonPath}')`;

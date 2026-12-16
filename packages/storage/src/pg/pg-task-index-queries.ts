@@ -1,7 +1,12 @@
 import { effectiveLeaseValue } from "@harness-anything/kernel/internal/domain/task-lease-policy.ts";
 import { taskAttribution } from "@harness-anything/kernel/internal/domain/canonical-event-summary.ts";
 import { assertPgTaskParentIndexReady } from "./pg-task-parent-index.ts";
-import type { TaskProjectionQueries, TaskLifecycleSnapshot, TaskIndexProjectionRow } from "@harness-anything/kernel";
+import type {
+  TaskProjectionListQuery,
+  TaskProjectionQueries,
+  TaskLifecycleSnapshot,
+  TaskIndexProjectionRow,
+} from "@harness-anything/kernel";
 import type { PoolClient } from "pg";
 import { withPostgresTransaction } from "../postgres/transaction.ts";
 import {
@@ -209,7 +214,7 @@ export function pgTaskIndexQueries(
     readTaskIndex: taskIndex(false),
   };
   function taskIndex(ancestorsOnly: boolean): PgTaskIndexQueries["readTaskIndex"] {
-    return (query = {}) =>
+    return (query: TaskProjectionListQuery & { readonly includeLease?: boolean } = {}) =>
       read(async (client) => {
         await assertPgTaskParentIndexReady(client, scope);
         const cut = await readCutInTransaction(client, scope, readers, options.repoId),
@@ -298,7 +303,7 @@ export function pgTaskIndexQueries(
         }
         const paged = query.limit !== undefined || query.cursor !== undefined,
           pageSize = paged ? checkedPageLimit(query.limit ?? 100) : null;
-        let attribution = query.leaseOnly && "includeLease" in query && query.includeLease === true ? ",raw_lease" : "";
+        let attribution = query.leaseOnly && query.includeLease ? ",raw_lease" : "";
         if (query.withAttribution) {
           values.push(options.repoId);
           attribution = `,snapshot,raw_lease,${pgTaskAttributionColumns(values.length)}`;
