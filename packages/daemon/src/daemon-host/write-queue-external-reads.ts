@@ -51,6 +51,10 @@ export function readsAuthoredWorktree(
       return true;
     case "decision-dispatch-review":
       return !authoredTreeUnmaterialized;
+    case "task-review-execution":
+      return !authoredTreeUnmaterialized && !(Array.isArray(action.docChanges) && action.docChanges.length > 0);
+    case "task-review-consent":
+      return !authoredTreeUnmaterialized;
     case "doc-submit":
       return source === "local";
     case "task-artifact-add":

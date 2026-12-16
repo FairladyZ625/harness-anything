@@ -189,6 +189,14 @@ export async function openDaemonDiagnostics(options: DaemonDiagnosticsOptions) {
     await worker.terminate();
     throw error;
   }
+  worker.on("message", (message: { readonly type?: string; readonly id?: number }) => {
+    if (message?.type !== "drain-inspector" || typeof message.id !== "number") return;
+    // Cross one main-thread turn so V8 RequestInterrupt drains CrossThreadInspectorSession's
+    // DeleteRequest before the stack-collector worker exits (Node.js #67079).
+    setImmediate(() => {
+      if (!workerExited) worker.postMessage({ type: "inspector-drained", id: message.id });
+    });
+  });
   worker.unref();
   return {
     observer,

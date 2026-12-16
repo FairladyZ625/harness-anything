@@ -283,6 +283,11 @@ function startCollectorRun(
   const done = new Promise<CollectorResult>((resolve, reject) => {
     collector.on("message", (msg: { readonly status: string; readonly stack: readonly unknown[] }) => {
       reply = msg;
+      // Cross one main-thread turn so V8 RequestInterrupt drains session.disconnect()'s async
+      // DeleteRequest before the collector worker exits (Node.js #67079).
+      setImmediate(() => {
+        if (!settled) collector.postMessage({ type: "exit" });
+      });
     });
     collector.on("error", (err) => {
       workerError = err;
@@ -339,7 +344,7 @@ test("stack-collector disconnects Inspector session and exits cleanly without te
     };
     pump();
     try {
-      for (const delayMs of [0, 10, 25, 35, 45]) {
+      for (const delayMs of [0, 1, 3, 5, 8, 12, 16, 20, 25, 35, 45, 0, 1, 3, 5]) {
         const { collector, done } = startCollectorRun(stackWorkerUrl, workerStderr, `delay=${delayMs}ms`);
         const timer = setTimeout(() => {
           collector.postMessage({ type: "cancel" });
