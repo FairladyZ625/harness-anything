@@ -1467,16 +1467,17 @@ export function createDaemonHostRepositoryApi(
     read: async (repoId, method, payload, auth) => {
       const signal = auth.connectionSignal;
       const repositoryRead = repositoryReadDescriptor(method, payload);
-      const edge =
+      const registeredRepo =
         (method.startsWith("repo.") || (method === "observe.tail" && payload.kind === "events")) &&
         method !== "repo.terminal.sessions.list" &&
         method !== "repo.agent.skills.list" &&
         // Live identity directory and eligibility operations keep their actual authority source.
         method !== "repo.tasks.claimable" &&
-        method !== "repo.tasks.assignmentDirectory" &&
-        readDaemonRegistry({ userRoot: context.input.userRoot }).repos.find(
-          (repo) => repo.repoId === repoId && repo.state === "enabled" && repo.mode === "remote-edge",
-        );
+        method !== "repo.tasks.assignmentDirectory"
+          ? readDaemonRegistry({ userRoot: context.input.userRoot }).repos.find((repo) => repo.repoId === repoId)
+          : undefined;
+      const edge =
+        registeredRepo?.state === "enabled" && registeredRepo.mode === "remote-edge" ? registeredRepo : undefined;
       if (edge && edge.canonicalRoot) {
         // These reads need the center's live state. GUI and CLI share the transport route.
         if (
@@ -1607,7 +1608,8 @@ export function createDaemonHostRepositoryApi(
             ? context.warmingMessage(repoId)
             : (context.unavailable.get(repoId)?.lastError ?? `Unknown repo namespace: ${repoId}.`),
         );
-      const binding = await context.binding(cell.status().rootDir, auth);
+      const cellStatus = cell.status();
+      const binding = await context.binding(cellStatus.rootDir, auth);
       if (repositoryRead)
         await authorizeTaskScopedRepositoryRead({
           kind: method === "repo.fleet.overview.read" ? "fleet-overview-read" : "repository-read",
@@ -1669,9 +1671,7 @@ export function createDaemonHostRepositoryApi(
           fleetStatus = context.fleetCenter?.status();
         const overview = await readFleetOverviewFromHost({
           repoId,
-          mode:
-            readDaemonRegistry({ userRoot: context.input.userRoot }).repos.find((repo) => repo.repoId === repoId)
-              ?.mode ?? "local",
+          mode: registeredRepo?.mode ?? cellStatus.mode ?? "local",
           cell,
           binding,
           signal,

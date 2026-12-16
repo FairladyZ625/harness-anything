@@ -723,6 +723,24 @@ function validateFieldState(state: unknown, at: string): readonly string[] {
 }
 
 const EVENT_PAGE_LIMIT = daemonProtocolFleetPolicy.defaultValue.fleet.overviewEventPageLimit;
+const NODE_OWNER_LOOKUP_CONCURRENCY = 8;
+
+function createConcurrencyLimiter(maxConcurrent: number): <T>(task: () => Promise<T>) => Promise<T> {
+  const slots = Math.max(1, maxConcurrent);
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active < slots) active += 1;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next !== undefined) next();
+      else active -= 1;
+    }
+  };
+}
 
 /** Host 侧装配:把 daemon 既有事实源(副本账本、任务租约投影、派工行、canonical 事件尾部、
  * Identity 节点登记、daemon build)聚成一次 overview 读。全部子读只读且走 viewer binding。 */
@@ -741,120 +759,142 @@ export async function readFleetOverviewFromHost(input: {
   readonly versionWarning?: FleetOverviewResult["versionWarning"];
 }): Promise<FleetOverviewResult> {
   const leaseFacts = async () => {
-      const rows: DaemonTaskSnapshotListResult["rows"][number][] = [];
-      for (const status of LEASE_TASK_STATUSES) {
-        // 翻页读完一个状态:keyset 游标与 repo.tasks.list 的既有点页契约一致
-        // (同 task-claimable-read 的完整读),首页 500 行之外的租约行靠它到达。
-        let cursor: string | undefined;
-        do {
-          const page = await input.cell.read(
-            "repo.tasks.list",
-            // A lease only exists on a raw-active task (the lifecycle contract), and the aggregate
-            // must not pay for the presentation-status subtree derivation: that filter cannot be
-            // index-bounded and would scan every task the repository ever had.
-            {
-              status,
-              limit: daemonProtocolFleetPolicy.defaultValue.fleet.overviewLeasePageLimit,
-              statusSource: "raw",
-              // Start from live lease rows, not from every raw-active task: active work without a
-              // lease must not make a fixed lease count scan history.
-              leaseOnly: true,
-              ...(cursor === undefined ? {} : { cursor }),
-            },
-            input.binding,
-            input.signal,
-          );
-          rows.push(...page.rows);
-          cursor = page.page?.nextCursor ?? undefined;
-        } while (cursor !== undefined);
-      }
-      const leases: FleetLeaseFact[] = [];
-      for (const row of rows) {
-        const lease = row.snapshot.lease;
-        if (lease === null || lease === undefined) continue;
-        const nodeId = writeSourceNodeId(lease.source);
-        leases.push({
-          taskId: row.taskId,
-          title: row.snapshot.task?.title ?? null,
-          coordinationStatus: String(row.coordinationStatus),
-          leasePhase: lease.phase,
-          leaseExpiresAt: lease.expiresAt,
-          personId: lease.actor.principal.personId,
-          executorId: lease.actor.executor?.id ?? null,
-          nodeId,
-        });
-      }
-      const taskIds = [...new Set(leases.map((lease) => lease.taskId))];
-      const dispatches: FleetDispatchFact[] = [];
-      for (let offset = 0; offset < taskIds.length; offset += 500) {
-        // This intermediate DTO stays inside the daemon and is projected to shallow
-        // facts below. A transport page budget would reject prose that is never sent.
-        const read = await input.cell.read(
-          "repo.task.dispatches",
-          // One current dispatch per lease task: the fleet view never renders the task's dispatch
-          // history, so a long-running task must not make this read linear in that history.
-          { taskIds: taskIds.slice(offset, offset + 500), latestOnly: true },
+    const rows: DaemonTaskSnapshotListResult["rows"][number][] = [];
+    for (const status of LEASE_TASK_STATUSES) {
+      // 翻页读完一个状态:keyset 游标与 repo.tasks.list 的既有点页契约一致
+      // (同 task-claimable-read 的完整读),首页 500 行之外的租约行靠它到达。
+      let cursor: string | undefined;
+      do {
+        const page = await input.cell.read(
+          "repo.tasks.list",
+          // A lease only exists on a raw-active task (the lifecycle contract), and the aggregate
+          // must not pay for the presentation-status subtree derivation: that filter cannot be
+          // index-bounded and would scan every task the repository ever had.
+          {
+            status,
+            limit: daemonProtocolFleetPolicy.defaultValue.fleet.overviewLeasePageLimit,
+            statusSource: "raw",
+            // Start from live lease rows, not from every raw-active task: active work without a
+            // lease must not make a fixed lease count scan history.
+            leaseOnly: true,
+            ...(cursor === undefined ? {} : { cursor }),
+          },
           input.binding,
           input.signal,
         );
-        dispatches.push(
-          ...read.dispatches.map((row) => ({
-            dispatchId: row.dispatchId,
-            taskId: row.taskId,
-            runtimeSessionId: row.runtimeSessionId,
-            agentId: row.agentId ?? null,
-            agentName: row.agentName ?? null,
-            startedAt: row.startedAt,
-            status: row.status,
-            ...(row.lastObservedAt === undefined ? {} : { lastObservedAt: row.lastObservedAt }),
-            ...(row.lifecycle?.cancelRequestedAt === undefined
-              ? {}
-              : { cancelRequestedAt: row.lifecycle.cancelRequestedAt }),
-          })),
-        );
-      }
-      return { leases, dispatches };
-    },
-    leaseFactsResult = await authorizedOrThrow(leaseFacts);
-  const leaseNodes = new Set<string>(
-    leaseFactsResult.ok
-      ? leaseFactsResult.value.leases.flatMap((lease) => (lease.nodeId === null ? [] : [lease.nodeId]))
-      : [],
-  );
-  const nodeOwners = new Map<string, FleetFieldState>();
-  const retiredNodes = new Set<string>();
-  const readDirectory = async () => {
-    const authority = await input.authorizationCenter(),
-      { provider, accessToken } = authority;
+        rows.push(...page.rows);
+        cursor = page.page?.nextCursor ?? undefined;
+      } while (cursor !== undefined);
+    }
+    const leases: FleetLeaseFact[] = [];
+    for (const row of rows) {
+      const lease = row.snapshot.lease;
+      if (lease === null || lease === undefined) continue;
+      const nodeId = writeSourceNodeId(lease.source);
+      leases.push({
+        taskId: row.taskId,
+        title: row.snapshot.task?.title ?? null,
+        coordinationStatus: String(row.coordinationStatus),
+        leasePhase: lease.phase,
+        leaseExpiresAt: lease.expiresAt,
+        personId: lease.actor.principal.personId,
+        executorId: lease.actor.executor?.id ?? null,
+        nodeId,
+      });
+    }
+    const taskIds = [...new Set(leases.map((lease) => lease.taskId))];
+    const dispatches: FleetDispatchFact[] = [];
+    for (let offset = 0; offset < taskIds.length; offset += 500) {
+      // This intermediate DTO stays inside the daemon and is projected to shallow
+      // facts below. A transport page budget would reject prose that is never sent.
+      const read = await input.cell.read(
+        "repo.task.dispatches",
+        // One current dispatch per lease task: the fleet view never renders the task's dispatch
+        // history, so a long-running task must not make this read linear in that history.
+        { taskIds: taskIds.slice(offset, offset + 500), latestOnly: true },
+        input.binding,
+        input.signal,
+      );
+      dispatches.push(
+        ...read.dispatches.map((row) => ({
+          dispatchId: row.dispatchId,
+          taskId: row.taskId,
+          runtimeSessionId: row.runtimeSessionId,
+          agentId: row.agentId ?? null,
+          agentName: row.agentName ?? null,
+          startedAt: row.startedAt,
+          status: row.status,
+          ...(row.lastObservedAt === undefined ? {} : { lastObservedAt: row.lastObservedAt }),
+          ...(row.lifecycle?.cancelRequestedAt === undefined
+            ? {}
+            : { cancelRequestedAt: row.lifecycle.cancelRequestedAt }),
+        })),
+      );
+    }
+    return { leases, dispatches };
+  };
+  const loadDirectory = async () => {
+    const { provider, accessToken } = await input.authorizationCenter();
     return {
       readNode: (nodeId: string) => provider.readNode(accessToken, nodeId),
       readGrants: () => provider.readGrants(accessToken),
     };
   };
-  const ownerOf = async (nodeId: string): Promise<FleetFieldState> => {
+  let directoryPromise: ReturnType<typeof loadDirectory> | undefined;
+  const readDirectory = () => (directoryPromise ??= loadDirectory());
+  const ownerOf = async (nodeId: string): Promise<{ readonly owner: FleetFieldState; readonly retired: boolean }> => {
     try {
       const directory = await readDirectory(),
-        node = await directory.readNode(nodeId);
-      if (node?.state === "removed") retiredNodes.add(nodeId);
-      const personId = node?.state === "active" && node.revocation === "complete" ? node.personId : null;
-      return { kind: "value", text: personId ?? "not-in-registry" };
+        node = await directory.readNode(nodeId),
+        personId = node?.state === "active" && node.revocation === "complete" ? node.personId : null;
+      return { owner: { kind: "value", text: personId ?? "not-in-registry" }, retired: node?.state === "removed" };
     } catch (error) {
       // Identity 是外部登记服务:查不到 owner 时该节点字段显式 unavailable(带原因),
       // 不吞错也不让整个拓扑读失败——失败作为字段状态与 warning 显式浮出。
       return {
-        kind: "unavailable",
-        reason: runtimeErrorCode(error) ?? (error instanceof Error ? error.message : String(error)),
+        owner: {
+          kind: "unavailable",
+          reason: runtimeErrorCode(error) ?? (error instanceof Error ? error.message : String(error)),
+        },
+        retired: false,
       };
     }
   };
-  const edgeNodeIds = new Set(
-    [
-      ...input.fleetReplicas.map((replica) => replica.nodeId),
-      ...leaseNodes,
-      ...input.nodeSessions.filter((session) => session.lastRepoId === input.repoId).map((session) => session.nodeId),
-    ].filter((nodeId) => nodeId !== FLEET_CENTER_NODE_ID),
+  const replicaNodeIds = input.fleetReplicas.map((replica) => replica.nodeId),
+    sessionNodeIds = input.nodeSessions.filter((s) => s.lastRepoId === input.repoId).map((s) => s.nodeId),
+    initialEdgeNodeSet = new Set([...replicaNodeIds, ...sessionNodeIds].filter((id) => id !== FLEET_CENTER_NODE_ID)),
+    limitOwnerLookup = createConcurrencyLimiter(NODE_OWNER_LOOKUP_CONCURRENCY),
+    ownerOutcomes = new Map<string, { readonly owner: FleetFieldState; readonly retired: boolean }>(),
+    lookupNodeOwners = (nodeIds: Iterable<string>) =>
+      Promise.all(
+        [...nodeIds].map((nodeId) =>
+          limitOwnerLookup(async () => {
+            if (input.signal?.aborted) return;
+            ownerOutcomes.set(nodeId, await ownerOf(nodeId));
+          }),
+        ),
+      );
+  const leaseFactsPromise = authorizedOrThrow(leaseFacts),
+    initialOwnersPromise = lookupNodeOwners(initialEdgeNodeSet),
+    leaseFactsResult = await leaseFactsPromise;
+  const leaseNodes = new Set<string>(
+    leaseFactsResult.ok
+      ? leaseFactsResult.value.leases.flatMap((lease) => (lease.nodeId === null ? [] : [lease.nodeId]))
+      : [],
   );
-  for (const nodeId of edgeNodeIds) nodeOwners.set(nodeId, await ownerOf(nodeId));
+  const edgeNodeIds = new Set(
+    [...replicaNodeIds, ...leaseNodes, ...sessionNodeIds].filter((nodeId) => nodeId !== FLEET_CENTER_NODE_ID),
+  );
+  const extraLeaseNodeIds = [...edgeNodeIds].filter((nodeId) => !initialEdgeNodeSet.has(nodeId));
+  await Promise.all([initialOwnersPromise, lookupNodeOwners(extraLeaseNodeIds)]);
+  const nodeOwners = new Map<string, FleetFieldState>(),
+    retiredNodes = new Set<string>();
+  for (const nodeId of edgeNodeIds) {
+    const outcome = ownerOutcomes.get(nodeId);
+    if (outcome === undefined) continue;
+    nodeOwners.set(nodeId, outcome.owner);
+    if (outcome.retired) retiredNodes.add(nodeId);
+  }
   const readMembers = async () => {
     try {
       const directory = await readDirectory();
@@ -874,7 +914,9 @@ export async function readFleetOverviewFromHost(input: {
     }
   };
   const { members, modeUnavailable } =
-    input.mode === "local" && [...edgeNodeIds].every((nodeId) => retiredNodes.has(nodeId)) ? await readMembers() : {};
+    !input.signal?.aborted && input.mode === "local" && [...edgeNodeIds].every((nodeId) => retiredNodes.has(nodeId))
+      ? await readMembers()
+      : {};
   const tail = await input.cell.observeTail(
     {
       kind: "events",
@@ -890,6 +932,7 @@ export async function readFleetOverviewFromHost(input: {
     input.binding,
     input.signal,
   );
+  input.signal?.throwIfAborted();
   const eventFacts = (tail.status === "unavailable" ? [] : tail.items).slice(-EVENT_PAGE_LIMIT).map((item) => {
     const row = item as Readonly<Record<string, unknown>>,
       actor = row.actor as { readonly executor?: { readonly id?: string } } | undefined;
