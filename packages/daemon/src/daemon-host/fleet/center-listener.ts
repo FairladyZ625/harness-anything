@@ -1347,7 +1347,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         if (executionId === null && frame.taskId) {
           const shown = await observedRunCenterWriter(
             a.repoId,
-            { kind: "task-show", taskId: frame.taskId, leaseOnly: true },
+            { kind: "task-show", taskId: frame.taskId, select: "lease" },
             await auth(a, undefined, frame.executionCredential, requestSignal),
           );
           if (shown.outcome !== "applied" || typeof shown.evidence !== "string")

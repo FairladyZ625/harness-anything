@@ -208,7 +208,7 @@ export function executeRepoAction(
     const taskId = String(action.taskId ?? "");
     // A Fleet doc submit needs only the lease from the authorized snapshot. Keep
     // task-show's normal prefix resolution and missing-task judgment on a miss.
-    if (action.leaseOnly === true) {
+    if (action.select === "lease") {
       const { snapshot, status, watermark, sourceRevision } = cell.projection.read(taskId);
       if (snapshot.task) return readReceipt(taskId, { status, watermark, sourceRevision, lease: snapshot.lease });
     }
