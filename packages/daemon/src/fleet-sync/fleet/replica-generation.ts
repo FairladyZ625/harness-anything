@@ -151,10 +151,14 @@ export function quarantineReplicaView(root: string, now = new Date()): void {
       reason: "authorization_denied",
     }),
   );
+  invalidateReplicaObjectGcState(root);
 }
 
 export function clearReplicaQuarantine(root: string): void {
-  if (replicaQuarantinePresent(root)) removeFileDurably(path.join(root, REPLICA_QUARANTINE_FILE));
+  if (replicaQuarantinePresent(root)) {
+    removeFileDurably(path.join(root, REPLICA_QUARANTINE_FILE));
+    invalidateReplicaObjectGcState(root);
+  }
 }
 
 export async function collectExpiredQuarantinedReplica(
@@ -175,6 +179,7 @@ export async function collectExpiredQuarantinedReplica(
   await removeStagingDirectory(path.join(root, ".deleting"));
   await removeStagingDirectory(path.join(root, "staging"));
   await removeStagingDirectory(replicaSharedObjectRoot(root));
+  invalidateReplicaObjectGcState(root);
   return true;
 }
 
@@ -475,6 +480,7 @@ export interface ReplicaObjectGcSweepSummary {
   readonly nextDueAtMs: number | null;
   readonly generationId: string | null;
   readonly ledgerGeneration: number | null;
+  readonly deletingMtimeMs: number | null;
   readonly quarantineMtimeMs: number | null;
 }
 
@@ -511,6 +517,7 @@ interface ObjectGcCleanState {
   readonly generationId: string;
   readonly ledgerGeneration: number;
   readonly nextDueAtMs: number;
+  readonly deletingMtimeMs: number | null;
   readonly quarantineMtimeMs: number | null;
 }
 
@@ -536,12 +543,13 @@ function emptySweepSummary(removed = 0): ReplicaObjectGcSweepSummary {
     nextDueAtMs: null,
     generationId: null,
     ledgerGeneration: null,
+    deletingMtimeMs: null,
     quarantineMtimeMs: null,
   };
 }
 
-function quarantineDirMtimeMs(root: string): number | null {
-  const stats = statSync(path.join(root, ".quarantine"), { throwIfNoEntry: false });
+function directoryMtimeMs(directory: string): number | null {
+  const stats = statSync(directory, { throwIfNoEntry: false });
   return stats ? stats.mtimeMs : null;
 }
 
@@ -579,7 +587,7 @@ export function createReplicaObjectGcWorkerPool(options?: {
   const workerUrl = new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url);
 
   let worker: ReplicaObjectGcWorkerLike | null = null;
-  let workerExited: Promise<void> | null = null;
+  let liveWorkerExits: readonly Promise<void>[] = [];
   let inFlight: {
     readonly id: number;
     readonly resolve: (summary: ReplicaObjectGcSweepSummary) => void;
@@ -604,7 +612,6 @@ export function createReplicaObjectGcWorkerPool(options?: {
     if (!worker || inFlight !== null || queue.length > 0) return;
     const current = worker;
     worker = null;
-    workerExited = null;
     current.unref?.();
     current.postMessage({ kind: "close" });
   };
@@ -621,7 +628,6 @@ export function createReplicaObjectGcWorkerPool(options?: {
     if (worker !== current) return;
     clearIdleTimer();
     worker = null;
-    workerExited = null;
     if (inFlight !== null) {
       const job = inFlight;
       inFlight = null;
@@ -635,8 +641,8 @@ export function createReplicaObjectGcWorkerPool(options?: {
     if (worker) return worker;
     const current = createWorker(workerUrl, { name: "replica-obj-gc" });
     const exited = Promise.withResolvers<void>();
+    liveWorkerExits = [...liveWorkerExits, exited.promise];
     worker = current;
-    workerExited = exited.promise;
     current.on("message", (message: ReplicaObjectGcWorkerOutbound) => {
       if (worker !== current || inFlight === null || message.id !== inFlight.id) return;
       const job = inFlight;
@@ -651,6 +657,7 @@ export function createReplicaObjectGcWorkerPool(options?: {
       handleWorkerTerminated(current, error);
     });
     current.once("exit", (code: number) => {
+      liveWorkerExits = liveWorkerExits.filter((entry) => entry !== exited.promise);
       exited.resolve();
       handleWorkerTerminated(current, new Error(`replica object GC worker exited with code ${code}`));
     });
@@ -696,17 +703,19 @@ export function createReplicaObjectGcWorkerPool(options?: {
       closing = (async () => {
         clearIdleTimer();
         while (queue.length > 0) {
-          queue.shift()!.reject(new Error("replica object GC worker pool closed"));
+          const closedError = new Error("replica object GC worker pool closed") as Error & { code?: string };
+          closedError.code = "replica_object_gc_pool_closed";
+          queue.shift()!.reject(closedError);
         }
         if (inFlight !== null) await inFlight.settled;
         const current = worker;
-        const exited = workerExited;
         if (current) {
           worker = null;
-          workerExited = null;
           current.unref?.();
           current.postMessage({ kind: "close" });
-          if (exited) await exited;
+        }
+        while (liveWorkerExits.length > 0) {
+          await Promise.all(liveWorkerExits);
         }
       })().finally(() => {
         closing = null;
@@ -772,7 +781,12 @@ function matchedCleanSweepState(
   }
   const lastChecked = objectGcSkipCheckedAt.get(key);
   if (lastChecked !== undefined && nowMs - lastChecked < OBJECT_GC_COOLDOWN_MS) return clean;
-  if (hasDeletingEntries(key) || quarantineDirMtimeMs(key) !== clean.quarantineMtimeMs) return null;
+  if (
+    directoryMtimeMs(path.join(key, ".deleting")) !== clean.deletingMtimeMs ||
+    directoryMtimeMs(path.join(key, ".quarantine")) !== clean.quarantineMtimeMs
+  ) {
+    return null;
+  }
   objectGcSkipCheckedAt.set(key, nowMs);
   return clean;
 }
@@ -805,6 +819,7 @@ export function scheduleReplicaContentObjectCollection(
                 generationId: summary.generationId,
                 ledgerGeneration: summary.ledgerGeneration,
                 nextDueAtMs: summary.nextDueAtMs,
+                deletingMtimeMs: summary.deletingMtimeMs,
                 quarantineMtimeMs: summary.quarantineMtimeMs,
               }
             : undefined;
@@ -814,6 +829,7 @@ export function scheduleReplicaContentObjectCollection(
       (error: unknown) => {
         objectGcCleanState.set(key, undefined);
         objectGcSkipCheckedAt.set(key, undefined);
+        if ((error as { readonly code?: unknown } | null)?.code === "replica_object_gc_pool_closed") return;
         process.emitWarning(error instanceof Error ? error : new Error(String(error)), "replica_content_gc_failed");
       },
     )
@@ -961,6 +977,8 @@ export async function collectReplicaContentObjectsInProcessWithSummary(
   const nowMs = options?.nowMs ?? Date.now();
   const objectRoot = replicaSharedObjectRoot(root);
   const quarantineRoot = path.join(root, ".quarantine");
+  // Capture directory mtime before scanning so any concurrent mutation mismatches the main-thread O(1) stat probe.
+  const quarantineMtimeBefore = directoryMtimeMs(quarantineRoot);
   // Enumerate local quarantine and grace-expired live candidates before scanning retained SQLite
   // ledgers so steady-state sweeps with no candidates do zero `LIKE '%sha256%'` preads.
   const quarantinedObjects = collectQuarantinedObjectCandidates(quarantineRoot, objectRoot, graceMs, nowMs);
@@ -971,6 +989,7 @@ export async function collectReplicaContentObjectsInProcessWithSummary(
       ? nowMs + graceMs
       : Math.min(liveScan.earliestWithinGraceExpiryMs, nowMs + graceMs);
   const buildCleanSummary = (): ReplicaObjectGcSweepSummary => {
+    const deletingMtimeBefore = directoryMtimeMs(path.join(root, ".deleting"));
     const sweepClean =
       quarantinedObjects.length === 0 && !extraGenerationEntriesPresent(root, current.id) && cutStillCurrent();
     return {
@@ -979,7 +998,8 @@ export async function collectReplicaContentObjectsInProcessWithSummary(
       nextDueAtMs: sweepClean ? nextDueAtMs : null,
       generationId: current.id,
       ledgerGeneration: current.metadata.ledgerGeneration,
-      quarantineMtimeMs: sweepClean ? quarantineDirMtimeMs(root) : null,
+      deletingMtimeMs: sweepClean ? deletingMtimeBefore : null,
+      quarantineMtimeMs: sweepClean ? quarantineMtimeBefore : null,
     };
   };
   if (quarantinedObjects.length === 0 && liveCandidates.length === 0) return buildCleanSummary();
@@ -1142,6 +1162,7 @@ function createGenerationReaders(root: string) {
     // on Windows concurrent rmdir of parent and child raises EPERM.
     await pendingDeletion.catch(consumeKnownError);
     await removeStagingDirectory(path.join(root, ".deleting"));
+    invalidateReplicaObjectGcState(root);
     // An edge upgraded in place still holds the retired layout under the same view path.
     const pointer = path.join(root, "current.json");
     if (existsSync(pointer) && readRetainedGeneration(root) === null)

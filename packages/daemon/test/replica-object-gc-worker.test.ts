@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,10 +11,12 @@ import { performance } from "node:perf_hooks";
 import { Worker, type WorkerOptions } from "node:worker_threads";
 import { openSqliteEventStore, type BaseBackupMetadata } from "@harness-anything/storage";
 import {
+  clearReplicaQuarantine,
   closeReplicaObjectGcWorkers,
   collectReplicaContentObjects,
   createReplicaObjectGcWorkerPool,
   publishStagingGeneration,
+  quarantineReplicaView,
   replicaGenerationAt,
   replicaGenerationReaders,
   replicaSharedObjectRoot,
@@ -24,6 +27,7 @@ import {
   type ReplicaObjectGcWorkerLike,
   type ReplicaObjectGcWorkerOutbound,
 } from "../src/fleet-sync/fleet/replica-generation.ts";
+import { createDaemonHostLifecycleApi } from "../src/daemon-host/daemon-host-lifecycle-api.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const GRACE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -82,7 +86,11 @@ class FakeGcWorker extends EventEmitter implements ReplicaObjectGcWorkerLike {
   unrefCount = 0;
   referenced = true;
   closed = false;
+  exited = false;
   hold = false;
+  holdClose = false;
+  private closeDeferred = false;
+  private onClosePosted: (() => void) | null = null;
   private held: Array<Extract<ReplicaObjectGcWorkerInbound, { readonly kind: "collect" }>> = [];
   private readonly responder: (
     message: Extract<ReplicaObjectGcWorkerInbound, { readonly kind: "collect" }>,
@@ -106,6 +114,7 @@ class FakeGcWorker extends EventEmitter implements ReplicaObjectGcWorkerLike {
             nextDueAtMs: null,
             generationId: null,
             ledgerGeneration: null,
+            deletingMtimeMs: null,
             quarantineMtimeMs: null,
           };
           self.emit("message", { id: message.id, kind: "result", result } satisfies ReplicaObjectGcWorkerOutbound);
@@ -123,11 +132,35 @@ class FakeGcWorker extends EventEmitter implements ReplicaObjectGcWorkerLike {
     this.unrefCount += 1;
   }
 
+  waitForClosePosted(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.onClosePosted = resolve;
+    });
+  }
+
+  releaseClose(): void {
+    if (!this.closeDeferred || this.exited) return;
+    this.closeDeferred = false;
+    this.exited = true;
+    this.emit("exit", 0);
+  }
+
   postMessage(message: ReplicaObjectGcWorkerInbound): void {
     this.received.push(message);
     if (message.kind === "close") {
       this.closed = true;
-      queueMicrotask(() => this.emit("exit", 0));
+      this.onClosePosted?.();
+      this.onClosePosted = null;
+      if (this.holdClose) {
+        this.closeDeferred = true;
+        return;
+      }
+      queueMicrotask(() => {
+        if (this.exited) return;
+        this.exited = true;
+        this.emit("exit", 0);
+      });
       return;
     }
     if (this.hold) {
@@ -275,6 +308,7 @@ test("worker pool enforces concurrency 1 FIFO ordering, .ref()/.unref() transiti
               nextDueAtMs: null,
               generationId: null,
               ledgerGeneration: null,
+              deletingMtimeMs: null,
               quarantineMtimeMs: null,
             },
           } satisfies ReplicaObjectGcWorkerOutbound);
@@ -483,5 +517,261 @@ test("O(1) steady-state skip automatically expires at nextDueAtMs without a gene
     existsSync(youngOrphan.filePath),
     false,
     "young unreferenced object must be quarantined once nextDueAtMs elapses even without a generation swap",
+  );
+});
+
+test("pool.close() waits for both an idle-evicting worker and a newly spawned worker to emit exit", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-gc-pool-evict-race-"));
+  const viewA = path.join(root, "view-a");
+  const viewB = path.join(root, "view-b");
+  seedReplicaView(viewA, { repoId: "a", generationId: "g1" });
+  seedReplicaView(viewB, { repoId: "b", generationId: "g1" });
+  writeSharedObject(viewA, "blob-a");
+  writeSharedObject(viewB, "blob-b");
+
+  const workers: FakeGcWorker[] = [];
+  const pool = createReplicaObjectGcWorkerPool({
+    idleTimeoutMs: 20,
+    createWorker: () => {
+      const fake = new FakeGcWorker();
+      fake.holdClose = true;
+      workers.push(fake);
+      return fake;
+    },
+  });
+  t.after(async () => {
+    for (const worker of workers) {
+      worker.hold = false;
+      worker.holdClose = false;
+      worker.releaseClose();
+    }
+    await pool.close();
+    removeTempRepository(root);
+  });
+
+  // 1. Run job A -> worker 0 becomes idle -> idle timer sends { kind: "close" }, but exit is still pending.
+  assert.equal(await pool.collect(viewA), 0);
+  assert.equal(workers.length, 1);
+  await workers[0]!.waitForClosePosted();
+  assert.equal(workers[0]!.closed, true);
+  assert.equal(workers[0]!.exited, false);
+
+  // 2. While worker 0 is still exiting, a new demand spawns worker 1 (held in-flight).
+  const inFlightB = pool.collect(viewB);
+  assert.equal(workers.length, 2);
+  await inFlightB;
+  workers[1]!.hold = true;
+  const secondInFlight = pool.collect(viewB);
+
+  // 3. pool.close() must wait for BOTH the in-flight worker 1 AND the already-evicting worker 0 to emit exit.
+  let closeResolved = false;
+  const closePromise = pool.close().then(() => {
+    closeResolved = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closeResolved, false, "close() must not resolve while worker 1 is still in flight");
+
+  workers[1]!.hold = false;
+  workers[1]!.releaseNext();
+  await secondInFlight;
+  await workers[1]!.waitForClosePosted();
+  workers[1]!.releaseClose();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    closeResolved,
+    false,
+    "close() must still wait for previously idle-evicted worker 0 to emit exit even after worker 1 exits",
+  );
+
+  workers[0]!.releaseClose();
+  await closePromise;
+  assert.equal(closeResolved, true);
+  assert.equal(workers[0]!.exited, true);
+  assert.equal(workers[1]!.exited, true);
+});
+
+test("daemon lifecycle.close() drains in-flight scheduled replica-obj-gc sweeps and waits for worker exit", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-gc-lifecycle-close-"));
+  const viewDir = path.join(root, "view");
+  seedReplicaView(viewDir, { repoId: "repo-close", generationId: "gen-1", ledgerGeneration: 1 });
+  const expiredOrphan = writeSharedObject(viewDir, "drain-before-close-orphan");
+  const t0 = Math.ceil(Date.now() + GRACE_MS + 10_000);
+
+  const spawned: Array<{ readonly worker: Worker; exited: boolean; exitCode: number | null }> = [];
+  const onWorker = (worker: Worker) => {
+    if (worker.threadName !== "replica-obj-gc") return;
+    const record = { worker, exited: false, exitCode: null as number | null };
+    worker.once("exit", (code) => {
+      record.exited = true;
+      record.exitCode = code;
+    });
+    spawned.push(record);
+  };
+  process.on("worker", onWorker);
+  t.after(async () => {
+    process.off("worker", onWorker);
+    await closeReplicaObjectGcWorkers();
+    removeTempRepository(root);
+  });
+
+  await closeReplicaObjectGcWorkers();
+
+  const lifecycle = createDaemonHostLifecycleApi({
+    closing: false,
+    replicaSyncControllers: new Map(),
+    openings: new Map(),
+    replicaSyncTasks: new Set(),
+    scheduleScheduler: { close: async () => undefined },
+    warming: new Map(),
+    settleWarming: () => undefined,
+    closeDaemonWriterEpoch: () => undefined,
+    edgeRuntimeOwners: new Map(),
+    remoteProxy: { close: () => undefined },
+    cells: new Map(),
+  } as unknown as Parameters<typeof createDaemonHostLifecycleApi>[0]);
+
+  // Schedule a real GC sweep and immediately trigger production daemon lifecycle.close() without awaiting GC first.
+  scheduleReplicaContentObjectCollection(viewDir, { generationId: "gen-1", ledgerGeneration: 1, nowMs: t0 });
+  await lifecycle.close();
+
+  assert.equal(spawned.length, 1, "expected 1 real replica-obj-gc worker to spawn");
+  assert.equal(
+    spawned[0]!.exited,
+    true,
+    "production lifecycle.close() must not return before the replica-obj-gc worker has exited",
+  );
+  assert.equal(spawned[0]!.exitCode, 0, "replica-obj-gc worker must exit cleanly with code 0 on lifecycle.close()");
+  assert.equal(
+    existsSync(expiredOrphan.filePath),
+    false,
+    "in-flight GC sweep must finish draining cleanly before lifecycle.close() resolves",
+  );
+});
+
+test("O(1) steady-state skip handles an existing empty .deleting directory via stat mtime and invalidates on mutation or quarantine lifecycle", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-gc-deleting-mtime-"));
+  const viewDir = path.join(root, "view");
+  seedReplicaView(viewDir, { repoId: "repo-del", generationId: "gen-1", ledgerGeneration: 1 });
+  const deletingDir = path.join(viewDir, ".deleting");
+  mkdirSync(deletingDir, { recursive: true });
+  const t0 = Math.ceil(Date.now() + GRACE_MS + 10_000);
+
+  t.after(async () => {
+    await closeReplicaObjectGcWorkers();
+    removeTempRepository(root);
+  });
+  await closeReplicaObjectGcWorkers();
+
+  // 1. Initial sweep runs in worker, sees empty .deleting, and records clean state with deletingMtimeMs.
+  scheduleReplicaContentObjectCollection(viewDir, { generationId: "gen-1", ledgerGeneration: 1, nowMs: t0 });
+  await waitForScheduledReplicaObjectGc(viewDir);
+
+  // 2. After cooldown, .deleting still exists and is unchanged -> O(1) stat probe skips with 0 main-thread readdirSync calls.
+  const probeBlob = writeSharedObject(viewDir, "probe-skipped-with-empty-deleting");
+  const mainThreadReaddirCalls: string[] = [];
+  const origReaddirSync = fs.readdirSync;
+  fs.readdirSync = ((...args: Parameters<typeof fs.readdirSync>) => {
+    mainThreadReaddirCalls.push(String(args[0]));
+    return origReaddirSync(...args);
+  }) as typeof fs.readdirSync;
+  syncBuiltinESMExports();
+  try {
+    scheduleReplicaContentObjectCollection(viewDir, {
+      generationId: "gen-1",
+      ledgerGeneration: 1,
+      nowMs: t0 + COOLDOWN_MS,
+    });
+  } finally {
+    fs.readdirSync = origReaddirSync;
+    syncBuiltinESMExports();
+  }
+  await waitForScheduledReplicaObjectGc(viewDir);
+  assert.deepEqual(
+    mainThreadReaddirCalls,
+    [],
+    "steady-state O(1) skip probe must perform 0 main-thread readdirSync calls even when .deleting exists",
+  );
+  assert.equal(
+    existsSync(probeBlob.filePath),
+    true,
+    "empty unchanged .deleting directory must not defeat O(1) steady-state skip",
+  );
+
+  // 3a. Mutating .deleting changes its directory mtime (no in-process invalidation call) ->
+  // O(1) stat probe detects the mtime change and dispatches to the worker, which quarantines probeBlob.
+  const deletingChild = path.join(deletingDir, "external-entry");
+  mkdirSync(deletingChild, { recursive: true });
+  const bumpedSeconds = Math.ceil(Date.now() / 1000) + 10;
+  utimesSync(deletingDir, bumpedSeconds, bumpedSeconds);
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: t0 + 2 * COOLDOWN_MS,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+  assert.equal(
+    existsSync(probeBlob.filePath),
+    false,
+    "external .deleting mtime change must invalidate O(1) skip and dispatch worker sweep",
+  );
+
+  // Clean up .deleting and expire/clear the quarantine epoch to re-establish clean state.
+  await replicaGenerationReaders(viewDir).discardStaging();
+  const tExpireFirst = t0 + 2 * COOLDOWN_MS + GRACE_MS + 1_000;
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: tExpireFirst,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+  const tCleanBeforeDiscard = tExpireFirst + COOLDOWN_MS;
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: tCleanBeforeDiscard,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+
+  // 3b. discardStaging() invalidates clean state even when .deleting did not exist before.
+  const probeAfterDiscard = writeSharedObject(viewDir, "probe-after-discard-staging");
+  await replicaGenerationReaders(viewDir).discardStaging();
+  const tAfterDiscard = tCleanBeforeDiscard + COOLDOWN_MS;
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: tAfterDiscard,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+  assert.equal(existsSync(probeAfterDiscard.filePath), false, "discardStaging() must invalidate O(1) clean state");
+
+  // 4. Verify quarantineReplicaView + clearReplicaQuarantine invalidate clean state deterministically.
+  const tAfterClean = tAfterDiscard + GRACE_MS + 1_000;
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: tAfterClean,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+  const tClean = tAfterClean + COOLDOWN_MS;
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: tClean,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+
+  const probeAfterQuarantine = writeSharedObject(viewDir, "probe-after-quarantine-toggle");
+  quarantineReplicaView(viewDir);
+  clearReplicaQuarantine(viewDir);
+  scheduleReplicaContentObjectCollection(viewDir, {
+    generationId: "gen-1",
+    ledgerGeneration: 1,
+    nowMs: tClean + COOLDOWN_MS,
+  });
+  await waitForScheduledReplicaObjectGc(viewDir);
+  assert.equal(
+    existsSync(probeAfterQuarantine.filePath),
+    false,
+    "quarantineReplicaView + clearReplicaQuarantine must invalidate O(1) clean state",
   );
 });
