@@ -11,37 +11,44 @@ const PHASE_ENABLING = 0;
 const PHASE_PAUSING = 1;
 const PHASE_PAUSED_RESUMING = 2;
 const PHASE_DISABLING = 3;
-const PHASE_FINISHED = 4;
+const PHASE_DISCONNECTED = 4;
+const PHASE_EXITING = 5;
 let phase = PHASE_ENABLING;
 let cancelled = false;
 let pauseSettled = false;
 
-const disconnectAndFinish = (status: string, stack: unknown[] = []): void => {
-  if (phase === PHASE_FINISHED) return;
-  phase = PHASE_FINISHED;
-  // Unwind out of any Inspector callback before disconnecting, then yield one turn before closing
-  // parentPort so MainThreadInterface never hits a torn-down session handle on the main thread.
+const disconnectAndNotify = (status: string, stack: unknown[] = []): void => {
+  if (phase >= PHASE_DISCONNECTED) return;
+  phase = PHASE_DISCONNECTED;
+  // Unwind out of any Inspector callback before disconnecting, then notify parent.
+  // Keep this worker alive until the parent confirms the main thread crossed a turn and drained
+  // CrossThreadInspectorSession's async DeleteRequest before ~MainThreadInterface runs (Node #67079).
   setImmediate(() => {
     session.disconnect();
-    setImmediate(() => {
-      parentPort!.postMessage({ status, stack });
-      parentPort!.close();
-    });
+    parentPort!.postMessage({ status, stack });
   });
 };
 
-const disableAndFinish = (status: string, stack: unknown[] = []): void => {
-  if (phase === PHASE_DISABLING || phase === PHASE_FINISHED) return;
+const disableAndDisconnect = (status: string, stack: unknown[] = []): void => {
+  if (phase >= PHASE_DISABLING) return;
   phase = PHASE_DISABLING;
   // Disable Debugger on the main thread and await its reply before disconnecting so V8 halts
-  // Debugger.scriptParsed / Debugger.paused notifications before the worker tears down.
-  session.post("Debugger.disable", () => disconnectAndFinish(status, stack));
+  // Debugger.scriptParsed / Debugger.paused notifications and quits any active pause first.
+  session.post("Debugger.disable", () => disconnectAndNotify(status, stack));
 };
 
 parentPort!.on("message", (message: { readonly type?: string }) => {
+  if (message?.type === "exit") {
+    if (phase === PHASE_DISCONNECTED) {
+      phase = PHASE_EXITING;
+      // Drain the worker-side DeleteRequest posted by ~ThreadSafeDelegate before closing parentPort.
+      setImmediate(() => parentPort!.close());
+    }
+    return;
+  }
   if (message?.type !== "cancel") return;
   cancelled = true;
-  if (phase === PHASE_PAUSING && pauseSettled) disableAndFinish("unavailable_before_deadline");
+  if (phase === PHASE_PAUSING && pauseSettled) disableAndDisconnect("unavailable_before_deadline");
 });
 
 session.on("Debugger.scriptParsed", ({ params }) => scriptUrls.set(params.scriptId, params.url));
@@ -56,10 +63,10 @@ session.on("Debugger.paused", ({ params }) => {
   }));
   session.post("Debugger.resume", (error) => {
     if (cancelled) {
-      disableAndFinish(error ? `resume_failed: ${error.message}` : "unavailable_before_deadline");
+      disableAndDisconnect(error ? `resume_failed: ${error.message}` : "unavailable_before_deadline");
       return;
     }
-    disableAndFinish(error ? `resume_failed: ${error.message}` : "captured", stack);
+    disableAndDisconnect(error ? `resume_failed: ${error.message}` : "captured", stack);
   });
 });
 
@@ -67,11 +74,11 @@ session.connectToMainThread();
 session.post("Debugger.enable", (error) => {
   if (phase !== PHASE_ENABLING) return;
   if (error) {
-    disconnectAndFinish(`unavailable: ${error.message}`);
+    disconnectAndNotify(`unavailable: ${error.message}`);
     return;
   }
   if (cancelled) {
-    disableAndFinish("unavailable_before_deadline");
+    disableAndDisconnect("unavailable_before_deadline");
     return;
   }
   phase = PHASE_PAUSING;
@@ -79,9 +86,9 @@ session.post("Debugger.enable", (error) => {
     pauseSettled = true;
     if (phase !== PHASE_PAUSING) return;
     if (pauseError) {
-      disableAndFinish(cancelled ? "unavailable_before_deadline" : `unavailable: ${pauseError.message}`);
+      disableAndDisconnect(cancelled ? "unavailable_before_deadline" : `unavailable: ${pauseError.message}`);
       return;
     }
-    if (cancelled) disableAndFinish("unavailable_before_deadline");
+    if (cancelled) disableAndDisconnect("unavailable_before_deadline");
   });
 });

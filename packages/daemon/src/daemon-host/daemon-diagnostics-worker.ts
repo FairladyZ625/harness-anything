@@ -63,7 +63,13 @@ let metrics: JsonObject | null = null,
   completedCount = 0,
   errorCount = 0,
   closing = false;
-let activeCollectors: { readonly collector: Worker; readonly exited: Promise<void> }[] = [];
+let nextCollectorId = 1;
+let activeCollectors: {
+  readonly id: number;
+  readonly collector: Worker;
+  readonly exited: Promise<void>;
+  releaseDrain?: () => void;
+}[] = [];
 const slowThresholdMs = 1_000;
 const recentStalls: Record<string, JsonValue>[] = [];
 const nowMs = (): number => Number(process.hrtime.bigint() / 1_000_000n);
@@ -116,7 +122,8 @@ function captureStack(stall: Record<string, JsonValue>): void {
     name: "stack-collector",
   });
   labelWorkerMemory(collector, "stack-collector");
-  const entry = {
+  const entry: (typeof activeCollectors)[number] = {
+    id: nextCollectorId++,
     collector,
     exited: new Promise<void>((resolve) => {
       collector.once("exit", () => {
@@ -134,13 +141,28 @@ function captureStack(stall: Record<string, JsonValue>): void {
     stall.stackStatus = status;
     stall.stack = stack;
     record("stall_stack", { startedAt: stall.startedAt!, stackStatus: status, stack });
+    if (status.startsWith("unavailable: ")) void collector.terminate();
   };
   const deadline = setTimeout(() => {
     finish("unavailable_before_deadline");
     // Ask the collector to disconnect its Inspector session and close cleanly before resorting to terminate().
     collector.postMessage({ type: "cancel" });
   }, 1_000);
-  collector.once("message", (result) => finish(result.status, result.stack));
+  collector.once("message", (result: { readonly status: string; readonly stack?: JsonValue }) => {
+    entry.releaseDrain = () => {
+      if (result.status.startsWith("unavailable: ") && !finished) {
+        finish(result.status, result.stack);
+        return;
+      }
+      collector.postMessage({ type: "exit" });
+    };
+    if (!result.status.startsWith("unavailable: ")) {
+      finish(result.status, result.stack);
+    }
+    // Ask the main thread to cross one event-loop turn so session.disconnect()'s async DeleteRequest
+    // completes before the collector exits (Node.js #67079 MainThreadInterface::Post race).
+    parentPort!.postMessage({ type: "drain-inspector", id: entry.id });
+  });
   collector.once("error", (error) => finish(`unavailable: ${error.message}`));
   collector.once("exit", (code) => finish(`collector_exited: ${code}`));
 }
@@ -332,6 +354,7 @@ await transport.start();
 interface DiagnosticsWorkerMessage {
   readonly type: string;
   readonly metrics?: JsonObject;
+  readonly id?: number;
 }
 const handleMessage = (message: DiagnosticsWorkerMessage): void => {
   if (message.type === "metrics") {
@@ -350,6 +373,11 @@ const handleMessage = (message: DiagnosticsWorkerMessage): void => {
     lastMetricsReceivedAt = nowMs();
     // Persist each completed histogram window before a newer one can overwrite its peak.
     recordMetrics();
+  } else if (message.type === "inspector-drained" && typeof message.id === "number") {
+    const entry = activeCollectors.find((item) => item.id === message.id);
+    const release = entry?.releaseDrain;
+    if (entry) entry.releaseDrain = undefined;
+    release?.();
   } else if (message.type === "close") {
     closing = true;
     clearInterval(timer);

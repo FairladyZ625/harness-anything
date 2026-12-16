@@ -283,6 +283,11 @@ function startCollectorRun(
   const done = new Promise<CollectorResult>((resolve, reject) => {
     collector.on("message", (msg: { readonly status: string; readonly stack: readonly unknown[] }) => {
       reply = msg;
+      // Cross one main-thread turn so V8 RequestInterrupt drains session.disconnect()'s async
+      // DeleteRequest before the collector worker exits (Node.js #67079).
+      setImmediate(() => {
+        if (!settled) collector.postMessage({ type: "exit" });
+      });
     });
     collector.on("error", (err) => {
       workerError = err;

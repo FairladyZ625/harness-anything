@@ -48,6 +48,13 @@
     ],
     "daemon-local-state": [
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-diagnostics-worker.ts#captureStack.finish:3d4b5ffec6816bc93b066851310ebe0b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 1029
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-diagnostics-worker.ts#recordCompletion:27ef2e46d0969d5f9f9a03cd415f850b",
         "route": "daemon-local-state",
         "role": "support",
