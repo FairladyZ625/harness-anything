@@ -62,6 +62,7 @@ import { cancelRuntime, closeRuntimes, enforceRuntimeSpendCap, steerRuntime } fr
 import { createActiveRuntime, attachActiveRuntime } from "./runtime-spawn-active.ts";
 import {
   adoptRuntimes,
+  awaitInFlightRuntimeRecovery,
   reclaimFailedLaunchTempDirectory,
   sweepSettledRuntimeTempDirectories,
 } from "./runtime-spawn-adoption.ts";
@@ -1946,6 +1947,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       input.schedule(() => sweepSettledRuntimeTempDirectories(extracted));
       return adoptRuntimes(extracted, onProgress);
     },
+    awaitInFlightRecovery: (runtimeSessionId?: string) => awaitInFlightRuntimeRecovery(extracted, runtimeSessionId),
     cancel: (payload: JsonObject, binding: RuntimeBinding) => cancelRuntime(extracted, payload, binding),
     steer: (
       payload: JsonObject,

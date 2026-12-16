@@ -161,6 +161,7 @@ test("Work watcher emits changed task delta, settlement and timeout frames", asy
     command.command,
     (frame) => frames.push(frame),
     async () => snapshots[reads++] as never,
+    () => 1_000,
   );
   assert.equal(exitCode, 0);
   assert.deepEqual(
@@ -177,6 +178,7 @@ test("Work watcher emits changed task delta, settlement and timeout frames", asy
       timeoutCommand.command,
       (frame) => timed.push(frame),
       async () => snapshots[0] as never,
+      () => 1_000,
     ),
     0,
   );

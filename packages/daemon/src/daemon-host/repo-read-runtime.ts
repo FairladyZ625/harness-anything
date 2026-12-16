@@ -383,6 +383,7 @@ export function makeRepoReadRuntime(
         spawnScheduled: unsupportedWrite,
         spawnScheduledCoordinated: unsupportedWrite,
         adopt: unsupportedWrite,
+        awaitInFlightRecovery: unsupportedWrite,
         cancel: unsupportedWrite,
         steer: unsupportedWrite,
         activeRuntimeSessionIds: () => [],

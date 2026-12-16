@@ -83,9 +83,21 @@ function isViewStopProven(proof: DispatchLifecycleView["attempt"]["stopProof"]):
 export async function adoptRuntimes(
   context: RuntimeSpawnerContext,
   onProgress?: (completed: number) => void,
-  options?: { readonly runtimeSessionId?: string; readonly authorizationBinding?: RuntimeBinding },
+  options?: {
+    readonly runtimeSessionId?: string;
+    readonly authorizationBinding?: RuntimeBinding;
+    readonly failIfRecoveryInFlight?: boolean;
+  },
 ): Promise<readonly RuntimeRecoveryResult[]> {
   if (context.closed?.()) return [];
+  if (options?.failIfRecoveryInFlight && options.runtimeSessionId) {
+    const inFlight = recoveries.get(context)?.get(options.runtimeSessionId);
+    if (inFlight && !inFlight.result)
+      throw context.runtimeSpawnError(
+        "runtime_recovery_pending",
+        `Runtime ${options.runtimeSessionId} is still recovering.`,
+      );
+  }
   const owner = dispatchOwnerForNode(context.input.runtimeNode?.nodeId),
     candidates = new Map<string, DispatchLifecycleView>(),
     reusePersistedState = !options?.authorizationBinding;
@@ -175,6 +187,13 @@ export async function adoptRuntimes(
         return existing.promise;
       }
       if (existing && existing.result?.outcome !== "failed") {
+        // An in-flight recovery waits on the single-writer queue; awaiting it from inside a
+        // queued control mutation would deadlock, so callers inside the write turn fail closed.
+        if (options?.failIfRecoveryInFlight && !existing.result)
+          throw context.runtimeSpawnError(
+            "runtime_recovery_pending",
+            `Runtime ${runtimeSessionId} is still recovering.`,
+          );
         // Retry the durable stream when the aggregate no longer observes a live process.
         if (
           initial.attempt.executionTarget ||
@@ -345,6 +364,28 @@ export async function adoptRuntimes(
     });
   }
   return [...preFailedResults, ...settledResults];
+}
+
+/**
+ * Awaits any currently in-flight recovery attempt without triggering new recovery or rethrowing
+ * settled recovery failures. Returns true when at least one in-flight recovery was awaited.
+ */
+export async function awaitInFlightRuntimeRecovery(
+  context: RuntimeSpawnerContext,
+  runtimeSessionId?: string,
+): Promise<boolean> {
+  const pending = recoveries.get(context);
+  if (!pending) return false;
+  if (runtimeSessionId !== undefined) {
+    const recovery = pending.get(runtimeSessionId);
+    if (!recovery || recovery.result) return false;
+    await recovery.promise.catch(() => undefined);
+    return true;
+  }
+  const inFlight = [...pending.values()].filter((recovery) => !recovery.result);
+  if (inFlight.length === 0) return false;
+  await Promise.all(inFlight.map((recovery) => recovery.promise.catch(() => undefined)));
+  return true;
 }
 
 export async function assertRuntimeRecoveryReady(

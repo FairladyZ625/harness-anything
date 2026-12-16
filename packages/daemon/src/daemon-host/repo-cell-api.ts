@@ -1002,12 +1002,62 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         );
       },
     });
+  const enqueueControlWithRecoveryWait = async (
+    commandKind: "runtime-cancel" | "runtime-steer",
+    payload: JsonObject & { readonly runtimeSessionId?: string; readonly ruling?: unknown },
+    binding: RepoCellBinding,
+    execute: (authorizedBinding: RepoCellBinding) => JsonObject | Promise<JsonObject>,
+    queueObservation?: RepoCellQueueObservation,
+    onExecutionStart?: () => void,
+  ): Promise<JsonObject> => {
+    const runtimeSessionId = typeof payload.runtimeSessionId === "string" ? payload.runtimeSessionId : undefined;
+    if (
+      runtimeSessionId &&
+      payload.ruling === undefined &&
+      !context.runtimeSpawner.isRuntimeActive(runtimeSessionId) &&
+      typeof context.runtimeSpawner.awaitInFlightRecovery === "function"
+    ) {
+      await context.runtimeSpawner.awaitInFlightRecovery(runtimeSessionId);
+    }
+    let executionStarted = false;
+    const notifyExecutionStart = onExecutionStart
+      ? () => {
+          if (executionStarted) return;
+          executionStarted = true;
+          onExecutionStart();
+        }
+      : undefined;
+    const runQueued = (initialAttempt: boolean) =>
+      enqueueRuntimePublication(
+        context,
+        commandKind,
+        { kind: commandKind, ...payload } as RepoTaskAction,
+        binding,
+        execute,
+        initialAttempt ? queueObservation : undefined,
+        notifyExecutionStart,
+      );
+    try {
+      return await runQueued(true);
+    } catch (error) {
+      // If background startup recovery started after the initial check and threw
+      // runtime_recovery_pending to avoid deadlocking the writer queue, finish waiting
+      // outside the queue and retry once.
+      if (
+        (error as { code?: string })?.code === "runtime_recovery_pending" &&
+        typeof context.runtimeSpawner.awaitInFlightRecovery === "function" &&
+        (await context.runtimeSpawner.awaitInFlightRecovery(runtimeSessionId))
+      ) {
+        return await runQueued(false);
+      }
+      throw error;
+    }
+  };
   const cancelRuntime: RepoCell["cancelRuntime"] = async (payload, binding, queueObservation, onExecutionStart) => {
     const { executor: _claim, ...cancel } = payload;
-    return enqueueRuntimePublication(
-      context,
+    return enqueueControlWithRecoveryWait(
       "runtime-cancel",
-      { kind: "runtime-cancel", ...payload },
+      payload,
       binding,
       (authorizedBinding) => {
         const controlBinding =
@@ -1021,10 +1071,9 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
     );
   };
   const steerRuntime: RepoCell["steerRuntime"] = async (payload, binding, queueObservation, onExecutionStart) =>
-    enqueueRuntimePublication(
-      context,
+    enqueueControlWithRecoveryWait(
       "runtime-steer",
-      { kind: "runtime-steer", ...payload },
+      payload,
       binding,
       (authorizedBinding) => {
         const controlBinding =
