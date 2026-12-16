@@ -6,7 +6,7 @@ export const daemonProtocolFleetPolicy = {
   ownerRef: "host",
   unit: "daemon protocol/client/transport/Fleet limits, retries, timeouts and concurrency",
   bounds:
-    "Keep the existing daemon protocol, client reconnect, transport admission, access receipt and Fleet frame/retry budgets exactly unchanged. Local replica object reuse runs at most 48 stat/link operations at once.",
+    "Keep the existing daemon protocol, client reconnect, transport admission, access receipt and Fleet frame/retry budgets exactly unchanged. Local replica object reuse runs at most 48 stat/link operations at once. Fleet overview node-owner directory lookups run at most 8 concurrent readNode requests.",
   defaultValue: {
     access: { receiptListLimit: 200 },
     client: {
@@ -187,6 +187,7 @@ export const daemonProtocolFleetPolicy = {
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/command-transfer.ts#FleetTransferAssembler.push.retryable:e2ef0795ddce440400fe319ee22fab94",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/edge-join-client.ts#joinFleetEdge:a0303276c88d116a4206d1f6a1799c55",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/edge-join-client.ts#deriveEdgeJoinQuotaBytes:6dc54d57fc380020dbfe8878bb85b2a3",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#NODE_OWNER_LOOKUP_CONCURRENCY:0c4673b84c2aa2c0353dbf5b6cfdd266",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#leaseRows.runtimeSessionId:b50e578b4c4037af9205216797c42a25",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:a1113d2bf0742179c00b5a062ab5cb00",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#readFleetOverviewFromHost.leaseFacts.page.leaseOnly:7d0d008d737a90dacc53b3213c67778a",

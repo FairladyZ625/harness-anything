@@ -783,3 +783,403 @@ test("fleet overview reports how long a lease has run, how long it has been idle
   assert.equal(node.leases[0]?.cancelRequestedAt, "2026-10-06T00:40:00.000Z");
   assert.equal(validateFleetOverview(result).length, 0);
 });
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(rounds = 12): Promise<void> {
+  for (let index = 0; index < rounds; index += 1) await Promise.resolve();
+}
+
+test("host overview overlaps leaseFacts with parallel readNode calls and calls authorizationCenter once", async () => {
+  const tasksGate = deferred<{ rows: unknown[]; page: { nextCursor: null } }>();
+  const nodeGates = new Map([
+    ["edge-a", deferred<{ state: string; revocation: string; personId: string }>()],
+    ["edge-b", deferred<{ state: string; revocation: string; personId: string }>()],
+    ["edge-c", deferred<{ state: string; revocation: string; personId: string }>()],
+  ]);
+  let authCalls = 0;
+  let tasksEntered = false;
+  const readNodeStarted: string[] = [];
+  const overviewPromise = readFleetOverviewFromHost({
+    repoId: "repo-test",
+    mode: "remote-center",
+    cell: {
+      read: async (method: string) => {
+        if (method === "repo.tasks.list") {
+          tasksEntered = true;
+          return tasksGate.promise;
+        }
+        return { dispatches: [] };
+      },
+      observeTail: async () => ({ status: "ready", items: [] }),
+      statusCuts: () => ({ projectionWatermark: 10, ledgerRevision: 10 }),
+    } as never,
+    binding: {} as never,
+    fleetReplicas: [replica("edge-a"), replica("edge-b")],
+    nodeSessions: [
+      {
+        nodeId: "edge-c",
+        connected: true,
+        buildCommit: "bd2251a",
+        lastOnlineAt: "2026-10-06T00:59:00.000Z",
+        lastRepoId: "repo-test",
+        lastFailure: null,
+      },
+    ],
+    authorizationCenter: (async () => {
+      authCalls += 1;
+      return {
+        accessToken: "token-once",
+        provider: {
+          readNode: async (_token: string, nodeId: string) => {
+            readNodeStarted.push(nodeId);
+            return nodeGates.get(nodeId)!.promise;
+          },
+        },
+      };
+    }) as never,
+    now: "2026-10-06T01:00:00.000Z",
+    userRoot: "/tmp/fleet-overview-test",
+    daemon: CENTER,
+  });
+  try {
+    await flushMicrotasks();
+    assert.equal(tasksEntered, true, "leaseFacts must have started");
+    assert.deepEqual(
+      readNodeStarted,
+      ["edge-a", "edge-b", "edge-c"],
+      "all initial readNode lookups must overlap with leaseFacts and with each other before any resolves",
+    );
+    assert.equal(authCalls, 1, "authorizationCenter() must be called only once");
+    // Resolve in reverse order to prove output ordering does not depend on settlement order.
+    nodeGates.get("edge-c")!.resolve({ state: "active", revocation: "complete", personId: "person_c" });
+    nodeGates.get("edge-b")!.resolve({ state: "active", revocation: "complete", personId: "person_b" });
+    nodeGates.get("edge-a")!.resolve({ state: "active", revocation: "complete", personId: "person_a" });
+    tasksGate.resolve({ rows: [], page: { nextCursor: null } });
+    const result = await overviewPromise;
+    assert.equal(authCalls, 1);
+    assert.deepEqual(
+      result.nodes.map((row) => [row.nodeId, row.owner]),
+      [
+        ["center", { kind: "value", text: "daemon" }],
+        ["edge-a", { kind: "value", text: "person_a" }],
+        ["edge-b", { kind: "value", text: "person_b" }],
+        ["edge-c", { kind: "value", text: "person_c" }],
+      ],
+    );
+  } finally {
+    tasksGate.resolve({ rows: [], page: { nextCursor: null } });
+    for (const gate of nodeGates.values())
+      gate.resolve({ state: "active", revocation: "complete", personId: "cleanup" });
+    await overviewPromise.catch(() => undefined);
+  }
+});
+
+test("late-discovered leaseNodes are resolved and retirement-filtered while sharing one authorizationCenter fetch", async () => {
+  let authCalls = 0;
+  let grantsCalls = 0;
+  const tailRequests: Readonly<Record<string, unknown>>[] = [];
+  const makeLeaseRow = (taskId: string, nodeId: string) => ({
+    taskId,
+    coordinationStatus: "active",
+    snapshot: {
+      task: { title: `Task ${taskId}` },
+      lease: {
+        source: { kind: "node", nodeId },
+        actor: { principal: { personId: "person_late" } },
+        phase: "held",
+        expiresAt: null,
+      },
+    },
+  });
+  const result = await readFleetOverviewFromHost({
+    repoId: "repo-test",
+    mode: "local",
+    cell: {
+      read: async (method: string) =>
+        method === "repo.tasks.list"
+          ? {
+              rows: [makeLeaseRow("t-retired", "late-retired"), makeLeaseRow("t-active", "late-active")],
+              page: { nextCursor: null },
+            }
+          : { dispatches: [] },
+      observeTail: async (payload: Readonly<Record<string, unknown>>) => {
+        tailRequests.push(payload);
+        return { status: "ready", items: [] };
+      },
+      statusCuts: () => null,
+    } as never,
+    binding: {} as never,
+    fleetReplicas: [replica("initial-retired")],
+    nodeSessions: [],
+    authorizationCenter: (async () => {
+      authCalls += 1;
+      return {
+        accessToken: "token",
+        provider: {
+          readNode: async (_token: string, nodeId: string) => ({
+            state: nodeId.includes("retired") ? "removed" : "active",
+            revocation: "complete",
+            personId: `owner-${nodeId}`,
+          }),
+          readGrants: async () => {
+            grantsCalls += 1;
+            return [];
+          },
+        },
+      };
+    }) as never,
+    now: "2026-10-06T01:00:00.000Z",
+    userRoot: "/tmp/fleet-overview-test",
+    daemon: CENTER,
+  });
+  assert.equal(authCalls, 1);
+  assert.equal(grantsCalls, 0, "local mode skips readGrants when an active edge node remains");
+  assert.deepEqual(
+    result.nodes.map((row) => [row.nodeId, row.owner]),
+    [
+      ["center", { kind: "value", text: "daemon" }],
+      ["late-active", { kind: "value", text: "owner-late-active" }],
+    ],
+  );
+  assert.deepEqual(tailRequests[0]?.fleetNodeIds, ["center", "late-active"]);
+
+  // When all edge nodes (initial + late) are retired in local mode, readGrants still shares the single auth call.
+  authCalls = 0;
+  grantsCalls = 0;
+  const allRetired = await readFleetOverviewFromHost({
+    repoId: "repo-test",
+    mode: "local",
+    cell: {
+      read: async (method: string) =>
+        method === "repo.tasks.list"
+          ? { rows: [makeLeaseRow("t-retired", "late-retired")], page: { nextCursor: null } }
+          : { dispatches: [] },
+      observeTail: async () => ({ status: "ready", items: [] }),
+      statusCuts: () => null,
+    } as never,
+    binding: {} as never,
+    fleetReplicas: [replica("initial-retired")],
+    nodeSessions: [],
+    authorizationCenter: (async () => {
+      authCalls += 1;
+      return {
+        accessToken: "token",
+        provider: {
+          readNode: async () => ({ state: "removed", revocation: "complete", personId: "old" }),
+          readGrants: async () => {
+            grantsCalls += 1;
+            return [];
+          },
+        },
+      };
+    }) as never,
+    now: "2026-10-06T01:00:00.000Z",
+    userRoot: "/tmp/fleet-overview-test",
+    daemon: CENTER,
+  });
+  assert.equal(authCalls, 1, "readNode and readGrants must share one authorizationCenter() call");
+  assert.equal(grantsCalls, 1);
+  assert.deepEqual(
+    allRetired.nodes.map((row) => row.nodeId),
+    ["center"],
+  );
+});
+
+test("parallel readNode and authorizationCenter failures stay isolated with deterministic warning order", async () => {
+  const gateA = deferred<{ state: string; revocation: string; personId: string }>();
+  const gateB = deferred<{ state: string; revocation: string; personId: string }>();
+  const gateC = deferred<{ state: string; revocation: string; personId: string }>();
+  const overviewPromise = readFleetOverviewFromHost({
+    repoId: "repo-test",
+    mode: "remote-center",
+    cell: {
+      read: async () => ({ rows: [], page: { nextCursor: null } }),
+      observeTail: async () => ({ status: "ready", items: [] }),
+      statusCuts: () => null,
+    } as never,
+    binding: {} as never,
+    fleetReplicas: [replica("edge-a"), replica("edge-b"), replica("edge-c")],
+    nodeSessions: [],
+    authorizationCenter: (async () => ({
+      accessToken: "token",
+      provider: {
+        readNode: async (_token: string, nodeId: string) =>
+          nodeId === "edge-a" ? gateA.promise : nodeId === "edge-b" ? gateB.promise : gateC.promise,
+      },
+    })) as never,
+    now: "2026-10-06T01:00:00.000Z",
+    userRoot: "/tmp/fleet-overview-test",
+    daemon: CENTER,
+  });
+  await flushMicrotasks();
+  // Reject edge-c BEFORE edge-a to verify warnings follow deterministic edgeNodeIds order, not settlement order.
+  gateC.reject(Object.assign(new Error("c failed"), { code: "err_c" }));
+  gateB.resolve({ state: "active", revocation: "complete", personId: "person_b" });
+  gateA.reject(Object.assign(new Error("a failed"), { code: "err_a" }));
+  const result = await overviewPromise;
+  assert.deepEqual(
+    result.nodes.map((row) => [row.nodeId, row.owner]),
+    [
+      ["center", { kind: "value", text: "daemon" }],
+      ["edge-a", { kind: "unavailable", reason: "err_a" }],
+      ["edge-b", { kind: "value", text: "person_b" }],
+      ["edge-c", { kind: "unavailable", reason: "err_c" }],
+    ],
+  );
+  assert.deepEqual(result.warnings, [
+    "node-owner-registry-unavailable: err_a",
+    "node-owner-registry-unavailable: err_c",
+  ]);
+
+  let authCalls = 0;
+  const authFailed = await readFleetOverviewFromHost({
+    repoId: "repo-test",
+    mode: "remote-center",
+    cell: {
+      read: async () => ({ rows: [], page: { nextCursor: null } }),
+      observeTail: async () => ({ status: "ready", items: [] }),
+      statusCuts: () => null,
+    } as never,
+    binding: {} as never,
+    fleetReplicas: [replica("edge-a"), replica("edge-b")],
+    nodeSessions: [],
+    authorizationCenter: (async () => {
+      authCalls += 1;
+      throw Object.assign(new Error("center down"), { code: "keycloak_down" });
+    }) as never,
+    now: "2026-10-06T01:00:00.000Z",
+    userRoot: "/tmp/fleet-overview-test",
+    daemon: CENTER,
+  });
+  assert.equal(authCalls, 1, "a rejecting authorizationCenter() must still be invoked only once");
+  assert.deepEqual(
+    authFailed.nodes.map((row) => [row.nodeId, row.owner]),
+    [
+      ["center", { kind: "value", text: "daemon" }],
+      ["edge-a", { kind: "unavailable", reason: "keycloak_down" }],
+      ["edge-b", { kind: "unavailable", reason: "keycloak_down" }],
+    ],
+  );
+});
+
+test("a non-auth leaseFacts failure rejects cleanly with zero unhandled rejections while node lookups are pending", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  const tasksGate = deferred<{ rows: unknown[]; page: { nextCursor: null } }>();
+  const nodeGate = deferred<{ state: string; revocation: string; personId: string }>();
+  let readNodeEntered = false;
+  try {
+    const overviewPromise = readFleetOverviewFromHost({
+      repoId: "repo-test",
+      mode: "remote-center",
+      cell: {
+        read: async () => tasksGate.promise,
+        observeTail: async () => ({ status: "ready", items: [] }),
+        statusCuts: () => null,
+      } as never,
+      binding: {} as never,
+      fleetReplicas: [replica("edge-pending")],
+      nodeSessions: [],
+      authorizationCenter: (async () => ({
+        accessToken: "token",
+        provider: {
+          readNode: async () => {
+            readNodeEntered = true;
+            return nodeGate.promise;
+          },
+        },
+      })) as never,
+      now: "2026-10-06T01:00:00.000Z",
+      userRoot: "/tmp/fleet-overview-test",
+      daemon: CENTER,
+    });
+    await flushMicrotasks();
+    assert.equal(readNodeEntered, true, "readNode must be in flight when leaseFacts rejects");
+    tasksGate.reject(Object.assign(new Error("pg unavailable"), { code: "repo_warming" }));
+    await assert.rejects(overviewPromise, /pg unavailable/);
+    // Rejecting the still-in-flight readNode after leaseFacts already threw must not emit unhandledRejection.
+    nodeGate.reject(new Error("late keycloak failure"));
+    await flushMicrotasks();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("node directory lookups respect the bounded concurrency cap when edgeNodeIds exceeds the limit", async () => {
+  const EXPECTED_CAP = 8;
+  const nodeIds = Array.from({ length: 12 }, (_, index) => `edge-${String(index).padStart(2, "0")}`);
+  const gates = new Map(nodeIds.map((id) => [id, deferred<{ state: string; revocation: string; personId: string }>()]));
+  let authCalls = 0;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const started: string[] = [];
+  const overviewPromise = readFleetOverviewFromHost({
+    repoId: "repo-test",
+    mode: "remote-center",
+    cell: {
+      read: async () => ({ rows: [], page: { nextCursor: null } }),
+      observeTail: async () => ({ status: "ready", items: [] }),
+      statusCuts: () => null,
+    } as never,
+    binding: {} as never,
+    fleetReplicas: nodeIds.map((id) => replica(id)),
+    nodeSessions: [],
+    authorizationCenter: (async () => {
+      authCalls += 1;
+      return {
+        accessToken: "token",
+        provider: {
+          readNode: async (_token: string, nodeId: string) => {
+            started.push(nodeId);
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            try {
+              return await gates.get(nodeId)!.promise;
+            } finally {
+              inFlight -= 1;
+            }
+          },
+        },
+      };
+    }) as never,
+    now: "2026-10-06T01:00:00.000Z",
+    userRoot: "/tmp/fleet-overview-test",
+    daemon: CENTER,
+  });
+  try {
+    await flushMicrotasks();
+    assert.equal(started.length, EXPECTED_CAP, "exactly the concurrency cap of readNode calls must be in flight");
+    assert.equal(maxInFlight, EXPECTED_CAP);
+    // Release 3 slots and verify exactly 3 queued lookups start without exceeding the cap.
+    for (const id of ["edge-00", "edge-03", "edge-07"])
+      gates.get(id)!.resolve({ state: "active", revocation: "complete", personId: `owner-${id}` });
+    await flushMicrotasks();
+    assert.equal(started.length, EXPECTED_CAP + 3);
+    assert.equal(maxInFlight, EXPECTED_CAP);
+    for (const id of nodeIds)
+      gates.get(id)!.resolve({ state: "active", revocation: "complete", personId: `owner-${id}` });
+    const result = await overviewPromise;
+    assert.equal(authCalls, 1);
+    assert.equal(maxInFlight, EXPECTED_CAP);
+    assert.equal(result.nodes.length, 13);
+    assert.deepEqual(result.nodes.find((row) => row.nodeId === "edge-11")?.owner, {
+      kind: "value",
+      text: "owner-edge-11",
+    });
+  } finally {
+    for (const gate of gates.values()) gate.resolve({ state: "active", revocation: "complete", personId: "cleanup" });
+    await overviewPromise.catch(() => undefined);
+  }
+});
