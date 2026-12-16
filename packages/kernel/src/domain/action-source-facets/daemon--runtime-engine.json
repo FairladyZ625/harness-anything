@@ -58,31 +58,24 @@
         "order": 789
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.close:f4f67a0092ae65b768463d9ff4bc7057",
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#createSharedWorkerHost.failActiveMonitors:d1552202197b274b4ed934cb6fe9b3b7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#SharedMonitorEntry.append",
+        "order": 844
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#createSharedWorkerHost.forceTerminate:f4f67a0092ae65b768463d9ff4bc7057",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
         "order": 10011
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor:9eba92c610890f438c6997a24698feb8",
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#createSharedWorkerHost:d1552202197b274b4ed934cb6fe9b3b7",
         "route": "daemon-local-state",
         "role": "technical-port",
-        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.append",
-        "order": 846
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor:9edd2af998d5792a21707afd45d2c207",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.append",
-        "order": 844
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor:d83da4ecd137088bf79dd6f2a7baca4c",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.append",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#SharedMonitorEntry.append",
         "order": 845
       },
       {

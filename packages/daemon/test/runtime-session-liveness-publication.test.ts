@@ -27,7 +27,10 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
   const root = mkdtempSync(path.join(tmpdir(), "runtime-liveness-publication-")),
     worker = Object.assign(new EventEmitter(), {
       unref: () => undefined,
-      postMessage: () => queueMicrotask(() => worker.emit("exit", 0)),
+      postMessage: (message: { readonly kind?: string; readonly id?: number }) => {
+        if (message.kind === "close") queueMicrotask(() => worker.emit("message", { kind: "closed", id: message.id }));
+        else if (message.kind === "shutdown") queueMicrotask(() => worker.emit("exit", 0));
+      },
       terminate: async () => 1,
     });
   t.mock.method(workerThreads, "Worker", function FakeWorker() {
