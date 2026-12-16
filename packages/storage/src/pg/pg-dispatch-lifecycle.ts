@@ -238,21 +238,21 @@ export interface PgDispatchLifecycleQueries {
 
 async function readDispatchPointRows(client: PoolClient, scope: PgProjectionScope, dispatchIds: readonly string[]) {
   if (dispatchIds.length === 0) return [];
-  const readValues = async <Value>(model: string, ids: readonly string[]) => {
-    const result = await client.query<{ entity_id: string; value: string }>(
-      `SELECT entity_id, value FROM ha_projection_values
-       WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND owner_id=''
-         AND entity_id = ANY($5::text[]) AND (cardinality($6::text[])=0 OR readers && $6::text[])`,
-      [scope.tenantId, scope.projectId, scope.policyEpoch, model, ids, [...(scope.readers ?? [])]],
-    );
-    return new Map(result.rows.map(({ entity_id, value }) => [entity_id, JSON.parse(value) as Value]));
-  };
-  const groupIds = await readValues<string>(DISPATCH, dispatchIds);
-  if (groupIds.size === 0) return [];
-  const groups = await readValues<DispatchLifecycleGroup>(GROUP, [...new Set(groupIds.values())]);
+  // Map each visible dispatch to its visible group at the same cut. Preserve input order
+  // and duplicate ids without depending on join order or exposing an invisible group.
+  const { rows } = await client.query<{ entity_id: string; value: string }>(
+    `SELECT d.entity_id, g.value FROM ha_projection_values d
+       JOIN ha_projection_values g ON g.tenant_id=d.tenant_id AND g.project_id=d.project_id
+        AND g.policy_epoch=d.policy_epoch AND g.model=$5 AND g.owner_id=''
+        AND g.entity_id=(ha_read_index_json(d.value) #>> '{}')
+     WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.policy_epoch=$3 AND d.model=$4 AND d.owner_id=''
+       AND d.entity_id=ANY($6::text[])
+       AND (cardinality($7::text[])=0 OR (d.readers && $7::text[] AND g.readers && $7::text[]))`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, DISPATCH, GROUP, dispatchIds, scope.readers ?? []],
+  );
+  const groups = new Map(rows.map(({ entity_id, value }) => [entity_id, JSON.parse(value) as DispatchLifecycleGroup]));
   return dispatchIds.flatMap((id) => {
-    const groupId = groupIds.get(id),
-      group = groupId === undefined ? undefined : groups.get(groupId);
+    const group = groups.get(id);
     return group ? [dispatchLifecycleView(group, id)] : [];
   });
 }

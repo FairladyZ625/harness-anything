@@ -298,7 +298,7 @@ export function pgTaskIndexQueries(
         }
         const paged = query.limit !== undefined || query.cursor !== undefined,
           pageSize = paged ? checkedPageLimit(query.limit ?? 100) : null;
-        let attribution = "";
+        let attribution = query.leaseOnly && "includeLease" in query && query.includeLease === true ? ",raw_lease" : "";
         if (query.withAttribution) {
           values.push(options.repoId);
           attribution = `,snapshot,raw_lease,${pgTaskAttributionColumns(values.length)}`;
@@ -394,6 +394,7 @@ function indexRow(
     return [];
   return [
     {
+      ...(row.raw_lease !== undefined && !row.snapshot ? { lease: effectiveLeaseValue(row.raw_lease, now) } : {}),
       ...(row.snapshot
         ? taskAttribution(
             { ...row.snapshot, lease: effectiveLeaseValue(row.raw_lease ?? null, now) },

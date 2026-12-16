@@ -32,6 +32,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   isAgentRuntimeEvent,
   type AgentRuntimeEventV1,
+  type RuntimeSession,
 } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import type { CanonicalEventV1 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import type {
@@ -107,7 +108,7 @@ const RUNTIME_LATEST_DISPATCH_BY_TASK_SQL = [
   "SELECT workspace_revision FROM event_index",
   "WHERE event_schema = 'agent-runtime-event/v1'",
   "AND event_type = 'runtime_dispatch_requested'",
-  "AND payload_task_id = ?",
+  "AND payload_task_id = requested.value",
   "ORDER BY dispatch_activity_at DESC, dispatch_id DESC LIMIT 1",
 ].join(" ");
 const RUNTIME_LATEST_DISPATCH_BY_SESSION_SQL = [
@@ -534,7 +535,7 @@ export function repositoryEventQueries(
             : queryRows<RevisionRow>(db, RUNTIME_DISPATCHES_BY_TASK_IDS_SQL, JSON.stringify(taskIds));
         return hydrateOrderedDispatches(rows, readEventsByRevisions);
       }),
-    readLatestRuntimeDispatchesByTaskIds: (taskIds) =>
+    readLatestRuntimeDispatchesByTaskIds: (taskIds, withSession = false) =>
       withDb((db) => {
         if (
           !Array.isArray(taskIds) ||
@@ -544,11 +545,31 @@ export function repositoryEventQueries(
           new Set(taskIds).size !== taskIds.length
         )
           throw new Error("runtime dispatch task latest read requires 1..500 unique task ids");
-        const matched = taskIds.flatMap((taskId) => {
-          const row = queryRow<RevisionRow>(db, RUNTIME_LATEST_DISPATCH_BY_TASK_SQL, taskId);
-          return row === undefined ? [] : [row];
+        const context = withSession
+            ? `, ${memberDispatchNodeSql} AS node_id,
+           (SELECT value_json FROM runtime_session WHERE runtime_session_id=dispatch.runtime_session_id) AS session_json`
+            : "",
+          matched = queryRows<RevisionRow & { node_id: string | null; session_json: string | null }>(
+            db,
+            `SELECT dispatch.workspace_revision${context}
+                 FROM json_each(?) requested JOIN event_index dispatch
+                   ON dispatch.workspace_revision = (${RUNTIME_LATEST_DISPATCH_BY_TASK_SQL})
+                 ORDER BY requested.key`,
+            JSON.stringify(taskIds),
+          ),
+          events = hydrateOrderedDispatches(matched, readEventsByRevisions);
+        if (!withSession) return events;
+        const byRevision = new Map(matched.map((row) => [row.workspace_revision, row]));
+        return events.map((event) => {
+          const row = byRevision.get(event.workspaceRevision)!;
+          return {
+            ...event,
+            latestContext: {
+              nodeId: row.node_id,
+              session: row.session_json ? (JSON.parse(row.session_json) as RuntimeSession) : null,
+            },
+          };
         });
-        return hydrateOrderedDispatches(matched, readEventsByRevisions);
       }),
     readLatestRuntimeDispatchBySession: (runtimeSessionId) =>
       withDb((db) => {

@@ -1,3 +1,4 @@
+import { lifecycleByDispatch } from "@harness-anything/application/queries";
 import {
   readCollaboratorActiveDispatches,
   readCollaboratorEndedDispatches,
@@ -277,23 +278,32 @@ function withWorkspacePathPrefix(
   return rootDir === undefined ? result : { ...result, workspacePathPrefix: documentWorkspacePath(rootDir, "") };
 }
 
-/** The aggregate read: one current dispatch per requested task, never the task's whole history.
- * Fleet overview only shows what each in-flight lease is running now, so its cost is the number
- * of leases, not the number of dispatches those tasks accumulated. Rows are deliberately shallow:
- * the full canonical row re-derives delivered/blocked/relations that this view never renders. */
+/** The fleet plan omits session fields. The public latest-only row also needs the session and launch node. */
 function readLatestTaskDispatches(input: {
   readonly projection: TaskProjectionQueries;
   readonly taskIds: readonly string[];
 }): DispatchBatchRead {
   const { projection } = input,
     taskIds = [...input.taskIds],
-    dispatches = projection
-      .readLatestRuntimeDispatchesByTaskIds(taskIds)
+    latest: (
+      ids: readonly string[],
+      withSession: boolean,
+    ) => readonly (DispatchEvent & {
+      latestContext?: { session: RuntimeSession | null; nodeId: string | null };
+    })[] = projection.readLatestRuntimeDispatchesByTaskIds,
+    events = latest(taskIds, true),
+    lifecycle = lifecycleByDispatch(
+      projection.readDispatchLifecycle({ by: "dispatch-batch", dispatchIds: events.map((e) => e.payload.dispatchId) }),
+    ),
+    dispatches = events
       .map((event) => {
+        const context = event.latestContext;
         return shallowSessionGroupRow(
           projection,
           event,
-          projection.readRuntimeSession(event.payload.runtimeSessionId) ?? undefined,
+          (context ? context.session : projection.readRuntimeSession(event.payload.runtimeSessionId)) ?? undefined,
+          lifecycle(event.payload.dispatchId),
+          context?.nodeId,
         );
       })
       .sort(
@@ -607,16 +617,19 @@ function shallowSessionGroupRow(
   projection: Pick<TaskProjectionQueries, "readDispatchLifecycle" | "readRuntimeSessionEventsByType">,
   event: DispatchEvent,
   session: RuntimeSession | undefined,
+  lifecycle = dispatchLifecycleSummary(
+    projection.readDispatchLifecycle({ by: "dispatch", dispatchIds: [event.payload.dispatchId] }),
+  ),
+  nodeId?: string | null,
 ): TaskDispatchRow {
   const payload = event.payload,
-    lifecycle = dispatchLifecycleSummary(
-      projection.readDispatchLifecycle({ by: "dispatch", dispatchIds: [payload.dispatchId] }),
-    ),
     outcome = lifecycle.outcome,
     status = lifecycle.displayStatus;
   return {
     dispatchId: payload.dispatchId,
-    ...dispatchAttribution(projection, event),
+    ...(nodeId === undefined
+      ? dispatchAttribution(projection, event)
+      : { nodeId, personId: event.actor?.principal?.personId ?? null }),
     taskId: payload.taskId ?? "",
     executionId: payload.executionId ?? "",
     ...(payload.reviewTarget?.kind === "decision" && payload.reviewTarget.decisionId

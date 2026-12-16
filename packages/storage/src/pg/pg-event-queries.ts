@@ -436,29 +436,23 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
           if (!ready.rowCount) {
             // During the current/previous upgrade window, preserve the existing event reader
             // until this repo's bounded summary projection has been certified.
-            const sqlOrder = scanOrder === "asc" ? "ASC" : "DESC",
-              rawRows =
+            // The node-activity guard above already proved index v7 in this snapshot.
+            // Redacted header-only reads still require the ordinary event index check.
+            const readRows = nodeIds === null ? readEventRowsInTransaction : readIndexedEventRows,
+              rawRows = await readRows(
+                client,
+                claims,
+                readers,
+                repoId,
                 beforeRevision === undefined
-                  ? await readEventRowsInTransaction(
-                      client,
-                      claims,
-                      readers,
-                      repoId,
-                      "revision > $6 AND revision <= $7",
-                      [afterRevision, cut.watermark],
-                      sqlOrder,
-                      limit,
-                    )
-                  : await readEventRowsInTransaction(
-                      client,
-                      claims,
-                      readers,
-                      repoId,
-                      "revision > $6 AND revision < $7 AND revision <= $8",
-                      [afterRevision, beforeRevision, cut.watermark],
-                      sqlOrder,
-                      limit,
-                    ),
+                  ? "revision > $6 AND revision <= $7"
+                  : "revision > $6 AND revision < $7 AND revision <= $8",
+                beforeRevision === undefined
+                  ? [afterRevision, cut.watermark]
+                  : [afterRevision, beforeRevision, cut.watermark],
+                scanOrder === "asc" ? "ASC" : "DESC",
+                limit,
+              ),
               rows = scanOrder === "desc" ? rawRows.toReversed() : rawRows;
             return {
               ...cut,
@@ -618,6 +612,14 @@ interface PgEventRow {
 }
 
 export async function readEventRowsInTransaction(
+  ...args: Parameters<typeof readIndexedEventRows>
+): Promise<PgEventRow[]> {
+  const [client, claims, , repoId] = args;
+  await assertPgEventReadIndexReady(client, claims, repoId);
+  return readIndexedEventRows(...args);
+}
+
+async function readIndexedEventRows(
   client: import("pg").PoolClient,
   claims: PostgresScopeClaims,
   readers: readonly string[],
@@ -629,7 +631,6 @@ export async function readEventRowsInTransaction(
   suffix = "",
   suffixValues: readonly unknown[] = [],
 ): Promise<PgEventRow[]> {
-  await assertPgEventReadIndexReady(client, claims, repoId);
   const parameters = [claims.tenantId, claims.projectId, repoId, claims.policyEpoch, readers, ...predicateValues];
   if (limit !== undefined) parameters.push(limit);
   parameters.push(...suffixValues);

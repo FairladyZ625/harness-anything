@@ -1,3 +1,7 @@
+import { readFleetLeasesAsync } from "@harness-anything/application/queries";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import type { PgProjectionReadSession } from "@harness-anything/storage/pg/read-only";
+import { authorizeTaskScopedRepositoryRead } from "../host-action-authorization.ts";
 import { readRepositoryCollaboration } from "@harness-anything/application/internal/queries/collaborator-reads.ts";
 import { decodeAuthorizationResource } from "@harness-anything/kernel";
 import {
@@ -16,7 +20,6 @@ import type { FleetReplicaStatus } from "./center-types.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { runtimeErrorCode } from "../../runtime-engine/runtime-spawn-errors.ts";
 import type { RepoCell, RepoCellBinding } from "../repo-cell-types.ts";
-import { taskStatusWords } from "../protocol/daemon-protocol-vocabulary.ts";
 import { daemonBuildStamp } from "../build-identity.ts";
 import type { IdentityCenterAuthority } from "../transport/auth-context.ts";
 import type { DaemonTaskSnapshotListResult } from "../protocol/daemon-protocol-results.ts";
@@ -235,19 +238,6 @@ const WATCH_REASON = "edge-sync-internals-not-exposed",
   REPLICA_SNAPSHOT_REASON = "replica-snapshot-required",
   REPLICA_LAGGING_REASON = "replica-catching-up",
   REPLICA_CURRENT_REASON = "replica-current";
-
-/**
- * 租约事实的读面过滤集:只有展示态 active。生命周期契约保证 snapshot.lease !== null
- * ⇒ 任务原始状态 active——租约只由 execution_started 创建(同时把状态置为 active),
- * block/unblock/cancel/return 都要求无租约,submit 原子释放,released 租约在投影里
- * 归 null(task-lifecycle-command-transitions / rebuildable-task-projection-runtime)。
- * 展示态过滤下 raw active 都落在 active 页,唯一例外是「整棵子树已终态的根任务」
- * (展示 done/cancelled):该边角自首个版本起就不在租约读面内,读全量 done 桶的
- * 代价远超它的价值。每个状态按 keyset 游标翻页读完——repo.tasks.list 默认 limit 500
- * 且按 task_id 升序分页,单状态超一页时首页之后的租约仍会被整页漏掉
- * (task_89085c1d5e532a54933b9bf444 返工)。
- */
-const LEASE_TASK_STATUSES = ["active"] as const satisfies readonly (typeof taskStatusWords)[number][];
 
 /** 授权类错误码 → 字段 redacted;其余错误原样抛出(fail-closed,不吞)。 */
 export async function authorizedOrThrow<T>(
@@ -758,34 +748,28 @@ export async function readFleetOverviewFromHost(input: {
   readonly daemon: { readonly daemonId: string; readonly startedAt: string };
   readonly versionWarning?: FleetOverviewResult["versionWarning"];
 }): Promise<FleetOverviewResult> {
-  const leaseFacts = async () => {
+  const leaseFacts = async (projection?: PgProjectionReadSession) => {
+    const page = {
+      status: "active",
+      statusSource: "raw",
+      leaseOnly: true,
+      limit: daemonProtocolFleetPolicy.defaultValue.fleet.overviewLeasePageLimit,
+    } as const;
+    if (projection) return readFleetLeasesAsync(projection, page, lookupOwner);
+    if (input.cell.readFleetLeases) return input.cell.readFleetLeases(page, input.binding, input.signal);
+    // Narrow adapters expose only the public list and dispatch operations.
     const rows: DaemonTaskSnapshotListResult["rows"][number][] = [];
-    for (const status of LEASE_TASK_STATUSES) {
-      // 翻页读完一个状态:keyset 游标与 repo.tasks.list 的既有点页契约一致
-      // (同 task-claimable-read 的完整读),首页 500 行之外的租约行靠它到达。
-      let cursor: string | undefined;
-      do {
-        const page = await input.cell.read(
-          "repo.tasks.list",
-          // A lease only exists on a raw-active task (the lifecycle contract), and the aggregate
-          // must not pay for the presentation-status subtree derivation: that filter cannot be
-          // index-bounded and would scan every task the repository ever had.
-          {
-            status,
-            limit: daemonProtocolFleetPolicy.defaultValue.fleet.overviewLeasePageLimit,
-            statusSource: "raw",
-            // Start from live lease rows, not from every raw-active task: active work without a
-            // lease must not make a fixed lease count scan history.
-            leaseOnly: true,
-            ...(cursor === undefined ? {} : { cursor }),
-          },
-          input.binding,
-          input.signal,
-        );
-        rows.push(...page.rows);
-        cursor = page.page?.nextCursor ?? undefined;
-      } while (cursor !== undefined);
-    }
+    let cursor: string | undefined;
+    do {
+      const result = await input.cell.read(
+        "repo.tasks.list",
+        { ...page, ...(cursor === undefined ? {} : { cursor }) },
+        input.binding,
+        input.signal,
+      );
+      rows.push(...result.rows);
+      cursor = result.page?.nextCursor ?? undefined;
+    } while (cursor !== undefined);
     const leases: FleetLeaseFact[] = [];
     for (const row of rows) {
       const lease = row.snapshot.lease;
@@ -862,109 +846,141 @@ export async function readFleetOverviewFromHost(input: {
   };
   const replicaNodeIds = input.fleetReplicas.map((replica) => replica.nodeId),
     sessionNodeIds = input.nodeSessions.filter((s) => s.lastRepoId === input.repoId).map((s) => s.nodeId),
-    initialEdgeNodeSet = new Set([...replicaNodeIds, ...sessionNodeIds].filter((id) => id !== FLEET_CENTER_NODE_ID)),
     limitOwnerLookup = createConcurrencyLimiter(NODE_OWNER_LOOKUP_CONCURRENCY),
-    ownerOutcomes = new Map<string, { readonly owner: FleetFieldState; readonly retired: boolean }>(),
-    lookupNodeOwners = (nodeIds: Iterable<string>) =>
-      Promise.all(
-        [...nodeIds].map((nodeId) =>
-          limitOwnerLookup(async () => {
-            if (input.signal?.aborted) return;
-            ownerOutcomes.set(nodeId, await ownerOf(nodeId));
-          }),
-        ),
+    owners = new Map<string, ReturnType<typeof ownerOf>>();
+  // Start each lookup as soon as a replica, session or visible lease identifies the node.
+  function lookupOwner(nodeId: string) {
+    if (nodeId !== FLEET_CENTER_NODE_ID && !owners.has(nodeId) && !input.signal?.aborted)
+      owners.set(
+        nodeId,
+        limitOwnerLookup(() => ownerOf(nodeId)),
       );
-  const leaseFactsPromise = authorizedOrThrow(leaseFacts),
-    initialOwnersPromise = lookupNodeOwners(initialEdgeNodeSet),
-    leaseFactsResult = await leaseFactsPromise;
-  const leaseNodes = new Set<string>(
-    leaseFactsResult.ok
-      ? leaseFactsResult.value.leases.flatMap((lease) => (lease.nodeId === null ? [] : [lease.nodeId]))
-      : [],
-  );
-  const edgeNodeIds = new Set(
-    [...replicaNodeIds, ...leaseNodes, ...sessionNodeIds].filter((nodeId) => nodeId !== FLEET_CENTER_NODE_ID),
-  );
-  const extraLeaseNodeIds = [...edgeNodeIds].filter((nodeId) => !initialEdgeNodeSet.has(nodeId));
-  await Promise.all([initialOwnersPromise, lookupNodeOwners(extraLeaseNodeIds)]);
-  const nodeOwners = new Map<string, FleetFieldState>(),
-    retiredNodes = new Set<string>();
-  for (const nodeId of edgeNodeIds) {
-    const outcome = ownerOutcomes.get(nodeId);
-    if (outcome === undefined) continue;
-    nodeOwners.set(nodeId, outcome.owner);
-    if (outcome.retired) retiredNodes.add(nodeId);
   }
-  const readMembers = async () => {
-    try {
-      const directory = await readDirectory();
-      const grants = await directory.readGrants();
-      return {
-        members: grants.flatMap((grant) => {
-          const resource = decodeAuthorizationResource(grant.resource);
-          return resource.kind !== "fleet" && resource.repoId === input.repoId
-            ? grant.userIds.map((personId) => ({ personId }))
-            : [];
-        }),
-      };
-    } catch (error) {
-      return {
-        modeUnavailable: `repository-mode-unavailable=${runtimeErrorCode(error) ?? "authorization_metadata_unavailable"}`,
-      };
+  for (const id of [...replicaNodeIds, ...sessionNodeIds]) lookupOwner(id);
+  // Overlap repository authorization with opening the projection. No lease query runs before admission.
+  const admission = authorizedOrThrow(async () => {
+    if (input.binding.identityAuthorization && input.mode !== "remote-edge")
+      await authorizeTaskScopedRepositoryRead({
+        kind: "repository-read",
+        repoId: input.repoId,
+        cell: input.cell,
+        binding: input.binding,
+        target: null,
+        signal: input.signal,
+      });
+  });
+  const [, overview] = await Promise.all([
+    admission,
+    input.cell.withFleetProjection ? input.cell.withFleetProjection(atCut, input.signal) : atCut(),
+  ]);
+  return overview;
+
+  async function atCut(projection?: PgProjectionReadSession): Promise<FleetOverviewResult> {
+    const allowed = await admission,
+      leaseFactsResult = allowed.ok ? await authorizedOrThrow(() => leaseFacts(projection)) : allowed;
+    const leaseNodes = new Set<string>(
+      leaseFactsResult.ok
+        ? leaseFactsResult.value.leases.flatMap((lease) => (lease.nodeId === null ? [] : [lease.nodeId]))
+        : [],
+    );
+    const edgeNodeIds = new Set(
+      [...replicaNodeIds, ...leaseNodes, ...sessionNodeIds].filter((nodeId) => nodeId !== FLEET_CENTER_NODE_ID),
+    );
+    for (const id of edgeNodeIds) lookupOwner(id);
+    const nodeOwners = new Map<string, FleetFieldState>(),
+      retiredNodes = new Set<string>();
+    for (const nodeId of edgeNodeIds) {
+      const outcome = await owners.get(nodeId);
+      if (outcome === undefined) continue;
+      nodeOwners.set(nodeId, outcome.owner);
+      if (outcome.retired) retiredNodes.add(nodeId);
     }
-  };
-  const { members, modeUnavailable } =
-    !input.signal?.aborted && input.mode === "local" && [...edgeNodeIds].every((nodeId) => retiredNodes.has(nodeId))
-      ? await readMembers()
-      : {};
-  const tail = await input.cell.observeTail(
-    {
-      kind: "events",
-      direction: "history",
-      fields: "fleet",
-      ...(leaseFactsResult.ok
+    const readMembers = async () => {
+      try {
+        const directory = await readDirectory();
+        const grants = await directory.readGrants();
+        return {
+          members: grants.flatMap((grant) => {
+            const resource = decodeAuthorizationResource(grant.resource);
+            return resource.kind !== "fleet" && resource.repoId === input.repoId
+              ? grant.userIds.map((personId) => ({ personId }))
+              : [];
+          }),
+        };
+      } catch (error) {
+        return {
+          modeUnavailable: `repository-mode-unavailable=${runtimeErrorCode(error) ?? "authorization_metadata_unavailable"}`,
+        };
+      }
+    };
+    const { members, modeUnavailable } =
+      !input.signal?.aborted && input.mode === "local" && [...edgeNodeIds].every((nodeId) => retiredNodes.has(nodeId))
+        ? await readMembers()
+        : {};
+    const fleetNodeIds = leaseFactsResult.ok
+      ? [FLEET_CENTER_NODE_ID, ...[...edgeNodeIds].filter((id) => !retiredNodes.has(id))]
+      : undefined;
+    const tail = projection
+      ? await fleetTail(projection, fleetNodeIds)
+      : await input.cell.observeTail(
+          {
+            kind: "events",
+            direction: "history",
+            fields: "fleet",
+            ...(fleetNodeIds === undefined ? {} : { fleetNodeIds }),
+          },
+          { daemonId: input.daemon.daemonId, userRoot: input.userRoot },
+          input.binding,
+          input.signal,
+        );
+    input.signal?.throwIfAborted();
+    const eventFacts = (tail.status === "unavailable" ? [] : tail.items).slice(-EVENT_PAGE_LIMIT).map((item) => {
+      const row = item as Readonly<Record<string, unknown>>,
+        actor = row.actor as { readonly executor?: { readonly id?: string } } | undefined;
+      return { ...fleetEventSummary(row), executorId: actor?.executor?.id ?? null };
+    });
+    return buildFleetOverview({
+      repoId: input.repoId,
+      mode: input.mode,
+      ...(members === undefined ? {} : { members }),
+      ...(modeUnavailable === undefined ? {} : { modeUnavailable }),
+      generatedAt: input.now,
+      center: {
+        daemonId: input.daemon.daemonId,
+        startedAt: input.daemon.startedAt,
+        version: process.env.npm_package_version ?? "0.0.0",
+        commitSha: daemonBuildStamp().commit,
+      },
+      nodeSessions: input.nodeSessions.filter((session) => !retiredNodes.has(session.nodeId)),
+      replicas: input.fleetReplicas.filter((replica) => !retiredNodes.has(replica.nodeId)),
+      leaseReads: leaseFactsResult.ok
         ? {
-            fleetNodeIds: [FLEET_CENTER_NODE_ID, ...[...edgeNodeIds].filter((nodeId) => !retiredNodes.has(nodeId))],
+            ok: true,
+            ...leaseFactsResult.value,
+            leases: leaseFactsResult.value.leases.filter(
+              (lease) => lease.nodeId === null || !retiredNodes.has(lease.nodeId),
+            ),
           }
-        : {}),
-    },
-    { daemonId: input.daemon.daemonId, userRoot: input.userRoot },
-    input.binding,
-    input.signal,
-  );
-  input.signal?.throwIfAborted();
-  const eventFacts = (tail.status === "unavailable" ? [] : tail.items).slice(-EVENT_PAGE_LIMIT).map((item) => {
-    const row = item as Readonly<Record<string, unknown>>,
-      actor = row.actor as { readonly executor?: { readonly id?: string } } | undefined;
-    return { ...fleetEventSummary(row), executorId: actor?.executor?.id ?? null };
-  });
-  return buildFleetOverview({
-    repoId: input.repoId,
-    mode: input.mode,
-    ...(members === undefined ? {} : { members }),
-    ...(modeUnavailable === undefined ? {} : { modeUnavailable }),
-    generatedAt: input.now,
-    center: {
-      daemonId: input.daemon.daemonId,
-      startedAt: input.daemon.startedAt,
-      version: process.env.npm_package_version ?? "0.0.0",
-      commitSha: daemonBuildStamp().commit,
-    },
-    nodeSessions: input.nodeSessions.filter((session) => !retiredNodes.has(session.nodeId)),
-    replicas: input.fleetReplicas.filter((replica) => !retiredNodes.has(replica.nodeId)),
-    leaseReads: leaseFactsResult.ok
-      ? {
-          ok: true,
-          ...leaseFactsResult.value,
-          leases: leaseFactsResult.value.leases.filter(
-            (lease) => lease.nodeId === null || !retiredNodes.has(lease.nodeId),
-          ),
-        }
-      : { ok: false, code: leaseFactsResult.code },
-    events: eventFacts,
-    ...(tail.fleetActivity === undefined ? {} : { nodeActivity: tail.fleetActivity }),
-    ...(input.versionWarning === undefined ? {} : { versionWarning: input.versionWarning }),
-    nodeOwners,
-    centerRevision: input.cell.statusCuts()?.ledgerRevision ?? null,
-  });
+        : { ok: false, code: leaseFactsResult.code },
+      events: eventFacts,
+      ...(tail.fleetActivity === undefined ? {} : { nodeActivity: tail.fleetActivity }),
+      ...(input.versionWarning === undefined ? {} : { versionWarning: input.versionWarning }),
+      nodeOwners,
+      centerRevision:
+        "sourceRevision" in tail ? tail.sourceRevision : (input.cell.statusCuts()?.ledgerRevision ?? null),
+    });
+  }
+}
+
+// Match observe.tail's history window and ascending result order, selecting only the rendered suffix.
+async function fleetTail(projection: PgProjectionReadSession, fleetNodeIds?: readonly string[]) {
+  const cut = await projection.readCut(),
+    page = await projection.readEventSummaries(
+      Math.max(0, cut.watermark - storageReadPolicy.defaultValue.pageSizes.standard),
+      EVENT_PAGE_LIMIT,
+      fleetNodeIds === undefined ? "fleet" : { fleetNodeIds },
+      cut.watermark + 1,
+      "desc",
+    );
+  return { ...page, items: page.events };
 }

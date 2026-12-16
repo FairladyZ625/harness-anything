@@ -218,6 +218,12 @@ function executeRead(request: RepoWriterRequestV1, reader: ReturnType<typeof mak
         args[0] as import("./node-auto-claim-basis.ts").NodeAutoClaimTaskBasisQuery,
       );
       break;
+    case "readFleetLeases":
+      value = reader.readFleetLeases(
+        args[0] as import("@harness-anything/application/queries").FleetLeaseQuery,
+        binding,
+      );
+      break;
     case "readHomeSummary":
       value = reader.readHomeSummary(args[0] as import("./home/home-overview-types.ts").RepoHomeSummaryQuery, binding);
       break;

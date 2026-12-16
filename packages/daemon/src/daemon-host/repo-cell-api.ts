@@ -1,3 +1,4 @@
+import { readFleetLeases } from "@harness-anything/application/queries";
 import { readCanonicalEventPage, readTaskSubmissionArtifacts } from "@harness-anything/application/queries";
 import { canonicalEventReadRequest } from "@harness-anything/kernel";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
@@ -1433,6 +1434,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
         : context.projection
             .readTaskIndex({ taskIds })
             .rows.map(({ taskId, parentTaskId, taskClass }) => ({ taskId, parentTaskId, taskClass })),
+    readFleetLeases: async (filter) => readFleetLeases(context.projection, filter),
     readTaskAuthorizationAncestry: async (taskIds) =>
       collectTaskAuthorizationAncestry(context.projection, taskIds).rows,
     readNodeAutoClaimAssignments: async (binding) => {
