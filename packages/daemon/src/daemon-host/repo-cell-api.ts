@@ -1074,17 +1074,17 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
     const executeRuntimeIngress = async (authorizedBinding: RepoCellBinding): Promise<JsonObject> => {
       const runtimeSessionId =
         action.kind === "archive" ? action.archive.runtimeSessionId : action.payload.runtimeSessionId;
-      const dispatch =
-        typeof runtimeSessionId === "string" ? context.projection.readRuntimeDispatch(runtimeSessionId) : null;
-      if (
-        typeof authorizedBinding.source === "object" &&
-        authorizedBinding.source.kind === "node" &&
-        (dispatch?.payload.taskId || dispatch?.payload.reviewTarget?.kind === "decision") &&
-        (action.kind === "archive" ||
+      const remote = typeof authorizedBinding.source === "object" && authorizedBinding.source.kind === "node",
+        settlement =
+          action.kind === "archive" ||
           (runtimeSessionActionIds.includes(action.type as never) &&
             action.type !== "runtime_session_started" &&
-            action.type !== "runtime_session_cancelled"))
-      ) {
+            action.type !== "runtime_session_cancelled");
+      const dispatch =
+        remote && settlement && typeof runtimeSessionId === "string"
+          ? context.projection.readRuntimeDispatch(runtimeSessionId)
+          : null;
+      if (remote && (dispatch?.payload.taskId || dispatch?.payload.reviewTarget?.kind === "decision")) {
         const centerAuthority = authorizedBinding.identityAuthorization?.center;
         if (!centerAuthority)
           throw context.cellCodedError("execution_credential_rejected", "Execution authority is unavailable.");

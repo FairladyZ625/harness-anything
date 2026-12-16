@@ -4,7 +4,7 @@ import { receiveMessageOnPort, MessageChannel, type MessagePort } from "node:wor
 import { openPgQueryEndpoint } from "./pg-query-host.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
-import type { PgTaskQueryMethods } from "./pg-task-query-contract.ts";
+import type { PgTaskQueryMethod, PgTaskQueryMethods } from "./pg-task-query-contract.ts";
 import type { PostgresTaskEventStoreRequest, PostgresTaskEventStoreResult } from "../postgres/pg-task-event-store.ts";
 import type { LeaseV1 } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
@@ -77,6 +77,7 @@ export interface PgTaskQueryReaderOptions {
 
 export interface PgTaskQueryReader {
   readonly path: string;
+  readonly readOne: (method: PgTaskQueryMethod, args: readonly unknown[]) => unknown;
   readonly withSession: <A>(
     read: (queries: PgTaskQueryMethods) => A,
     options?: { readonly omitDocumentBody?: boolean },
@@ -221,6 +222,7 @@ export function createPgTaskQueryReader(
 
   const request = <Result>(
     op:
+      | "single"
       | "begin"
       | "query"
       | "end"
@@ -258,14 +260,14 @@ export function createPgTaskQueryReader(
         ? ["append", "reject", "prune", "record-attach-migration-watermarks"].includes(
             (args![0] as PostgresTaskEventStoreRequest).operation,
           )
-        : !["begin", "query", "end", "close", "replication"].includes(op);
+        : !["single", "begin", "query", "end", "close", "replication"].includes(op);
     if (Atomics.load(state, 0) !== -1)
       worker.postMessage({
         id,
         op,
         ...(method ? { method } : {}),
         ...(args ? { args } : {}),
-        ...(op === "query" && options.now ? { now: options.now() } : {}),
+        ...((op === "query" || op === "single") && options.now ? { now: options.now() } : {}),
         ...(owner ? { writeRequest: { state: owner.state, id: owner.id } } : {}),
       });
     let response: WorkerResponse;
@@ -316,6 +318,10 @@ export function createPgTaskQueryReader(
 
   return {
     path,
+    readOne: (method, args) => {
+      if (activeSession) throw new Error("PostgreSQL task query sessions cannot be nested");
+      return request("single", method, args);
+    },
     executeCanonical: (value) => {
       if (activeSession) throw new Error("canonical operations cannot run inside a projection read session");
       const owner = writeRequests.getStore();

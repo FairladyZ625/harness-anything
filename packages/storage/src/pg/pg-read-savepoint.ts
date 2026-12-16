@@ -8,9 +8,10 @@ interface PinnedReadCut {
   readonly scope: PgProjectionScope;
   readonly repoId: string;
   readonly cut: PgProjectionCut;
+  readonly single?: boolean;
 }
 
-// Only a borrowed savepoint wrapper can carry a pinned cut. Physical pool clients are reused
+// Only a borrowed client wrapper can carry a pinned cut. Physical pool clients are reused
 // across transactions and must never carry a prior session's watermark or reader identity.
 const sessionCuts = new WeakMap<PoolClient, PinnedReadCut>();
 
@@ -55,8 +56,8 @@ export function pgReadSessionPool(owner: () => PoolClient, pinned?: () => Pinned
       const unlock = await acquireClientLock(client);
       try {
         const active = owner();
-        const borrowed = borrowPostgresCommitWork(await borrowPgReadClient(active, unlock), active);
         const session = pinned?.();
+        const borrowed = borrowPostgresCommitWork(await borrowPgReadClient(active, unlock, session?.single), active);
         if (session) sessionCuts.set(borrowed, session);
         return borrowed;
       } catch (error) {
@@ -72,24 +73,28 @@ let nextSavepoint = 0;
 export async function borrowPgReadClient(
   client: PoolClient,
   onRelease: () => void = () => undefined,
+  single = false,
 ): Promise<PoolClient> {
-  const name = `ha_read_${++nextSavepoint}`;
-  await client.query(`SAVEPOINT ${name}`);
+  // A single query owns the whole read-only transaction. Its failure rolls back the
+  // owner, and there is no following query whose scope or error state needs restoring.
+  const empty = () => Promise.resolve({ rows: [], rowCount: null } as unknown as QueryResult);
+  const name = single ? null : `ha_read_${++nextSavepoint}`;
+  if (name) await client.query(`SAVEPOINT ${name}`);
   let ending: Promise<QueryResult> | undefined,
     ended = false,
     returned = false;
   const finish = () =>
-    (ending ??= client
-      .query(`ROLLBACK TO SAVEPOINT ${name}`)
-      .then(() => client.query(`RELEASE SAVEPOINT ${name}`))
-      .finally(() => {
-        ended = true;
-      }));
+    (ending ??= (
+      name
+        ? client.query(`ROLLBACK TO SAVEPOINT ${name}`).then(() => client.query(`RELEASE SAVEPOINT ${name}`))
+        : empty()
+    ).finally(() => {
+      ended = true;
+    }));
   return {
     query: (query: string, values?: readonly unknown[]) => {
       const normalized = query.trim().replace(/;$/u, "").toUpperCase();
-      if (/^BEGIN(?:\s|$)/u.test(normalized))
-        return Promise.resolve({ rows: [], rowCount: null } as unknown as QueryResult);
+      if (/^BEGIN(?:\s|$)/u.test(normalized)) return empty();
       if (normalized === "COMMIT" || normalized === "ROLLBACK") return finish();
       return client.query(query, values as unknown[]);
     },

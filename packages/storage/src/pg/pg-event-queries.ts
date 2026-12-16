@@ -655,23 +655,25 @@ export async function readCutInTransaction(
 ): Promise<PgProjectionCut> {
   const pinned = pinnedReadCut(client, claims, readers, repoId);
   if (pinned) return pinned;
-  const result = await client.query<{ watermark: string; schema_version: number }>(
-    `SELECT watermark::text,schema_version FROM ha_projection_meta
-     WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND projection_name = 'task/v1'`,
-    [claims.tenantId, claims.projectId, claims.policyEpoch],
+  // The head and projection may each be absent independently (including by reader visibility).
+  const {
+    rows: [row],
+  } = await client.query<{ watermark: string | null; schema_version: number | null; revision: string | null }>(
+    `SELECT watermark::text,schema_version,h.revision::text
+       FROM (VALUES (1)) AS anchor(n)
+       LEFT JOIN (SELECT watermark,schema_version FROM ha_projection_meta
+                  WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1') m ON true
+       LEFT JOIN ha_repo_heads h ON h.tenant_id=$1 AND h.project_id=$2 AND h.policy_epoch=$3 AND h.repo_id=$4
+         AND (cardinality($5::text[])=0 OR h.readers && $5::text[])`,
+    [claims.tenantId, claims.projectId, claims.policyEpoch, repoId, readers],
   );
-  assertPgProjectionSchemaVersion(result.rows[0]?.schema_version);
-  const head = await client.query<{ readonly revision: string }>(
-    `SELECT revision::text FROM ha_repo_heads
-     WHERE tenant_id = $1 AND project_id = $2 AND repo_id = $3 AND policy_epoch = $4
-       AND (cardinality($5::text[]) = 0 OR readers && $5::text[])`,
-    [claims.tenantId, claims.projectId, repoId, claims.policyEpoch, readers],
-  );
-  const watermark = Number(result.rows[0]?.watermark ?? 0),
-    headRevision = Number(head.rows[0]?.revision ?? 0),
-    confirmed = head.rows[0]
-      ? await resolveConfirmedRepoCut(client, { ...claims, readers: [...readers] }, repoId)
-      : null,
+  assertPgProjectionSchemaVersion(row?.schema_version ?? undefined);
+  const watermark = Number(row?.watermark ?? 0),
+    headRevision = Number(row?.revision ?? 0),
+    confirmed =
+      row?.revision == null
+        ? null
+        : await resolveConfirmedRepoCut(client, { ...claims, readers: [...readers] }, repoId),
     sourceRevision = Math.min(headRevision, confirmed?.confirmedRevision ?? 0);
   if (watermark > headRevision)
     throw new Error(`projection watermark ${watermark} exceeds ledger head ${headRevision}`);

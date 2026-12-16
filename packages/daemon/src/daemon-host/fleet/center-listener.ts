@@ -1347,7 +1347,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         if (executionId === null && frame.taskId) {
           const shown = await observedRunCenterWriter(
             a.repoId,
-            { kind: "task-show", taskId: frame.taskId },
+            { kind: "task-show", taskId: frame.taskId, leaseOnly: true },
             await auth(a, undefined, frame.executionCredential, requestSignal),
           );
           if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
@@ -1409,7 +1409,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           rootDir: repoRoot(a.repoId),
           nodeId,
           repoId: a.repoId,
-          personId: (await readerAuth(a)).oidcPrincipal!.personId,
+          personId: commandAuth.oidcPrincipal!.personId,
           command: verifiedClaims.command,
           deliveryBundle: frame.deliveryBundle,
           bundleGenerations: verifiedClaims.bundleGenerations,

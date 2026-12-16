@@ -7,6 +7,7 @@ import { runStorageMigrationAction } from "./storage-migration-action.ts";
 import { runTodoAction } from "./todo-action.ts";
 import { dispatchPeerAction, enforceTaskActionStewardshipFence } from "./peer-action.ts";
 import { dispatchChannelAction } from "./channel-action.ts";
+import { readReceipt } from "@harness-anything/application/commands";
 import { runTaskWitnessAction } from "@harness-anything/application/internal/commands/task-witness-action.ts";
 import { readTaskWitnessRequest } from "./task-witness-request.ts";
 import { runRuntimeHandoffAction } from "./runtime-handoff-store.ts";
@@ -203,15 +204,23 @@ export function executeRepoAction(
     const opId = String(action.opId ?? "");
     return cell.receiptForOperation(opId, binding);
   }
-  if (action.kind === "task-show")
+  if (action.kind === "task-show") {
+    const taskId = String(action.taskId ?? "");
+    // A Fleet doc submit needs only the lease from the authorized snapshot. Keep
+    // task-show's normal prefix resolution and missing-task judgment on a miss.
+    if (action.leaseOnly === true) {
+      const { snapshot, status, watermark, sourceRevision } = cell.projection.read(taskId);
+      if (snapshot.task) return readReceipt(taskId, { status, watermark, sourceRevision, lease: snapshot.lease });
+    }
     return taskShowFromProjection(
       cell.rootDir,
       cell.projection,
-      String(action.taskId ?? ""),
+      taskId,
       undefined,
       binding.actor,
       cell.input.nodeTaskMaterializationPolicy,
     );
+  }
   if (action.kind === "task-list") return cell.listTasks(action, binding);
   if (["work-list", "work-show", "work-receipt", "work-watch"].includes(action.kind))
     return readWork(cell, action, binding);
