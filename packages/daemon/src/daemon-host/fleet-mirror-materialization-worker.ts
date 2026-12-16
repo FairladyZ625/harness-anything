@@ -83,12 +83,13 @@ export function createFleetMirrorMaterializationWorkerPool(
   const idleTimeoutMs = Math.max(0, options.idleTimeoutMs ?? materializationWorkerIdleMs);
   const spawnWorker = options.spawnWorker ?? Worker;
   const pool: PooledMaterializationWorker[] = [];
-  const inFlight = new Set<Promise<void>>();
-  const waiting: (() => void)[] = [];
+  const inFlight = new Set<{ readonly generation: number; readonly settled: Promise<void> }>();
+  const retiring = new Set<{ readonly generation: number; readonly done: Promise<void> }>();
+  const waiting: Array<{ readonly generation: number; readonly start: () => void }> = [];
   let activeSlots = 0;
   let closingGeneration = 0;
 
-  function withSlot<T>(work: () => Promise<T>): Promise<T> {
+  function withSlot<T>(generation: number, work: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const start = () => {
         activeSlots += 1;
@@ -97,13 +98,17 @@ export function createFleetMirrorMaterializationWorkerPool(
           .finally(() => {
             activeSlots -= 1;
             const next = waiting.shift();
-            if (next) next();
+            if (next) next.start();
           })
           .then(resolve, reject);
       };
       if (activeSlots < concurrency) start();
-      else waiting.push(start);
+      else waiting.push({ generation, start });
     });
+  }
+
+  function hasQueuedGeneration(generation: number): boolean {
+    return waiting.some((item) => item.generation === generation);
   }
 
   function removeFromPool(entry: PooledMaterializationWorker): void {
@@ -119,7 +124,15 @@ export function createFleetMirrorMaterializationWorkerPool(
     entry.dead = true;
     removeFromPool(entry);
     if (entry.terminating === null) {
-      entry.terminating = Promise.resolve(entry.worker.terminate()).then(() => undefined);
+      entry.terminating = Promise.resolve(entry.worker.terminate()).then(
+        () => undefined,
+        () => undefined,
+      );
+      const tracked = { generation: entry.generation, done: entry.terminating };
+      retiring.add(tracked);
+      entry.terminating = entry.terminating.finally(() => {
+        setDelete.call(retiring, tracked);
+      });
     }
     return entry.terminating;
   }
@@ -131,7 +144,7 @@ export function createFleetMirrorMaterializationWorkerPool(
     active?.reject(error);
   }
 
-  function spawnEntry(): PooledMaterializationWorker {
+  function spawnEntry(generation: number): PooledMaterializationWorker {
     const worker = new spawnWorker(materializationWorkerUrl, {
       name: "fleet-mirror-mat",
       workerData: { kind: "fleet-mirror-materialization" },
@@ -140,7 +153,7 @@ export function createFleetMirrorMaterializationWorkerPool(
     if (spawnWorker === Worker) labelWorkerMemory(worker, "fleet-mirror-mat");
     const entry: PooledMaterializationWorker = {
       worker,
-      generation: closingGeneration,
+      generation,
       busy: true,
       dead: false,
       lastRepoId: null,
@@ -165,18 +178,18 @@ export function createFleetMirrorMaterializationWorkerPool(
     return entry;
   }
 
-  function acquireEntry(repoId: string): PooledMaterializationWorker {
+  function acquireEntry(repoId: string, generation: number): PooledMaterializationWorker {
     let chosen: PooledMaterializationWorker | undefined;
     for (let index = pool.length - 1; index >= 0; index -= 1) {
       const candidate = pool[index]!;
-      if (candidate.busy || candidate.dead) continue;
+      if (candidate.busy || candidate.dead || candidate.generation !== generation) continue;
       if (candidate.lastRepoId === repoId) {
         chosen = candidate;
         break;
       }
       if (chosen === undefined) chosen = candidate;
     }
-    if (!chosen) return spawnEntry();
+    if (!chosen) return spawnEntry(generation);
     if (chosen.idleTimer !== null) {
       clearTimeout(chosen.idleTimer);
       chosen.idleTimer = null;
@@ -186,11 +199,13 @@ export function createFleetMirrorMaterializationWorkerPool(
     return chosen;
   }
 
-  function releaseEntry(entry: PooledMaterializationWorker): void {
+  function releaseEntry(entry: PooledMaterializationWorker): Promise<void> | undefined {
     entry.busy = false;
-    if (entry.dead || entry.generation !== closingGeneration || !pooled) {
-      void retireEntry(entry);
-      return;
+    if (entry.dead || !pooled) return retireEntry(entry);
+    if (entry.generation !== closingGeneration) {
+      if (!hasQueuedGeneration(entry.generation)) return retireEntry(entry);
+      entry.worker.unref?.();
+      return undefined;
     }
     removeFromPool(entry);
     pool.push(entry);
@@ -200,11 +215,13 @@ export function createFleetMirrorMaterializationWorkerPool(
       if (!entry.busy && !entry.dead) void retireEntry(entry);
     }, idleTimeoutMs);
     entry.idleTimer.unref?.();
+    return undefined;
   }
 
   function materialize(input: FleetMirrorMaterializationInput): Promise<FleetMirrorApplyResult> {
-    return withSlot(() => {
-      const entry = acquireEntry(input.repoId);
+    const requestGeneration = closingGeneration;
+    const operation = withSlot(requestGeneration, () => {
+      const entry = acquireEntry(input.repoId, requestGeneration);
       entry.lastRepoId = input.repoId;
       const request = new Promise<FleetMirrorApplyResult>((resolve, reject) => {
         entry.active = { resolve, reject };
@@ -214,15 +231,18 @@ export function createFleetMirrorMaterializationWorkerPool(
             failEntry(entry, error instanceof Error ? error : new Error(String(error)));
           });
       });
-      const tracked = request.then(
+      return request.finally(() => releaseEntry(entry));
+    });
+    const tracked = {
+      generation: requestGeneration,
+      settled: operation.then(
         () => undefined,
         () => undefined,
-      );
-      inFlight.add(tracked);
-      return request.finally(() => {
-        setDelete.call(inFlight, tracked);
-        releaseEntry(entry);
-      });
+      ),
+    };
+    inFlight.add(tracked);
+    return operation.finally(() => {
+      setDelete.call(inFlight, tracked);
     });
   }
 
@@ -239,15 +259,22 @@ export function createFleetMirrorMaterializationWorkerPool(
   }
 
   async function close(): Promise<void> {
+    const closeCutoff = closingGeneration;
     closingGeneration += 1;
-    const snapshot = [...pool];
-    const pendingInFlight = [...inFlight];
+    const pendingInFlight = [...inFlight].filter((item) => item.generation <= closeCutoff).map((item) => item.settled);
     const terminations: Promise<void>[] = [];
-    for (const entry of snapshot) {
-      if (!entry.busy) terminations.push(retireEntry(entry));
+    for (const entry of [...pool]) {
+      if (entry.generation <= closeCutoff && !entry.busy && !hasQueuedGeneration(entry.generation)) {
+        terminations.push(retireEntry(entry));
+      }
     }
     if (pendingInFlight.length > 0) await Promise.allSettled(pendingInFlight);
-    for (const entry of snapshot) terminations.push(retireEntry(entry));
+    for (const entry of [...pool]) {
+      if (entry.generation <= closeCutoff) terminations.push(retireEntry(entry));
+    }
+    for (const item of retiring) {
+      if (item.generation <= closeCutoff) terminations.push(item.done);
+    }
     await Promise.allSettled(terminations);
   }
 

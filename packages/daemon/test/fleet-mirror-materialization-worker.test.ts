@@ -426,6 +426,120 @@ test("close() drains in-flight work before terminating workers and custom spawnW
   assert.equal(pool.size(), 0);
 });
 
+test("close() drains accepted FIFO-queued requests (including crash-respawned workers) without leaking workers past shutdown", async () => {
+  const workers: FakeMaterializationWorker[] = [];
+  const pending: Array<{
+    readonly worker: FakeMaterializationWorker;
+    readonly repoId: string;
+    finish: (revision: number) => void;
+    crash: (error: Error) => void;
+  }> = [];
+  const waiters: Array<() => void> = [];
+  const notify = () => {
+    while (waiters.length > 0) waiters.shift()!();
+  };
+  const waitForPendingCount = async (target: number) => {
+    while (pending.length < target) {
+      await new Promise<void>((resolve) => waiters.push(resolve));
+    }
+  };
+  const flushTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  const Spawn = function (this: unknown, url: string | URL, options: WorkerOptions) {
+    const worker = new FakeMaterializationWorker(url, options);
+    workers.push(worker);
+    worker.onPostMessage = (message) => {
+      const request = message as { readonly kind: string; readonly repoId?: string };
+      if (request.kind !== "materialize") return;
+      pending.push({
+        worker,
+        repoId: request.repoId ?? "",
+        finish: (revision: number) => worker.emit("message", { kind: "result", result: okResult(revision) }),
+        crash: (error: Error) => {
+          worker.emit("error", error);
+          worker.emit("exit", 1);
+        },
+      });
+      notify();
+    };
+    return worker as unknown as Worker;
+  } as unknown as new (url: string | URL, options: WorkerOptions) => Worker;
+
+  const pool = createFleetMirrorMaterializationWorkerPool({
+    concurrency: 1,
+    idleTimeoutMs: 60_000,
+    spawnWorker: Spawn,
+  });
+
+  // Case 1: concurrency=1 with 1 active + 1 FIFO-queued request when close() is called.
+  const firstPromise = pool.materialize(baseInput("repo-q1"));
+  const queuedPromise = pool.materialize(baseInput("repo-q2"));
+  await waitForPendingCount(1);
+  assert.equal(workers.length, 1);
+  assert.equal(pending[0]!.repoId, "repo-q1");
+
+  let closeSettled = false;
+  const closePromise = pool.close().then(() => {
+    closeSettled = true;
+  });
+  await flushTurn();
+  assert.equal(closeSettled, false, "close() must wait while the active request is running");
+
+  // Completing the first request starts the queued second request; close() must NOT settle yet.
+  pending.shift()!.finish(11);
+  assert.equal((await firstPromise).toRevision, 11);
+  await waitForPendingCount(1);
+  assert.equal(pending[0]!.repoId, "repo-q2");
+  assert.equal(workers.length, 1, "queued drain request should reuse the warm closing-generation worker");
+  await flushTurn();
+  assert.equal(closeSettled, false, "close() must not settle before accepted FIFO-queued work settles");
+
+  pending.shift()!.finish(12);
+  assert.equal((await queuedPromise).toRevision, 12);
+  await closePromise;
+  assert.equal(closeSettled, true);
+  assert.equal(pool.size(), 0, "pool must be empty after draining queued requests on close()");
+  assert.equal(
+    workers.every((worker) => worker.terminated),
+    true,
+    "all closing-generation workers must be terminated before close() resolves",
+  );
+
+  // Case 2: active worker crashes during close(), forcing the queued request to spawn a fresh worker;
+  // that respawned worker must still belong to the closing generation and terminate before close() settles.
+  const thirdPromise = pool.materialize(baseInput("repo-q3"));
+  const fourthPromise = pool.materialize(baseInput("repo-q4"));
+  await waitForPendingCount(1);
+  assert.equal(workers.length, 2);
+  assert.equal(pending[0]!.repoId, "repo-q3");
+
+  let secondCloseSettled = false;
+  const secondClosePromise = pool.close().then(() => {
+    secondCloseSettled = true;
+  });
+  await flushTurn();
+  assert.equal(secondCloseSettled, false);
+
+  pending.shift()!.crash(new Error("crash during close drain"));
+  await assert.rejects(() => thirdPromise, /crash during close drain/u);
+  await waitForPendingCount(1);
+  assert.equal(pending[0]!.repoId, "repo-q4");
+  assert.equal(workers.length, 3, "queued request must spawn a replacement worker after active worker crash");
+  await flushTurn();
+  assert.equal(secondCloseSettled, false, "close() must still wait for crash-respawned queued request");
+
+  pending.shift()!.finish(14);
+  assert.equal((await fourthPromise).toRevision, 14);
+  await secondClosePromise;
+  assert.equal(secondCloseSettled, true);
+  assert.equal(pool.size(), 0, "respawned closing-generation worker must not escape into the post-close pool");
+  assert.equal(
+    workers.every((worker) => worker.terminated),
+    true,
+    "every worker spawned during close drain must be terminated",
+  );
+});
+
 test("empty changedPaths fast path skips projection scans and marker rewrites for non-materializing events while preserving task revoke, dirty-path, policy-change, marker-tamper, and rollback semantics", (t) => {
   const tmpRoot = mkdtempSync(path.join(tmpdir(), "ha-mirror-empty-fastpath-"));
   const workspaceRoot = path.join(tmpRoot, "workspace");
