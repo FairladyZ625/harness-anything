@@ -227,13 +227,28 @@ test(
         assert.equal(f.eventCount(), before);
       }
     }
-    const budgets = { create: 290, start: 500, doc: 250, dispatch: 300, rejected: 51 };
+    // Three warm passes must each fit the combined 650-statement budget.
+    const budgets = {
+      create: { sql: 154, begin: 14, cuts: 5 },
+      start: { sql: 213, begin: 14, cuts: 8 },
+      doc: { sql: 112, begin: 9, cuts: 6 },
+      dispatch: { sql: 144, begin: 10, cuts: 4 },
+      rejected: { sql: 27, begin: 3, cuts: 2 },
+    };
+    for (let i = 1; i < 4; i++) {
+      const warm = samples.filter((row) => row.label.endsWith("-" + i));
+      assert.equal(warm.length, Object.keys(budgets).length);
+      const total = warm.reduce((sum, row) => sum + row.sql, 0);
+      assert.ok(total <= 650, `warm iteration ${i} used ${total} statements`);
+    }
     for (const row of samples) {
       const [kind, iteration] = row.label.split("-");
       assert.equal(row.verifies, kind === "doc" ? 2 : 1, row.label);
       if (iteration === "0") continue;
       assert.equal(row.authSQL, 1, row.label);
-      assert.ok(row.sql <= budgets[kind], `${row.label} used ${row.sql} statements`);
+      for (const [key, limit] of Object.entries(budgets[kind]))
+        assert.ok(row[key] <= limit, `${row.label} used ${row[key]} ${key}, budget ${limit}`);
+      assert.ok(row.saves <= (kind === "doc" ? 2 : 0), row.label);
     }
   },
 );

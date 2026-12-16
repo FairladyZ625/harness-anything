@@ -36,6 +36,7 @@ export async function settleWriteReceipt(
   action: CommandAction,
   receipt: WriteReceipt,
   signal?: AbortSignal,
+  withSnapshot: <T>(read: () => T) => T = (read) => read(),
 ): Promise<WriteReceipt> {
   // The local setting is already authorized and persisted. Reconcile outside the writer queue,
   // even at the same canonical revision: node policy changes never append canonical retirements.
@@ -85,7 +86,7 @@ export async function settleWriteReceipt(
     action.kind !== "receipt-show"
   )
     return receipt;
-  const read = () => attachWriteReceiptAcceptance(context, action, receipt);
+  const read = () => withSnapshot(() => attachWriteReceiptAcceptance(context, action, receipt));
   if (action.kind === "task-create" && receipt.proof?.durable === true) return settleTaskCreateScaffold(context, read);
   if (isRelationWrite(action) && receipt.proof?.durable === true) {
     await context.store.settlePendingMaterialization?.("relation document write");

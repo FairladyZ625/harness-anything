@@ -112,6 +112,7 @@ export {
 } from "../pg/backend.ts";
 export {
   createPgTaskQueryReader,
+  withPgReadSnapshot,
   withStorageWriteRequest,
   withStorageWriteRequestSync,
   activeStorageWriteRequest,

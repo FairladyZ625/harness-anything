@@ -551,6 +551,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
               onOperation: (opId) => void syncCapability("writeOperation", { requestId, slotId: slot.id, opId }),
             },
             async () => await work(),
+            bootstrap.config.repoId,
           );
         } finally {
           if (turn) turn.finishedAtMs = monotonicMs();

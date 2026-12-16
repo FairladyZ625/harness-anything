@@ -27,7 +27,7 @@ import {
   runtimeExecutionActor,
   type RuntimeExecutionPrincipal,
 } from "./runtime-execution-credential.ts";
-import { assertWriterEpochFenceDescriptor } from "@harness-anything/storage";
+import { assertWriterEpochFenceDescriptor, withPgReadSnapshot } from "@harness-anything/storage";
 import { executeBuiltinScheduleOccurrence, type BuiltinExecutorCell } from "./schedule-builtin-executor.ts";
 import { recordReadWorkerDeferredDelivery } from "./task-delivery-containment-async.ts";
 import { readTaskCompletion } from "./task-completion-read.ts";
@@ -1367,7 +1367,9 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
   const runCommand: RepoCell["run"] = async (action, binding, signal, onExecutionStart, queueObservation) => {
     const receipt = await run(action, binding, signal, onExecutionStart, queueObservation);
     const completed = await continueBuiltin(action, binding, receipt);
-    return settleWriteReceipt(context, action, completed, signal);
+    return settleWriteReceipt(context, action, completed, signal, (read) =>
+      withPgReadSnapshot(context.input.repoId, read),
+    );
   };
   const close = async () => {
     if (context.state === "closed") return;
@@ -1491,7 +1493,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
       return context.runtimeStream.attach(runtimeSessionId, afterCursor, signal);
     },
     runtime: context.runtimeStream,
-    status: () => repoCellStatus(context),
+    status: () => withPgReadSnapshot(context.input.repoId, () => repoCellStatus(context)),
     statusCuts: () => repoCellStatusCuts(context),
     inFlightWork: async () =>
       readRepoInFlightWork({

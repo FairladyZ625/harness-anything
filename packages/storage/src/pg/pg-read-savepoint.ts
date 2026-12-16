@@ -7,8 +7,8 @@ import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 interface PinnedReadCut {
   readonly scope: PgProjectionScope;
   readonly repoId: string;
-  readonly cut: PgProjectionCut;
-  readonly single?: boolean;
+  readonly cut?: PgProjectionCut;
+  readonly abortOnError?: boolean;
 }
 
 // Only a borrowed client wrapper can carry a pinned cut. Physical pool clients are reused
@@ -57,7 +57,10 @@ export function pgReadSessionPool(owner: () => PoolClient, pinned?: () => Pinned
       try {
         const active = owner();
         const session = pinned?.();
-        const borrowed = borrowPostgresCommitWork(await borrowPgReadClient(active, unlock, session?.single), active);
+        const borrowed = borrowPostgresCommitWork(
+          await borrowPgReadClient(active, unlock, session?.abortOnError),
+          active,
+        );
         if (session) sessionCuts.set(borrowed, session);
         return borrowed;
       } catch (error) {
@@ -73,12 +76,12 @@ let nextSavepoint = 0;
 export async function borrowPgReadClient(
   client: PoolClient,
   onRelease: () => void = () => undefined,
-  single = false,
+  abortOnError = false,
 ): Promise<PoolClient> {
-  // A single query owns the whole read-only transaction. Its failure rolls back the
-  // owner, and there is no following query whose scope or error state needs restoring.
+  // One-shot and writer reads abort the whole owner on error. Explicit sessions
+  // support catching an error and continuing, so retain their savepoints.
   const empty = () => Promise.resolve({ rows: [], rowCount: null } as unknown as QueryResult);
-  const name = single ? null : `ha_read_${++nextSavepoint}`;
+  const name = abortOnError ? null : `ha_read_${++nextSavepoint}`;
   if (name) await client.query(`SAVEPOINT ${name}`);
   let ending: Promise<QueryResult> | undefined,
     ended = false,

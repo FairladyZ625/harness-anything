@@ -1,4 +1,5 @@
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import { isDeepStrictEqual } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { receiveMessageOnPort, MessageChannel, type MessagePort } from "node:worker_threads";
 import { openPgQueryEndpoint } from "./pg-query-host.ts";
@@ -19,6 +20,44 @@ export interface StorageWriteRequest {
   readonly id: number;
   readonly onOperation?: (opId: string) => void;
 }
+interface PgReadScope {
+  readonly repoId: string;
+  active: boolean;
+  session?: {
+    readonly identity: object;
+    readonly read: (
+      op: "canonical" | "query",
+      method: string | undefined,
+      args: readonly unknown[],
+      now?: string,
+    ) => unknown;
+    readonly finish: (rollback?: boolean) => void;
+  };
+}
+
+const readScopes = new AsyncLocalStorage<PgReadScope>();
+
+/** A synchronous status/receipt read owns its snapshot only until the callback returns. */
+export function withPgReadSnapshot<T>(repoId: string, read: () => T): T {
+  finishPgReads();
+  const scope: PgReadScope = { repoId, active: true };
+  return readScopes.run(scope, () => {
+    let succeeded = false;
+    try {
+      const result = read();
+      succeeded = true;
+      return result;
+    } finally {
+      scope.active = false;
+      scope.session?.finish(!succeeded);
+    }
+  });
+}
+
+export function finishPgReads(): void {
+  readScopes.getStore()?.session?.finish();
+}
+
 const writeRequests = new AsyncLocalStorage<StorageWriteRequest & { active: boolean }>();
 
 export function activeStorageWriteRequest(): StorageWriteRequest | undefined {
@@ -30,7 +69,8 @@ export function activeStorageWriteRequest(): StorageWriteRequest | undefined {
 export function withStorageWriteRequestSync<T>(request: StorageWriteRequest, operation: () => T): T {
   const bound = bindStorageWriteRequest(request);
   try {
-    return writeRequests.run(bound, operation);
+    finishPgReads();
+    return readScopes.exit(() => writeRequests.run(bound, operation));
   } finally {
     bound.active = false;
   }
@@ -45,10 +85,26 @@ function bindStorageWriteRequest(request: StorageWriteRequest) {
 export async function withStorageWriteRequest<T>(
   request: StorageWriteRequest,
   operation: () => Promise<T>,
+  exclusiveRepoId?: string,
 ): Promise<T> {
   const bound = bindStorageWriteRequest(request);
   try {
-    return await writeRequests.run(bound, operation);
+    finishPgReads();
+    if (!exclusiveRepoId) return await readScopes.exit(() => writeRequests.run(bound, operation));
+    const scope: PgReadScope = { repoId: exclusiveRepoId, active: true };
+    return await writeRequests.run(bound, () =>
+      readScopes.run(scope, async () => {
+        let succeeded = false;
+        try {
+          const result = await operation();
+          succeeded = true;
+          return result;
+        } finally {
+          scope.active = false;
+          scope.session?.finish(!succeeded);
+        }
+      }),
+    );
   } finally {
     // Detached publication callbacks may inherit the async context, but no longer own this request.
     bound.active = false;
@@ -220,6 +276,23 @@ export function createPgTaskQueryReader(
     throw restoreError(startup.error);
   }
 
+  // Match the runtime pool and the complete immutable authorization scope of the worker.
+  const identity = {
+    repoId: options.repoId,
+    connectionString: postgres.connectionString,
+    scope: structuredClone(options.scope),
+    statementTimeoutMs: options.statementTimeoutMs,
+    queryTimeoutMs,
+    rollbackGraceMs,
+  };
+  let snapshot: PgReadScope | undefined;
+  const finish = (rollback = false) => {
+    const scope = snapshot;
+    if (!scope) return;
+    snapshot = undefined;
+    scope.session = undefined;
+    if (!closed) request("end", rollback || scope !== readScopes.getStore() ? "rollback" : undefined);
+  };
   const request = <Result>(
     op:
       | "single"
@@ -241,14 +314,20 @@ export function createPgTaskQueryReader(
       | "replication",
     method?: string,
     args?: readonly unknown[],
+    now?: string,
   ): Result => {
     if (closed && op !== "close") throw new Error("PostgreSQL task query reader is closed", { cause: lifecycleError });
-    if (op === "query" && !activeSession) throw new Error("PostgreSQL query methods require an active reader session");
+    if (op !== "end" && op !== "query" && !(op === "canonical" && method === "snapshot")) {
+      finishPgReads();
+      finish();
+    }
     const id = ++requestId;
     const bound = writeRequests.getStore(),
-      owner = bound?.active ? bound : undefined;
-    if (owner && Atomics.load(owner.state, 2) !== owner.id)
+      owner = bound?.active && !(op === "end" && method === "rollback") ? bound : undefined;
+    if (owner && Atomics.load(owner.state, 2) !== owner.id) {
+      if (op === "end") request("end", "rollback");
       throw Object.assign(new Error("Storage write request no longer owns its slot"), { code: "write_request_stale" });
+    }
     // Never overwrite the worker's terminal (-1) signal between requests.
     Atomics.compareExchange(state, 0, 1, 0);
     Atomics.compareExchange(state, 0, 2, 0);
@@ -267,7 +346,7 @@ export function createPgTaskQueryReader(
         op,
         ...(method ? { method } : {}),
         ...(args ? { args } : {}),
-        ...((op === "query" || op === "single") && options.now ? { now: options.now() } : {}),
+        ...(op === "query" || op === "single" ? { now: now ?? options.now?.() } : {}),
         ...(owner ? { writeRequest: { state: owner.state, id: owner.id } } : {}),
       });
     let response: WorkerResponse;
@@ -305,13 +384,51 @@ export function createPgTaskQueryReader(
     return response.result as Result;
   };
 
+  // Only uninterrupted reads in this repo's exclusive turn or a synchronous read callback
+  // can borrow a transaction. Any other RPC ends it before the operation is sent.
+  function readAtSnapshot<Result>(
+    op: "single" | "canonical",
+    method: string | undefined,
+    args: readonly unknown[],
+  ): Result {
+    const scope = readScopes.getStore();
+    if (
+      !scope?.active ||
+      scope.repoId !== identity.repoId ||
+      connect ||
+      options.state ||
+      postgres.authorityConnectionString
+    )
+      return request(op, method, args);
+    if (closed) throw new Error("PostgreSQL task query reader is closed", { cause: lifecycleError });
+    if (!scope.session || !isDeepStrictEqual(scope.session.identity, identity)) {
+      request("begin", "snapshot");
+      snapshot = scope;
+      scope.session = { identity, read: request, finish };
+    }
+    try {
+      return (
+        op === "single"
+          ? scope.session.read("query", method, args, options.now?.() ?? new Date().toISOString())
+          : scope.session.read("canonical", "snapshot", args)
+      ) as Result;
+    } catch (error) {
+      scope.session?.finish(true);
+      throw error;
+    }
+  }
+
+  const sessionQuery = (method: string, args: readonly unknown[]) => {
+    if (!activeSession) throw new Error("PostgreSQL query methods require an active reader session");
+    return request("query", method, args);
+  };
   const queries = new Proxy(
     { path },
     {
       get(target, property) {
         if (property === "path") return target.path;
         if (typeof property !== "string") return undefined;
-        return (...args: readonly unknown[]) => request("query", property, args);
+        return (...args: readonly unknown[]) => sessionQuery(property, args);
       },
     },
   ) as unknown as PgTaskQueryMethods;
@@ -320,10 +437,12 @@ export function createPgTaskQueryReader(
     path,
     readOne: (method, args) => {
       if (activeSession) throw new Error("PostgreSQL task query sessions cannot be nested");
-      return request("single", method, args);
+      return readAtSnapshot("single", method, args);
     },
     executeCanonical: (value) => {
       if (activeSession) throw new Error("canonical operations cannot run inside a projection read session");
+      if (value.operation === "head" || value.operation === "event" || value.operation === "outcome")
+        return readAtSnapshot("canonical", undefined, [value]);
       const owner = writeRequests.getStore();
       if (owner?.active) {
         if (value.operation === "append") owner.onOperation?.(value.bundle.event.opId);
@@ -384,7 +503,7 @@ export function createPgTaskQueryReader(
           ? new Proxy(queries, {
               get(target, property, receiver) {
                 if (property === "readDocument" || property === "readDocumentHistory")
-                  return (path: string) => request("query", property, [path, true]);
+                  return (path: string) => sessionQuery(property, [path, true]);
                 return Reflect.get(target, property, receiver);
               },
             })
