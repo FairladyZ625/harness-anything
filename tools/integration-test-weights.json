@@ -60,7 +60,7 @@
   "packages/daemon/test/fleet-edge-transient-recovery.integration.test.ts": 125000,
   "packages/daemon/test/fleet-execution-logout.integration.test.ts": 97900,
   "packages/daemon/test/fleet-node-materialization.integration.test.ts": 175000,
-  "packages/daemon/test/fleet-remote-runtime-control-resilience.integration.test.ts": 210000,
+  "packages/daemon/test/fleet-remote-runtime-control-resilience.integration.test.ts": 191040,
   "packages/daemon/test/fleet-remote-runtime-control.integration.test.ts": 106800,
   "packages/daemon/test/fleet-replica-edge-hardening-recovery.integration.test.ts": 171600,
   "packages/daemon/test/fleet-replica-edge-hardening.integration.test.ts": 130000,
