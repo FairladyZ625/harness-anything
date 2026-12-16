@@ -104,13 +104,13 @@ function startWorker(
   const ownsPools = options.ownsPools !== false,
     epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null);
   let blobStore: ReturnType<typeof createContentBlobStore> | undefined;
-  let backend: ReturnType<typeof createPgStorageBackend>;
+  let storage: ReturnType<typeof createPgStorageBackend>;
   let source: ReturnType<typeof createPgTaskProjectionSource> | null = null,
     sessionClient: PoolClient | null = null,
     sessionCut: PgProjectionCut | undefined,
     abortOnError = false;
   let ledger: ReturnType<typeof makePostgresTaskEventStore> | undefined;
-  let snapshotHead: ReturnType<NonNullable<typeof ledger>["readHead"]> | undefined;
+  let snapshotHead: ReturnType<NonNullable<typeof ledger>["execute"]> | undefined;
   let sessionEnd: ((rollback: boolean) => void) | undefined, sessionCompletion: Promise<boolean> | undefined;
   const pending = new Set<Promise<void>>();
   const requestOwners = new Set<NonNullable<PgQueryWorkerRequest["writeRequest"]>>();
@@ -155,7 +155,7 @@ function startWorker(
     readCutInTransaction(client, input.scope, [...(input.scope.readers ?? [])], input.repoId);
   const initialize = async () => {
     blobStore = input.blobStore ? createContentBlobStore(input.blobStore) : undefined;
-    backend = createPgStorageBackend({
+    storage = createPgStorageBackend({
       pool,
       repoId: input.repoId,
       scope: { ...input.scope, readers: input.scope.readers ?? [] },
@@ -432,23 +432,21 @@ function startWorker(
       if (request.op === "canonical") {
         const value = request.args![0] as PostgresTaskEventStoreRequest;
         const contentRead = value.operation === "content-range" || value.operation === "content-size";
-        if (
-          sessionClient &&
-          ledger &&
+        const snapshotStore =
           request.method === "snapshot" &&
           (value.operation === "head" || value.operation === "event" || value.operation === "outcome")
-        ) {
-          respond(
-            request.id,
-            input.state,
-            value.operation === "head" ? await (snapshotHead ??= ledger.readHead()) : await ledger.execute(value),
-          );
-          return;
-        }
-        if (sessionClient && !contentRead)
+            ? ledger
+            : undefined;
+        if (sessionClient && !snapshotStore && !contentRead)
           throw new Error("canonical operations cannot run inside a projection read session");
+        const backend = snapshotStore ? { eventStore: snapshotStore } : storage;
         const operation = () => backend.eventStore.execute(value);
-        respond(request.id, input.state, await (options.canonical ? options.canonical(value, operation) : operation()));
+        const invoke = () => (options.canonical ? options.canonical(value, operation) : operation());
+        respond(
+          request.id,
+          input.state,
+          snapshotStore && value.operation === "head" ? await (snapshotHead ??= invoke()) : await invoke(),
+        );
         return;
       }
       const reading = request.op === "single" || request.op === "query",

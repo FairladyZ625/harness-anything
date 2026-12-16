@@ -20,8 +20,9 @@ export interface StorageWriteRequest {
   readonly id: number;
   readonly onOperation?: (opId: string) => void;
 }
-interface PgReadScope {
-  readonly repoId: string;
+interface StorageRequestScope {
+  readonly owner?: StorageWriteRequest;
+  readonly repoId?: string;
   active: boolean;
   session?: {
     readonly identity: object;
@@ -35,51 +36,47 @@ interface PgReadScope {
   };
 }
 
-const readScopes = new AsyncLocalStorage<PgReadScope>();
+const writeRequests = new AsyncLocalStorage<StorageRequestScope>();
 
-/** A synchronous status/receipt read owns its snapshot only until the callback returns. */
-export function withPgReadSnapshot<T>(repoId: string, read: () => T): T {
-  finishPgReads();
-  const scope: PgReadScope = { repoId, active: true };
-  return readScopes.run(scope, () => {
-    let succeeded = false;
-    try {
-      const result = read();
-      succeeded = true;
-      return result;
-    } finally {
-      scope.active = false;
-      scope.session?.finish(!succeeded);
-    }
-  });
+export function activeStorageWriteRequest(): StorageWriteRequest | undefined {
+  const scope = writeRequests.getStore();
+  return scope?.active ? scope.owner : undefined;
 }
 
 export function finishPgReads(): void {
-  readScopes.getStore()?.session?.finish();
+  writeRequests.getStore()?.session?.finish();
 }
 
-const writeRequests = new AsyncLocalStorage<StorageWriteRequest & { active: boolean }>();
-
-export function activeStorageWriteRequest(): StorageWriteRequest | undefined {
-  const request = writeRequests.getStore();
-  return request?.active ? request : undefined;
+/** A synchronous status/receipt read borrows cancellation ownership, never an earlier snapshot. */
+export function withPgReadSnapshot<T>(repoId: string, read: () => T): T {
+  return withStorageWriteRequestSync({ readRepoId: repoId }, read);
 }
 
-/** A commit-isolate turn is synchronous; cancellation state still belongs to its original host request. */
-export function withStorageWriteRequestSync<T>(request: StorageWriteRequest, operation: () => T): T {
-  const bound = bindStorageWriteRequest(request);
+/** Commit-isolate turns and synchronous read callbacks release their connection before returning. */
+export function withStorageWriteRequestSync<T>(
+  request: StorageWriteRequest | { readonly readRepoId: string },
+  operation: () => T,
+): T {
+  const bound: StorageRequestScope =
+    "state" in request
+      ? bindStorageWriteRequest(request)
+      : { owner: activeStorageWriteRequest(), repoId: request.readRepoId, active: true };
+  finishPgReads();
+  let succeeded = false;
   try {
-    finishPgReads();
-    return readScopes.exit(() => writeRequests.run(bound, operation));
+    const result = writeRequests.run(bound, operation);
+    succeeded = true;
+    return result;
   } finally {
     bound.active = false;
+    bound.session?.finish(!succeeded);
   }
 }
 
-function bindStorageWriteRequest(request: StorageWriteRequest) {
+function bindStorageWriteRequest(request: StorageWriteRequest, repoId?: string): StorageRequestScope {
   if (request.state.length !== 3 || !(request.state.buffer instanceof SharedArrayBuffer))
     throw new TypeError("Storage write request state must be a shared Int32Array[3]");
-  return { ...request, active: true };
+  return { owner: { ...request }, repoId, active: true };
 }
 
 export async function withStorageWriteRequest<T>(
@@ -87,27 +84,17 @@ export async function withStorageWriteRequest<T>(
   operation: () => Promise<T>,
   exclusiveRepoId?: string,
 ): Promise<T> {
-  const bound = bindStorageWriteRequest(request);
+  const bound = bindStorageWriteRequest(request, exclusiveRepoId);
+  finishPgReads();
+  let succeeded = false;
   try {
-    finishPgReads();
-    if (!exclusiveRepoId) return await readScopes.exit(() => writeRequests.run(bound, operation));
-    const scope: PgReadScope = { repoId: exclusiveRepoId, active: true };
-    return await writeRequests.run(bound, () =>
-      readScopes.run(scope, async () => {
-        let succeeded = false;
-        try {
-          const result = await operation();
-          succeeded = true;
-          return result;
-        } finally {
-          scope.active = false;
-          scope.session?.finish(!succeeded);
-        }
-      }),
-    );
+    const result = await writeRequests.run(bound, operation);
+    succeeded = true;
+    return result;
   } finally {
     // Detached publication callbacks may inherit the async context, but no longer own this request.
     bound.active = false;
+    bound.session?.finish(!succeeded);
   }
 }
 
@@ -285,13 +272,16 @@ export function createPgTaskQueryReader(
     queryTimeoutMs,
     rollbackGraceMs,
   };
-  let snapshot: PgReadScope | undefined;
+  let snapshot: StorageRequestScope | undefined;
   const finish = (rollback = false) => {
     const scope = snapshot;
     if (!scope) return;
-    snapshot = undefined;
     scope.session = undefined;
-    if (!closed) request("end", rollback || scope !== readScopes.getStore() ? "rollback" : undefined);
+    try {
+      if (!closed) request("end", rollback ? "rollback" : undefined);
+    } finally {
+      snapshot = undefined;
+    }
   };
   const request = <Result>(
     op:
@@ -319,11 +309,17 @@ export function createPgTaskQueryReader(
     if (closed && op !== "close") throw new Error("PostgreSQL task query reader is closed", { cause: lifecycleError });
     if (op !== "end" && op !== "query" && !(op === "canonical" && method === "snapshot")) {
       finishPgReads();
-      finish();
+      // Another async context can displace this endpoint, never commit its owner's deferred work.
+      finish(true);
     }
     const id = ++requestId;
-    const bound = writeRequests.getStore(),
-      owner = bound?.active && !(op === "end" && method === "rollback") ? bound : undefined;
+    // Finalization runs after ALS restores the parent. Keep the original slot fence through COMMIT.
+    const owner =
+      op === "end" && method === "rollback"
+        ? undefined
+        : op === "end" && snapshot
+          ? snapshot.owner
+          : activeStorageWriteRequest();
     if (owner && Atomics.load(owner.state, 2) !== owner.id) {
       if (op === "end") request("end", "rollback");
       throw Object.assign(new Error("Storage write request no longer owns its slot"), { code: "write_request_stale" });
@@ -391,7 +387,7 @@ export function createPgTaskQueryReader(
     method: string | undefined,
     args: readonly unknown[],
   ): Result {
-    const scope = readScopes.getStore();
+    const scope = writeRequests.getStore();
     if (
       !scope?.active ||
       scope.repoId !== identity.repoId ||
@@ -443,8 +439,8 @@ export function createPgTaskQueryReader(
       if (activeSession) throw new Error("canonical operations cannot run inside a projection read session");
       if (value.operation === "head" || value.operation === "event" || value.operation === "outcome")
         return readAtSnapshot("canonical", undefined, [value]);
-      const owner = writeRequests.getStore();
-      if (owner?.active) {
+      const owner = activeStorageWriteRequest();
+      if (owner) {
         if (value.operation === "append") owner.onOperation?.(value.bundle.event.opId);
         if (value.operation === "reject") owner.onOperation?.(value.rejection.opId);
       }

@@ -72,11 +72,7 @@ test("a writer snapshot ends before an isolated append, failed query, scope swit
       } finally {
         denied.close();
       }
-      const sibling = createPgTaskQueryReader({
-        ...options,
-        repoId: "sibling",
-        scope: { ...scope, projectId: "other" },
-      });
+      const sibling = createPgTaskQueryReader({ ...options, repoId: "sibling" });
       try {
         assert.equal(sibling.executeCanonical({ operation: "head" }), null);
         assert.deepEqual(cut(), visible(1));
@@ -87,6 +83,27 @@ test("a writer snapshot ends before an isolated append, failed query, scope swit
     },
     repoId,
   );
+  // The same endpoint can be used by a sibling async resource while a turn is suspended.
+  const entered = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const suspended = withStorageWriteRequest(
+    { state, id: 1 },
+    async () => {
+      assert.deepEqual(cut(), visible(1));
+      entered.resolve();
+      await resume.promise;
+      assert.equal(store.readHead()?.revision, 1);
+      assert.deepEqual(cut(), visible(1));
+    },
+    repoId,
+  );
+  await entered.promise;
+  try {
+    assert.deepEqual(cut(), visible(1));
+  } finally {
+    resume.resolve();
+    await suspended;
+  }
   state[2] = 2;
   await assert.rejects(
     withStorageWriteRequest(
