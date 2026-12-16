@@ -25,9 +25,10 @@ import type { FleetDescriptor } from "../src/daemon-host/fleet/command-protocol.
 import { forward } from "../src/daemon-host/fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "../src/daemon-host/fleet/forwarding-intent.ts";
 import { openPeer, readFleetOperationalClient } from "../src/daemon-host/fleet/peer.ts";
-import { openNodeAutoDispatchLoop, parseNodeAutoDispatchSnapshot } from "../src/daemon-host/node-auto-dispatch.ts";
+import { parseNodeAutoDispatchSnapshot } from "../src/daemon-host/node-auto-dispatch.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-principal-store.ts";
+import { runtimeDispatchIdentity } from "../src/daemon-host/task-dispatch-recovery.ts";
 import { definition as fixtureRuntimeDefinition } from "./fixtures/runtime-ingress.ts";
 import { registerBootstrappedDaemonRepo, registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
@@ -299,67 +300,69 @@ test(
           (candidate) => candidate.taskId === taskId && candidate.kind === "rework",
         );
       },
+      findReworkDispatchEvent = () =>
+        makeTaskEventReader({ repoId: "lease-repo", rootDir: f.repo })
+          .read()
+          .events.findLast(
+            (event) =>
+              event.type === "runtime_dispatch_requested" &&
+              event.payload.taskId === taskId &&
+              event.payload.role !== "reviewer" &&
+              event.payload.executionId !== firstExecution,
+          ),
       candidates = await readReworkCandidates(),
-      candidate = candidates[0];
-    if (!candidate) {
+      candidate = candidates[0],
+      alreadyDispatched = candidate ? undefined : findReworkDispatchEvent();
+    if (!candidate && !alreadyDispatched) {
       const detail = `edge auto-dispatch returned no rework candidate for ${taskId}`;
       reworkFailures.push(detail);
       t.diagnostic(`修前复现 rework 边缘派工：${detail}`);
     }
-    if (candidate && candidate.payload.agentId !== selectedAgentId) {
-      const detail = `requested ${selectedAgentId}, edge candidate selected ${String(candidate.payload.agentId)}`;
+    const candidateAgentId =
+      candidate?.payload.agentId ??
+      (alreadyDispatched?.type === "runtime_dispatch_requested" ? alreadyDispatched.payload.agentId : undefined);
+    if (candidateAgentId !== undefined && candidateAgentId !== selectedAgentId) {
+      const detail = `requested ${selectedAgentId}, edge candidate selected ${String(candidateAgentId)}`;
       reworkFailures.push(detail);
       t.diagnostic(`修前复现 rework --agent：${detail}`);
     }
-    let dispatchFailure: string | null = null,
-      spawnReceipt: Record<string, unknown> | null = null;
-    const dispatchLoop = openNodeAutoDispatchLoop({
-      read: async () => (candidate ? [candidate] : []),
-      spawn: async (work) => {
-        try {
-          try {
-            spawnReceipt = await edge.host.spawnRuntime("lease-repo", work.payload, localAuthFixture());
-          } catch (error) {
-            if ((error as { readonly code?: string } | null)?.code !== "SLOT_DUPLICATE") throw error;
-            // The edge host's own background autoDispatchLoop may already be acquiring the model slot
-            // for this exact rework candidate; wait for that launch and read back the idempotent receipt.
-            await waitForDurableCondition(() => launches.length > 0);
-            spawnReceipt = await edge.host.spawnRuntime("lease-repo", work.payload, localAuthFixture());
-          }
-          if (!["applied", "no_changes"].includes(String(spawnReceipt.outcome)))
-            throw new Error(`edge runtime spawn returned ${JSON.stringify(spawnReceipt)}`);
-        } catch (error) {
-          dispatchFailure = error instanceof Error ? error.message : String(error);
-        }
-      },
-    });
-    await dispatchLoop.trigger("remote-edge-rework");
-    await dispatchLoop.close();
-    if (dispatchFailure !== null) {
-      reworkFailures.push(`edge auto-dispatch failed: ${dispatchFailure}`);
-      t.diagnostic(`修前复现 rework 边缘派工：${dispatchFailure}`);
+    // `edge.command({ kind: "task-rework" })` already triggers `edge.host`'s own background
+    // `autoDispatchLoop` via `forwarded:task-rework`. Launching a second concurrent loop against
+    // `edge.host.spawnRuntime` races on `ModelSlotQueue` (`SLOT_DUPLICATE`) and can cause the loser's
+    // `releaseFailedTaskClaim` to release the center task lease out from under the live worker.
+    // Wait directly for `edge.host`'s own auto-dispatch to record the center dispatch and launch.
+    const expectedIdentity = candidate ? runtimeDispatchIdentity("lease-repo", candidate.dispatchKey) : null;
+    let dispatchedEvent: ReturnType<typeof findReworkDispatchEvent>;
+    if (candidate || alreadyDispatched) {
+      await waitForDurableCondition(() => {
+        const event = findReworkDispatchEvent();
+        if (!event || event.type !== "runtime_dispatch_requested") return false;
+        if (expectedIdentity && event.payload.dispatchId !== expectedIdentity.dispatchId) return false;
+        if (!launches.some((launch) => launch.dispatchId === event.payload.dispatchId)) return false;
+        dispatchedEvent = event;
+        return true;
+      });
     }
-    if (candidate && candidate.payload.agentId !== selectedAgentId) {
-      const detail = `requested ${selectedAgentId}, edge auto-dispatch selected ${String(candidate.payload.agentId)}`;
+    const dispatchedAgentId =
+      dispatchedEvent?.type === "runtime_dispatch_requested" ? dispatchedEvent.payload.agentId : candidateAgentId;
+    if (dispatchedAgentId !== undefined && dispatchedAgentId !== selectedAgentId) {
+      const detail = `requested ${selectedAgentId}, edge auto-dispatch selected ${String(dispatchedAgentId)}`;
       if (!reworkFailures.some((failure) => failure.startsWith("requested "))) reworkFailures.push(detail);
       t.diagnostic(`修前复现 rework --agent：${detail}`);
     }
-    if (
-      ["applied", "no_changes"].includes(String(spawnReceipt?.outcome)) &&
-      candidate?.payload.agentId === selectedAgentId
-    )
+    if (dispatchedEvent?.type === "runtime_dispatch_requested" && dispatchedAgentId === selectedAgentId)
       t.diagnostic(`rework runtime dispatched on edge with agentId=${selectedAgentId}`);
     const spawned =
-        ["applied", "no_changes"].includes(String(spawnReceipt?.outcome)) &&
-        typeof spawnReceipt?.dispatchId === "string" &&
-        typeof spawnReceipt?.runtimeSessionId === "string"
+        dispatchedEvent?.type === "runtime_dispatch_requested"
           ? {
-              outcome: String(spawnReceipt.outcome),
-              dispatchId: spawnReceipt.dispatchId,
-              runtimeSessionId: spawnReceipt.runtimeSessionId,
+              outcome: "applied",
+              dispatchId: dispatchedEvent.payload.dispatchId,
+              runtimeSessionId: dispatchedEvent.payload.runtimeSessionId,
             }
           : null,
-      returnedExecutionId = candidate?.executionId ?? null;
+      returnedExecutionId =
+        candidate?.executionId ??
+        (dispatchedEvent?.type === "runtime_dispatch_requested" ? (dispatchedEvent.payload.executionId ?? null) : null);
     assert.deepEqual(reworkFailures, [], "remote-edge reason, selected worker, and task-id steer must all work");
     assert.ok(spawned && returnedExecutionId);
     await waitForDurableCondition(() => launches.some((launch) => launch.dispatchId === spawned.dispatchId));
