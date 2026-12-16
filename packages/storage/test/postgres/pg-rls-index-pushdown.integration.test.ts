@@ -22,7 +22,7 @@ async function seed(db: Pool) {
         'lastObservedAt','2026-11-01T00:00:00Z')::text
     FROM generate_series(1,17525) n`);
   await db.query(`INSERT INTO ha_projection_values(tenant_id,project_id,policy_epoch,readers,model,entity_id,workspace_revision,value)
-    SELECT 'tenant','project',1,'{a}','dispatch-lifecycle-session','s-'||n,n,to_json('g-'||n)::text
+    SELECT 'tenant','project',1,'{a}','dispatch-lifecycle-session','s-'||n,n,to_json('g-'||CASE WHEN n=2 THEN 1 ELSE n END)::text
     FROM generate_series(1,17525) n`);
   await db.query(`INSERT INTO ha_projection_values(tenant_id,project_id,policy_epoch,readers,model,entity_id,owner_id,workspace_revision,value)
     VALUES ('tenant','project',1,'{a}','dispatch-lifecycle-active','g-1','instance',1,
@@ -67,7 +67,7 @@ test("runtime reads push scalar keys through forced row security", async (t) => 
   await seed(pg.adminPool);
   const plans: unknown[] = [];
   const pool = tracedPgReads(pg.pool, plans, (sql) =>
-    /ha_read_index_json|runtime_provider_session_id|read_index_version<4/u.test(sql),
+    /ha_read_index_json|runtime_provider_session_id|read_index_version<[34]/u.test(sql),
   );
   const source = createPgTaskProjectionSource({ scope, repoId, pool, ownsPool: false });
   await withPostgresTransaction(
@@ -114,7 +114,9 @@ test("runtime reads push scalar keys through forced row security", async (t) => 
     const nodes = explainNodes(plans);
     const scan = nodes.find((node) => node["Index Name"] === "ha_projection_runtime_provider_session_v2");
     assert.ok(scan, "provider lookup must seek the scalar index under RLS");
+    assert.equal(scan["Node Type"], "Index Scan");
     assert.match(String(scan["Index Cond"]), /runtime_provider_session_id =/u);
+    assert.doesNotMatch(String(scan.Filter), /ha_read_index_json/u);
     assert.equal(scan["Rows Removed by Filter"] ?? 0, 0);
     assert.equal(pgTableRowsVisited(plans, "ha_projection_values"), 1);
     assert.ok(nodes.some((node) => node["Index Name"] === "ha_projection_read_index_pending_v4"));

@@ -180,9 +180,11 @@ export async function assertPgReadIndexReady(
   model: string,
   runtimeVersion: 3 | 4 = 3,
 ): Promise<void> {
+  // Other models keep version zero. A plain LIMIT can predict an early match and scan
+  // the whole table when the pending set is empty. Seek in the backfill index's order.
   const pending = await client.query(
     `SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-      AND model=$4 AND (${pendingProjection(runtimeVersion)}) LIMIT 1`,
+      AND model=$4 AND (${pendingProjection(runtimeVersion)}) ORDER BY owner_id,entity_id LIMIT 1`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, model],
   );
   if (pending.rows.length)
