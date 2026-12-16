@@ -1,4 +1,4 @@
-import type { RepoWriterReceiptV1 } from "./repo-writer-protocol.ts";
+import type { RepoWriterReceiptV1, RepoWriterStatusV1 } from "./repo-writer-protocol.ts";
 import { activeStorageWriteRequest } from "@harness-anything/storage";
 import { MessageChannel, receiveMessageOnPort, type Worker } from "node:worker_threads";
 import type { CanonicalEventStore } from "@harness-anything/kernel";
@@ -56,7 +56,9 @@ export function canonicalCommitClient(post: Worker["postMessage"], sharedState?:
   return {
     forFence: (
       writerFence: () => WriterEpochFenceDescriptor,
-      currentRequest?: () => { committed?: RepoWriterReceiptV1["committed"] } | undefined,
+      currentRequest?: () =>
+        | { committed?: RepoWriterReceiptV1["committed"]; committedCut?: RepoWriterStatusV1["ledgerCut"] }
+        | undefined,
     ) => ({
       append: (bundle: Parameters<CanonicalEventStore["append"]>[0], preparation?: SqliteAppendPreparation) => {
         const receipt = call(
@@ -64,12 +66,15 @@ export function canonicalCommitClient(post: Worker["postMessage"], sharedState?:
           writerFence(),
         ) as ReturnType<CanonicalEventStore["append"]>;
         const request = currentRequest?.();
-        if (request && receipt.replicationSequence != null)
-          request.committed = {
-            opId: receipt.event.opId,
-            revision: receipt.revision,
-            sequence: receipt.replicationSequence,
-          };
+        if (request) {
+          request.committedCut = receipt.cut;
+          if (receipt.replicationSequence != null)
+            request.committed = {
+              opId: receipt.event.opId,
+              revision: receipt.revision,
+              sequence: receipt.replicationSequence,
+            };
+        }
         return receipt;
       },
       appendRejection: (rejection: Parameters<NonNullable<CanonicalEventStore["appendRejection"]>>[0]) =>

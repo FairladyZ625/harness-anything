@@ -20,6 +20,7 @@ import {
   type PriorProviderSessionIdentity,
 } from "@harness-anything/kernel";
 import { archiveRuntimeDispatch } from "./doc-sync-actions.ts";
+import { writerLedgerCut } from "./repo-writer-protocol.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoCellBinding, RuntimeIngressAction } from "./repo-cell-types.ts";
 import type { RepoCellActionContext } from "./repo-cell-types.ts";
@@ -468,6 +469,9 @@ export function appendAuxiliaryRuntimeIngress(
       ...receipt,
       opId: value.opId,
       event: value,
+      ...(receipt.outcome === "applied" || receipt.outcome === "pending"
+        ? { [writerLedgerCut]: cell.store.publication(started.event).cut }
+        : {}),
     } as unknown as JsonObject;
   }
   const isInboxSettlement =
@@ -507,5 +511,6 @@ export function runtimeIngressReceipt(cell: RepoCellActionContext, value: AgentR
       worktreeVisible: null,
     },
     event: value,
+    [writerLedgerCut]: publication.cut,
   } as unknown as JsonObject;
 }

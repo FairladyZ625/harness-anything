@@ -13,6 +13,7 @@ import {
   type DispatchTerminalOutcome,
 } from "./dispatch-stream.ts";
 import { archiveRuntimeDispatch, type RuntimeDispatchArchive } from "./doc-sync-actions.ts";
+import { writerLedgerCut } from "./repo-writer-protocol.ts";
 import type { ActiveRuntime, ReviewerReviewArtifacts, RuntimeExecutionHandle } from "./runtime-spawn-types.ts";
 import { runtimeSpendCapReason, runtimeSpendCapReasonCode } from "./runtime-spend-cap.ts";
 import { workerBranchHasDelivery } from "./runtime-worker-push.ts";
@@ -1662,6 +1663,7 @@ export function controlReceipt(
         worktreeVisible: null,
       },
       detail,
+      ...(published !== null && publication ? { [writerLedgerCut]: publication.cut } : {}),
     };
   return canonicalVisible
     ? { ...base, outcome: "applied" as const }
