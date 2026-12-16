@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { Worker, type WorkerOptions } from "node:worker_threads";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -208,7 +208,10 @@ export function updateReplicaGenerationPosition(root: string, position: BaseBack
   if (!existsSync(pointer)) throw new Error("replica generation is unavailable");
   const current = JSON.parse(readFileSync(pointer, "utf8")) as { id: string; metadata: BaseBackupMetadata };
   writeFileDurably(pointer, JSON.stringify({ id: current.id, metadata: { ...current.metadata, position } }));
-  scheduleReplicaContentObjectCollection(root);
+  scheduleReplicaContentObjectCollection(root, {
+    generationId: current.id,
+    ledgerGeneration: current.metadata.ledgerGeneration,
+  });
 }
 
 /** The caller has decoded metadata; this verifies bytes and stages the generation off the main thread. */
@@ -459,24 +462,378 @@ const DEFAULT_OBJECT_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
 const OBJECT_GC_BATCH_SIZE = 64;
 const QUARANTINE_EPOCH_RE = /^epoch-(?<quarantinedAt>\d+)-\d+-[0-9a-f-]+$/u;
 const OBJECT_GC_COOLDOWN_MS = 5 * 60 * 1000;
-const objectGcInFlight = new Map<string, Promise<number> | undefined>();
+const DEFAULT_OBJECT_GC_IDLE_TIMEOUT_MS = 30_000;
+
+export interface ReplicaObjectGcOptions {
+  readonly graceMs?: number;
+  readonly nowMs?: number;
+}
+
+export interface ReplicaObjectGcSweepSummary {
+  readonly removed: number;
+  readonly cleanEligible: boolean;
+  readonly nextDueAtMs: number | null;
+  readonly generationId: string | null;
+  readonly ledgerGeneration: number | null;
+  readonly quarantineMtimeMs: number | null;
+}
+
+export type ReplicaObjectGcWorkerInbound =
+  | { readonly kind: "close" }
+  | { readonly id: number; readonly kind: "collect"; readonly root: string; readonly options?: ReplicaObjectGcOptions };
+
+export type ReplicaObjectGcWorkerOutbound =
+  | { readonly id: number; readonly kind: "result"; readonly result: ReplicaObjectGcSweepSummary }
+  | {
+      readonly id: number;
+      readonly kind: "error";
+      readonly name: string;
+      readonly message: string;
+      readonly code?: string;
+    };
+
+export interface ReplicaObjectGcWorkerLike {
+  postMessage(message: ReplicaObjectGcWorkerInbound): void;
+  on(event: "message", listener: (message: ReplicaObjectGcWorkerOutbound) => void): unknown;
+  once(event: "error", listener: (error: Error) => void): unknown;
+  once(event: "exit", listener: (code: number) => void): unknown;
+  ref?(): void;
+  unref?(): void;
+}
+
+export interface ReplicaObjectGcWorkerPool {
+  collect(root: string, options?: ReplicaObjectGcOptions): Promise<number>;
+  collectDetailed(root: string, options?: ReplicaObjectGcOptions): Promise<ReplicaObjectGcSweepSummary>;
+  close(): Promise<void>;
+}
+
+interface ObjectGcCleanState {
+  readonly generationId: string;
+  readonly ledgerGeneration: number;
+  readonly nextDueAtMs: number;
+  readonly quarantineMtimeMs: number | null;
+}
+
+interface QueuedObjectGcJob {
+  readonly root: string;
+  readonly options?: ReplicaObjectGcOptions;
+  readonly resolve: (summary: ReplicaObjectGcSweepSummary) => void;
+  readonly reject: (error: Error) => void;
+}
+
+function canSkipReplicaObjectGcStateless(root: string): boolean {
+  return (
+    (!existsSync(replicaSharedObjectRoot(root)) && !existsSync(path.join(root, ".quarantine"))) ||
+    !existsSync(path.join(root, "current.json")) ||
+    replicaQuarantinePresent(root)
+  );
+}
+
+function emptySweepSummary(removed = 0): ReplicaObjectGcSweepSummary {
+  return {
+    removed,
+    cleanEligible: false,
+    nextDueAtMs: null,
+    generationId: null,
+    ledgerGeneration: null,
+    quarantineMtimeMs: null,
+  };
+}
+
+function quarantineDirMtimeMs(root: string): number | null {
+  const stats = statSync(path.join(root, ".quarantine"), { throwIfNoEntry: false });
+  return stats ? stats.mtimeMs : null;
+}
+
+function hasDeletingEntries(root: string): boolean {
+  const deleting = path.join(root, ".deleting");
+  return existsSync(deleting) && readdirSync(deleting).length > 0;
+}
+
+function hasSupersededGenerations(root: string, currentId: string): boolean {
+  if (hasDeletingEntries(root)) return true;
+  const generations = path.join(root, "generations");
+  if (!existsSync(generations)) return false;
+  return readdirSync(generations, { withFileTypes: true }).some(
+    (entry) => entry.isDirectory() && entry.name !== currentId,
+  );
+}
+
+function reconstructWorkerError(message: Extract<ReplicaObjectGcWorkerOutbound, { readonly kind: "error" }>): Error {
+  const error = new Error(message.message) as Error & { code?: string };
+  error.name = message.name;
+  if (message.code !== undefined) error.code = message.code;
+  return error;
+}
+
+/** Creates a bounded concurrency-1 warm worker pool with `.unref()` idle eviction and crash respawn. */
+export function createReplicaObjectGcWorkerPool(options?: {
+  readonly idleTimeoutMs?: number;
+  readonly createWorker?: (url: URL, workerOptions: WorkerOptions) => ReplicaObjectGcWorkerLike;
+}): ReplicaObjectGcWorkerPool {
+  const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_OBJECT_GC_IDLE_TIMEOUT_MS;
+  const createWorker =
+    options?.createWorker ?? ((url: URL, workerOptions: WorkerOptions) => new Worker(url, workerOptions));
+  const workerUrl = new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url);
+
+  let worker: ReplicaObjectGcWorkerLike | null = null;
+  let workerExited: Promise<void> | null = null;
+  let inFlight: {
+    readonly id: number;
+    readonly resolve: (summary: ReplicaObjectGcSweepSummary) => void;
+    readonly reject: (error: Error) => void;
+    readonly settled: Promise<void>;
+    readonly markSettled: () => void;
+  } | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let nextRequestId = 0;
+  let closing: Promise<void> | null = null;
+  const queue: QueuedObjectGcJob[] = [];
+
+  const clearIdleTimer = (): void => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const evictIdleWorker = (): void => {
+    clearIdleTimer();
+    if (!worker || inFlight !== null || queue.length > 0) return;
+    const current = worker;
+    worker = null;
+    workerExited = null;
+    current.unref?.();
+    current.postMessage({ kind: "close" });
+  };
+
+  const armIdleEviction = (): void => {
+    clearIdleTimer();
+    if (!worker || inFlight !== null || queue.length > 0) return;
+    worker.unref?.();
+    idleTimer = setTimeout(evictIdleWorker, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  const handleWorkerTerminated = (current: ReplicaObjectGcWorkerLike, error: Error): void => {
+    if (worker !== current) return;
+    clearIdleTimer();
+    worker = null;
+    workerExited = null;
+    if (inFlight !== null) {
+      const job = inFlight;
+      inFlight = null;
+      job.reject(error);
+      job.markSettled();
+    }
+    if (queue.length > 0 && closing === null) pump();
+  };
+
+  const ensureWorker = (): ReplicaObjectGcWorkerLike => {
+    if (worker) return worker;
+    const current = createWorker(workerUrl, { name: "replica-obj-gc" });
+    const exited = Promise.withResolvers<void>();
+    worker = current;
+    workerExited = exited.promise;
+    current.on("message", (message: ReplicaObjectGcWorkerOutbound) => {
+      if (worker !== current || inFlight === null || message.id !== inFlight.id) return;
+      const job = inFlight;
+      inFlight = null;
+      if (message.kind === "result") job.resolve(message.result);
+      else job.reject(reconstructWorkerError(message));
+      job.markSettled();
+      if (closing === null && queue.length > 0) pump();
+      else if (closing === null) armIdleEviction();
+    });
+    current.once("error", (error: Error) => {
+      handleWorkerTerminated(current, error);
+    });
+    current.once("exit", (code: number) => {
+      exited.resolve();
+      handleWorkerTerminated(current, new Error(`replica object GC worker exited with code ${code}`));
+    });
+    return current;
+  };
+
+  const pump = (): void => {
+    if (inFlight !== null || queue.length === 0 || closing !== null) return;
+    clearIdleTimer();
+    const job = queue.shift()!;
+    let current: ReplicaObjectGcWorkerLike;
+    try {
+      current = ensureWorker();
+    } catch (error) {
+      job.reject(error instanceof Error ? error : new Error(String(error)));
+      if (queue.length > 0 && closing === null) pump();
+      return;
+    }
+    const id = ++nextRequestId;
+    const settled = Promise.withResolvers<void>();
+    inFlight = {
+      id,
+      resolve: job.resolve,
+      reject: job.reject,
+      settled: settled.promise,
+      markSettled: settled.resolve,
+    };
+    current.ref?.();
+    try {
+      current.postMessage({ id, kind: "collect", root: job.root, options: job.options });
+    } catch (error) {
+      handleWorkerTerminated(current, error instanceof Error ? error : new Error(String(error)));
+    }
+  };
+
+  const collectDetailed = (
+    root: string,
+    collectOptions?: ReplicaObjectGcOptions,
+  ): Promise<ReplicaObjectGcSweepSummary> => {
+    if (canSkipReplicaObjectGcStateless(root)) return Promise.resolve(emptySweepSummary(0));
+    const enqueue = (): Promise<ReplicaObjectGcSweepSummary> =>
+      new Promise<ReplicaObjectGcSweepSummary>((resolve, reject) => {
+        queue.push({ root, options: collectOptions, resolve, reject });
+        pump();
+      });
+    return closing ? closing.then(enqueue) : enqueue();
+  };
+
+  return {
+    collect: (root, collectOptions) => collectDetailed(root, collectOptions).then((summary) => summary.removed),
+    collectDetailed,
+    close(): Promise<void> {
+      if (closing) return closing;
+      closing = (async () => {
+        clearIdleTimer();
+        while (queue.length > 0) {
+          queue.shift()!.reject(new Error("replica object GC worker pool closed"));
+        }
+        if (inFlight !== null) await inFlight.settled;
+        const current = worker;
+        const exited = workerExited;
+        if (current) {
+          worker = null;
+          workerExited = null;
+          current.unref?.();
+          current.postMessage({ kind: "close" });
+          if (exited) await exited;
+        }
+      })().finally(() => {
+        closing = null;
+      });
+      return closing;
+    },
+  };
+}
+
+const defaultObjectGcPool = createReplicaObjectGcWorkerPool();
+const objectGcInFlight = new Map<string, Promise<void> | undefined>();
 const objectGcLastStarted = new Map<string, number>();
+const objectGcSkipCheckedAt = new Map<string, number | undefined>();
+const objectGcCleanState = new Map<string, ObjectGcCleanState | undefined>();
+const objectGcInvalidationEpoch = new Map<string, number>();
+
+function invalidateReplicaObjectGcState(root: string): void {
+  const key = path.resolve(root);
+  objectGcInvalidationEpoch.set(key, (objectGcInvalidationEpoch.get(key) ?? 0) + 1);
+  objectGcCleanState.set(key, undefined);
+  objectGcSkipCheckedAt.set(key, undefined);
+}
+
+registerReplicaGenerationCacheCloser(invalidateReplicaObjectGcState);
+
+/** Waits for any scheduled replica object GC sweep (and its clean-state update) to settle. */
+export async function waitForScheduledReplicaObjectGc(root?: string): Promise<void> {
+  if (root !== undefined) {
+    await objectGcInFlight.get(path.resolve(root));
+    return;
+  }
+  await Promise.all([...objectGcInFlight.values()].filter((entry): entry is Promise<void> => entry !== undefined));
+}
+
+/** Drains any in-flight replica object GC sweep and closes the warm pooled worker cleanly. */
+export async function closeReplicaObjectGcWorkers(): Promise<void> {
+  await defaultObjectGcPool.close();
+  await waitForScheduledReplicaObjectGc();
+  objectGcCleanState.clear();
+  objectGcLastStarted.clear();
+  objectGcSkipCheckedAt.clear();
+  objectGcInvalidationEpoch.clear();
+}
+
+function canSkipScheduledObjectGc(
+  key: string,
+  clean: ObjectGcCleanState,
+  nowMs: number,
+  hint?: { readonly generationId?: string; readonly ledgerGeneration?: number },
+): boolean {
+  if (nowMs >= clean.nextDueAtMs) return false;
+  if (hint?.generationId !== undefined && hint.generationId !== clean.generationId) return false;
+  if (hint?.ledgerGeneration !== undefined && hint.ledgerGeneration !== clean.ledgerGeneration) return false;
+  if (hint?.generationId === undefined) {
+    const retained = readRetainedGeneration(key);
+    if (
+      !retained ||
+      retained.id !== clean.generationId ||
+      retained.metadata.ledgerGeneration !== clean.ledgerGeneration
+    ) {
+      return false;
+    }
+  }
+  const lastChecked = objectGcSkipCheckedAt.get(key);
+  if (lastChecked !== undefined && nowMs - lastChecked < OBJECT_GC_COOLDOWN_MS) return true;
+  if (hasDeletingEntries(key)) return false;
+  if (quarantineDirMtimeMs(key) !== clean.quarantineMtimeMs) return false;
+  objectGcSkipCheckedAt.set(key, nowMs);
+  return true;
+}
 
 /** Schedules replica CAS collection at cutover and retries it on later replica progress. */
-export function scheduleReplicaContentObjectCollection(root: string): void {
-  const nowMs = Date.now();
-  if (objectGcInFlight.get(root)) return;
-  if (nowMs - (objectGcLastStarted.get(root) ?? 0) < OBJECT_GC_COOLDOWN_MS) return;
-  objectGcLastStarted.set(root, nowMs);
-  const collection = collectReplicaContentObjects(root);
-  objectGcInFlight.set(root, collection);
-  void collection
+export function scheduleReplicaContentObjectCollection(
+  root: string,
+  options?: { readonly generationId?: string; readonly ledgerGeneration?: number; readonly nowMs?: number },
+): void {
+  const key = path.resolve(root);
+  const nowMs = options?.nowMs ?? Date.now();
+  if (objectGcInFlight.get(key)) return;
+  if (nowMs - (objectGcLastStarted.get(key) ?? 0) < OBJECT_GC_COOLDOWN_MS) return;
+  const clean = objectGcCleanState.get(key);
+  if (clean && canSkipScheduledObjectGc(key, clean, nowMs, options)) return;
+  if (canSkipReplicaObjectGcStateless(key)) return;
+  const startEpoch = objectGcInvalidationEpoch.get(key) ?? 0;
+  objectGcLastStarted.set(key, nowMs);
+  const settled = defaultObjectGcPool
+    .collectDetailed(key, options?.nowMs !== undefined ? { nowMs } : undefined)
+    .then(
+      (summary) => {
+        if (
+          summary.cleanEligible &&
+          (objectGcInvalidationEpoch.get(key) ?? 0) === startEpoch &&
+          summary.generationId !== null &&
+          summary.ledgerGeneration !== null &&
+          summary.nextDueAtMs !== null
+        ) {
+          objectGcCleanState.set(key, {
+            generationId: summary.generationId,
+            ledgerGeneration: summary.ledgerGeneration,
+            nextDueAtMs: summary.nextDueAtMs,
+            quarantineMtimeMs: summary.quarantineMtimeMs,
+          });
+          objectGcSkipCheckedAt.set(key, nowMs);
+        } else {
+          objectGcCleanState.set(key, undefined);
+          objectGcSkipCheckedAt.set(key, undefined);
+        }
+      },
+      (error: unknown) => {
+        objectGcCleanState.set(key, undefined);
+        objectGcSkipCheckedAt.set(key, undefined);
+        process.emitWarning(error instanceof Error ? error : new Error(String(error)), "replica_content_gc_failed");
+      },
+    )
     .finally(() => {
-      if (objectGcInFlight.get(root) === collection) objectGcInFlight.set(root, undefined);
-    })
-    .catch((error: unknown) => {
-      process.emitWarning(error instanceof Error ? error : new Error(String(error)), "replica_content_gc_failed");
+      if (objectGcInFlight.get(key) === settled) objectGcInFlight.set(key, undefined);
     });
+  objectGcInFlight.set(key, settled);
 }
 
 function replicaLedgerPaths(root: string): string[] {
@@ -495,26 +852,8 @@ function replicaLedgerPaths(root: string): string[] {
 }
 
 /** Collects old shared objects without changing the replica's canonical history. */
-export function collectReplicaContentObjects(
-  root: string,
-  options?: { readonly graceMs?: number; readonly nowMs?: number },
-): Promise<number> {
-  const objectRoot = replicaSharedObjectRoot(root);
-  if (!existsSync(objectRoot) && !existsSync(path.join(root, ".quarantine"))) return Promise.resolve(0);
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(
-      new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url),
-      {
-        name: "replica-obj-gc",
-        workerData: { root, options },
-      },
-    );
-    worker.once("message", (message: { readonly removed: number }) => resolve(message.removed));
-    worker.once("error", reject);
-    worker.once("exit", (code) => {
-      if (code !== 0) reject(new Error(`replica object GC worker exited with code ${code}`));
-    });
-  });
+export function collectReplicaContentObjects(root: string, options?: ReplicaObjectGcOptions): Promise<number> {
+  return defaultObjectGcPool.collect(root, options);
 }
 
 interface QuarantinedObjectCandidate {
@@ -564,9 +903,15 @@ function collectQuarantinedObjectCandidates(
   return candidates;
 }
 
-function collectGraceExpiredLiveObjects(objectRoot: string, graceMs: number, nowMs: number): LiveObjectCandidate[] {
-  if (!existsSync(objectRoot)) return [];
+interface LiveObjectScan {
+  readonly candidates: LiveObjectCandidate[];
+  readonly earliestWithinGraceExpiryMs: number | null;
+}
+
+function collectGraceExpiredLiveObjects(objectRoot: string, graceMs: number, nowMs: number): LiveObjectScan {
+  if (!existsSync(objectRoot)) return { candidates: [], earliestWithinGraceExpiryMs: null };
   const candidates: LiveObjectCandidate[] = [];
+  let earliestWithinGraceExpiryMs: number | null = null;
   for (const prefix of readdirSync(objectRoot, { withFileTypes: true })) {
     if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefix.name)) continue;
     const prefixPath = path.join(objectRoot, prefix.name);
@@ -575,7 +920,15 @@ function collectGraceExpiredLiveObjects(objectRoot: string, graceMs: number, now
       const target = path.join(prefixPath, entry.name);
       const stats = statSync(target, { throwIfNoEntry: false });
       // Rename and hard-link reuse may preserve mtime when publishing a new live object.
-      if (!stats || nowMs - Math.max(stats.mtimeMs, stats.ctimeMs) < graceMs) continue;
+      if (!stats) continue;
+      const latestTimestampMs = Math.max(stats.mtimeMs, stats.ctimeMs);
+      if (nowMs - latestTimestampMs < graceMs) {
+        const expiresAtMs = latestTimestampMs + graceMs;
+        if (earliestWithinGraceExpiryMs === null || expiresAtMs < earliestWithinGraceExpiryMs) {
+          earliestWithinGraceExpiryMs = expiresAtMs;
+        }
+        continue;
+      }
       candidates.push({
         sha256: `${prefix.name}${entry.name}`,
         target,
@@ -585,26 +938,26 @@ function collectGraceExpiredLiveObjects(objectRoot: string, graceMs: number, now
       });
     }
   }
-  return candidates;
+  return { candidates, earliestWithinGraceExpiryMs };
 }
 
-export async function collectReplicaContentObjectsInProcess(
+export async function collectReplicaContentObjectsInProcessWithSummary(
   root: string,
   options?: {
     readonly graceMs?: number;
     readonly nowMs?: number;
     readonly listClaimedContentObjects?: (ledgerPath: string) => Promise<readonly string[]>;
   },
-): Promise<number> {
+): Promise<ReplicaObjectGcSweepSummary> {
   const current = readRetainedGeneration(root);
-  if (current === null) return 0;
+  if (current === null) return emptySweepSummary(0);
   const generations = path.join(root, "generations");
   const receiverStaging = path.join(root, "staging");
   const stagingPresent = () =>
     (existsSync(generations) &&
       readdirSync(generations, { withFileTypes: true }).some((entry) => entry.name.endsWith(".staging"))) ||
     (existsSync(receiverStaging) && readdirSync(receiverStaging).length > 0);
-  if (replicaQuarantinePresent(root) || stagingPresent()) return 0;
+  if (replicaQuarantinePresent(root) || stagingPresent()) return emptySweepSummary(0);
   const cutStillCurrent = () => {
     const latest = readRetainedGeneration(root);
     return (
@@ -624,14 +977,31 @@ export async function collectReplicaContentObjectsInProcess(
   // Enumerate local quarantine and grace-expired live candidates before scanning retained SQLite
   // ledgers so steady-state sweeps with no candidates do zero `LIKE '%sha256%'` preads.
   const quarantinedObjects = collectQuarantinedObjectCandidates(quarantineRoot, objectRoot, graceMs, nowMs);
-  const liveCandidates = collectGraceExpiredLiveObjects(objectRoot, graceMs, nowMs);
-  if (quarantinedObjects.length === 0 && liveCandidates.length === 0) return 0;
+  const liveScan = collectGraceExpiredLiveObjects(objectRoot, graceMs, nowMs);
+  const liveCandidates = liveScan.candidates;
+  const nextDueAtMs =
+    liveScan.earliestWithinGraceExpiryMs === null
+      ? nowMs + graceMs
+      : Math.min(liveScan.earliestWithinGraceExpiryMs, nowMs + graceMs);
+  const buildCleanSummary = (): ReplicaObjectGcSweepSummary => {
+    const cleanEligible =
+      quarantinedObjects.length === 0 && !hasSupersededGenerations(root, current.id) && cutStillCurrent();
+    return {
+      removed: 0,
+      cleanEligible,
+      nextDueAtMs: cleanEligible ? nextDueAtMs : null,
+      generationId: current.id,
+      ledgerGeneration: current.metadata.ledgerGeneration,
+      quarantineMtimeMs: cleanEligible ? quarantineDirMtimeMs(root) : null,
+    };
+  };
+  if (quarantinedObjects.length === 0 && liveCandidates.length === 0) return buildCleanSummary();
 
   const referenced = new Set<string>();
   const ledgerPaths = new Set([current.ledgerPath, ...replicaLedgerPaths(root)]);
   const listClaims = options?.listClaimedContentObjects ?? listLedgerClaimedContentObjects;
   for (const ledgerPath of ledgerPaths) for (const sha256 of await listClaims(ledgerPath)) referenced.add(sha256);
-  if (!cutStillCurrent()) return 0;
+  if (!cutStillCurrent()) return emptySweepSummary(0);
 
   let mutations = 0,
     removed = 0;
@@ -655,7 +1025,7 @@ export async function collectReplicaContentObjectsInProcess(
     if (restore ? existsSync(item.live) : !item.expired) continue;
     if (!canMutate()) {
       syncObjectDirectories();
-      return removed;
+      return emptySweepSummary(removed);
     }
     if (restore) {
       /* @gate-identity state-store/task.replica-generation */
@@ -677,7 +1047,7 @@ export async function collectReplicaContentObjectsInProcess(
     if (referenced.has(candidate.sha256)) continue;
     if (!canMutate()) {
       syncObjectDirectories();
-      return removed;
+      return emptySweepSummary(removed);
     }
     const stats = statSync(candidate.target, { throwIfNoEntry: false });
     // Re-check stat after the async ledger scan in case a concurrent publish replaced or removed the file.
@@ -693,7 +1063,18 @@ export async function collectReplicaContentObjectsInProcess(
     mutations += 1;
   }
   syncObjectDirectories();
-  return removed;
+  return mutations === 0 ? buildCleanSummary() : emptySweepSummary(removed);
+}
+
+export async function collectReplicaContentObjectsInProcess(
+  root: string,
+  options?: {
+    readonly graceMs?: number;
+    readonly nowMs?: number;
+    readonly listClaimedContentObjects?: (ledgerPath: string) => Promise<readonly string[]>;
+  },
+): Promise<number> {
+  return (await collectReplicaContentObjectsInProcessWithSummary(root, options)).removed;
 }
 
 function createGenerationReaders(root: string) {
@@ -725,7 +1106,9 @@ function createGenerationReaders(root: string) {
     syncDirectory(directory);
     syncDirectory(trashRoot);
     pendingDeletion = pendingDeletion.then(() =>
-      Promise.all(pending.map((directoryPath) => removeStagingDirectory(directoryPath))).then(() => undefined),
+      Promise.all(pending.map((directoryPath) => removeStagingDirectory(directoryPath))).then(() => {
+        invalidateReplicaObjectGcState(root);
+      }),
     );
     return pendingDeletion;
   };
