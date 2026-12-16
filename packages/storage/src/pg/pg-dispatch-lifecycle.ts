@@ -238,18 +238,23 @@ export interface PgDispatchLifecycleQueries {
 
 async function readDispatchPointRows(client: PoolClient, scope: PgProjectionScope, dispatchIds: readonly string[]) {
   if (dispatchIds.length === 0) return [];
-  // Keep the group lookup correlated to the selected dispatches. A self-join can
-  // hash every historical group even when the caller needs a single dispatch.
+  // Materialize the bounded dispatch lookup and extract group_id before probing g so
+  // non-LEAKPROOF ha_read_index_json never crosses g's FORCE RLS barrier (PG 17 blocks pushdown),
+  // while keeping g correlated so PostgreSQL never hashes all historical groups.
   const { rows } = await client.query<{ entity_id: string; value: string | null }>(
-    `SELECT d.entity_id,
+    `WITH d AS MATERIALIZED (
+       SELECT entity_id, (ha_read_index_json(value) #>> '{}') AS group_id
+       FROM ha_projection_values
+       WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND owner_id=''
+         AND entity_id=ANY($6::text[])
+         AND (cardinality($7::text[])=0 OR readers && $7::text[])
+     )
+     SELECT d.entity_id,
        (SELECT g.value FROM ha_projection_values g
         WHERE g.tenant_id=$1 AND g.project_id=$2 AND g.policy_epoch=$3 AND g.model=$5 AND g.owner_id=''
-          AND g.entity_id=(ha_read_index_json(d.value) #>> '{}')
+          AND g.entity_id=d.group_id
           AND (cardinality($7::text[])=0 OR g.readers && $7::text[])) AS value
-     FROM ha_projection_values d
-     WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.policy_epoch=$3 AND d.model=$4 AND d.owner_id=''
-       AND d.entity_id=ANY($6::text[])
-       AND (cardinality($7::text[])=0 OR d.readers && $7::text[])`,
+     FROM d`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, DISPATCH, GROUP, dispatchIds, scope.readers ?? []],
   );
   const groups = new Map<string, DispatchLifecycleGroup>();
