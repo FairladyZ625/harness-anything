@@ -336,7 +336,8 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
     },
   );
 
-  const read = (at: number) => adapter.readExecutionPrincipal("admin-token", principal.dispatchId, { nowMs: at });
+  const read = (at: number) =>
+    adapter.readExecutionPrincipal("admin-token", principal.dispatchId, { hostSettlement: true, nowMs: at });
   const rejected = { code: "execution_credential_rejected" };
   owner = "transferred";
   await assert.rejects(read(nowMs + 31_000), rejected);
@@ -348,6 +349,16 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
   await read(nowMs + 31_002);
   await read(nowMs + 31_003);
   assert.equal(httpCalls, 3, "a successful owner refresh warms subsequent reads");
+
+  // A queued worker may have waited past a transfer without a local revocation signal.
+  owner = "transferred";
+  await assert.rejects(
+    adapter.readExecutionPrincipal("admin-token", principal.dispatchId, { nowMs: nowMs + 31_003 }),
+    rejected,
+  );
+  assert.equal(httpCalls, 4, "queued publication checks the current directory owner");
+  await assert.rejects(read(nowMs + 31_003), rejected);
+  assert.equal(httpCalls, 5, "a fresh denial invalidates the former host's cached ownership");
 
   // Negative control C: node revocation advances policyEpoch -> unexpired token immediately rejected!
   await adapter.revokeNodeConsent("admin-token", "edge-7");
@@ -949,10 +960,13 @@ test("post-restart readExecutionPrincipal admits verified hostSettlement fallbac
     expiresAt: new Date(now + 60_000).toISOString(),
   });
   duringNodeRead = () => racing.runtime.revokeNode(nodeId, now);
-  await assert.rejects(racing.adapter.readExecutionPrincipal("admin-token", dispatchId, { nowMs: now }), {
-    code: "execution_credential_rejected",
-    executionRejectionReason: "revoked",
-  });
+  await assert.rejects(
+    racing.adapter.readExecutionPrincipal("admin-token", dispatchId, { hostSettlement: true, nowMs: now }),
+    {
+      code: "execution_credential_rejected",
+      executionRejectionReason: "revoked",
+    },
+  );
   assert.equal(racing.runtime.jwks.getCachedNodeStatus("https://idp.example", "harness", nodeId, now), undefined);
   duringNodeRead = undefined;
 

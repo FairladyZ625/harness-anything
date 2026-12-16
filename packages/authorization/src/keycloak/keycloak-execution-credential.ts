@@ -137,6 +137,7 @@ async function enforceActiveNodeOwner(
     }
   }
   if (!status?.active || status.personId !== principal.personId) {
+    if (verifiedAt === undefined) jwks.evictNode(nodeId);
     throw executionCredentialRejected("scope", {
       dispatchId: principal.dispatchId,
       role: principal.role,
@@ -196,7 +197,9 @@ export async function readRuntimeExecutionPrincipal(
     nowMs,
   });
   if (localPrincipal !== undefined) {
-    await enforceActiveNodeOwner(center, localPrincipal, nowMs);
+    // Queued worker commands revalidate ownership after waiting, even without a
+    // revocation notification. Only the admitted host settles on the warm path.
+    await enforceActiveNodeOwner(center, localPrincipal, options?.hostSettlement ? nowMs : undefined);
     return localPrincipal;
   }
   return readLegacyExecutionPrincipal(center, dispatchId, options);
