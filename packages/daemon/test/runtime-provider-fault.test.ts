@@ -964,3 +964,253 @@ test("post-tool non-recoverable or deterministic errors still fail closed even w
   assert.equal(timedOut.outcome, "failed");
   assert.equal(timedOut.classification, "gate_red");
 });
+
+test("Go net/http transport disconnects classify as provider_disconnected before tools and gate_red after tools", () => {
+  const goDisconnects = [
+    'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    'Get "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": unexpected EOF',
+    'Post "https://api.example.com/v1/chat": net/http: TLS handshake timeout',
+    "read tcp 10.0.0.2:51234->142.250.1.1:443: i/o timeout",
+    "write tcp 10.0.0.2:51234->142.250.1.1:443: broken pipe",
+  ];
+  for (const diagnostic of goDisconnects) {
+    const stderrFault = providerFaultFromStderr("agy", diagnostic),
+      frameFault = providerFaultFromFrame("agy", {
+        event: "result",
+        result: { status: "ERROR", response: "", error: diagnostic },
+      });
+    assert.equal(stderrFault?.code, "provider_disconnected", diagnostic);
+    assert.equal(frameFault?.code, "provider_disconnected", diagnostic);
+    assert.equal(
+      classifyRuntimeExit(
+        active({ kindId: "agy", providerOutcome: "failed", failureText: diagnostic, errorBuffer: diagnostic }),
+        1,
+      ).classification,
+      "provider_fault",
+      diagnostic,
+    );
+    assert.equal(
+      classifyRuntimeExit(
+        active({
+          kindId: "agy",
+          providerOutcome: "failed",
+          failureText: diagnostic,
+          providerFault: stderrFault,
+          toolCallObserved: true,
+        }),
+        1,
+      ).classification,
+      "gate_red",
+      `${diagnostic} post-tool without session`,
+    );
+  }
+});
+
+test("ACP-wrapped upstream provider request failures classify as provider_fault while adapter refusals stay gate_red", () => {
+  const serverDiagnostics = [
+    "Internal error: turn failed: DeepSeek Messages request failed (400)",
+    "Internal error: turn failed: DeepSeek Messages request failed (500)",
+    "Internal error: turn failed: DeepSeek Messages request failed (502)",
+    "Internal error: turn failed: DeepSeek Messages request failed (503)",
+    "Internal error: turn failed: DeepSeek Messages request failed (504)",
+  ];
+  for (const diagnostic of serverDiagnostics) {
+    const acpFault = providerFaultFromFrame("deepseek-harness", { type: "acp.error", message: diagnostic }),
+      stderrFault = providerFaultFromStderr("deepseek-harness", diagnostic);
+    assert.equal(acpFault?.code, "server_error", diagnostic);
+    assert.equal(stderrFault?.code, "server_error", diagnostic);
+    assert.equal(
+      classifyRuntimeExit(
+        active({
+          kindId: "deepseek-harness",
+          providerOutcome: "failed",
+          failureText: diagnostic,
+          providerFault: acpFault,
+        }),
+        0,
+      ).classification,
+      "provider_fault",
+      diagnostic,
+    );
+    assert.equal(
+      classifyRuntimeExit(
+        active({
+          kindId: "deepseek-harness",
+          providerOutcome: "failed",
+          failureText: diagnostic,
+          providerFault: acpFault,
+          toolCallObserved: true,
+        }),
+        1,
+      ).classification,
+      "gate_red",
+      `${diagnostic} post-tool without session`,
+    );
+  }
+
+  const rateLimitDiagnostic = "Internal error: turn failed: DeepSeek Messages request failed (429)",
+    rateLimitFault = providerFaultFromFrame("deepseek-harness", { type: "acp.error", message: rateLimitDiagnostic });
+  assert.equal(rateLimitFault?.code, "rate_limited");
+  assert.equal(rateLimitFault?.faultClass, "rate_limited");
+  assert.equal(
+    classifyRuntimeExit(
+      active({
+        kindId: "deepseek-harness",
+        providerOutcome: "failed",
+        failureText: rateLimitDiagnostic,
+        providerFault: rateLimitFault,
+      }),
+      0,
+    ).classification,
+    "provider_quota",
+  );
+
+  const authDiagnostic = "Internal error: turn failed: DeepSeek Messages request failed (401)",
+    authFault = providerFaultFromFrame("deepseek-harness", { type: "acp.error", message: authDiagnostic });
+  assert.equal(authFault?.code, "auth_failed");
+  assert.equal(
+    classifyRuntimeExit(
+      active({
+        kindId: "deepseek-harness",
+        providerOutcome: "failed",
+        failureText: authDiagnostic,
+        providerFault: authFault,
+      }),
+      0,
+    ).classification,
+    "provider_fault",
+  );
+
+  // Preserve negative controls: 404 and malformed-request / adapter refusals stay gate_red.
+  for (const refusal of [
+    "Internal error: turn failed: DeepSeek Messages request failed (404)",
+    "Internal error: turn failed: DeepSeek Messages expected a JSON object",
+    "Internal error: turn failed: DeepSeek Messages returned no content",
+  ]) {
+    assert.equal(providerFaultFromFrame("deepseek-harness", { type: "acp.error", message: refusal }), null, refusal);
+    assert.equal(providerFaultFromStderr("deepseek-harness", refusal), null, refusal);
+    assert.equal(
+      classifyRuntimeExit(active({ kindId: "deepseek-harness", providerOutcome: "failed", failureText: refusal }), 1)
+        .classification,
+      "gate_red",
+      refusal,
+    );
+  }
+  const invalidRequest = providerFaultFromFrame("codex", {
+    type: "turn.failed",
+    error: { http_status: 400, code: "invalid_request", message: "malformed prompt" },
+  });
+  assert.equal(invalidRequest, null);
+  assert.equal(
+    classifyRuntimeExit(
+      active({
+        kindId: "codex",
+        providerOutcome: "failed",
+        failureText: "malformed prompt",
+        providerFault: invalidRequest,
+      }),
+      1,
+    ).classification,
+    "gate_red",
+  );
+});
+
+test("upstream gateway forbidden errors classify as auth_failed without promoting generic 403 refusals", () => {
+  const diagnostic = "Upstream access forbidden, please contact administrator";
+  for (const fault of [
+    providerFaultFromFrame("codex", { type: "turn.failed", error: { http_status: 403, message: diagnostic } }),
+    providerFaultFromFrame("codex", { type: "turn.failed", error: { message: diagnostic } }),
+    providerFaultFromFrame("codex", { type: "item.completed", item: { type: "error", message: diagnostic } }),
+    providerFaultFromFrame("codex", { type: "error", message: diagnostic }),
+    providerFaultFromStderr("codex", diagnostic),
+    providerFaultFromFrame("deepseek-harness", {
+      type: "acp.error",
+      message: `Internal error: turn failed: ${diagnostic}`,
+    }),
+  ]) {
+    assert.equal(fault?.code, "auth_failed");
+    assert.equal(
+      classifyRuntimeExit(active({ kindId: "codex", providerOutcome: "failed", providerFault: fault }), 1)
+        .classification,
+      "provider_fault",
+    );
+    assert.equal(
+      classifyRuntimeExit(
+        active({
+          kindId: "codex",
+          providerOutcome: "failed",
+          providerFault: fault,
+          toolCallObserved: true,
+          providerSessionId: "session-1",
+        }),
+        1,
+      ).classification,
+      "gate_red",
+    );
+  }
+  for (const message of ["forbidden", "content policy rejected the request", "request not permitted"]) {
+    assert.equal(providerFaultFromFrame("codex", { type: "turn.failed", error: { http_status: 403, message } }), null);
+  }
+  assert.equal(providerFaultFromStderr("claude", "[claude-code:forbidden] content policy rejected"), null);
+});
+
+test("Claude explicit success result quoting fault text settles as stopped/worker_stop after tools while failures stay auth_failed", () => {
+  const quote = "日志显示 Upstream access forbidden, please contact administrator",
+    observe = (runtime: ActiveRuntime, raw: Record<string, unknown>) => {
+      const frame = parseProviderFrame("claude", raw);
+      if (frame.sessionIdentity?.sessionId) runtime.providerSessionId = frame.sessionIdentity.sessionId;
+      if (frame.finalText !== undefined) runtime.finalText = frame.finalText;
+      if (frame.failureText !== undefined) runtime.failureText = frame.failureText;
+      if (frame.outcome) runtime.providerOutcome = frame.outcome;
+      observeProviderFault(runtime, frame);
+    },
+    toolFrame = {
+      type: "assistant",
+      session_id: "session-1",
+      message: { content: [{ type: "tool_use", id: "tool-1", name: "Read", input: { file_path: "a.log" } }] },
+    };
+  const successRuntime = active({ kindId: "claude" });
+  observe(successRuntime, { type: "system", subtype: "init", session_id: "session-1" });
+  observe(successRuntime, toolFrame);
+  observe(successRuntime, {
+    type: "result",
+    session_id: "session-1",
+    subtype: "success",
+    is_error: false,
+    result: quote,
+  });
+  const settledSuccess = classifyRuntimeExit(successRuntime, 0);
+  assert.equal(successRuntime.providerFault, null);
+  assert.equal(settledSuccess.outcome, "stopped");
+  assert.equal(settledSuccess.classification, "worker_stop");
+  assert.equal(
+    parseProviderFrame("claude", {
+      type: "result",
+      session_id: "session-1",
+      subtype: "success",
+      is_error: false,
+      result: quote,
+      permission_denials: [{ tool_name: "Bash", non_execution_kind: "user-rejected" }],
+    }).providerFault?.code,
+    "permission_denied",
+  );
+  for (const [hasTool, expectedClass] of [
+    [false, "provider_fault"],
+    [true, "gate_red"],
+  ] as const) {
+    const failed = active({ kindId: "claude" });
+    observe(failed, { type: "system", subtype: "init", session_id: "session-1" });
+    if (hasTool) observe(failed, toolFrame);
+    observe(failed, {
+      type: "result",
+      session_id: "session-1",
+      subtype: "error_during_execution",
+      is_error: true,
+      result: quote,
+    });
+    assert.equal(failed.providerFault?.code, "auth_failed");
+    const settled = classifyRuntimeExit(failed, 1);
+    assert.equal(settled.outcome, "failed");
+    assert.equal(settled.classification, expectedClass);
+  }
+});

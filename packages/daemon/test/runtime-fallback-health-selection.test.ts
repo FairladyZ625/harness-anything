@@ -483,6 +483,55 @@ test("QUOTA-17: fallback chain keeps quota-exhausted successors for recovery, ch
   assert.match(String(budgetExceededOnQuotaClock.fallback?.reason ?? ""), /quota_exhausted/u);
 });
 
+test("provider_fault from Go HTTP EOF, ACP 400, and upstream 403 schedules fallback/retry without terminal release", async () => {
+  const agyRetry = await settle({
+    candidates: ["agy-1"],
+    rows: [],
+    kind: "agy",
+    maxRetries: 1,
+    backoffBaseSeconds: 2,
+    providerFault: {
+      code: "provider_disconnected",
+      reason:
+        'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    },
+    reason: 'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+  });
+  assert.equal(agyRetry.fallback?.state, "scheduled");
+  assert.equal(agyRetry.terminal, null);
+
+  const acpFallback = await settle({
+    candidates: ["ds-bailian", "ds-harness-api"],
+    rows: [],
+    kind: "deepseek-harness",
+    providerFault: {
+      code: "server_error",
+      reason: "Internal error: turn failed: DeepSeek Messages request failed (400)",
+    },
+    reason: "Internal error: turn failed: DeepSeek Messages request failed (400)",
+  });
+  assert.equal(acpFallback.fallback?.state, "scheduled");
+  assert.equal((acpFallback.fallback?.nextProvider as { instance?: string } | undefined)?.instance, "ds-harness-api");
+  assert.equal(acpFallback.terminal, null);
+
+  const codexAuthFallback = await settle({
+    candidates: ["codex-api", "codex-backup"],
+    rows: [health("codex-api", { frozen: true })],
+    kind: "codex",
+    providerFault: {
+      code: "auth_failed",
+      reason: "HTTP 403: Upstream access forbidden, please contact administrator",
+    },
+    reason: "HTTP 403: Upstream access forbidden, please contact administrator",
+  });
+  assert.equal(codexAuthFallback.fallback?.state, "scheduled");
+  assert.equal(
+    (codexAuthFallback.fallback?.nextProvider as { instance?: string } | undefined)?.instance,
+    "codex-backup",
+  );
+  assert.equal(codexAuthFallback.terminal, null);
+});
+
 async function settle(options: {
   readonly candidates: readonly string[];
   readonly rows: readonly RuntimeProviderHealth[];
