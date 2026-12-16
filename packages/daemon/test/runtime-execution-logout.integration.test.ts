@@ -607,11 +607,16 @@ describe("runtime-exit-proxy", () => {
         stopped.detach();
         assert.equal(stopped.initial.ok, false);
         assert.equal(returned, false, "a denied local terminal stream must not settle the lifecycle waiter");
-        const projection = makeTaskProjection({
-          rootDir: root,
-          eventStore: makeTaskEventReader({ repoId: "proxy-exit", rootDir: root }),
-        });
+        const proxyEventReader = makeTaskEventReader({ repoId: "proxy-exit", rootDir: root }),
+          proxyHeadRevision = proxyEventReader.read().revision,
+          projection = makeTaskProjection({
+            rootDir: root,
+            projectionPath: path.join(root, ".harness/cache/proxy-exit-observer.sqlite"),
+            eventStore: proxyEventReader,
+          });
         try {
+          projection.catchUp();
+          assert.ok(projection.readCut().watermark >= proxyHeadRevision);
           assert.equal(
             projection.readRuntimeSession(runtimeSessionId)?.outcome,
             null,
@@ -1209,6 +1214,21 @@ test("daemon ingress preserves executor-scoped task-bound runtime spawn", { time
     await allowFixtureRuntimeInstances(host, repoId, auth, [ingressDefinition.instanceId]);
     const spawnRpc = (payload: Record<string, unknown>) =>
       rpc(host, auth, "repo.agentRuntime.spawn", { repo: { repoId }, payload });
+    const readSyncedTaskSnapshot = (taskId: string, projectionName: string, minRevision: number) => {
+      const projection = makeTaskProjection({
+        rootDir: root,
+        projectionPath: path.join(parent, projectionName),
+        eventStore: makeTaskEventReader({ repoId, rootDir: root }),
+      });
+      try {
+        projection.catchUp();
+        const read = projection.read(taskId);
+        assert.ok(read.watermark >= minRevision);
+        return read.snapshot;
+      } finally {
+        projection.close();
+      }
+    };
     await t.test("server binds the dispatched RuntimeSession to the task execution", async () => {
       const taskId = "task-runtime-agent",
         executionId = "exec-runtime-agent";
@@ -1296,22 +1316,19 @@ test("daemon ingress preserves executor-scoped task-bound runtime spawn", { time
         },
         { taskId, executionId },
       );
-      const claimed = makeTaskProjection({
-        rootDir: root,
-        eventStore: makeTaskEventReader({ repoId, rootDir: root }),
+      const claimedSnapshot = readSyncedTaskSnapshot(
+        taskId,
+        "claimed-runtime-projection.sqlite",
+        bound.workspaceRevision,
+      );
+      assert.deepEqual(claimedSnapshot.lease?.actor.executor, {
+        kind: "agent",
+        id: `runtime-session:${receipt.runtimeSessionId}`,
       });
-      try {
-        assert.deepEqual(claimed.read(taskId).snapshot.lease?.actor.executor, {
-          kind: "agent",
-          id: `runtime-session:${receipt.runtimeSessionId}`,
-        });
-        assert.deepEqual(claimed.read(taskId).snapshot.executions[0]?.actor.executor, {
-          kind: "agent",
-          id: `runtime-session:${receipt.runtimeSessionId}`,
-        });
-      } finally {
-        claimed.close();
-      }
+      assert.deepEqual(claimedSnapshot.executions[0]?.actor.executor, {
+        kind: "agent",
+        id: `runtime-session:${receipt.runtimeSessionId}`,
+      });
       const session = await waitForArrival(async () => {
         const overview = await host.read(repoId, "repo.agentRuntime.overview", {}, auth),
           projected = overview.sessions.find((candidate) => candidate.runtimeSessionId === receipt.runtimeSessionId);
@@ -1564,26 +1581,17 @@ test("daemon ingress preserves executor-scoped task-bound runtime spawn", { time
       assert.match(String(concurrent.rejectionExplanation), new RegExp(String(receipt.runtimeSessionId), "u"));
       assert.equal(launchCount, launchesAfterFirst, "the rejected dispatch must not launch a provider");
       assert.equal(unrelated, undefined);
-      const projection = makeTaskProjection({
-        rootDir: root,
-        eventStore: makeTaskEventReader({ repoId, rootDir: root }),
-      });
-      try {
-        assert.equal(
-          projection
-            .read(taskId)
-            .snapshot.decisionRelations.some(
-              (relation) =>
-                relation.sourceRef === `runtime-session/${receipt.runtimeSessionId}` &&
-                relation.targetRef === `task/${taskId}` &&
-                relation.relationType === "executes" &&
-                relation.state === "active",
-            ),
-          true,
-        );
-      } finally {
-        projection.close();
-      }
+      const snapshot = readSyncedTaskSnapshot(taskId, "dispatcher-handoff-projection.sqlite", bound.workspaceRevision);
+      assert.equal(
+        snapshot.decisionRelations.some(
+          (relation) =>
+            relation.sourceRef === `runtime-session/${receipt.runtimeSessionId}` &&
+            relation.targetRef === `task/${taskId}` &&
+            relation.relationType === "executes" &&
+            relation.state === "active",
+        ),
+        true,
+      );
     });
     await t.test("a lagging task identity projection rejects without scanning canonical batches", () => {
       let existsReads = 0;
@@ -1742,18 +1750,11 @@ test("daemon ingress preserves executor-scoped task-bound runtime spawn", { time
         },
         { taskId, executionId },
       );
-      const projected = makeTaskProjection({
-        rootDir: root,
-        eventStore: makeTaskEventReader({ repoId, rootDir: root }),
+      const snapshot = readSyncedTaskSnapshot(taskId, "bare-person-lease-projection.sqlite", bound.workspaceRevision);
+      assert.deepEqual(snapshot.lease?.actor.executor, {
+        kind: "agent",
+        id: `runtime-session:${receipt.runtimeSessionId}`,
       });
-      try {
-        assert.deepEqual(projected.read(taskId).snapshot.lease?.actor.executor, {
-          kind: "agent",
-          id: `runtime-session:${receipt.runtimeSessionId}`,
-        });
-      } finally {
-        projected.close();
-      }
     });
     await t.test(
       "unknown bogusField on repo.agentRuntime.spawn fails closed with unknown_field / invalid_runtime_spawn",
