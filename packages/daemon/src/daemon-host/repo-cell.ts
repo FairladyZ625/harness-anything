@@ -474,6 +474,9 @@ export async function initializeRepoCell(context: RepoCellCoreInput): Promise<Re
 /** The worker binds the host-owned slot to every exclusive turn, including later publications. */
 type RepoCellWriteSlot = <T>(work: () => T | PromiseLike<T>) => Promise<T>;
 const writeSlotContext = new AsyncLocalStorage<{ slot: RepoCellWriteSlot; queued?: () => void }>();
+export function currentRepoCellWriteSlot(): RepoCellWriteSlot | undefined {
+  return writeSlotContext.getStore()?.slot;
+}
 export function withRepoCellWriteSlot<T>(
   slot: RepoCellWriteSlot,
   operation: () => Promise<T>,
@@ -490,6 +493,7 @@ export function chainRepoCellWrite<T>(
     readonly label: RepoCellWriteQueueLabel;
     readonly observation?: RepoCellQueueObservation;
     readonly onDequeued?: () => void;
+    readonly writeSlot?: <U>(work: () => U | PromiseLike<U>) => Promise<U>;
   },
 ): Promise<T> {
   const entry: RepoCellWriteQueueEntry | null =
@@ -502,8 +506,8 @@ export function chainRepoCellWrite<T>(
   // One event-loop turn between serialized writes, so timers and I/O are not starved by a write backlog.
   const turn = tail.then(() => new Promise<void>((resolve) => setImmediate(resolve)));
   const context = writeSlotContext.getStore();
-  context?.queued?.();
-  const writeSlot: RepoCellWriteSlot = context?.slot ?? (async (work) => await work());
+  if (options?.writeSlot === undefined || options.writeSlot === context?.slot) context?.queued?.();
+  const writeSlot: RepoCellWriteSlot = options?.writeSlot ?? context?.slot ?? (async (work) => await work());
   let turnActive = true;
   return turn
     .then(() => {

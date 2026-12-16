@@ -54,7 +54,7 @@ import {
   fatalCellError,
   unavailableRuntimeInstanceStore,
 } from "./repo-cell-errors.ts";
-import { chainRepoCellWrite, initializeRepoCell } from "./repo-cell.ts";
+import { chainRepoCellWrite, currentRepoCellWriteSlot, initializeRepoCell } from "./repo-cell.ts";
 import { acquireWorkspaceLock, causeClassOf, latchReprobeThrottleMs } from "./repo-cell-lock.ts";
 import { operationId } from "./repo-cell-proof.ts";
 import { makeScheduleActionRuntime, settleScheduledRuntime } from "./schedule-action-runtime.ts";
@@ -336,6 +336,9 @@ export async function openRepoWriterCell(
   writeQueue.exitRecovery = recoveryWork.enterWriteTurn;
   const detachAsyncContext = <T>(work: () => T): T =>
     recoveryWork.queued(() => writePortExternalObservation.exitWritePort(work));
+  // Capture the repository's own background write slot at open time so async callbacks from
+  // shared workers or timers never inherit another cell's closed slot or an unrelated RPC requestId.
+  const cellWriteSlot = currentRepoCellWriteSlot();
   const schedule = (work: () => void | Promise<void>, binding?: RuntimeAttemptTerminal["binding"]): Promise<void> => {
     const releaseAuthorization = binding?.retainAuthorization?.();
     queueDepth += 1;
@@ -352,6 +355,7 @@ export async function openRepoWriterCell(
       {
         queue: writeQueue,
         label: { command: "runtime-settlement", requestId: null },
+        writeSlot: cellWriteSlot,
         onDequeued: () => {
           queueDepth -= 1;
           input.onQueueDepthChange?.(queueDepth);

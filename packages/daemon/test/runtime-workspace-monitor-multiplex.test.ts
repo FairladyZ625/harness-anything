@@ -1,5 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs, { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -356,3 +357,33 @@ syncBuiltinESMExports();
     }
   },
 );
+
+test("shared workspace monitor isolates AsyncLocalStorage contexts across concurrent monitors", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-workspace-monitor-als-")),
+    dirA = path.join(parent, "a"),
+    dirB = path.join(parent, "b");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  const als = new AsyncLocalStorage<string>(),
+    observedB = Promise.withResolvers<string | undefined>();
+  const monitorA = als.run("repo-a", () => openRuntimeWorkspaceMonitor(dirA, dirA, () => undefined));
+  const monitorB = als.run("repo-b", () =>
+    openRuntimeWorkspaceMonitor(dirB, dirB, (record) => {
+      if (record.kind === "workspace_activity") observedB.resolve(als.getStore());
+    }),
+  );
+  try {
+    await withDeadline(Promise.all([monitorA.ready, monitorB.ready]), "monitors A and B ready");
+    // Close A while B remains open so A's creator context is dead if sharedHost leaked it.
+    await withDeadline(monitorA.close(), "monitor A closed");
+    writeFileSync(path.join(dirB, "activity.txt"), "ok");
+    assert.equal(
+      await withDeadline(observedB.promise, "monitor B activity after A close"),
+      "repo-b",
+      "shared monitor must invoke monitor B's callback in B's own AsyncLocalStorage context, never A's",
+    );
+  } finally {
+    await Promise.allSettled([monitorA.close(), monitorB.close()]);
+    removeTempRepository(parent);
+  }
+});
