@@ -78,7 +78,7 @@ export function stageLedgerBackup(input: {
   if (fileSystem.exists(backupDir)) throw new Error("backup directory must not already exist");
   const pass = copyPass(null),
     payloadRoot = path.join(backupDir, "payload");
-  fileSystem.mkdir(payloadRoot, { recursive: true });
+  ensureDirectory(payloadRoot, pass);
   try {
     copyLiveSources(resolveHarnessLayout(input.rootInput), payloadRoot, pass, input.fleetView);
   } catch (error) {
@@ -111,7 +111,7 @@ export function createLedgerBackup(input: {
     sqlitePath = sqliteLedgerPath(input.rootInput, generation),
     sqlitePresent = fileSystem.exists(sqlitePath),
     pass = copyPass(input.stage?.copied ?? null);
-  fileSystem.mkdir(payloadRoot, { recursive: true });
+  ensureDirectory(payloadRoot, pass);
   try {
     copyLiveSources(layout, payloadRoot, pass, input.fleetView);
     const removedFiles = removeVanishedStagedEntries(layout.rootDir, payloadRoot, pass);
@@ -220,7 +220,7 @@ function materializeVerifiedBackup(
   const payloadRoot = path.join(backupDir, "payload");
   if (!alreadyVerified) verifyManifest(payloadRoot, manifest);
   materializePayloadTree(payloadRoot, destinationRoot);
-  verifyManifest(destinationRoot, manifest);
+  verifyManifest(destinationRoot, manifest, alreadyVerified ? payloadRoot : undefined);
 }
 
 function materializePayloadTree(payloadRoot: string, destinationRoot: string): void {
@@ -347,12 +347,25 @@ function workingTreeSources(authoredRoot: string): readonly string[] {
 interface CopyPass {
   readonly previous: ReadonlyMap<string, string> | null;
   readonly seen: Map<string, string>;
+  readonly createdDirs: Set<string>;
   readonly cloneState: SyncCloneSessionState;
   copiedFiles: number;
 }
 
 function copyPass(previous: ReadonlyMap<string, string> | null): CopyPass {
-  return { previous, seen: new Map(), cloneState: createSyncCloneSessionState(), copiedFiles: 0 };
+  return {
+    previous,
+    seen: new Map(),
+    createdDirs: new Set(),
+    cloneState: createSyncCloneSessionState(),
+    copiedFiles: 0,
+  };
+}
+
+function ensureDirectory(directory: string, pass: CopyPass): void {
+  if (pass.createdDirs.has(directory)) return;
+  fileSystem.mkdir(directory, { recursive: true });
+  pass.createdDirs.add(directory);
 }
 
 function copyLiveSources(
@@ -458,8 +471,9 @@ function copyVanishingTree(
     }
     // A staged directory replaced by a file at the same path must leave the payload first.
     if (staged === "dir") fileSystem.remove(destination);
-    fileSystem.mkdir(path.dirname(destination), { recursive: true });
+    ensureDirectory(path.dirname(destination), pass);
     try {
+      let recordedSignature = signature;
       if (stat.isSymbolicLink()) {
         // Single-entry cpSync lstats through a dangling link and fails, so a link is
         // recreated from its target; an existing destination is replaced like cpSync's
@@ -467,15 +481,28 @@ function copyVanishingTree(
         if (fileSystem.exists(destination)) fileSystem.remove(destination);
         fileSystem.symlink(fileSystem.readLink(source), destination);
       } else {
-        cloneFileWithHardlinkPreferenceSync(source, destination, portable(source), {
+        const cloned = cloneFileWithHardlinkPreferenceSync(source, destination, portable(source), {
           session: pass.cloneState,
           linkSync: localRuntimeStateFileSystem.linkExclusive,
           unlinkSync: localRuntimeStateFileSystem.remove,
           copyFileSync: (from, to, mode) => fileSystem.copy(from, to, mode === undefined ? undefined : { mode }),
           ficloneMode: fileSystem.cloneMode,
         });
+        if (cloned.method === "hardlink") {
+          // Creating a hard link increments nlink and updates the shared inode's ctime on POSIX.
+          // Refresh the recorded signature only if identity, size, and mtime still match the
+          // linked inode so a subsequent staged cut does not treat our own hard link as a write.
+          const postLinkStat = fileSystem.lstat(source, { throwIfNoEntry: false });
+          if (
+            postLinkStat !== undefined &&
+            postLinkStat.ino === stat.ino &&
+            postLinkStat.size === stat.size &&
+            postLinkStat.mtimeMs === stat.mtimeMs
+          )
+            recordedSignature = sourceSignature(postLinkStat);
+        }
       }
-      pass.seen.set(source, signature);
+      pass.seen.set(source, recordedSignature);
       pass.copiedFiles += 1;
       return true;
     } catch (error) {
@@ -493,7 +520,8 @@ function copyVanishingTree(
   const staged = pass.previous?.get(source);
   // A staged file replaced by a directory at the same path must leave the payload first.
   if (staged !== undefined && staged !== "dir") fileSystem.remove(destination);
-  if (staged !== "dir") fileSystem.mkdir(destination, { recursive: true });
+  if (staged === "dir") pass.createdDirs.add(destination);
+  else ensureDirectory(destination, pass);
   pass.seen.set(source, "dir");
   for (const name of names) copyVanishingTree(path.join(source, name), path.join(destination, name), keep, pass);
   return true;
@@ -624,17 +652,43 @@ function validRegistration(value: unknown): value is LedgerBackupRegistrationV1 
   );
 }
 
-function verifyManifest(root: string, manifest: LedgerBackupManifestV1): void {
+function verifyManifest(root: string, manifest: LedgerBackupManifestV1, verifiedPayloadRoot?: string): void {
   const actual = inventory(root).map((file) => portable(path.relative(root, file)));
   if (JSON.stringify(actual) !== JSON.stringify(manifest.files.map(({ path: file }) => file)))
     throw new Error("backup file inventory differs from manifest");
   for (const entry of manifest.files) {
-    const actual = entryDigest(path.join(root, entry.path));
+    const targetPath = path.join(root, entry.path);
+    if (
+      verifiedPayloadRoot !== undefined &&
+      entry.method === "copy" &&
+      sameVerifiedInode(targetPath, path.join(verifiedPayloadRoot, entry.path), entry.size)
+    )
+      continue;
+    const actual = entryDigest(targetPath);
     if (actual.size !== entry.size || actual.sha256 !== entry.backupSha256)
       throw new Error(`backup file digest differs: ${entry.path}`);
   }
   for (const database of manifest.files.filter(({ method }) => method === "vacuum-into"))
     inspectSqlite(path.join(root, database.path));
+}
+
+function sameVerifiedInode(targetPath: string, verifiedPayloadPath: string, expectedSize: number): boolean {
+  const dstStat = fileSystem.lstat(targetPath, { throwIfNoEntry: false });
+  const srcStat = fileSystem.lstat(verifiedPayloadPath, { throwIfNoEntry: false });
+  return (
+    dstStat !== undefined &&
+    srcStat !== undefined &&
+    !dstStat.isSymbolicLink() &&
+    !srcStat.isSymbolicLink() &&
+    dstStat.isFile() &&
+    srcStat.isFile() &&
+    Number.isFinite(dstStat.ino) &&
+    dstStat.ino > 0 &&
+    dstStat.dev === srcStat.dev &&
+    dstStat.ino === srcStat.ino &&
+    dstStat.size === expectedSize &&
+    srcStat.size === expectedSize
+  );
 }
 
 // Symbolic links are backed up as links: the manifest records the link target, never the

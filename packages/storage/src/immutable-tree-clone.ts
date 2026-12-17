@@ -9,14 +9,24 @@ import { localImmutableCloneFileSystem } from "./durable-file.ts";
 export const IMMUTABLE_CAS_OBJECT_PATH_PATTERN = /^(?:.*\/)?objects\/sha256\/[0-9a-f]{2}\/[0-9a-f]{62}$/u;
 
 /**
+ * Strict whitelist for immutable content-addressed Git objects:
+ * - loose objects: `.git/objects/<2-hex>/<38-hex>` (SHA-1) or `.git/objects/<2-hex>/<62-hex>` (SHA-256)
+ * - packfiles & companion indexes: `.git/objects/pack/pack-<40|64-hex>.{pack,idx,rev,bitmap}`
+ */
+const IMMUTABLE_GIT_OBJECT_PATH_PATTERN =
+  /(?:^|\/)\.git\/objects\/(?:[0-9a-f]{2}\/(?:[0-9a-f]{38}|[0-9a-f]{62})|pack\/pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx|rev|bitmap))$/u;
+
+/**
  * Explicit denylist for mutable storage files (SQLite databases, WAL/SHM sidecars, JSON metadata,
- * lockfiles). Even if a caller passes a mixed directory or mislabeled path, these files MUST NEVER
- * be hard-linked.
+ * lockfiles, temp files, and mutable Git metadata). Even if a caller passes a mixed directory or
+ * mislabeled path, these files MUST NEVER be hard-linked.
  */
 const MUTABLE_FILE_DENYLIST_PATTERN =
-  /(?:^|\/)(?:[^/]+\.(?:sqlite|sqlite-wal|sqlite-shm|sqlite-journal|db|db-wal|db-shm|json|lock))$/iu;
+  /(?:^|\/)(?:[^/]+\.(?:sqlite|sqlite-wal|sqlite-shm|sqlite-journal|db|db-wal|db-shm|json|lock|tmp)|\.git\/(?:HEAD|index|config|packed-refs|(?:refs|logs)\/.*|objects\/(?:info\/.*|pack\/(?:multi-pack-index|tmp_[^/]*))))$/iu;
 
 const OBJECTS_SHA256_ROOT_SUFFIX = /(?:^|\/)objects\/sha256$/u;
+const GIT_OBJECTS_ROOT_SUFFIX = /(?:^|\/)\.git\/objects$/u;
+const GIT_DIR_ROOT_SUFFIX = /(?:^|\/)\.git$/u;
 const DEFAULT_CLONE_WORKERS = 24;
 const MAX_CLONE_WORKERS = 64;
 const REFS_PROBE_WAIT_MS = 3_000;
@@ -197,8 +207,11 @@ export function isMutableFilePath(relativePath: string): boolean {
 }
 
 /**
- * Fail-closed check for immutable content-addressed object paths (`objects/sha256/<2>/<62>`).
- * Rejects mutable extensions, path traversal, and any non-SHA-256 layout.
+ * Fail-closed check for immutable content-addressed object paths:
+ * - SHA-256 CAS objects (`objects/sha256/<2>/<62>`)
+ * - Immutable Git loose objects and packfiles (`.git/objects/<2>/<38|62>`,
+ *   `.git/objects/pack/pack-<40|64>.{pack,idx,rev,bitmap}`)
+ * Rejects mutable extensions, mutable `.git/` files, path traversal, and any unknown layout.
  */
 export function isImmutableCasObjectPath(relativePath: string): boolean {
   const normalized = normalizeRelativePath(relativePath);
@@ -206,7 +219,7 @@ export function isImmutableCasObjectPath(relativePath: string): boolean {
     normalized.length > 0 &&
     !hasPathTraversal(normalized) &&
     !MUTABLE_FILE_DENYLIST_PATTERN.test(normalized) &&
-    IMMUTABLE_CAS_OBJECT_PATH_PATTERN.test(normalized)
+    (IMMUTABLE_CAS_OBJECT_PATH_PATTERN.test(normalized) || IMMUTABLE_GIT_OBJECT_PATH_PATTERN.test(normalized))
   );
 }
 
@@ -214,6 +227,8 @@ function casCandidatePath(sourceRoot: string, relativePath: string): string {
   const normalizedRoot = sourceRoot.replaceAll("\\", "/").replace(/\/+$/u, "");
   const normalizedRel = normalizeRelativePath(relativePath);
   if (OBJECTS_SHA256_ROOT_SUFFIX.test(normalizedRoot)) return `objects/sha256/${normalizedRel}`;
+  if (GIT_OBJECTS_ROOT_SUFFIX.test(normalizedRoot)) return `.git/objects/${normalizedRel}`;
+  if (GIT_DIR_ROOT_SUFFIX.test(normalizedRoot)) return `.git/${normalizedRel}`;
   return normalizedRel;
 }
 
