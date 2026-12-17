@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { describe } from "node:test";
 import { pathToFileURL } from "node:url";
-import { sha256Text } from "@harness-anything/kernel";
+import { consumeKnownError, sha256Text } from "@harness-anything/kernel";
 import { makeTaskEventReader, makeTaskProjection } from "@harness-anything/storage";
 import { waitForArrival, watchDirectoryArrival, watchFileArrival } from "../../../tools/fixtures/event-arrival.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -1653,6 +1653,7 @@ describe("runtime-explicit-stop-start-adoption", () => {
       };
       // CLI service startup deliberately resolves the built bin. Start source entries explicitly so
       // each process resolves its own immutable test build stamp instead of the runner's dist marker.
+      const daemonChildren: ReturnType<typeof spawn>[] = [];
       const start = async (buildCommit: string) => {
         const child = spawn(
           process.execPath,
@@ -1670,6 +1671,7 @@ describe("runtime-explicit-stop-start-adoption", () => {
             stdio: "ignore",
           },
         );
+        daemonChildren.push(child);
         return waitFor(() => {
           assert.equal(child.exitCode, null, "source daemon exited during startup");
           const status = cliMaybe(repo, env, ["daemon", "status"]).receipt;
@@ -1677,6 +1679,20 @@ describe("runtime-explicit-stop-start-adoption", () => {
         });
       };
       let dispatchId = "";
+      let runtimeSessionId = "";
+      let workerPid: number | null = null;
+      const readStartedWorkerPid = (): number | null => {
+        if (!dispatchId) return null;
+        try {
+          const record = readDispatchStream(repo, dispatchId)?.records.find(
+            (entry) => entry.kind === "process_started",
+          );
+          return typeof record?.pid === "number" && Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null;
+        } catch (error) {
+          consumeKnownError(error);
+          return null;
+        }
+      };
       try {
         await start("release-A");
         cli(repo, env, ["init", "--repo-id", repoId, "--person-id", "owner", "--display-name", "Owner"]);
@@ -1713,25 +1729,20 @@ describe("runtime-explicit-stop-start-adoption", () => {
         ]);
         writeFileSync(path.join(repo, "session-plan.md"), realizedTaskPlan("Adopted worker write"));
         const spawned = cli(repo, env, [
-            "runtime",
-            "run",
-            "stop-start-runtime",
-            "--prompt",
-            "hold across stop start",
-            "--detach",
-          ]),
-          runtimeSessionId = String(spawned.runtimeSessionId);
+          "runtime",
+          "run",
+          "stop-start-runtime",
+          "--prompt",
+          "hold across stop start",
+          "--detach",
+        ]);
+        runtimeSessionId = String(spawned.runtimeSessionId);
         dispatchId = String(spawned.dispatchId);
         const initial = await waitFor(() => {
           const status = cliMaybe(repo, env, ["runtime", "status", runtimeSessionId]).receipt;
           return status.session?.liveness === "live" ? status : null;
         });
-        const workerPid = await waitFor(() => {
-          const record = readDispatchStream(repo, dispatchId)?.records.find(
-            (entry) => entry.kind === "process_started",
-          );
-          return Number.isInteger(record?.pid) ? record.pid : null;
-        });
+        workerPid = await waitFor(readStartedWorkerPid);
         const samples: Array<{ at: string; alive: boolean }> = [],
           stopAt = new Date().toISOString(),
           stop = cli(repo, env, ["daemon", "stop"]),
@@ -1783,8 +1794,43 @@ describe("runtime-explicit-stop-start-adoption", () => {
         );
         assert.equal(daemonProcessAlive(workerPid), false, "worker-host must exit after adopted runtime cancellation");
       } finally {
+        workerPid ??= readStartedWorkerPid();
+        if (
+          runtimeSessionId &&
+          (workerPid === null || daemonProcessAlive(process.platform === "win32" ? workerPid : -workerPid))
+        ) {
+          try {
+            cliMaybe(repo, env, ["runtime", "cancel", runtimeSessionId]);
+          } catch (error) {
+            consumeKnownError(error);
+          }
+        }
         rmSync(release, { force: true });
-        cliMaybe(repo, env, ["daemon", "stop", "--force"]);
+        try {
+          cliMaybe(repo, env, ["daemon", "stop", "--force"]);
+        } catch (error) {
+          consumeKnownError(error);
+        }
+        for (const child of daemonChildren) {
+          if (child.exitCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch (error) {
+              consumeKnownError(error);
+            }
+          }
+        }
+        workerPid ??= readStartedWorkerPid();
+        if (workerPid !== null) {
+          const workerTarget = process.platform === "win32" ? workerPid : -workerPid;
+          if (daemonProcessAlive(workerTarget)) {
+            try {
+              process.kill(workerTarget, "SIGKILL");
+            } catch (error) {
+              consumeKnownError(error);
+            }
+          }
+        }
         removeTempRepository(scratch);
       }
     },
