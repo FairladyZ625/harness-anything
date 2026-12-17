@@ -57,7 +57,22 @@ interface TransactionWork {
   readSnapshot?: object;
 }
 const committedWork = new WeakMap<PoolClient, TransactionWork | undefined>();
+const poolStatementTimeouts = new WeakMap<Pool, string>();
+const clientStatementTimeouts = new WeakMap<PoolClient, string>();
 const commitGuard = new AsyncLocalStorage<() => Promise<void>>();
+
+function normalizeStatementTimeoutMs(value: unknown): string | undefined {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? String(Math.ceil(value)) : undefined;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length === 0) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? String(Math.ceil(parsed)) : undefined;
+  }
+  return undefined;
+}
 
 /** Identity of the immutable snapshot shared by the owner and its savepoint readers. */
 export function postgresReadSnapshot(client: PoolClient): object | undefined {
@@ -92,8 +107,22 @@ export function borrowPostgresCommitWork(client: PoolClient, owner: PoolClient):
   return client;
 }
 
+/**
+ * Create a pg Pool without forwarding `statement_timeout` in the startup packet
+ * (PgBouncer transaction-pool compatible); positive finite timeouts are enforced
+ * transaction-locally inside `withPostgresTransaction`.
+ */
 export function createPostgresPool(connectionString: string, options: Omit<PoolConfig, "connectionString"> = {}): Pool {
-  return new Pool({ ...options, connectionString });
+  const { statement_timeout, ...poolOptions } = options;
+  const pool = new Pool({ ...poolOptions, connectionString });
+  const timeoutMs = normalizeStatementTimeoutMs(statement_timeout);
+  if (timeoutMs !== undefined) {
+    poolStatementTimeouts.set(pool, timeoutMs);
+    pool.on("connect", (client) => {
+      clientStatementTimeouts.set(client, timeoutMs);
+    });
+  }
+  return pool;
 }
 
 /**
@@ -146,14 +175,18 @@ export async function withPostgresTransaction<T>(
     // Borrowed readers inherit the physical owner's transaction-local settings.
     // A changed scope must still be installed inside its restoring savepoint.
     const outer = inherited?.claims;
-    if (
-      claims &&
+    const shouldSetClaims =
+      claims !== undefined &&
       (!outer ||
         outer.tenantId !== claims.tenantId ||
         outer.projectId !== claims.projectId ||
-        outer.policyEpoch !== claims.policyEpoch)
-    )
-      await setPostgresClaims(client, claims);
+        outer.policyEpoch !== claims.policyEpoch);
+    const statementTimeout = inherited
+      ? undefined
+      : (poolStatementTimeouts.get(pool) ?? clientStatementTimeouts.get(client));
+    if (shouldSetClaims) await setPostgresClaims(client, claims, statementTimeout);
+    else if (statementTimeout !== undefined)
+      await client.query("SELECT set_config('statement_timeout', $1, true)", [statementTimeout]);
     let result: T;
     try {
       result = await operation(client);
@@ -202,9 +235,28 @@ export async function withPostgresTransaction<T>(
   }
 }
 
-async function setPostgresClaims(client: PoolClient, claims: PostgresScopeClaims): Promise<void> {
+async function setPostgresClaims(
+  client: PoolClient,
+  claims: PostgresScopeClaims,
+  statementTimeout?: string,
+): Promise<void> {
   assertPostgresClaims(claims);
   const names = POSTGRES_SCOPE_SCHEMA_CONTRACT.claims;
+  if (statementTimeout !== undefined) {
+    await client.query(
+      "SELECT set_config($1, $2, true), set_config($3, $4, true), set_config($5, $6, true), set_config('statement_timeout', $7, true)",
+      [
+        names.tenantId,
+        claims.tenantId,
+        names.projectId,
+        claims.projectId,
+        names.policyEpoch,
+        String(claims.policyEpoch),
+        statementTimeout,
+      ],
+    );
+    return;
+  }
   await client.query("SELECT set_config($1, $2, true), set_config($3, $4, true), set_config($5, $6, true)", [
     names.tenantId,
     claims.tenantId,

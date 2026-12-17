@@ -345,7 +345,6 @@ export async function openRepoCellProxy(
           if (!fleetPool) {
             fleetPool = createPostgresPool(storage.connectionString, {
               max: REPO_READ_WORKERS,
-              statement_timeout: timeout,
               connectionTimeoutMillis: timeout,
             });
             fleetPool.on("error", consumeKnownError);
