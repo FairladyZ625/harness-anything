@@ -1095,7 +1095,7 @@ test(
       await successorStart?.catch((error: unknown) => consumeKnownError(error));
       await replacement?.stop();
       for (const cell of cells) await cell.close().catch((error: unknown) => consumeKnownError(error));
-      rmSync(release, { force: true });
+      stopDetachedProvider(release, providerPidFile);
       removeTempRepository(parent);
     }
   },
@@ -1317,7 +1317,7 @@ test(
       await successorStart?.catch((error: unknown) => consumeKnownError(error));
       await replacement?.stop();
       for (const cell of cells) await cell.close().catch((error: unknown) => consumeKnownError(error));
-      rmSync(release, { force: true });
+      stopDetachedProvider(release, providerPidFile);
       removeTempRepository(parent);
     }
   },
@@ -1569,7 +1569,7 @@ test(
       await successorStart?.catch((error: unknown) => consumeKnownError(error));
       await replacement?.stop();
       for (const cell of cells) await cell.close().catch((error: unknown) => consumeKnownError(error));
-      rmSync(release, { force: true });
+      stopDetachedProvider(release, providerPidFile);
       removeTempRepository(parent);
     }
   },
@@ -1878,6 +1878,18 @@ async function waitForQueuedTaskCreate(
 
 async function eventuallyValue<T>(read: () => T | null): Promise<T> {
   return waitForDurableValue(read);
+}
+
+function stopDetachedProvider(releasePath: string, pidFile: string): void {
+  if (existsSync(pidFile)) {
+    try {
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+    } catch (error) {
+      consumeKnownError(error);
+    }
+  }
+  rmSync(releasePath, { force: true });
 }
 
 function eventLoopTurn(): Promise<void> {

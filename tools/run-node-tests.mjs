@@ -42,6 +42,7 @@ const inheritedTaskStart = Number(process.env.HA_TASK_STARTED_AT_EPOCH_MS),
   taskStartedAt = Number.isFinite(inheritedTaskStart) && inheritedTaskStart > 0 ? inheritedTaskStart : Date.now(),
   wallClock = createWallClockReceipt(undefined, undefined, taskStartedAt);
 const DEFAULT_TEST_FILE_TIMEOUT_MS = 900_000;
+const DEFAULT_STDIO_CLOSE_GRACE_MS = 2_000;
 const PROCESS_TREE_KILL_GRACE_MS = 1_000;
 const CONCURRENCY_DISABLED = 0;
 const fastContractTestFileWeightsMs = Object.freeze(
@@ -201,6 +202,10 @@ const defaultFileTimeoutMs = positiveIntegerOrDefault(
   process.env.HARNESS_TEST_FILE_TIMEOUT_MS,
   DEFAULT_TEST_FILE_TIMEOUT_MS,
 );
+const stdioCloseGraceMs = positiveIntegerOrDefault(
+  process.env.HARNESS_TEST_STDIO_CLOSE_GRACE_MS,
+  DEFAULT_STDIO_CLOSE_GRACE_MS,
+);
 const explicitTestTimeoutEnv = positiveIntegerOrDefault(process.env.HARNESS_TEST_FILE_TIMEOUT_MS, 0) > 0;
 // An unbounded marker only counts in a dispatched stress run; every GitHub CI job keeps the default
 // watchdog for it (repository owner ruling of 2026-09-11: the exemption never enters per-PR CI).
@@ -284,6 +289,7 @@ const openTestsByFile = new Map();
 const failuresByFile = new Map();
 let timedOutFiles = [];
 let termination = Promise.resolve();
+let onWatchdogTermination = () => {};
 const activeFiles = new Map();
 const startedFiles = new Set();
 const completedFiles = new Set();
@@ -306,6 +312,7 @@ const watchdog =
             `[node-test-watchdog] test file exceeded timeout: ${overdue.map(stalledFileReport).join(", ")}`,
           );
           termination = terminateProcessTree(child);
+          onWatchdogTermination();
         },
         Math.min(1_000, Math.max(25, Math.floor(fileTimeoutMs / 4))),
       );
@@ -323,10 +330,19 @@ child.stderr.on("data", (chunk) => {
 
 const exitCode = await new Promise((resolveRun) => {
   let settled = false;
+  let stdioCloseTimer = null;
+  let stdioCloseFallbackArmed = false;
+  let childExited = false;
+  let childExitCode = null;
+  let childExitSignal = null;
   const finish = (code) => {
     if (settled) return;
     settled = true;
     if (watchdog !== null) clearInterval(watchdog);
+    if (stdioCloseTimer !== null) {
+      clearTimeout(stdioCloseTimer);
+      stdioCloseTimer = null;
+    }
     removeSignalForwarding();
     void termination.then(() => {
       refreshActivity();
@@ -335,16 +351,55 @@ const exitCode = await new Promise((resolveRun) => {
       resolveRun(code);
     });
   };
+  const armStdioCloseFallback = () => {
+    if (settled || stdioCloseFallbackArmed) return;
+    stdioCloseFallbackArmed = true;
+    void termination.then(() => {
+      if (settled) return;
+      stdioCloseTimer = setTimeout(() => {
+        stdioCloseTimer = null;
+        if (settled) return;
+        const openStreams = [
+          child.stdout && !child.stdout.destroyed && !child.stdout.readableEnded ? "stdout" : null,
+          child.stderr && !child.stderr.destroyed && !child.stderr.readableEnded ? "stderr" : null,
+        ].filter(Boolean);
+        if (childExitSignal !== null && timedOutFiles.length === 0) {
+          console.error(`node --test terminated by signal ${childExitSignal}`);
+        }
+        const exitDetail = childExited
+          ? childExitSignal !== null
+            ? `exited with signal ${childExitSignal}`
+            : `exited with code ${childExitCode ?? "unknown"}`
+          : "did not close after watchdog termination";
+        console.error(
+          `[node-test-runner] child process ${child.pid ?? "unknown"} ${exitDetail}, but stdio ` +
+            `${openStreams.length > 0 ? openStreams.join("/") : "pipes"} remained open after ${stdioCloseGraceMs}ms ` +
+            "(likely held by a detached descendant); destroying child stdio pipes to prevent runner hang.",
+        );
+        finish(timedOutFiles.length > 0 || childExitSignal !== null ? 1 : (childExitCode ?? 1));
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.unref();
+      }, stdioCloseGraceMs);
+      stdioCloseTimer.unref();
+    });
+  };
+  onWatchdogTermination = armStdioCloseFallback;
   child.once("error", (error) => {
     console.error(error.message);
     finish(1);
   });
-  child.once("exit", () => {
+  child.once("exit", (code, signal) => {
+    childExited = true;
+    childExitCode = code;
+    childExitSignal = signal;
     if (watchdog !== null) clearInterval(watchdog);
     // Descendants can keep the host's pipes open, so close cannot initiate cleanup.
     if (process.platform !== "win32" && timedOutFiles.length === 0) termination = terminateProcessTree(child);
+    armStdioCloseFallback();
   });
   child.once("close", (code, signal) => {
+    if (settled) return;
     if (signal !== null && timedOutFiles.length === 0) console.error(`node --test terminated by signal ${signal}`);
     finish(timedOutFiles.length > 0 || signal !== null ? 1 : (code ?? 1));
   });

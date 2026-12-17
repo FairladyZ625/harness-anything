@@ -65,7 +65,6 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
         undefined,
         scenario !== "planned",
       );
-    t.after(() => fixture.close());
     await registerFixtureRuntimeInstance(fixture.host, fixture.subject.repoId, localAuthFixture(), codexInstance);
     const { repoId, taskId } = fixture.subject,
       // The Agent is installed at the center only; the edge has no ledger and reads it from its mirrored view.
@@ -331,7 +330,9 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      fixture.track(() => child.kill());
+      fixture.track(() => {
+        if (child.exitCode === null) child.kill("SIGKILL");
+      });
       let stdout = "",
         stderr = "";
       child.stdout.on("data", (chunk) => {

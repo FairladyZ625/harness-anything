@@ -56,7 +56,6 @@ function reclaimer() {
 describe("fleet-transport-scale", () => {
   test("production Fleet TLS entry sustains 3/10/32 Git-less edge processes across eight repos without duplicate writes", async (t) => {
     const fixture = await scaleFixture(t);
-    t.after(() => fixture.close());
     const center = await fixture.center();
     for (const count of [3, 10, 32]) {
       const clients = fixture.clients.splice(0, count),
@@ -359,11 +358,6 @@ describe("fleet-transport-scale", () => {
           commits: Number(git(repo.rootDir, "rev-list", "--count", "HEAD")),
         })),
       settleFollowers: (repoIds: readonly string[]) => settleFollowers(host, repoIds),
-      close: async () => {
-        await owned.reclaim();
-        await host.close();
-        removeTempRepository(root);
-      },
     };
   }
 
