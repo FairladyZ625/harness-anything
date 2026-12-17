@@ -1183,6 +1183,102 @@ test("createHotSetTracker matches longest hyphenated task prefix and preserves l
   assert.equal(result.hotCount, 5);
 });
 
+function measureHotSetObserveWork(
+  run: () => void,
+  largeMapMinSize: number,
+): {
+  readonly mapScanCalls: number;
+  readonly mapScanEntries: number;
+  readonly largeMapScanCalls: number;
+  readonly largeMapScanEntries: number;
+  readonly mapLookupCalls: number;
+  readonly stringStartsWithCalls: number;
+} {
+  let mapScanCalls = 0;
+  let mapScanEntries = 0;
+  let largeMapScanCalls = 0;
+  let largeMapScanEntries = 0;
+  let mapLookupCalls = 0;
+  let stringStartsWithCalls = 0;
+
+  const recordMapScan = (size: number) => {
+    mapScanCalls += 1;
+    mapScanEntries += size;
+    if (size >= largeMapMinSize) {
+      largeMapScanCalls += 1;
+      largeMapScanEntries += size;
+    }
+  };
+
+  const origKeys = Map.prototype.keys;
+  const origEntries = Map.prototype.entries;
+  const origValues = Map.prototype.values;
+  const origForEach = Map.prototype.forEach;
+  const origIterator = Map.prototype[Symbol.iterator];
+  const origHas = Map.prototype.has;
+  const origGet = Map.prototype.get;
+  const origStartsWith = String.prototype.startsWith;
+
+  Map.prototype.keys = function keys<K, V>(this: Map<K, V>) {
+    recordMapScan(this.size);
+    return origKeys.call(this) as MapIterator<K>;
+  };
+  Map.prototype.entries = function entries<K, V>(this: Map<K, V>) {
+    recordMapScan(this.size);
+    return origEntries.call(this) as MapIterator<[K, V]>;
+  };
+  Map.prototype.values = function values<K, V>(this: Map<K, V>) {
+    recordMapScan(this.size);
+    return origValues.call(this) as MapIterator<V>;
+  };
+  Map.prototype.forEach = function forEach<K, V>(
+    this: Map<K, V>,
+    callbackfn: (value: V, key: K, map: Map<K, V>) => void,
+    thisArg?: unknown,
+  ) {
+    recordMapScan(this.size);
+    return origForEach.call(this, callbackfn, thisArg);
+  };
+  Map.prototype[Symbol.iterator] = function iterator<K, V>(this: Map<K, V>) {
+    recordMapScan(this.size);
+    return origIterator.call(this) as MapIterator<[K, V]>;
+  };
+  Map.prototype.has = function has<K, V>(this: Map<K, V>, key: K) {
+    mapLookupCalls += 1;
+    return origHas.call(this, key);
+  };
+  Map.prototype.get = function get<K, V>(this: Map<K, V>, key: K) {
+    mapLookupCalls += 1;
+    return origGet.call(this, key) as V | undefined;
+  };
+  String.prototype.startsWith = function startsWith(this: string, searchString: string, position?: number) {
+    stringStartsWithCalls += 1;
+    return origStartsWith.call(this, searchString, position);
+  };
+
+  try {
+    run();
+  } finally {
+    Map.prototype.keys = origKeys;
+    Map.prototype.entries = origEntries;
+    Map.prototype.values = origValues;
+    Map.prototype.forEach = origForEach;
+    Map.prototype[Symbol.iterator] = origIterator;
+    Map.prototype.has = origHas;
+    Map.prototype.get = origGet;
+    String.prototype.startsWith = origStartsWith;
+  }
+
+  return {
+    mapScanCalls,
+    mapScanEntries,
+    largeMapScanCalls,
+    largeMapScanEntries,
+    mapLookupCalls,
+    stringStartsWithCalls,
+  };
+}
+
 test("createHotSetTracker scales linearly for 5,000 tasks and 20,000 hyphenated task-folder claims", (t) => {
   const tracker = createHotSetTracker();
   const taskCount = 5_000;
@@ -1262,6 +1358,60 @@ test("createHotSetTracker scales linearly for 5,000 tasks and 20,000 hyphenated 
     ],
   });
 
+  // Deterministic PR-active complexity gate (never skipped on pull_request / merge_group):
+  // Prove that observing 200 hyphenated task-folder claims against 5,000 known tasks performs
+  // zero full-map scans and O(dashes) lookups/prefix checks rather than O(E * T).
+  const probeClaimCount = 200;
+  const probeEvents: PersistedCanonicalEventV1[] = [];
+  for (let offset = 0; offset < probeClaimCount; offset += batchSize) {
+    const changes: Array<{
+      readonly path: string;
+      readonly sha256: string;
+      readonly size: number;
+      readonly policyId: string;
+    }> = [];
+    for (let j = 0; j < batchSize && offset + j < probeClaimCount; j += 1) {
+      const idx = offset + j;
+      const ownerIndex = overlapping.length + (idx % (taskCount - overlapping.length));
+      const hex = `f${idx.toString(16).padStart(63, "0")}`;
+      changes.push({
+        path: `tasks/task_scale_${ownerIndex}-probe-part-extra/artifacts/probe_${idx}.bin`,
+        sha256: hex,
+        size: 256,
+        policyId: RAW_ARTIFACT_POLICY_ID,
+      });
+    }
+    probeEvents.push(makeDocEvent({ repoId: "repo-scale", revision: ++revision, changes }));
+  }
+  const probeWork = measureHotSetObserveWork(() => {
+    for (const event of probeEvents) tracker.observeEvent(event);
+  }, taskCount);
+  t.diagnostic(
+    `hotset deterministic work (${taskCount} tasks, ${probeClaimCount} claims): largeMapScanCalls=${probeWork.largeMapScanCalls} largeMapScanEntries=${probeWork.largeMapScanEntries} mapScanEntries=${probeWork.mapScanEntries} mapLookups=${probeWork.mapLookupCalls} startsWith=${probeWork.stringStartsWithCalls}`,
+  );
+  assert.equal(
+    probeWork.largeMapScanCalls,
+    0,
+    `observeEvent must not linearly scan knownTaskIds (saw ${probeWork.largeMapScanEntries} entries across ${probeWork.largeMapScanCalls} scans of maps >= ${taskCount})`,
+  );
+  assert.ok(
+    probeWork.mapScanEntries <= probeClaimCount * 4,
+    `total Map scan entries must stay O(E) independent of ${taskCount} tasks (saw ${probeWork.mapScanEntries} for ${probeClaimCount} claims)`,
+  );
+  assert.ok(
+    probeWork.mapLookupCalls >= probeClaimCount * 3,
+    `expected O(dashes) Map lookups on ${probeClaimCount} claims, saw ${probeWork.mapLookupCalls}`,
+  );
+  assert.ok(
+    probeWork.mapLookupCalls <= probeClaimCount * 16,
+    `Map lookup count must stay O(dashes) independent of ${taskCount} tasks (saw ${probeWork.mapLookupCalls} for ${probeClaimCount} claims)`,
+  );
+  assert.ok(
+    probeWork.stringStartsWithCalls <= probeClaimCount * 4,
+    `String.startsWith count must stay O(1) per claim independent of ${taskCount} tasks (saw ${probeWork.stringStartsWithCalls} for ${probeClaimCount} claims)`,
+  );
+
+  // Uninstrumented wall-clock scale measurement for all 20,000 claims + finalize.
   const startedAt = performance.now();
   for (const event of docEvents) tracker.observeEvent(event);
   tracker.observeEvent(retireEvent);
@@ -1277,7 +1427,7 @@ test("createHotSetTracker scales linearly for 5,000 tasks and 20,000 hyphenated 
     false,
     true,
   );
-  assert.equal(result.entries.length, claimCount);
+  assert.equal(result.entries.length, claimCount + probeClaimCount);
   const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
   assert.equal(byHash.get(probeDone), "cold");
   assert.equal(byHash.get(probeActive), "hot");
