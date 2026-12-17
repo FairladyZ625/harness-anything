@@ -367,11 +367,21 @@ export const harnessClient = {
   async startResidentCeo(payload: RepoScope): Promise<ResidentCeoReceipt> {
     return readResidentCeoReceipt(await invoke("repo.residentCeo.start", payload));
   },
-  async stopResidentCeo(payload: RepoScope): Promise<ResidentCeoReceipt> {
+  async stopResidentCeo(
+    payload: RepoScope & { readonly delegationId?: string; readonly reason?: string },
+  ): Promise<ResidentCeoReceipt> {
     return readResidentCeoReceipt(await invoke("repo.residentCeo.stop", payload));
   },
-  async chatResidentCeo(payload: RepoScope & { readonly message: string }): Promise<ResidentCeoReceipt> {
+  async chatResidentCeo(
+    payload: RepoScope & { readonly message: string; readonly detach?: boolean },
+  ): Promise<ResidentCeoReceipt> {
     return readResidentCeoReceipt(await invoke("repo.residentCeo.chat", payload));
+  },
+  async cancelResidentCeoDelegation(
+    payload: RepoScope & { readonly delegationId: string; readonly reason?: string },
+  ): Promise<ResidentCeoReceipt> {
+    // Scoped stop is the interactive alias of delegation.cancel. The latter is CLI-only.
+    return harnessClient.stopResidentCeo(payload);
   },
   async getResidentCeoHistory(payload: ResidentCeoHistoryQuery): Promise<ResidentCeoHistoryReceipt> {
     return readResidentCeoHistoryReceipt(await invoke("repo.residentCeo.history", payload));

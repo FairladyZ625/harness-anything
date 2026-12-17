@@ -568,6 +568,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           idempotencyKey: payload.idempotencyKey,
           message,
           prompt: saved ? buildResidentCeoHumanChatPrompt(saved, message, external) : message,
+          ...(operation === "chat" && payload.detach === true ? { detach: true } : {}),
         },
         repoId,
       );

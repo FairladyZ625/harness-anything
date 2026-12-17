@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import remend from "remend";
+import { MarkdownDocument } from "../MarkdownDocument.tsx";
 import { consumeKnownError } from "../../../api/error-consumption.ts";
 import type { ObserveTailRead } from "../../../api/renderer-dto.ts";
 import { harnessClient } from "../../api-client.ts";
@@ -24,6 +26,7 @@ export function SessionTranscript({
   dispatchId,
   live,
   onSettled,
+  embedded = false,
   title,
   onRetryToolCall,
 }: {
@@ -31,6 +34,7 @@ export function SessionTranscript({
   readonly dispatchId: string | null;
   readonly live: boolean;
   readonly onSettled: () => void;
+  readonly embedded?: boolean;
   /** 给了标题就自带卡片:加载中或没有记录时整块不渲染(规范 1.5「空了就消失」)。 */
   readonly title?: string;
   readonly onRetryToolCall?: (call: ToolCallEntry) => void;
@@ -57,6 +61,12 @@ export function SessionTranscript({
     setInitialized(dispatchId === null);
     if (dispatchId === null) return () => void (active = false);
 
+    const notifySettlement = (items: typeof records) => {
+      if (live && !settled.current && items.some(isTerminalRecord)) {
+        settled.current = true;
+        onSettled();
+      }
+    };
     const follow = async (cursor: DispatchCursorValue) => {
         if (!active || !live) return;
         try {
@@ -74,10 +84,7 @@ export function SessionTranscript({
           }
           const fresh = replayRecords(page.items);
           if (fresh.length > 0) setRecords((current) => mergeRecords(current, fresh, false));
-          if (!settled.current && fresh.some(isTerminalRecord)) {
-            settled.current = true;
-            onSettled();
-          }
+          notifySettlement(fresh);
           const next = dispatchCursor(page.liveCursor);
           if (next) timer = setTimeout(() => void follow(next), page.done ? 1_000 : 0);
         } catch (cause) {
@@ -99,7 +106,9 @@ export function SessionTranscript({
             setInitialized(true);
             return;
           }
-          setRecords(replayRecords(page.items));
+          const initial = replayRecords(page.items);
+          setRecords(initial);
+          if (embedded) notifySettlement(initial);
           setHistoryCursor(dispatchCursor(page.historyCursor));
           setHistoryDone(page.done);
           setInitialized(true);
@@ -118,7 +127,7 @@ export function SessionTranscript({
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [dispatchId, live, onSettled, repoId]);
+  }, [dispatchId, embedded, live, onSettled, repoId]);
 
   useEffect(() => {
     if (!initialized || initialScroll.current || records.length === 0) return;
@@ -173,12 +182,12 @@ export function SessionTranscript({
     </p>
   ) : (
     <div
-      ref={scrollRef}
+      ref={embedded ? undefined : scrollRef}
       data-testid="session-transcript"
-      onScroll={(event) => onTranscriptScroll(event, loadOlder)}
+      onScroll={embedded ? undefined : (event) => onTranscriptScroll(event, loadOlder)}
       // 会话详情是整页滚动流,卡片没有有界高度可分:flex-1 从未生效。改用与结果正文
       // 同一条有界滚动契约(bounded-content,§4.1),长转写在卡内滚动、加载条不再随页滚走。
-      className="bounded-content rounded border border-border"
+      className={embedded ? "mt-2 min-w-0" : "bounded-content rounded border border-border"}
     >
       {!historyDone && (
         <div className="border-b border-border px-2.5 py-1.5 text-center">
@@ -187,7 +196,7 @@ export function SessionTranscript({
           </Button>
         </div>
       )}
-      <SessionTranscriptTurns turns={turns} live={live} onRetry={onRetryToolCall} />
+      <SessionTranscriptTurns turns={turns} live={live} embedded={embedded} onRetry={onRetryToolCall} />
       <div
         className={
           "flex items-center gap-1.5 border-t border-border px-2.5 py-1.5 " + "font-mono ui-micro text-text-faint"
@@ -212,10 +221,12 @@ export function SessionTranscript({
 export function SessionTranscriptTurns({
   turns,
   live = false,
+  embedded = false,
   onRetry,
 }: {
   readonly turns: readonly SessionTranscriptTurn[];
   readonly live?: boolean;
+  readonly embedded?: boolean;
   readonly onRetry?: (call: ToolCallEntry) => void;
 }) {
   return turns.map((turn, index) => {
@@ -261,9 +272,13 @@ export function SessionTranscriptTurns({
           <div
             key={item.key}
             data-testid="session-transcript-text"
-            className="my-1 px-3 py-1.5 ui-body text-text whitespace-pre-wrap [overflow-wrap:anywhere]"
+            className={`my-1 px-3 py-1.5 ui-body text-text [overflow-wrap:anywhere] ${embedded ? "prose-harness" : "whitespace-pre-wrap"}`}
           >
-            {item.detail}
+            {embedded ? (
+              <MarkdownDocument content={live && turn.status === "running" ? remend(item.detail) : item.detail} />
+            ) : (
+              item.detail
+            )}
           </div>,
         );
         continue;
@@ -298,7 +313,7 @@ export function SessionTranscriptTurns({
             mono
             label={turn.status}
           />
-          <span className="min-w-0 flex-1 truncate text-text-muted">{turn.items.at(-1)?.summary}</span>
+          {!embedded && <span className="min-w-0 flex-1 truncate text-text-muted">{turn.items.at(-1)?.summary}</span>}
           <span className="font-mono ui-micro text-text-faint">{turn.items.length}</span>
         </summary>
         <div className="border-t border-border bg-panel-soft/35 py-1.5">{elements}</div>

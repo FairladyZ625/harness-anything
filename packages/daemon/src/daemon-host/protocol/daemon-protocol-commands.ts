@@ -543,6 +543,10 @@ const residentCeoSubmissionInputs = [
     { field: "callerKind", pathKind: "non-path", enum: residentCeoCallerKindWords },
   ),
 ] as const;
+const residentCeoChatInputs = [
+  ...residentCeoSubmissionInputs,
+  cliInput("--detach", "boolean", false, { code: "invalid_field" }, { field: "detach" }),
+] as const;
 
 const residentCeoProtocolCommands = Object.freeze([
   defineHostAdminCommand({
@@ -814,7 +818,7 @@ const residentCeoProtocolCommands = Object.freeze([
     summary: "Send a message to the signed-in person's resident CEO and continue its persistent provider session.",
     method: "repo.residentCeo.chat",
     payloadFields: [],
-    inputs: residentCeoSubmissionInputs,
+    inputs: residentCeoChatInputs,
   }),
   defineHostAdminCommand({
     id: "ceo-delegate",

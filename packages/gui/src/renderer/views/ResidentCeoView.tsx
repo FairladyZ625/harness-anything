@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   harnessClient,
@@ -15,7 +15,11 @@ import { Button } from "../components/primitives/Button.tsx";
 import { ActionError } from "../components/runtime/ActionError.tsx";
 import { ResidentCeoStatusBar } from "./resident-ceo/ResidentCeoStatusBar.tsx";
 import { ResidentCeoProposalsPanel } from "./resident-ceo/ResidentCeoProposalsPanel.tsx";
-import { ResidentCeoTimeline, type ResidentCeoTimelineFilter } from "./resident-ceo/ResidentCeoTimeline.tsx";
+import {
+  ResidentCeoTimeline,
+  matchesResidentCeoTimelineFilter,
+  type ResidentCeoTimelineFilter,
+} from "./resident-ceo/ResidentCeoTimeline.tsx";
 import { ResidentCeoConfigDrawer } from "./resident-ceo/ResidentCeoConfigDrawer.tsx";
 
 const NOOP_NAVIGATE = (): void => undefined;
@@ -75,7 +79,11 @@ function historyListsEqual(
   return true;
 }
 
-export function ResidentCeoView({
+export function ResidentCeoView(props: { readonly repoId: string; readonly onNavigateEntity?: (ref: string) => void }) {
+  return <ResidentCeoConversation key={props.repoId} {...props} />;
+}
+
+function ResidentCeoConversation({
   repoId,
   onNavigateEntity = NOOP_NAVIGATE,
 }: {
@@ -118,7 +126,8 @@ export function ResidentCeoView({
         limit: RESIDENT_CEO_HISTORY_PAGE_LIMIT,
         ...(causeParam === undefined ? {} : { cause: causeParam }),
       }),
-    refetchInterval: isRunning ? 5_000 : false,
+    refetchInterval: (query) =>
+      query.state.data?.history.some((entry) => entry.status === "running") ? 2_000 : isRunning ? 5_000 : false,
   });
 
   const proposalsQuery = useQuery({
@@ -181,11 +190,11 @@ export function ResidentCeoView({
     });
   }, [hasLoadedOlderForScope, queriedHistory, historyScopeKey]);
 
-  const refreshAll = () => {
+  const refreshAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo", repoId] });
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo-history", repoId] });
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo-proposals", repoId] });
-  };
+  }, [queryClient, repoId]);
 
   const loadOlder = useMutation({
     mutationFn: async (input: {
@@ -248,11 +257,17 @@ export function ResidentCeoView({
   });
 
   const chat = useMutation({
-    mutationFn: (text: string) => harnessClient.chatResidentCeo({ repoId, message: text }),
-    onSuccess: () => {
-      setMessage("");
+    mutationFn: (draft: string) => harnessClient.chatResidentCeo({ repoId, message: draft.trim(), detach: true }),
+    onSuccess: (receipt) => {
+      queryClient.setQueryData(["resident-ceo", repoId], receipt);
       refreshAll();
     },
+    onError: (_error, draft) => setMessage((current) => current || draft),
+  });
+
+  const cancel = useMutation({
+    mutationFn: (delegationId: string) => harnessClient.cancelResidentCeoDelegation({ repoId, delegationId }),
+    onSuccess: refreshAll,
   });
 
   const approve = useMutation({
@@ -281,10 +296,14 @@ export function ResidentCeoView({
     start.error ??
     stop.error ??
     chat.error ??
+    cancel.error ??
     approve.error ??
     reject.error;
 
-  const canSend = isRunning && !chat.isPending && message.trim().length > 0;
+  const busy =
+    profile?.lastWake?.status === "running" ||
+    history.some((entry) => entry.cause === "human-chat" && entry.status === "running");
+  const canSend = isRunning && !busy && !chat.isPending && message.trim().length > 0;
 
   return (
     <section className="flex h-full min-h-0 w-full flex-col" data-testid="resident-ceo-view">
@@ -347,6 +366,13 @@ export function ResidentCeoView({
       />
 
       <ResidentCeoTimeline
+        key={historyScopeKey}
+        repoId={repoId}
+        sentAt={chat.submittedAt}
+        pendingMessage={chat.isPending && !busy ? chat.variables.trim() : null}
+        onSettled={refreshAll}
+        onCancel={(id) => cancel.mutate(id)}
+        cancelling={cancel.isPending ? cancel.variables : null}
         entries={history}
         filter={filter}
         configured={profile !== null}
@@ -374,9 +400,10 @@ export function ResidentCeoView({
         className="shrink-0 border-t border-border bg-surface/80 px-5 py-3"
         onSubmit={(event) => {
           event.preventDefault();
-          const trimmed = message.trim();
-          if (!trimmed || !isRunning || chat.isPending) return;
-          chat.mutate(trimmed);
+          if (!canSend) return;
+          if (!matchesResidentCeoTimelineFilter("human-chat", filter)) setFilter("conversations");
+          setMessage("");
+          chat.mutate(message);
         }}
       >
         {profile && !isRunning ? <p className="mb-2 ui-micro text-text-faint">{t("residentCeo.stoppedHint")}</p> : null}
@@ -384,7 +411,7 @@ export function ResidentCeoView({
           <input
             className="min-w-0 flex-1 rounded-sm border border-border bg-surface px-3 py-1.5 ui-body text-text outline-none transition-colors hover:border-border-strong focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/20 disabled:opacity-50"
             value={message}
-            disabled={!isRunning || chat.isPending}
+            disabled={!isRunning}
             onChange={(event) => setMessage(event.target.value)}
             placeholder={t("residentCeo.messagePlaceholder")}
             aria-label={t("residentCeo.sendMessage")}
@@ -396,7 +423,11 @@ export function ResidentCeoView({
             disabled={!canSend}
             testId="resident-ceo-send"
           >
-            {chat.isPending ? t("residentCeo.sending") : t("residentCeo.send")}
+            {chat.isPending
+              ? t("residentCeo.sending")
+              : busy
+                ? t("residentCeo.wakeStatus.running")
+                : t("residentCeo.send")}
           </Button>
         </div>
       </form>

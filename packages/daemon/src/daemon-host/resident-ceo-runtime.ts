@@ -540,6 +540,7 @@ export function createResidentCeoRuntimeController(input: {
       createId: randomUUID,
       runtime: {
         trackOwnerWake: (person, run) => runTrackedResidentCeoWake(repoId, person, run),
+        trackTask: trackResidentCeoTask,
         isActive: async (runtimeSessionId) => {
           const result = await freshHost.read(repoId, "repo.agentRuntime.sessions.read", { runtimeSessionId }, auth);
           return result.settlement == null;

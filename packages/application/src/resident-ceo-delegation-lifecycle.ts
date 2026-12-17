@@ -1,3 +1,4 @@
+import { consumeKnownError } from "@harness-anything/kernel";
 import {
   RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS,
   RESIDENT_CEO_MAX_DELEGATIONS,
@@ -200,6 +201,7 @@ export function makeResidentCeoDelegationLifecycle(ports: LifecyclePorts) {
       readonly idempotencyKey?: unknown;
       readonly message: string;
       readonly prompt: string;
+      readonly detach?: boolean;
     },
     repo?: string,
   ) => {
@@ -274,48 +276,63 @@ export function makeResidentCeoDelegationLifecycle(ports: LifecyclePorts) {
         deduplicated: true,
         response: prior.delivery?.response ?? null,
       };
-    try {
-      const run = () =>
-        ports.wake(person, cause, request.prompt, undefined, repo, {
-          requestText: request.message,
-          fromPersonId: caller.id,
-          delegation: candidate,
-        });
-      const result = !external && runtime.trackOwnerWake ? await runtime.trackOwnerWake(person, run) : await run();
-      return {
-        ...result,
+    // Only the RPC races startup. Keep the mailbox occupied through settlement and cancellation cleanup.
+    const started = request.detach && !external ? Promise.withResolvers<ResidentCeoProfile>() : null;
+    const run = () =>
+      ports.wake(person, cause, request.prompt, undefined, repo, {
+        requestText: request.message,
+        fromPersonId: caller.id,
+        delegation: candidate,
+        ...(started && { onStarted: started.resolve }),
+      });
+    const result = !external && runtime.trackOwnerWake ? runtime.trackOwnerWake(person, run) : run();
+    const settlement = result
+      .then((wake) => ({
+        ...wake,
         delegationId,
         deduplicated: false,
-        delegation: requireResidentCeoDelegation(result.profile, delegationId),
-      };
-    } catch (error) {
-      const saved = await commitProfileMutation(person, repo, (current) => {
-        const record = requireResidentCeoDelegation(current, delegationId);
-        if (record.status !== "accepted" && record.status !== "running") return current;
-        const at = now();
-        return updateResidentCeoDelegation(
-          current,
-          {
-            ...record,
-            status: "failed",
-            launching: false,
-            wake: {
-              ...record.wake,
+        delegation: requireResidentCeoDelegation(wake.profile, delegationId),
+      }))
+      .catch(async (error: unknown) => {
+        const saved = await commitProfileMutation(person, repo, (current) => {
+          const record = requireResidentCeoDelegation(current, delegationId);
+          if (record.status !== "accepted" && record.status !== "running") return current;
+          const at = now();
+          return updateResidentCeoDelegation(
+            current,
+            {
+              ...record,
               status: "failed",
-              completedAt: at,
-              detail: String(error).slice(0, RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS),
+              launching: false,
+              wake: {
+                ...record.wake,
+                status: "failed",
+                completedAt: at,
+                detail: String(error).slice(0, RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS),
+              },
             },
-          },
-          at,
-        );
+            at,
+          );
+        });
+        const failed = requireResidentCeoDelegation(saved, delegationId);
+        if (failed.status === "cancelled") {
+          await cancelDelegation(person, delegationId, failed.cancellationReason, repo);
+          return { profile: saved, delegationId, delegation: failed, deduplicated: false, response: null };
+        }
+        throw error;
       });
-      const failed = requireResidentCeoDelegation(saved, delegationId);
-      if (failed.status === "cancelled") {
-        await cancelDelegation(person, delegationId, failed.cancellationReason, repo);
-        return { profile: saved, delegationId, delegation: failed, deduplicated: false, response: null };
-      }
-      throw error;
-    }
+    if (!started) return settlement;
+    runtime.trackTask?.(settlement.then(() => undefined, consumeKnownError));
+    return Promise.race([
+      settlement,
+      started.promise.then((profile) => ({
+        profile,
+        delegationId,
+        delegation: requireResidentCeoDelegation(profile, delegationId),
+        deduplicated: false,
+        response: null,
+      })),
+    ]);
   };
   return { submitDelegation, getDelegation, listDelegations, cancelDelegation, withDelegationEffect };
 }

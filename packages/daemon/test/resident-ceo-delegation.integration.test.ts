@@ -310,6 +310,8 @@ describe("resident-ceo-delegation", () => {
               ],
             }),
             "owner reply",
+            "sync reply",
+            "async reply",
           ],
         },
       });
@@ -422,6 +424,28 @@ describe("resident-ceo-delegation", () => {
       assert.equal(proof.quiescent, true);
       const owner = await ceo("chat", { message: "direct" });
       assert.equal((owner.delegation as ResidentCeoDelegationRecord).wake.cause, "human-chat");
+      assert.equal(owner.response, "owner reply");
+      assert.equal((await ceo("chat", { message: "wait", detach: false })).response, "sync reply");
+      assert.equal((await ceo("chat", { message: "invalid", detach: "true" })).code, "invalid_request");
+      const before = performance.now();
+      const detached = await ceo("chat", { message: "return after launch", detach: true });
+      t.diagnostic(`Detached RPC returned in ${Math.round(performance.now() - before)} ms`);
+      const running = detached.delegation as ResidentCeoDelegationRecord;
+      assert.equal(detached.response, null);
+      assert.equal(running.status, "running");
+      assert.ok(running.wake.runtimeSessionId);
+      // History is committed before the profile. Read the authoritative completion signal first.
+      const settled = await eventuallyValue(async () => {
+        const read = await ceo("delegation.read", { delegationId: running.delegationId });
+        const record = read.delegation as ResidentCeoDelegationRecord;
+        return record.wake.status === "running" ? null : record;
+      }, "chat settlement");
+      assert.equal(settled.status, "completed");
+      assert.equal(settled.delivery?.response, "async reply");
+      const page = await ceo("history", { cause: "human-chat" });
+      const entry = (page.history as ResidentCeoHistoryEntry[]).find((item) => item.wakeId === running.wake.wakeId);
+      assert.equal(entry?.status, "succeeded");
+      assert.equal(entry.responseText, "async reply");
       assert.equal((await ceo("stop")).ok, true);
     },
   );
@@ -442,7 +466,8 @@ describe("resident-ceo-delegation", () => {
         import { readFileSync, writeFileSync, existsSync, watch } from "node:fs";
         if (process.argv[2] !== "exec") process.exit(0);
         const dir = ${JSON.stringify(dir)};
-        const key = readFileSync(0, "utf8").includes("hold-target") ? "one" : "two";
+        const prompt = readFileSync(0, "utf8");
+        const key = prompt.includes("hold-chat") ? "chat" : prompt.includes("hold-target") ? "one" : "two";
         process.on("SIGTERM", () => process.exit(0));
         process.on("SIGINT", () => process.exit(0));
         setTimeout(() => process.exit(9), 60000).unref();
@@ -491,6 +516,22 @@ describe("resident-ceo-delegation", () => {
         for (const id of ["one", "two"]) writeFileSync(path.join(h.parent, "release-" + id), "");
       }
       assert.equal(((await other).delegation as ResidentCeoDelegationRecord).status, "completed");
+      const chat = await ceo("chat", { message: "hold-chat", detach: true });
+      const live = chat.delegation as ResidentCeoDelegationRecord;
+      assert.equal(live.status, "running");
+      assert.equal(chat.response, null);
+      await started("chat");
+      const cancelled = await ceo("delegation.cancel", { delegationId: chat.delegationId, reason: "withdraw" });
+      assert.equal(cancelled.ceoStillRunning, true);
+      assert.equal(cancelled.status, "cancelled");
+      await eventuallyValue(async () => {
+        const page = await ceo("history", { cause: "human-chat" });
+        return (
+          (page.history as ResidentCeoHistoryEntry[]).find(
+            (entry) => entry.wakeId === live.wake.wakeId && entry.status === "failed" && entry.detail === "withdraw",
+          ) ?? null
+        );
+      }, "cancelled chat history");
       assert.equal(((await ceo("stop")).profile as { status: string }).status, "stopped");
     },
   );
