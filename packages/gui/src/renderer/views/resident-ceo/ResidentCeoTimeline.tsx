@@ -28,6 +28,8 @@ function causeLabel(cause: ResidentCeoWakeCause): string {
       return t("residentCeo.cause.humanChat");
     case "peer-request":
       return t("residentCeo.cause.peerRequest");
+    case "delegation":
+      return t("residentCeo.cause.delegation");
     case "heartbeat":
       return t("residentCeo.cause.heartbeat");
   }
@@ -37,7 +39,7 @@ export function matchesResidentCeoTimelineFilter(
   cause: ResidentCeoWakeCause,
   filter: ResidentCeoTimelineFilter,
 ): boolean {
-  if (filter === "conversations") return cause === "human-chat" || cause === "peer-request";
+  if (filter === "conversations") return cause !== "heartbeat";
   if (filter === "all") return true;
   return cause === filter;
 }
@@ -64,6 +66,11 @@ function ExecutionDetails({
         <KVRow name={t("residentCeo.detail.wakeId")}>
           <span className="font-mono">{entry.wakeId}</span>
         </KVRow>
+        {entry.delegationId ? (
+          <KVRow name={t("residentCeo.detail.delegationId")}>
+            <span className="font-mono">{entry.delegationId}</span>
+          </KVRow>
+        ) : null}
         {entry.runtimeSessionId ? (
           <KVRow name={t("residentCeo.detail.session")}>
             <EntityRefLink entityRef={entityRefOf("session", entry.runtimeSessionId)} onNavigate={onNavigateEntity}>
@@ -164,6 +171,7 @@ export function ResidentCeoTimeline({
     { id: "conversations", label: t("residentCeo.filter.conversations") },
     { id: "human-chat", label: t("residentCeo.filter.humanChat") },
     { id: "peer-request", label: t("residentCeo.filter.peerRequest") },
+    { id: "delegation", label: t("residentCeo.filter.delegation") },
     { id: "heartbeat", label: t("residentCeo.filter.heartbeat") },
     { id: "all", label: t("residentCeo.filter.all") },
   ];
@@ -280,6 +288,11 @@ export function ResidentCeoTimeline({
 
             const detailsOpen = Boolean(expandedDetails[entry.wakeId]);
             const isPeer = entry.cause === "peer-request";
+            const isDelegation = entry.cause === "delegation";
+            const externalCaller = entry.caller
+              ? `${entry.caller.id} (${entry.caller.kind})`
+              : (entry.fromPersonId ?? null);
+            const externalRefId = isPeer ? entry.peerRequestId : entry.delegationId;
 
             return (
               <article
@@ -288,18 +301,16 @@ export function ResidentCeoTimeline({
                 data-entry-cause={entry.cause}
                 className="flex flex-col gap-2"
               >
-                {isPeer ? (
+                {isPeer || isDelegation ? (
                   <div className="rounded-md border border-border-strong bg-surface px-3.5 py-2.5">
                     <div className="flex flex-wrap items-center gap-2 ui-micro">
-                      <StatusTag tone="wait" label={causeLabel("peer-request")} />
-                      {entry.fromPersonId ? (
+                      <StatusTag tone={isDelegation ? "active" : "wait"} label={causeLabel(entry.cause)} />
+                      {externalCaller ? (
                         <span className="font-mono text-text">
-                          {t("residentCeo.peerFrom")}: {entry.fromPersonId}
+                          {t("residentCeo.peerFrom")}: {externalCaller}
                         </span>
                       ) : null}
-                      {entry.peerRequestId ? (
-                        <span className="font-mono text-text-faint">{entry.peerRequestId}</span>
-                      ) : null}
+                      {externalRefId ? <span className="font-mono text-text-faint">{externalRefId}</span> : null}
                       <span className="ml-auto font-mono text-text-faint" title={fullTime}>
                         {timeLabel}
                       </span>
