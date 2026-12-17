@@ -4,9 +4,9 @@ import { mkdir } from "node:fs/promises";
 import { createPostgresPool, resolveConfirmedRepoCut, withPostgresTransaction } from "./transaction.ts";
 import { resolvePostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
-import { linkFileDurablyReplacing, writeFileDurably } from "../durable-file.ts";
+import { linkFileDurablyReplacing, removeFileDurably, writeFileDurably } from "../durable-file.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
-import { createHotSetTracker } from "../fleet-basebackup-hotset.ts";
+import { createHotSetTracker, type HotSetTracker, type HotSetTrackerSnapshot } from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
 import type { BaseBackupMetadata, BaseBackupObjectEntry, PostgresBaseBackupInput } from "../fleet-basebackup.ts";
 import type { Pool } from "pg";
@@ -15,6 +15,7 @@ import { resolvePgContentBlobRow } from "./pg-blob-read.ts";
 import { createContentBlobStore } from "./s3-content-blob-store.ts";
 import {
   discardStagedSqliteBaseBackup,
+  HOTSET_STATE_FILENAME,
   isPreparedPriorCompatible,
   materializeSqliteBaseBackup,
   preparePriorSqliteBaseBackup,
@@ -64,7 +65,7 @@ export async function prepareSqlBaseBackup(
           hotSetThresholdBytes: input.hotSetThresholdBytes,
         })
       : null;
-    return await withPostgresTransaction(
+    const { metadata, tracker } = await withPostgresTransaction(
       pool,
       async (client) => {
         const cut = await resolveConfirmedRepoCut(client, scope, input.repoId);
@@ -112,8 +113,6 @@ export async function prepareSqlBaseBackup(
           preparedPrior: priorCompatible ? preparedPrior : null,
           blobStore,
         });
-        if (input.sqliteBaseBackupCacheDirectory && !input.deferSqliteBaseBackupCachePublish)
-          publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, position);
 
         // Only objects claimed by this repository's events belong to its archive.
         const claimed = tracker.claimedSha256s();
@@ -159,11 +158,18 @@ export async function prepareSqlBaseBackup(
             }
           }
         }
-        return metadata;
+        return { metadata, tracker };
       },
       scope,
       { isolationLevel: "repeatable read" },
     );
+    if (input.sqliteBaseBackupCacheDirectory) {
+      writeHotSetTrackerCheckpoint(payload, metadata.position, tracker);
+      if (!input.deferSqliteBaseBackupCachePublish) {
+        publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, metadata.position);
+      }
+    }
+    return metadata;
   } finally {
     await ownedBlobStore?.close?.();
   }
@@ -184,6 +190,20 @@ function readPriorSqliteBaseBackupCache(cacheDirectory: string): string | undefi
   return cacheDirectory;
 }
 
+function writeHotSetTrackerCheckpoint(
+  payloadRoot: string,
+  position: BaseBackupMetadata["position"],
+  tracker: HotSetTracker,
+): void {
+  const checkpoint: HotSetTrackerSnapshot & BaseBackupMetadata["position"] = {
+    ...tracker.exportSnapshot(),
+    history: position.history,
+    sequence: position.sequence,
+    revision: position.revision,
+  };
+  writeFileDurably(path.join(payloadRoot, HOTSET_STATE_FILENAME), JSON.stringify(checkpoint));
+}
+
 export function publishSqliteBaseBackupCache(
   cacheDirectory: string,
   payloadRoot: string,
@@ -197,6 +217,13 @@ export function publishSqliteBaseBackupCache(
     const destination = path.join(cacheDirectory, relativePath);
     /* @gate-identity state-store/task.backup-postgres */ mkdirSync(path.dirname(destination), { recursive: true });
     linkFileDurablyReplacing(path.join(payloadRoot, relativePath), destination);
+  }
+  const sourceHotSetState = path.join(payloadRoot, HOTSET_STATE_FILENAME);
+  const destinationHotSetState = path.join(cacheDirectory, HOTSET_STATE_FILENAME);
+  if (existsSync(sourceHotSetState)) {
+    linkFileDurablyReplacing(sourceHotSetState, destinationHotSetState);
+  } else if (existsSync(destinationHotSetState)) {
+    removeFileDurably(destinationHotSetState);
   }
   const manifest: SqliteBaseBackupCacheManifest = { schema: "sqlite-basebackup-cache/v1", ...position };
   writeFileDurably(path.join(cacheDirectory, "current.json"), `${JSON.stringify(manifest)}\n`);
