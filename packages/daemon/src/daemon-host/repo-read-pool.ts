@@ -136,7 +136,6 @@ function retainPgProjectionPool(connectionString: string): {
     entry = {
       pool: createPostgresPool(connectionString, {
         max: REPO_READ_WORKERS,
-        statement_timeout: storageReadPolicy.defaultValue.deadlines.query,
         connectionTimeoutMillis: storageReadPolicy.defaultValue.deadlines.query,
       }),
       owners: 0,
