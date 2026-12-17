@@ -469,6 +469,7 @@ test(
 
     const statusZero = await ceo("status");
     assert.match(String(statusZero.summary ?? ""), /0s \(event-only\)/u);
+    assert.match(String(statusZero.summary ?? ""), /Fallback instances: standby:model-b/u);
 
     await new Promise((resolve) => setTimeout(resolve, 250));
     clockOffsetMs += 65_000;
