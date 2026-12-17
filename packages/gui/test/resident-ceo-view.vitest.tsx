@@ -4,8 +4,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  isResidentCeoConversationCause,
+  residentCeoHistoryCauseFilters,
+} from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { setActiveLocale } from "../src/renderer/i18n/core.ts";
 import {
+  isResidentCeoHistoryEntry,
   isResidentCeoProfile,
   readResidentCeoHistoryReceipt,
   readResidentCeoProposalDecisionReceipt,
@@ -15,6 +20,7 @@ import {
   type ResidentCeoHistoryEntryRead,
   type ResidentCeoProfileRead,
 } from "../src/renderer/api-client-resident-ceo.ts";
+import { matchesResidentCeoTimelineFilter } from "../src/renderer/views/resident-ceo/ResidentCeoTimeline.tsx";
 
 const api = vi.hoisted(() => ({
   getResidentCeo: vi.fn(),
@@ -295,6 +301,161 @@ describe("resident CEO client contract validation (N/N-1)", () => {
         promotedTaskId: "task_promoted_1",
       }).promotedTaskId,
     ).toBe("task_promoted_1");
+  });
+
+  it("accepts real delegation history entries and profiles with delegations while rejecting unknown causes", () => {
+    const delegationEntry = {
+      delegationId: "del_5c699c51",
+      rootDelegationVersion: 1,
+      caller: { id: "lab-runner", kind: "external" },
+      wakeId: "wake-del-1",
+      cause: "delegation",
+      requestedAt: "2026-12-17T00:10:00.000Z",
+      completedAt: "2026-12-17T00:10:12.000Z",
+      status: "succeeded",
+      runtimeSessionId: "session-del-1",
+      fromPersonId: "lab-runner",
+      requestText: "Run overnight regression check on lab-next.",
+      responseText: "Delegated task_reg_1 and verified clean pass.",
+      detail: null,
+      proposalId: "prop_del_1",
+      execution: {
+        model: "model-one",
+        runtimeInstanceId: "instance-one",
+        permissionMode: "read-only",
+        toolCallCount: 4,
+        inputTokens: 2100,
+        cachedInputTokens: 1200,
+        cacheHitRate: 0.57,
+        outputTokens: 450,
+        totalTokens: 2550,
+        sessionRotated: false,
+        rotationReason: null,
+        sessionTurnCount: 1,
+      },
+    };
+    const humanChatEntry = {
+      wakeId: "wake-chat-real-1",
+      cause: "human-chat",
+      requestedAt: "2026-12-17T00:15:00.000Z",
+      completedAt: "2026-12-17T00:15:04.000Z",
+      status: "succeeded",
+      runtimeSessionId: "session-chat-real-1",
+      requestText: "你好",
+      responseText: "收到，当前运行正常。",
+      detail: null,
+    };
+    const labNextProfile = {
+      ...phase3Profile,
+      repoId: "lab-next",
+      sessionIdleRotateSec: 300,
+      sessionMaxInputTokens: 60_000,
+      sessionMaxTurns: 20,
+      sessionStartedAt: "2026-12-17T00:10:00.000Z",
+      sessionTurnCount: 1,
+      lastInputTokens: 2100,
+      lastCachedInputTokens: 1200,
+      lastRotationReason: null,
+      lastWake: {
+        delegationId: "del_5c699c51",
+        rootDelegationVersion: 1,
+        caller: { id: "lab-runner", kind: "external" },
+        wakeId: "wake-del-1",
+        cause: "delegation",
+        requestedAt: "2026-12-17T00:10:00.000Z",
+        completedAt: "2026-12-17T00:10:12.000Z",
+        status: "succeeded",
+        runtimeSessionId: "session-del-1",
+        detail: null,
+      },
+      delegations: [
+        {
+          delegationId: "del_5c699c51",
+          rootDelegationVersion: 1,
+          version: 2,
+          idempotencyKey: "lab-next-nightly-1",
+          caller: { id: "lab-runner", kind: "external" },
+          status: "completed",
+          wake: {
+            delegationId: "del_5c699c51",
+            rootDelegationVersion: 1,
+            caller: { id: "lab-runner", kind: "external" },
+            wakeId: "wake-del-1",
+            cause: "delegation",
+            requestedAt: "2026-12-17T00:10:00.000Z",
+            completedAt: "2026-12-17T00:10:12.000Z",
+            status: "succeeded",
+            runtimeSessionId: "session-del-1",
+            detail: null,
+          },
+          wakeResponse: "Delegated task_reg_1 and verified clean pass.",
+          childRuntimeSessionIds: [],
+          delivery: {
+            delegationId: "del_5c699c51",
+            rootDelegationVersion: 1,
+            completedAt: "2026-12-17T00:10:12.000Z",
+            response: "Delegated task_reg_1 and verified clean pass.",
+            runtimeSessionId: "session-del-1",
+            proposalIds: ["prop_del_1"],
+          },
+        },
+      ],
+    };
+
+    expect(isResidentCeoProfile(labNextProfile)).toBe(true);
+    expect(isResidentCeoHistoryEntry(delegationEntry)).toBe(true);
+    expect(readResidentCeoStatusReceipt({ ok: true, profile: labNextProfile }).profile?.repoId).toBe("lab-next");
+
+    const parsedHistory = readResidentCeoHistoryReceipt({
+      ok: true,
+      profile: labNextProfile,
+      history: [delegationEntry, humanChatEntry],
+      nextCursor: null,
+      hasMore: false,
+    });
+    expect(parsedHistory.history).toHaveLength(2);
+    expect(parsedHistory.history[0]?.cause).toBe("delegation");
+
+    // Negative control: unknown wake cause must be rejected cleanly.
+    const bogusEntry = { ...delegationEntry, cause: "bogus-cause" };
+    expect(isResidentCeoHistoryEntry(bogusEntry)).toBe(false);
+    expect(() =>
+      readResidentCeoHistoryReceipt({
+        ok: true,
+        profile: labNextProfile,
+        history: [bogusEntry],
+      }),
+    ).toThrow(/Resident CEO history returned an invalid result/u);
+  });
+
+  it("stays synchronized with every non-'all' cause in kernel residentCeoHistoryCauseFilters", () => {
+    const causes = residentCeoHistoryCauseFilters.filter(
+      (filter): filter is Exclude<(typeof residentCeoHistoryCauseFilters)[number], "all"> => filter !== "all",
+    );
+    expect(causes.length).toBeGreaterThanOrEqual(4);
+
+    for (const cause of causes) {
+      const candidate = {
+        wakeId: `wake-ssot-${cause}`,
+        cause,
+        requestedAt: "2026-12-17T00:00:00.000Z",
+        completedAt: "2026-12-17T00:00:01.000Z",
+        status: "succeeded",
+        runtimeSessionId: null,
+        requestText: `req:${cause}`,
+        responseText: `res:${cause}`,
+        detail: null,
+      };
+      expect(
+        isResidentCeoHistoryEntry(candidate),
+        `expected isResidentCeoHistoryEntry({ ..., cause: "${cause}" }) to be true`,
+      ).toBe(true);
+      expect(matchesResidentCeoTimelineFilter(cause as never, "all")).toBe(true);
+      expect(matchesResidentCeoTimelineFilter(cause as never, cause as never)).toBe(true);
+      expect(matchesResidentCeoTimelineFilter(cause as never, "conversations")).toBe(
+        isResidentCeoConversationCause(cause),
+      );
+    }
   });
 });
 
@@ -1029,5 +1190,121 @@ describe("resident CEO cockpit view", () => {
         trustedSenders: ["person_chenyirun=ha-full-trusted"],
       }),
     );
+  });
+
+  it("renders delegation entries cleanly under conversations, delegation, and all filters in en-US and zh-CN without invalid-result banner", async () => {
+    const delegationEntry = {
+      delegationId: "del_5c699c51",
+      rootDelegationVersion: 1,
+      caller: { id: "lab-runner", kind: "external" as const },
+      wakeId: "wake-del-ui-1",
+      cause: "delegation" as ResidentCeoHistoryEntryRead["cause"],
+      requestedAt: "2026-12-17T00:20:00.000Z",
+      completedAt: "2026-12-17T00:20:08.000Z",
+      status: "succeeded" as const,
+      runtimeSessionId: "session-del-ui-1",
+      fromPersonId: "lab-runner",
+      requestText: "Check lab-next queue health",
+      responseText: "Queue healthy; 0 blocked tasks.",
+      detail: null,
+      proposalId: "prop_del_ui_1",
+    };
+    const chatEntry: ResidentCeoHistoryEntryRead = {
+      wakeId: "wake-chat-ui-1",
+      cause: "human-chat",
+      requestedAt: "2026-12-17T00:25:00.000Z",
+      completedAt: "2026-12-17T00:25:02.000Z",
+      status: "succeeded",
+      runtimeSessionId: "session-chat-ui-1",
+      requestText: "你好",
+      responseText: "收到。",
+      detail: null,
+    };
+    const hbEntry = sampleHistory[0]!;
+    const delegationProfile: ResidentCeoProfileRead = {
+      ...phase3Profile,
+      lastWake: {
+        wakeId: "wake-del-ui-1",
+        cause: "delegation" as ResidentCeoHistoryEntryRead["cause"],
+        requestedAt: "2026-12-17T00:20:00.000Z",
+        completedAt: "2026-12-17T00:20:08.000Z",
+        status: "succeeded",
+        runtimeSessionId: "session-del-ui-1",
+        detail: null,
+      },
+    };
+
+    const { container } = await mountCockpit({
+      profile: delegationProfile,
+      history: [hbEntry, delegationEntry, chatEntry],
+      proposals: [],
+    });
+
+    // No invalid-result error banner.
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain("Resident CEO history returned an invalid result.");
+
+    // Default "conversations" filter shows delegation + human-chat, hiding heartbeat.
+    const delCard = container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]');
+    expect(delCard).not.toBeNull();
+    expect(delCard?.textContent).toContain("Delegation");
+    expect(delCard?.textContent).toContain("lab-runner");
+    expect(delCard?.textContent).toContain("del_5c699c51");
+    expect(delCard?.textContent).toContain("Check lab-next queue health");
+    expect(delCard?.textContent).toContain("Queue healthy; 0 blocked tasks.");
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]')).toBeNull();
+
+    // Dedicated "delegation" filter pill queries cause: "delegation" and displays only delegation entries.
+    const delFilterBtn = container.querySelector('[data-testid="resident-ceo-filter-delegation"]') as HTMLButtonElement;
+    expect(delFilterBtn).not.toBeNull();
+    expect(delFilterBtn.textContent).toContain("Delegation");
+    await act(async () => {
+      delFilterBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
+      repoId: "repo-one",
+      limit: 40,
+      cause: "delegation",
+    });
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).toBeNull();
+
+    // "all" filter renders delegation, human-chat, and heartbeat.
+    const allFilterBtn = container.querySelector('[data-testid="resident-ceo-filter-all"]') as HTMLButtonElement;
+    await act(async () => {
+      allFilterBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
+      repoId: "repo-one",
+      limit: 40,
+      cause: "all",
+    });
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]')).not.toBeNull();
+
+    // Verify zh-CN localized filter & badge labels.
+    try {
+      setActiveLocale("zh-CN");
+      const { container: zhContainer } = await mountCockpit({
+        profile: delegationProfile,
+        history: [delegationEntry, chatEntry],
+        proposals: [],
+      });
+      expect(zhContainer.querySelector('[data-testid="resident-ceo-filter-conversations"]')?.textContent).toContain(
+        "对话与委派",
+      );
+      expect(zhContainer.querySelector('[data-testid="resident-ceo-filter-delegation"]')?.textContent).toContain(
+        "外部委派",
+      );
+      expect(zhContainer.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')?.textContent).toContain(
+        "外部委派",
+      );
+    } finally {
+      setActiveLocale("en-US");
+    }
   });
 });

@@ -1,9 +1,13 @@
+import {
+  residentCeoHistoryCauseFilterWords,
+  residentCeoWakeCauseWords,
+} from "@harness-anything/daemon/internal/protocol/daemon-protocol-vocabulary";
 import { isRendererRecord, localErrorHint } from "./result-validation.ts";
 
 export type ResidentCeoProfileStatus = "stopped" | "running";
 export type ResidentCeoWakeStatus = "running" | "succeeded" | "failed";
-export type ResidentCeoWakeCause = "heartbeat" | "peer-request" | "human-chat";
-export type ResidentCeoHistoryCauseFilter = ResidentCeoWakeCause | "all";
+export type ResidentCeoWakeCause = (typeof residentCeoWakeCauseWords)[number];
+export type ResidentCeoHistoryCauseFilter = (typeof residentCeoHistoryCauseFilterWords)[number];
 export type ResidentCeoExecutionPolicy = "advisory-only" | "approval-gated";
 export type ResidentCeoProposalStatus = "pending_approval" | "promoted" | "rejected" | "failed";
 export type ResidentCeoPromotedTaskStatus = "done" | "cancelled";
@@ -92,7 +96,7 @@ export interface ResidentCeoDelegationProposalRead {
     | "archive_or_cancel_unleased"
     | "doc_sync_plan"
     | "ha_command";
-  readonly sourceChannel?: "peer-request" | "human-chat";
+  readonly sourceChannel?: "peer-request" | "human-chat" | "delegation";
   readonly targetTaskId?: string | null;
   readonly cleanupMode?: "archive" | "cancel" | null;
   readonly haCommand?: ResidentCeoHaCommandProposalRead | null;
@@ -123,15 +127,26 @@ export interface ResidentCeoDelegationProposalRead {
 
 export interface ResidentCeoHistoryExecutionSummaryRead {
   readonly inputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly cacheHitRate?: number;
   readonly outputTokens?: number;
   readonly totalTokens?: number;
   readonly toolCallCount?: number;
   readonly model?: string;
   readonly runtimeInstanceId?: string;
   readonly permissionMode?: string | null;
+  readonly sessionRotated?: boolean;
+  readonly rotationReason?: "idle_ttl" | "max_input_tokens" | "max_turns" | "manual_reset" | null;
+  readonly sessionTurnCount?: number;
 }
 
 export interface ResidentCeoHistoryEntryRead {
+  readonly delegationId?: string | null;
+  readonly rootDelegationVersion?: number | null;
+  readonly caller?: {
+    readonly id: string;
+    readonly kind: string;
+  };
   readonly wakeId: string;
   readonly cause: ResidentCeoWakeCause;
   readonly requestedAt: string;
@@ -268,11 +283,20 @@ export function isResidentCeoHistoryEntry(value: unknown): value is ResidentCeoH
   return (
     isRendererRecord(value) &&
     typeof value.wakeId === "string" &&
-    (value.cause === "heartbeat" || value.cause === "peer-request" || value.cause === "human-chat") &&
+    typeof value.cause === "string" &&
+    (residentCeoWakeCauseWords as readonly string[]).includes(value.cause) &&
     typeof value.requestedAt === "string" &&
     isNullableString(value.completedAt) &&
     (value.status === "running" || value.status === "succeeded" || value.status === "failed") &&
     isNullableString(value.runtimeSessionId) &&
+    (value.delegationId === undefined || isNullableString(value.delegationId)) &&
+    (value.rootDelegationVersion === undefined ||
+      value.rootDelegationVersion === null ||
+      Number.isSafeInteger(value.rootDelegationVersion)) &&
+    (value.caller === undefined ||
+      (isRendererRecord(value.caller) &&
+        typeof value.caller.id === "string" &&
+        typeof value.caller.kind === "string")) &&
     (value.requestText === undefined || isNullableString(value.requestText)) &&
     (value.responseText === undefined || isNullableString(value.responseText)) &&
     (value.detail === undefined || isNullableString(value.detail))
