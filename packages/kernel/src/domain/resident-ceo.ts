@@ -76,7 +76,7 @@ export type ResidentCeoProposalStatus = (typeof residentCeoProposalStatuses)[num
 export type ResidentCeoApprovalMode = (typeof residentCeoApprovalModes)[number];
 export type ResidentCeoApprovalGateMode = (typeof residentCeoApprovalGateModes)[number];
 export type ResidentCeoGateOptionId = (typeof residentCeoGateOptionIds)[number];
-export type ResidentCeoPromotedTaskTerminalState = "done" | "cancelled";
+export type ResidentCeoPromotedTaskTerminalState = "done" | "cancelled" | "blocked" | "stalled";
 
 export interface ResidentCeoApprovalGateConfig {
   readonly mode: ResidentCeoApprovalGateMode;

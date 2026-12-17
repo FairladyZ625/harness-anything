@@ -1,5 +1,9 @@
 import { submissionDigest, type DecisionProviderRecord } from "@harness-anything/kernel";
-import type { SubmissionV1 } from "@harness-anything/kernel/internal/domain/execution.ts";
+import {
+  leaseIsEffective,
+  type LeaseV1,
+  type SubmissionV1,
+} from "@harness-anything/kernel/internal/domain/execution.ts";
 import {
   effectiveResidentCeoExecutionPolicy,
   effectiveResidentCeoProposalActionKind,
@@ -8,6 +12,7 @@ import {
   explainResidentCeoProposalBlock,
   parseResidentCeoTurnActions,
   recordResidentCeoProposalTerminalOutcome,
+  stalledResidentCeoDispatch,
   RESIDENT_CEO_GATE_ABSTAIN_OPTION_ID,
   RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN,
   RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN,
@@ -574,8 +579,59 @@ export async function settleResidentCeoPeerTurn(input: {
   return null;
 }
 
+function submissionReviews(parsed: Record<string, unknown> | null, iteration: number) {
+  const executions = Array.isArray(parsed?.executions) ? parsed.executions : [];
+  const latestSubmitted = [...executions].reverse().find(
+    (
+      entry,
+    ): entry is {
+      readonly executionId: string;
+      readonly iteration?: unknown;
+      readonly submission?: unknown;
+    } =>
+      Boolean(entry) &&
+      typeof entry === "object" &&
+      (entry as { readonly iteration?: unknown }).iteration === iteration &&
+      (entry as { readonly submission?: unknown }).submission !== null &&
+      typeof (entry as { readonly executionId?: unknown }).executionId === "string",
+  );
+  const latestSubmittedExecutionId = latestSubmitted?.executionId ?? null;
+  const latestSubmissionDigest =
+    latestSubmitted?.submission &&
+    typeof latestSubmitted.submission === "object" &&
+    !Array.isArray(latestSubmitted.submission)
+      ? submissionDigest(latestSubmitted.submission as SubmissionV1)
+      : null;
+  const reviews = Array.isArray(parsed?.reviews) ? parsed.reviews : [];
+  const matchingReviews = latestSubmittedExecutionId
+    ? reviews.filter(
+        (
+          review,
+        ): review is {
+          readonly executionId?: unknown;
+          readonly verdict?: unknown;
+          readonly submissionDigest?: unknown;
+        } =>
+          Boolean(review) &&
+          typeof review === "object" &&
+          (review as { readonly executionId?: unknown }).executionId === latestSubmittedExecutionId &&
+          latestSubmissionDigest !== null &&
+          (review as { readonly submissionDigest?: unknown }).submissionDigest === latestSubmissionDigest,
+      )
+    : [];
+  const latestReviewVerdict =
+    matchingReviews.length > 0 && typeof matchingReviews[matchingReviews.length - 1]?.verdict === "string"
+      ? (matchingReviews[matchingReviews.length - 1]!.verdict as string)
+      : null;
+  return {
+    latestSubmittedExecutionId,
+    latestReviewVerdict,
+    hasApprovedReviewForLatestSubmission: matchingReviews.some((review) => review.verdict === "approved"),
+  };
+}
+
 export async function syncResidentCeoPromotedTaskOutcomes(input: {
-  readonly host: Pick<DaemonHost, "run">;
+  readonly host: Pick<DaemonHost, "run" | "read">;
   readonly repoId: string;
   readonly profile: ResidentCeoProfile;
   readonly auth: DaemonAuthenticationContext;
@@ -604,11 +660,34 @@ export async function syncResidentCeoPromotedTaskOutcomes(input: {
     const parsed = parseReceiptEvidence(shown.evidence);
     const task =
       parsed?.task && typeof parsed.task === "object" && !Array.isArray(parsed.task)
-        ? (parsed.task as { readonly status?: unknown; readonly title?: unknown })
+        ? (parsed.task as { readonly status?: unknown; readonly title?: unknown; readonly iteration?: number })
         : null;
-    if (task?.status !== "done" && task?.status !== "cancelled") continue;
+    if (!task) continue;
     const title =
       typeof task.title === "string" && task.title.trim().length > 0 ? task.title.trim() : proposal.proposedTitle;
+    const taskId = proposal.promotedTaskId;
+    let taskStatus: ResidentCeoPromotedTaskTerminalState;
+    let summary = title;
+    if (task.status === "active" || task.status === "in_review") {
+      if (leaseIsEffective((parsed?.lease as LeaseV1 | null) ?? null)) continue;
+      if (
+        task.status === "in_review" &&
+        (!Array.isArray(parsed?.reviews) ||
+          submissionReviews(parsed, task.iteration ?? 0).hasApprovedReviewForLatestSubmission)
+      )
+        continue;
+      const read = await input.host.read(input.repoId, "repo.task.dispatches", { taskId }, input.auth);
+      if (read.status !== "ready" || !("dispatches" in read)) continue;
+      const latest = stalledResidentCeoDispatch(read.dispatches);
+      if (!latest) continue;
+      taskStatus = "stalled";
+      const command = task.status === "in_review" ? "dispatch-review" : "run";
+      summary = `${title} (${taskId}) stalled in ${task.status}. Dispatch ${latest.dispatchId} ended with ${latest.outcome}. Recover with ha task ${command} ${taskId}`;
+    } else if (task.status === "blocked") {
+      taskStatus = "blocked";
+      summary = `${title} (${taskId}) is blocked. Recover with ha task transition ${taskId} active`;
+    } else if (task.status === "done" || task.status === "cancelled") taskStatus = task.status;
+    else continue;
     const executions = Array.isArray(parsed?.executions) ? parsed.executions : [];
     const latestExecution = executions.at(-1) as
       | {
@@ -626,8 +705,8 @@ export async function syncResidentCeoPromotedTaskOutcomes(input: {
     const deliveryCommitSha = mergeCommitSha ?? (typeof submissionCommitSha === "string" ? submissionCommitSha : null);
     const executionId = typeof latestExecution?.executionId === "string" ? latestExecution.executionId : null;
     const outcome = {
-      taskStatus: task.status as ResidentCeoPromotedTaskTerminalState,
-      summary: title,
+      taskStatus,
+      summary,
       reportedAt: input.now?.() ?? new Date().toISOString(),
       deliveryCommitSha,
       executionId,
@@ -638,7 +717,7 @@ export async function syncResidentCeoPromotedTaskOutcomes(input: {
       continue;
     }
     const [settled] = await Promise.allSettled([
-      input.reportOutcome(proposal.proposalId, task.status, title, deliveryCommitSha, executionId),
+      input.reportOutcome(proposal.proposalId, taskStatus, summary, deliveryCommitSha, executionId),
     ]);
     if (settled.status === "fulfilled") {
       profile = settled.value ?? reconciled;
@@ -694,50 +773,10 @@ export async function readResidentCeoGateVerifiedTaskContext(input: {
       : null;
   if (!task || typeof task.status !== "string" || typeof task.currentNode !== "string") return null;
   const iteration = typeof task.iteration === "number" ? task.iteration : 0;
-  const executions = Array.isArray(parsed?.executions) ? parsed.executions : [];
-  const latestSubmitted = [...executions].reverse().find(
-    (
-      entry,
-    ): entry is {
-      readonly executionId: string;
-      readonly iteration?: unknown;
-      readonly submission?: unknown;
-    } =>
-      Boolean(entry) &&
-      typeof entry === "object" &&
-      (entry as { readonly iteration?: unknown }).iteration === iteration &&
-      (entry as { readonly submission?: unknown }).submission !== null &&
-      typeof (entry as { readonly executionId?: unknown }).executionId === "string",
+  const { latestSubmittedExecutionId, latestReviewVerdict, hasApprovedReviewForLatestSubmission } = submissionReviews(
+    parsed,
+    iteration,
   );
-  const latestSubmittedExecutionId = latestSubmitted?.executionId ?? null;
-  const latestSubmissionDigest =
-    latestSubmitted?.submission &&
-    typeof latestSubmitted.submission === "object" &&
-    !Array.isArray(latestSubmitted.submission)
-      ? submissionDigest(latestSubmitted.submission as SubmissionV1)
-      : null;
-  const reviews = Array.isArray(parsed?.reviews) ? parsed.reviews : [];
-  const matchingReviews = latestSubmittedExecutionId
-    ? reviews.filter(
-        (
-          review,
-        ): review is {
-          readonly executionId?: unknown;
-          readonly verdict?: unknown;
-          readonly submissionDigest?: unknown;
-        } =>
-          Boolean(review) &&
-          typeof review === "object" &&
-          (review as { readonly executionId?: unknown }).executionId === latestSubmittedExecutionId &&
-          latestSubmissionDigest !== null &&
-          (review as { readonly submissionDigest?: unknown }).submissionDigest === latestSubmissionDigest,
-      )
-    : [];
-  const latestReviewVerdict =
-    matchingReviews.length > 0 && typeof matchingReviews[matchingReviews.length - 1]?.verdict === "string"
-      ? (matchingReviews[matchingReviews.length - 1]!.verdict as string)
-      : null;
-  const hasApprovedReviewForLatestSubmission = matchingReviews.some((review) => review.verdict === "approved");
   const dispatchRows =
     dispatchRead.status === "ready" && "dispatches" in dispatchRead && Array.isArray(dispatchRead.dispatches)
       ? dispatchRead.dispatches
