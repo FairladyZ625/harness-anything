@@ -160,6 +160,7 @@ function ExternalPrompt({ text }: { readonly text: string }) {
 export function ResidentCeoTimeline({
   repoId,
   sentAt,
+  pendingMessage,
   onSettled,
   onCancel,
   cancelling,
@@ -176,6 +177,7 @@ export function ResidentCeoTimeline({
 }: {
   readonly repoId: string;
   readonly sentAt: number;
+  readonly pendingMessage: string | null;
   readonly onSettled: () => void;
   readonly onCancel: (id: string) => void;
   readonly cancelling: string | null;
@@ -271,7 +273,7 @@ export function ResidentCeoTimeline({
         </div>
       ) : null}
 
-      {visible.length === 0 ? (
+      {visible.length === 0 && !pendingMessage ? (
         <Empty>{configured ? t("residentCeo.emptyHistory") : t("residentCeo.notConfiguredHint")}</Empty>
       ) : (
         visible.map((entry) => {
@@ -414,6 +416,12 @@ export function ResidentCeoTimeline({
             </article>
           );
         })
+      )}
+      {pendingMessage && matchesResidentCeoTimelineFilter("human-chat", filter) && (
+        <div role="status" className="ml-auto max-w-[82%] rounded-md border border-accent/35 bg-accent/10 px-3.5 py-2">
+          <span className="ui-micro text-text-muted">{t("residentCeo.sending")}</span>
+          <p className="whitespace-pre-wrap break-words ui-body text-text">{pendingMessage}</p>
+        </div>
       )}
     </div>
   );

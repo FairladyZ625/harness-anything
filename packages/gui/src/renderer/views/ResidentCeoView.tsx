@@ -369,6 +369,7 @@ function ResidentCeoConversation({
         key={historyScopeKey}
         repoId={repoId}
         sentAt={chat.submittedAt}
+        pendingMessage={chat.isPending && !busy ? chat.variables.trim() : null}
         onSettled={refreshAll}
         onCancel={(id) => cancel.mutate(id)}
         cancelling={cancel.isPending ? cancel.variables : null}

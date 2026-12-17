@@ -196,7 +196,7 @@ export function SessionTranscript({
           </Button>
         </div>
       )}
-      <SessionTranscriptTurns turns={turns} live={live} markdown={embedded} onRetry={onRetryToolCall} />
+      <SessionTranscriptTurns turns={turns} live={live} embedded={embedded} onRetry={onRetryToolCall} />
       <div
         className={
           "flex items-center gap-1.5 border-t border-border px-2.5 py-1.5 " + "font-mono ui-micro text-text-faint"
@@ -221,12 +221,12 @@ export function SessionTranscript({
 export function SessionTranscriptTurns({
   turns,
   live = false,
-  markdown = false,
+  embedded = false,
   onRetry,
 }: {
   readonly turns: readonly SessionTranscriptTurn[];
   readonly live?: boolean;
-  readonly markdown?: boolean;
+  readonly embedded?: boolean;
   readonly onRetry?: (call: ToolCallEntry) => void;
 }) {
   return turns.map((turn, index) => {
@@ -272,9 +272,9 @@ export function SessionTranscriptTurns({
           <div
             key={item.key}
             data-testid="session-transcript-text"
-            className={`my-1 px-3 py-1.5 ui-body text-text [overflow-wrap:anywhere] ${markdown ? "prose-harness" : "whitespace-pre-wrap"}`}
+            className={`my-1 px-3 py-1.5 ui-body text-text [overflow-wrap:anywhere] ${embedded ? "prose-harness" : "whitespace-pre-wrap"}`}
           >
-            {markdown ? (
+            {embedded ? (
               <MarkdownDocument content={live && turn.status === "running" ? remend(item.detail) : item.detail} />
             ) : (
               item.detail
@@ -313,7 +313,7 @@ export function SessionTranscriptTurns({
             mono
             label={turn.status}
           />
-          <span className="min-w-0 flex-1 truncate text-text-muted">{turn.items.at(-1)?.summary}</span>
+          {!embedded && <span className="min-w-0 flex-1 truncate text-text-muted">{turn.items.at(-1)?.summary}</span>}
           <span className="font-mono ui-micro text-text-faint">{turn.items.length}</span>
         </summary>
         <div className="border-t border-border bg-panel-soft/35 py-1.5">{elements}</div>

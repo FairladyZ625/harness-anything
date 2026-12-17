@@ -434,17 +434,18 @@ describe("resident-ceo-delegation", () => {
       assert.equal(detached.response, null);
       assert.equal(running.status, "running");
       assert.ok(running.wake.runtimeSessionId);
+      // History is committed before the profile. Read the authoritative completion signal first.
       const settled = await eventuallyValue(async () => {
-        const page = await ceo("history", { cause: "human-chat" });
-        return (
-          (page.history as ResidentCeoHistoryEntry[]).find(
-            (entry) => entry.wakeId === running.wake.wakeId && entry.status === "succeeded",
-          ) ?? null
-        );
+        const read = await ceo("delegation.read", { delegationId: running.delegationId });
+        const record = read.delegation as ResidentCeoDelegationRecord;
+        return record.wake.status === "running" ? null : record;
       }, "chat settlement");
-      assert.equal(settled.responseText, "async reply");
-      const read = await ceo("delegation.read", { delegationId: running.delegationId });
-      assert.equal((read.delegation as ResidentCeoDelegationRecord).status, "completed");
+      assert.equal(settled.status, "completed");
+      assert.equal(settled.delivery?.response, "async reply");
+      const page = await ceo("history", { cause: "human-chat" });
+      const entry = (page.history as ResidentCeoHistoryEntry[]).find((item) => item.wakeId === running.wake.wakeId);
+      assert.equal(entry?.status, "succeeded");
+      assert.equal(entry.responseText, "async reply");
       assert.equal((await ceo("stop")).ok, true);
     },
   );

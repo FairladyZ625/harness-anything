@@ -1377,6 +1377,7 @@ describe("live Resident CEO conversation", () => {
       await act(async () => setInputValue(input, " original "));
       await act(async () => send.click());
       expect(input.value).toBe("");
+      expect(container.querySelector("[data-testid=resident-ceo-timeline]")?.textContent).toContain("original");
       expect(input.disabled).toBe(false);
       expect(api.chatResidentCeo).toHaveBeenCalledWith({ repoId: "repo-one", message: "original", detach: true });
       if (next) await act(async () => setInputValue(input, next));
