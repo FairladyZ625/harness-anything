@@ -43,7 +43,35 @@ interface TrackedObject {
   readonly sha256: string;
   size: number;
   pinnedHot: boolean;
-  readonly coldTaskIds: Set<string>;
+  coldTaskId: string | Set<string> | null;
+}
+
+function recordColdTaskId(tracked: TrackedObject, taskId: string): void {
+  if (tracked.coldTaskId === null) {
+    tracked.coldTaskId = taskId;
+  } else if (typeof tracked.coldTaskId === "string") {
+    if (tracked.coldTaskId !== taskId) tracked.coldTaskId = new Set([tracked.coldTaskId, taskId]);
+  } else {
+    tracked.coldTaskId.add(taskId);
+  }
+}
+
+function isTerminalTask(taskId: string, taskStatuses: ReadonlyMap<string, string>): boolean {
+  const status = taskStatuses.get(taskId);
+  return status !== undefined && TERMINAL_TASK_STATUSES.has(status);
+}
+
+function areAllColdTasksTerminal(
+  coldTaskId: string | Set<string> | null,
+  taskStatuses: ReadonlyMap<string, string>,
+): boolean {
+  if (coldTaskId === null) return false;
+  if (typeof coldTaskId === "string") return isTerminalTask(coldTaskId, taskStatuses);
+  if (coldTaskId.size === 0) return false;
+  for (const taskId of coldTaskId) {
+    if (!isTerminalTask(taskId, taskStatuses)) return false;
+  }
+  return true;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -53,14 +81,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function extractTaskIdFromFolder(folder: string, knownTaskIds?: ReadonlyMap<string, string>): string {
-  if (knownTaskIds) {
-    let bestMatch: string | null = null;
-    for (const taskId of knownTaskIds.keys()) {
-      if (folder === taskId || folder.startsWith(`${taskId}-`)) {
-        if (bestMatch === null || taskId.length > bestMatch.length) bestMatch = taskId;
-      }
+  if (knownTaskIds && knownTaskIds.size > 0) {
+    if (knownTaskIds.has(folder)) return folder;
+    for (let dash = folder.lastIndexOf("-"); dash > 0; dash = folder.lastIndexOf("-", dash - 1)) {
+      const candidate = folder.slice(0, dash);
+      if (knownTaskIds.has(candidate)) return candidate;
     }
-    if (bestMatch !== null) return bestMatch;
   }
   const match = TASK_ID_PREFIX_RE.exec(folder);
   if (match) return match[1]!;
@@ -283,6 +309,7 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
     observeEvent(event: PersistedCanonicalEventV1): void {
       updateTaskStatusFromEvent(event, taskStatuses, sessionTaskIds);
       const docClaims = canonicalDocumentClaims(event);
+      let sharedLedgerDigests: Set<string> | null = null;
       for (const claim of docClaims) {
         documentHeads.set(normalizedDocumentPath(claim.path), claim.sha256);
         if (!objects.has(claim.sha256)) {
@@ -290,16 +317,16 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
             sha256: claim.sha256,
             size: claim.size,
             pinnedHot: false,
-            coldTaskIds: new Set<string>(),
+            coldTaskId: null,
           });
+        }
+        if (taskFolderOf(claim.path) === null) {
+          (sharedLedgerDigests ??= new Set<string>()).add(claim.sha256);
         }
       }
       for (const retirement of canonicalDocumentRetirements(event)) {
         documentHeads.set(normalizedDocumentPath(retirement.path), null);
       }
-      const sharedLedgerDigests = new Set(
-        docClaims.filter((claim) => taskFolderOf(claim.path) === null).map((claim) => claim.sha256),
-      );
       for (const ref of contentClaims(event)) {
         let tracked = objects.get(ref.sha256);
         if (!tracked) {
@@ -307,15 +334,16 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
             sha256: ref.sha256,
             size: ref.size,
             pinnedHot: false,
-            coldTaskIds: new Set<string>(),
+            coldTaskId: null,
           };
           objects.set(ref.sha256, tracked);
         } else if (ref.size > tracked.size) {
           tracked.size = ref.size;
         }
         if (tracked.pinnedHot) continue;
-        if (sharedLedgerDigests.has(ref.sha256)) {
+        if (sharedLedgerDigests !== null && sharedLedgerDigests.has(ref.sha256)) {
           tracked.pinnedHot = true;
+          tracked.coldTaskId = null;
           continue;
         }
         const docPath = "path" in ref && typeof ref.path === "string" ? ref.path : undefined;
@@ -329,8 +357,9 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
         );
         if (coldTaskId === null) {
           tracked.pinnedHot = true;
+          tracked.coldTaskId = null;
         } else {
-          tracked.coldTaskIds.add(coldTaskId);
+          recordColdTaskId(tracked, coldTaskId);
         }
       }
     },
@@ -348,16 +377,10 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
       const coldEntries: BaseBackupObjectEntry[] = [];
       for (const tracked of objects.values()) {
         const size = resolveSize ? resolveSize(tracked.sha256) : tracked.size;
-        const allTasksTerminal =
-          tracked.coldTaskIds.size > 0 &&
-          [...tracked.coldTaskIds].every((taskId) => {
-            const status = taskStatuses.get(taskId);
-            return status !== undefined && TERMINAL_TASK_STATUSES.has(status);
-          });
         const deferred =
           !tracked.pinnedHot &&
           !liveDocumentHeadDigests.has(tracked.sha256) &&
-          allTasksTerminal &&
+          areAllColdTasksTerminal(tracked.coldTaskId, taskStatuses) &&
           (!hasExplicitColdThreshold || size >= coldThresholdBytes);
         const bucket: BaseBackupObjectTier = deferred ? COLD_OBJECT_BUCKET : HOT_OBJECT_BUCKET;
         const entry: BaseBackupObjectEntry = { sha256: tracked.sha256, size, tier: bucket };

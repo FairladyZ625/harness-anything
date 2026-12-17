@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import test, { after, describe, before } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, readFileSync, mkdtempSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, realpathSync, mkdtempSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
@@ -877,6 +877,402 @@ describe("pg-basebackup-sqlite-incremental", () => {
     };
     assert.equal(followUpManifest.revision, 5);
     assert.equal(followUpManifest.sequence, 5);
+  });
+
+  test("pre-transaction prior SQLite cache prep runs before PG BEGIN and fails closed on corruption or cut mismatch", async () => {
+    const repoId = "repo-sqlite-pre-tx-contract",
+      makeSeed = (count: number) => {
+        const events = Array.from({ length: count }, (_, index) => seedEvent(index + 1));
+        return { events, outcomes: events.map((event) => acceptedOutcome(event.opId, event.revision)) };
+      },
+      databasePath = (payload: string, relative: string) => path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, relative);
+
+    // 1. Seed revision 1..2 and build a valid prior SQLite cache.
+    await seedRepository({ repoId, history: "pre-tx-history", epoch: 11, ...makeSeed(2) });
+    const priorDirectory = path.join(fixture.root, "pre-tx-prior");
+    const priorMeta = await prepareSqlBaseBackup(
+      {
+        repoId,
+        directory: priorDirectory,
+        format: "v4",
+        mode: "split",
+        storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+      },
+      () => undefined,
+      fixture.pool,
+    );
+    assert.equal(priorMeta.position.revision, 2);
+    const validPriorPayload = path.join(priorDirectory, "payload");
+
+    // 2. Advance PG repository to revision 4 and prove prior validation, copy, and 0..prior.revision event scan finish BEFORE pool.connect() / BEGIN.
+    await clearRepository(repoId);
+    await seedRepository({ repoId, history: "pre-tx-history", epoch: 11, ...makeSeed(4) });
+    const orderingDirectory = path.join(fixture.root, "pre-tx-ordering"),
+      orderingPayload = path.join(orderingDirectory, "payload"),
+      stagedLedgerPath = databasePath(orderingPayload, "store/generations/3/ledger.sqlite"),
+      stagedProjectionPath = databasePath(orderingPayload, "cache/task.sqlite"),
+      priorLedgerPath = databasePath(validPriorPayload, "store/generations/3/ledger.sqlite"),
+      priorProjectionPath = databasePath(validPriorPayload, "cache/task.sqlite"),
+      canonicalFixtureRoot = realpathSync(fixture.root),
+      canonicalUnderFixture = (target: string) => path.join(canonicalFixtureRoot, path.relative(fixture.root, target)),
+      canonicalStagedLedgerPath = canonicalUnderFixture(stagedLedgerPath),
+      canonicalPriorLedgerPath = canonicalUnderFixture(priorLedgerPath),
+      canonicalPriorProjectionPath = canonicalUnderFixture(priorProjectionPath),
+      orderingEvents: string[] = [],
+      priorScannedRevisionsBeforeBegin: number[] = [],
+      priorScannedRevisionsAfterBegin: number[] = [],
+      priorScanReaders = new WeakSet<DatabaseSync>();
+    let ledgerExistedBeforeConnect = false;
+    let projectionExistedBeforeConnect = false;
+    let stagedRevisionBeforeBegin: number | null = null;
+    let pgBeginSeen = false;
+    const orderingPool = new Proxy(fixture.pool, {
+      get(target, property, receiver) {
+        if (property !== "connect") return Reflect.get(target, property, receiver);
+        return async () => {
+          orderingEvents.push("pg_connect");
+          ledgerExistedBeforeConnect = existsSync(stagedLedgerPath);
+          projectionExistedBeforeConnect = existsSync(stagedProjectionPath);
+          const client = await target.connect();
+          return new Proxy(client, {
+            get(clientTarget, clientProperty, clientReceiver) {
+              if (clientProperty !== "query") return Reflect.get(clientTarget, clientProperty, clientReceiver);
+              return async (text: unknown, values?: unknown) => {
+                if (typeof text === "string" && text.startsWith("BEGIN")) {
+                  pgBeginSeen = true;
+                  orderingEvents.push(text);
+                  if (existsSync(stagedLedgerPath)) {
+                    const probe = openSqliteEventStore({
+                      databasePath: stagedLedgerPath,
+                      repoId,
+                      generation: 3,
+                      readOnly: true,
+                    });
+                    try {
+                      stagedRevisionBeforeBegin = probe.revision();
+                    } finally {
+                      probe.close();
+                    }
+                  }
+                }
+                return values === undefined
+                  ? clientTarget.query(text as string)
+                  : clientTarget.query(text as string, values as never);
+              };
+            },
+          });
+        };
+      },
+    }) as Pool;
+    const origPrepare = DatabaseSync.prototype.prepare;
+    const origClose = DatabaseSync.prototype.close;
+    const recordScannedEventRows = (db: DatabaseSync, rows: ReadonlyArray<{ readonly event_json?: unknown }>): void => {
+      const priorRevs: number[] = [];
+      for (const row of rows) {
+        if (typeof row.event_json === "string") {
+          const parsed = JSON.parse(row.event_json) as { readonly workspaceRevision?: unknown };
+          if (typeof parsed.workspaceRevision === "number" && parsed.workspaceRevision <= 2) {
+            priorRevs.push(parsed.workspaceRevision);
+          }
+        }
+      }
+      if (priorRevs.length > 0) {
+        priorScanReaders.add(db);
+        if (pgBeginSeen) {
+          priorScannedRevisionsAfterBegin.push(...priorRevs);
+          orderingEvents.push(`prior_event_scan_read_after_begin:${priorRevs.join(",")}`);
+        } else {
+          priorScannedRevisionsBeforeBegin.push(...priorRevs);
+          orderingEvents.push(`prior_event_scan_read:${priorRevs.join(",")}`);
+        }
+      }
+    };
+    const wrapPriorEventScanStatement = (db: DatabaseSync, stmt: ReturnType<DatabaseSync["prepare"]>): void => {
+      const origAll = stmt.all.bind(stmt);
+      stmt.all = ((...args: Parameters<typeof origAll>) => {
+        const rows = origAll(...args) as ReadonlyArray<{ readonly event_json?: unknown }>;
+        recordScannedEventRows(db, rows);
+        return rows;
+      }) as typeof stmt.all;
+      const origIterate = stmt.iterate.bind(stmt);
+      stmt.iterate = ((...args: Parameters<typeof origIterate>) => {
+        const iter = origIterate(...args);
+        return {
+          [Symbol.iterator]() {
+            return this;
+          },
+          next() {
+            const step = iter.next();
+            if (!step.done && step.value && typeof step.value === "object") {
+              recordScannedEventRows(db, [step.value as { readonly event_json?: unknown }]);
+            }
+            return step;
+          },
+          return(value?: unknown) {
+            return iter.return ? iter.return(value) : { done: true, value };
+          },
+        } as ReturnType<typeof origIterate>;
+      }) as typeof stmt.iterate;
+    };
+    DatabaseSync.prototype.prepare = function prepare(this: DatabaseSync, sql: string) {
+      const stmt = origPrepare.call(this, sql);
+      const rawLocation = this.location();
+      const canonicalLocation =
+        typeof rawLocation === "string" && existsSync(rawLocation) ? realpathSync(rawLocation) : null;
+      if (sql.includes("PRAGMA quick_check")) {
+        if (canonicalLocation === canonicalPriorLedgerPath || canonicalLocation === canonicalPriorProjectionPath) {
+          const label =
+            canonicalLocation === canonicalPriorLedgerPath
+              ? "prior_quick_check:ledger"
+              : "prior_quick_check:projection";
+          const origGet = stmt.get.bind(stmt);
+          stmt.get = ((...args: Parameters<typeof origGet>) => {
+            orderingEvents.push(label);
+            return origGet(...args);
+          }) as typeof stmt.get;
+        }
+      } else if (
+        canonicalLocation === canonicalStagedLedgerPath &&
+        /FROM\s+event\b/iu.test(sql) &&
+        sql.includes("event_json")
+      ) {
+        wrapPriorEventScanStatement(this, stmt);
+      }
+      return stmt;
+    };
+    DatabaseSync.prototype.close = function close(this: DatabaseSync) {
+      if (priorScanReaders.has(this)) {
+        priorScanReaders.delete(this);
+        orderingEvents.push(pgBeginSeen ? "prior_event_scan_closed_after_begin" : "prior_event_scan_closed");
+      }
+      return origClose.call(this);
+    };
+    let orderingMeta: Awaited<ReturnType<typeof prepareSqlBaseBackup>>;
+    try {
+      orderingMeta = await prepareSqlBaseBackup(
+        {
+          repoId,
+          directory: orderingDirectory,
+          format: "v4",
+          mode: "split",
+          storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+          priorSqliteBaseBackupDirectory: validPriorPayload,
+        },
+        () => undefined,
+        orderingPool,
+      );
+    } finally {
+      DatabaseSync.prototype.prepare = origPrepare;
+      DatabaseSync.prototype.close = origClose;
+    }
+    assert.equal(orderingMeta.position.revision, 4);
+    assert.equal(ledgerExistedBeforeConnect, true, "prior ledger.sqlite must be staged BEFORE pool.connect()");
+    assert.equal(projectionExistedBeforeConnect, true, "prior task.sqlite must be staged BEFORE pool.connect()");
+    assert.equal(stagedRevisionBeforeBegin, 2, "prior ledger.sqlite revision 2 must be staged BEFORE PG BEGIN");
+    assert.deepEqual(
+      priorScannedRevisionsBeforeBegin,
+      [1, 2],
+      `prior events 1..2 must be scanned into hotset tracker BEFORE PG BEGIN (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assert.deepEqual(
+      priorScannedRevisionsAfterBegin,
+      [],
+      `prior events 1..2 must not be scanned after PG BEGIN (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    const quickCheckLedgerIndex = orderingEvents.indexOf("prior_quick_check:ledger");
+    const quickCheckProjectionIndex = orderingEvents.indexOf("prior_quick_check:projection");
+    const priorScanReadIndex = orderingEvents.indexOf("prior_event_scan_read:1,2");
+    const priorScanClosedIndex = orderingEvents.indexOf("prior_event_scan_closed");
+    const connectIndex = orderingEvents.indexOf("pg_connect");
+    const beginIndex = orderingEvents.findIndex((entry) => entry.includes("BEGIN ISOLATION LEVEL REPEATABLE READ"));
+    assert.ok(
+      quickCheckLedgerIndex >= 0,
+      `expected prior ledger PRAGMA quick_check (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assert.ok(
+      quickCheckProjectionIndex >= 0,
+      `expected prior projection PRAGMA quick_check (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assert.ok(
+      priorScanReadIndex > Math.max(quickCheckLedgerIndex, quickCheckProjectionIndex),
+      `expected prior event scan after PRAGMA quick_check (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assert.ok(
+      priorScanClosedIndex > priorScanReadIndex,
+      `expected prior event scan reader to close after scanning events (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assert.ok(
+      connectIndex > priorScanClosedIndex,
+      `expected prior event scan to finish BEFORE pool.connect() (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assert.ok(
+      beginIndex > connectIndex,
+      `expected REPEATABLE READ PG BEGIN after pool.connect() (timeline=${JSON.stringify(orderingEvents)})`,
+    );
+    assertSealedSqlite(stagedLedgerPath);
+    assertSealedSqlite(stagedProjectionPath);
+
+    // Cold reference at revision 4 for parity checks.
+    const coldRev4Dir = path.join(fixture.root, "pre-tx-cold-rev4");
+    await prepareSqlBaseBackup(
+      {
+        repoId,
+        directory: coldRev4Dir,
+        format: "v4",
+        mode: "split",
+        storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+      },
+      () => undefined,
+      fixture.pool,
+    );
+    const coldRev4Payload = path.join(coldRev4Dir, "payload");
+
+    // 3. Corrupted prior ledger.sqlite (interior B-tree page) and task.sqlite (header) both fail closed via PRAGMA quick_check -> full PG fallback.
+    for (const [label, relativeCorruptPath, corruptOffset] of [
+      ["corrupt-ledger-btree-page", "store/generations/3/ledger.sqlite", 4096],
+      ["corrupt-projection-header", "cache/task.sqlite", 0],
+    ] as const) {
+      const corruptPriorDir = path.join(fixture.root, `pre-tx-${label}-prior`);
+      cpSync(validPriorPayload, corruptPriorDir, { recursive: true });
+      const targetCorruptFile = databasePath(corruptPriorDir, relativeCorruptPath);
+      const bytes = Buffer.from(readFileSync(targetCorruptFile));
+      const start = bytes.length > corruptOffset + 512 ? corruptOffset : 0;
+      bytes.fill(0xff, start, Math.min(bytes.length, start + 512));
+      writeFileSync(targetCorruptFile, bytes);
+
+      const fallbackObserved: { sql: string; params: readonly unknown[]; rowCount: number }[] = [];
+      const fallbackDir = path.join(fixture.root, `pre-tx-${label}-out`);
+      const fallbackMeta = await prepareSqlBaseBackup(
+        {
+          repoId,
+          directory: fallbackDir,
+          format: "v4",
+          mode: "split",
+          storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+          priorSqliteBaseBackupDirectory: corruptPriorDir,
+        },
+        () => undefined,
+        observePool(fixture.pool, (sql, params, rowCount) => fallbackObserved.push({ sql, params, rowCount })),
+      );
+      assert.equal(fallbackMeta.position.revision, 4, `${label}: fallback must reach revision 4`);
+      const outcomeQueries = fallbackObserved.filter(
+        (query) => query.sql.includes("FROM ha_command_outcomes") && query.sql.includes("LIMIT"),
+      );
+      assert.equal(outcomeQueries[0]?.params[3], -1, `${label}: corrupted prior must fall back to full PG import`);
+      assert.equal(outcomeQueries[0]?.rowCount, 4, `${label}: full PG import must read all 4 outcomes`);
+      const fallbackPayload = path.join(fallbackDir, "payload");
+      assertSealedSqlite(databasePath(fallbackPayload, "store/generations/3/ledger.sqlite"));
+      assertSealedSqlite(databasePath(fallbackPayload, "cache/task.sqlite"));
+      const fallbackLedger = openSqliteEventStore({
+        databasePath: databasePath(fallbackPayload, "store/generations/3/ledger.sqlite"),
+        repoId,
+        generation: 3,
+        readOnly: true,
+      });
+      const coldLedger = openSqliteEventStore({
+        databasePath: databasePath(coldRev4Payload, "store/generations/3/ledger.sqlite"),
+        repoId,
+        generation: 3,
+        readOnly: true,
+      });
+      try {
+        assert.deepEqual(fallbackLedger.eventRows(), coldLedger.eventRows(), `${label}: ledger rows match cold build`);
+        assert.deepEqual(fallbackLedger.outcomes(), coldLedger.outcomes(), `${label}: outcomes match cold build`);
+      } finally {
+        fallbackLedger.close();
+        coldLedger.close();
+      }
+    }
+
+    // 4. Cut mismatch (prior.revision=4 > cut.confirmedRevision=2): pre-staged prior is discarded cleanly inside tx -> full PG fallback at rev 2.
+    await clearRepository(repoId);
+    await seedRepository({ repoId, history: "pre-tx-history", epoch: 11, ...makeSeed(2) });
+    const aheadObserved: { sql: string; params: readonly unknown[]; rowCount: number }[] = [];
+    const aheadOutDir = path.join(fixture.root, "pre-tx-ahead-fallback"),
+      aheadOutPayload = path.join(aheadOutDir, "payload"),
+      aheadStagedLedger = databasePath(aheadOutPayload, "store/generations/3/ledger.sqlite");
+    let aheadWasStagedBeforeBegin = false;
+    const aheadPool = new Proxy(
+      observePool(fixture.pool, (sql, params, rowCount) => aheadObserved.push({ sql, params, rowCount })),
+      {
+        get(target, property, receiver) {
+          if (property !== "connect") return Reflect.get(target, property, receiver);
+          return async () => {
+            aheadWasStagedBeforeBegin = existsSync(aheadStagedLedger);
+            return target.connect();
+          };
+        },
+      },
+    ) as Pool;
+    const aheadMeta = await prepareSqlBaseBackup(
+      {
+        repoId,
+        directory: aheadOutDir,
+        format: "v4",
+        mode: "split",
+        storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+        priorSqliteBaseBackupDirectory: coldRev4Payload,
+      },
+      () => undefined,
+      aheadPool,
+    );
+    assert.equal(aheadWasStagedBeforeBegin, true, "valid revision-4 prior was pre-staged before PG cut check");
+    assert.equal(aheadMeta.position.revision, 2, "cut mismatch must fall back cleanly to confirmed revision 2");
+    const aheadOutcomeQueries = aheadObserved.filter(
+      (query) => query.sql.includes("FROM ha_command_outcomes") && query.sql.includes("LIMIT"),
+    );
+    assert.equal(aheadOutcomeQueries[0]?.params[3], -1, "ahead prior must discard staged files and run full PG import");
+    assert.equal(aheadOutcomeQueries[0]?.rowCount, 2, "full PG import must load only confirmed revisions 1..2");
+    assertSealedSqlite(aheadStagedLedger);
+    assertSealedSqlite(databasePath(aheadOutPayload, "cache/task.sqlite"));
+    const aheadLedger = openSqliteEventStore({
+      databasePath: aheadStagedLedger,
+      repoId,
+      generation: 3,
+      readOnly: true,
+    });
+    const rev2Ledger = openSqliteEventStore({
+      databasePath: databasePath(validPriorPayload, "store/generations/3/ledger.sqlite"),
+      repoId,
+      generation: 3,
+      readOnly: true,
+    });
+    try {
+      assert.equal(aheadLedger.revision(), 2);
+      assert.deepEqual(aheadLedger.eventRows(), rev2Ledger.eventRows());
+      assert.deepEqual(aheadLedger.outcomes(), rev2Ledger.outcomes());
+    } finally {
+      aheadLedger.close();
+      rev2Ledger.close();
+    }
+    const readCopy = (payload: string, name: string) => {
+      const root = path.join(fixture.root, name);
+      cpSync(path.join(payload, BASE_BACKUP_ARCHIVE_ROOT), root, { recursive: true });
+      return root;
+    };
+    const aheadProjRoot = readCopy(aheadOutPayload, "pre-tx-ahead-proj-readonly"),
+      rev2ProjRoot = readCopy(validPriorPayload, "pre-tx-rev2-proj-readonly"),
+      aheadProj = openReplicaProjection({
+        repoId,
+        rootDir: aheadProjRoot,
+        ledgerPath: path.join(aheadProjRoot, "store/generations/3/ledger.sqlite"),
+        projectionPath: path.join(aheadProjRoot, "cache/task.sqlite"),
+        generation: 3,
+      }),
+      rev2Proj = openReplicaProjection({
+        repoId,
+        rootDir: rev2ProjRoot,
+        ledgerPath: path.join(rev2ProjRoot, "store/generations/3/ledger.sqlite"),
+        projectionPath: path.join(rev2ProjRoot, "cache/task.sqlite"),
+        generation: 3,
+      });
+    try {
+      assert.equal(aheadProj.projection.readCut().watermark, 2);
+      assert.equal(aheadProj.projection.readStateDigest(), rev2Proj.projection.readStateDigest());
+    } finally {
+      aheadProj.close();
+      rev2Proj.close();
+    }
   });
 });
 
