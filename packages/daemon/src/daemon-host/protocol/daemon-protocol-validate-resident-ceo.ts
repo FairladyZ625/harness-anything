@@ -5,7 +5,10 @@ import {
   residentCeoDelegationStatusWords,
   residentCeoWakeCauseWords,
 } from "./daemon-protocol-vocabulary.ts";
-import { isValidResidentCeoSessionRotationMetadata } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import {
+  isValidResidentCeoSessionRotationMetadata,
+  validResidentCeoFallbacks,
+} from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 
 function isNullableString(value: unknown): boolean {
   return value === null || typeof value === "string";
@@ -36,6 +39,7 @@ function isValidResidentCeoProfileValue(value: unknown): boolean {
     value.schema !== "resident-ceo-profile/v1" ||
     typeof value.principalPersonId !== "string" ||
     typeof value.runtimeInstanceId !== "string" ||
+    (value.fallbackRuntimeInstances !== undefined && !validResidentCeoFallbacks(value.fallbackRuntimeInstances)) ||
     typeof value.model !== "string" ||
     !Number.isSafeInteger(value.heartbeatIntervalSec) ||
     !isNullableString(value.persistentSessionId) ||

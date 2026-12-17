@@ -462,3 +462,18 @@ test("single delegation commands project identity, filters and scoped cancellati
   ])
     assert.equal(parseThinCommand(["ceo", ...args]).ok, false);
 });
+
+test("ceo config emits ordered fallback instances and an explicit clear", () => {
+  const base = ["ceo", "config", "--instance", "main", "--model", "m", "--heartbeat-interval-sec", "0"];
+  const configured = parseThinCommand([...base, "--fallback-instance", "b", "--fallback-instance", "c:m:2"]);
+  assert.ok(configured.ok);
+  assert.deepEqual(configured.command.action.fallbackRuntimeInstances, [
+    { runtimeInstanceId: "b" },
+    { runtimeInstanceId: "c", model: "m:2" },
+  ]);
+  const clear = parseThinCommand([...base, "--clear-fallback-instances"]);
+  assert.ok(clear.ok);
+  assert.deepEqual(clear.command.action.fallbackRuntimeInstances, []);
+  assert.equal(parseThinCommand([...base, "--fallback-instance", "b", "--clear-fallback-instances"]).ok, false);
+  assert.equal(parseThinCommand([...base, "--fallback-instance", "b:"]).ok, false);
+});

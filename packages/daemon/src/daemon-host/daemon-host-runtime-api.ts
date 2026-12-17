@@ -47,6 +47,7 @@ import {
   isResidentCeoHistoryCauseFilter,
   isResidentCeoMode,
   summarizeResidentCeoEffectivePermissions,
+  type ResidentCeoFallbackRuntimeInstance,
   type ResidentCeoProposalStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { catalogRereadReceipt } from "./gui-catalog.ts";
@@ -452,6 +453,12 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           repoId,
           runtimeInstanceId,
           model,
+          ...(payload.fallbackRuntimeInstances === undefined
+            ? {}
+            : {
+                fallbackRuntimeInstances:
+                  payload.fallbackRuntimeInstances as unknown as readonly ResidentCeoFallbackRuntimeInstance[],
+              }),
           heartbeatIntervalSec:
             typeof payload.heartbeatIntervalSec === "number" ? payload.heartbeatIntervalSec : Number.NaN,
           ...(typeof payload.sessionIdleRotateSec === "number"

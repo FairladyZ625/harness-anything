@@ -103,6 +103,20 @@ export const statusWordRegister: readonly StatusWordRegistration[] = [
     }[word],
     divergence: "entity-scoped" as const,
   })),
+  ...(["done", "cancelled", "blocked", "stalled"] as const).map((word) => ({
+    word,
+    entity: "RuntimeSession" as const,
+    field: "resident CEO promoted task outcome",
+    meaning: {
+      done: "The promoted task reached terminal done and settled the parent delegation.",
+      cancelled: "The promoted task was cancelled and settled the parent delegation.",
+      blocked:
+        "The promoted task entered blocked, settling the parent delegation as failed while leaving the task intact.",
+      stalled:
+        "The promoted task remained active or in_review with all dispatches closed and terminally failed, settling the parent delegation as failed while leaving the task intact.",
+    }[word],
+    divergence: "entity-scoped" as const,
+  })),
   {
     word: "starting",
     entity: "RuntimeSession",

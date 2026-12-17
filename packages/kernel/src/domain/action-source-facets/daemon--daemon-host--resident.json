@@ -78,8 +78,26 @@
         "route": "ceo-approve"
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#syncResidentCeoPromotedTaskOutcomes.confirmed:00919ef543f7fba5a2491fba092297b2",
+        "route": "ceo-approve"
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#syncResidentCeoPromotedTaskOutcomes.shown:809d759c406ca7feb8318e52f51f548b",
         "route": "ceo-approve"
+      }
+    ],
+    "ceo-chat": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.runTurn.childId:6171839ef6a6dd708af6f6a1f4a86685",
+        "route": "ceo-chat"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.runtimeSessionId:473eb459cc46c008fa596985892a5051",
+        "route": "ceo-chat"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.tracked:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "ceo-chat"
       }
     ],
     "ceo-config": [

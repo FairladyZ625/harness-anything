@@ -1,4 +1,5 @@
 import type { ResidentCeoDelegationProposal, ResidentCeoProfile, ResidentCeoWakeReceipt } from "./resident-ceo.ts";
+import type { DispatchLifecycleSummary } from "./dispatch-lifecycle.ts";
 import type { ResidentCeoPromotedTaskTerminalState } from "./resident-ceo.ts";
 import {
   RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS,
@@ -110,6 +111,35 @@ export function isResidentCeoDelegationOpen(
   );
 }
 
+/** Use the lifecycle receipt, never infer closure from a missing runtime or a legacy row. */
+export function stalledResidentCeoDispatch<
+  T extends {
+    readonly startedAt: string;
+    readonly lifecycle?: DispatchLifecycleSummary;
+    readonly outcome: string | null;
+    readonly status: string;
+  },
+>(rows: readonly T[]): T | null {
+  let latest: T | undefined;
+  for (const row of rows) {
+    const policy = row.lifecycle?.policy;
+    if (
+      row.lifecycle?.status !== "ready" ||
+      !policy?.groupSettled ||
+      !policy.attemptSettled ||
+      policy.processAlive ||
+      policy.fallbackPending ||
+      row.outcome === null ||
+      row.status === "running"
+    )
+      return null;
+    if (!latest || row.startedAt >= latest.startedAt) latest = row;
+  }
+  return latest && ["failed", "cancelled", "timed_out", "aborted", "error"].includes(latest.outcome ?? "")
+    ? latest
+    : null;
+}
+
 export function reconcileResidentCeoDelegation(
   profile: ResidentCeoProfile,
   delegationId: string,
@@ -119,7 +149,10 @@ export function reconcileResidentCeoDelegation(
   if (!record || record.status === "cancelled" || record.wake.status === "running") return profile;
   if (record.wake.status !== "succeeded") return profile;
   const proposals = delegationProposals(profile, record);
-  if (delegationHasOpenProposals(profile, record)) {
+  const failure = proposals.find(
+    ({ terminalOutcome }) => terminalOutcome?.taskStatus === "blocked" || terminalOutcome?.taskStatus === "stalled",
+  )?.terminalOutcome;
+  if (!failure && delegationHasOpenProposals(profile, record)) {
     return updateResidentCeoDelegation(profile, { ...record, status: "running", delivery: null }, at);
   }
   const taskDeliveries = proposals.flatMap((proposal) =>
@@ -154,12 +187,14 @@ export function reconcileResidentCeoDelegation(
   const nextRecord: ResidentCeoDelegationRecord = {
     ...record,
     status:
-      proposals.length > 0 && proposals.every((proposal) => proposal.status === "failed") ? "failed" : "completed",
+      failure || (proposals.length > 0 && proposals.every((proposal) => proposal.status === "failed"))
+        ? "failed"
+        : "completed",
     delivery: {
       delegationId: record.delegationId,
       rootDelegationVersion: record.rootDelegationVersion,
       completedAt,
-      response: record.wakeResponse ?? record.delivery?.response ?? "",
+      response: failure?.summary ?? record.wakeResponse ?? record.delivery?.response ?? "",
       runtimeSessionId: record.wake.runtimeSessionId,
       proposalIds: proposals.map((proposal) => proposal.proposalId),
       taskDeliveries,

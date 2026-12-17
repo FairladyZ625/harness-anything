@@ -10,7 +10,7 @@ export type ResidentCeoWakeCause = (typeof residentCeoWakeCauseWords)[number];
 export type ResidentCeoHistoryCauseFilter = (typeof residentCeoHistoryCauseFilterWords)[number];
 export type ResidentCeoExecutionPolicy = "advisory-only" | "approval-gated";
 export type ResidentCeoProposalStatus = "pending_approval" | "promoted" | "rejected" | "failed";
-export type ResidentCeoPromotedTaskStatus = "done" | "cancelled";
+export type ResidentCeoPromotedTaskStatus = "done" | "cancelled" | "blocked" | "stalled";
 export type ResidentCeoApprovalMode = "manual" | "allowlist-auto" | "decider-auto" | "owner-direct";
 export type ResidentCeoApprovalGateMode = "off" | "secondary-guard" | "auto-promote";
 export type ResidentCeoSenderTrustLevel = "delegation-only" | "ha-operational" | "ha-full-trusted";
@@ -83,6 +83,7 @@ export interface ResidentCeoWakeReceiptRead {
   readonly runtimeSessionId: string | null;
   readonly peerRequestId?: string;
   readonly detail: string | null;
+  readonly errorCode?: string;
 }
 
 export interface ResidentCeoDelegationProposalRead {
@@ -159,8 +160,14 @@ export interface ResidentCeoHistoryEntryRead {
   readonly requestText: string | null;
   readonly responseText: string | null;
   readonly detail: string | null;
+  readonly errorCode?: string;
   readonly proposalId?: string | null;
   readonly execution?: ResidentCeoHistoryExecutionSummaryRead | null;
+}
+
+interface FallbackInstance {
+  readonly runtimeInstanceId: string;
+  readonly model?: string | null;
 }
 
 export interface ResidentCeoProfileRead {
@@ -170,6 +177,7 @@ export interface ResidentCeoProfileRead {
   readonly runtimeInstanceId: string;
   readonly model: string;
   readonly heartbeatIntervalSec: number;
+  readonly fallbackRuntimeInstances?: readonly FallbackInstance[];
   readonly executionPolicy?: ResidentCeoExecutionPolicy;
   readonly defaultWorkId?: string | null;
   readonly defaultAgentId?: string | null;
@@ -240,6 +248,7 @@ export interface ResidentCeoConfigureInput {
   readonly runtimeInstanceId: string;
   readonly model: string;
   readonly heartbeatIntervalSec: number;
+  readonly fallbackRuntimeInstances?: readonly FallbackInstance[];
   readonly executionPolicy?: ResidentCeoExecutionPolicy;
   readonly defaultWorkId?: string | null;
   readonly defaultAgentId?: string | null;
@@ -299,6 +308,7 @@ export function isResidentCeoHistoryEntry(value: unknown): value is ResidentCeoH
         typeof value.caller.kind === "string")) &&
     (value.requestText === undefined || isNullableString(value.requestText)) &&
     (value.responseText === undefined || isNullableString(value.responseText)) &&
+    (value.errorCode === undefined || typeof value.errorCode === "string") &&
     (value.detail === undefined || isNullableString(value.detail))
   );
 }
@@ -336,6 +346,17 @@ export function isResidentCeoProfile(value: unknown): value is ResidentCeoProfil
   )
     return false;
   if (value.repoId !== undefined && typeof value.repoId !== "string") return false;
+  if (
+    value.fallbackRuntimeInstances !== undefined &&
+    (!Array.isArray(value.fallbackRuntimeInstances) ||
+      !value.fallbackRuntimeInstances.every(
+        (item) =>
+          isRendererRecord(item) &&
+          typeof item.runtimeInstanceId === "string" &&
+          (item.model === undefined || isNullableString(item.model)),
+      ))
+  )
+    return false;
   if (value.executionPolicy !== undefined && typeof value.executionPolicy !== "string") return false;
   if (value.defaultWorkId !== undefined && !isNullableString(value.defaultWorkId)) return false;
   if (value.defaultAgentId !== undefined && !isNullableString(value.defaultAgentId)) return false;

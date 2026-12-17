@@ -452,17 +452,24 @@ test(
       );
     }
 
+    const fallbacks = [{ runtimeInstanceId: "standby", model: "model-b" }];
     const configuredZero = await ceo("config", {
+      fallbackRuntimeInstances: fallbacks,
       runtimeInstanceId: "codex-provider",
       model: "test-model",
       heartbeatIntervalSec: 0,
     });
     assert.equal(configuredZero.ok, true, JSON.stringify(configuredZero));
     assert.equal((configuredZero.profile as { heartbeatIntervalSec: number }).heartbeatIntervalSec, 0);
+    assert.deepEqual(
+      (configuredZero.profile as { fallbackRuntimeInstances?: unknown }).fallbackRuntimeInstances,
+      fallbacks,
+    );
     assert.equal((await ceo("start")).ok, true);
 
     const statusZero = await ceo("status");
     assert.match(String(statusZero.summary ?? ""), /0s \(event-only\)/u);
+    assert.match(String(statusZero.summary ?? ""), /Fallback instances: standby:model-b/u);
 
     await new Promise((resolve) => setTimeout(resolve, 250));
     clockOffsetMs += 65_000;

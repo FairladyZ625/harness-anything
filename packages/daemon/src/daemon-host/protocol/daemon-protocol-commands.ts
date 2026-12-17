@@ -571,6 +571,29 @@ const residentCeoProtocolCommands = Object.freeze([
       ),
       cliInput("--model", "single", true, { code: "invalid_field" }, { field: "model", pathKind: "non-path" }),
       cliInput(
+        "--fallback-instance",
+        "repeated",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "fallbackRuntimeInstances",
+          pathKind: "non-path",
+          regex: "^[^:,\\s]+(?::[^,\\s]+)?$",
+          conflictsWith: ["--clear-fallback-instances"],
+          description: "Try <instance>[:<model>] after provider failure. Repeat in priority order, up to eight.",
+        },
+      ),
+      cliInput(
+        "--clear-fallback-instances",
+        "boolean",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "fallbackRuntimeInstances",
+          description: "Clear all fallback runtime instances.",
+        },
+      ),
+      cliInput(
         "--heartbeat-interval-sec",
         "single",
         true,
