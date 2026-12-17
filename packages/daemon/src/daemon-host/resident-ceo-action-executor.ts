@@ -267,31 +267,27 @@ export function buildResidentCeoCrossInstanceReadFollowupPrompt(input: {
   readonly roundIndex: number;
   readonly maxTurns?: number;
   readonly actionReceipts: readonly ResidentCeoActionReceipt[];
-  readonly maxChars?: number;
+  readonly maxReceiptChars?: number;
 }): string {
-  const maxChars = input.maxChars ?? RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS;
+  const maxReceiptChars = input.maxReceiptChars ?? RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS;
   const trimmed = input.originalPrompt.trim();
   const currentIdx = trimmed.startsWith("Resident CEO deterministic state digest\n")
     ? trimmed.indexOf(RESIDENT_CEO_COLD_START_REQUEST_MARKER)
     : -1;
   const corePrompt =
     currentIdx >= 0 ? trimmed.slice(currentIdx + RESIDENT_CEO_COLD_START_REQUEST_MARKER.length).trim() : trimmed;
-  const withConstraints = corePrompt.includes("You are the owner's Resident CEO running in a read-only sandbox")
+  const withConstraints = corePrompt.startsWith("You are the owner's Resident CEO running in a read-only sandbox")
     ? corePrompt
     : buildResidentCeoHumanChatPrompt(input.profile, corePrompt, true);
   const notice =
     "Session switched to a fallback runtime instance without prior provider session state; original delegation, action constraints, and bounded prior read receipts follow:";
-  const separator = "\n\n";
-  const baseCap = Math.max(0, Math.floor((maxChars - notice.length - separator.length * 2) * 0.6));
-  const boundedBase = boundText(withConstraints, baseCap);
-  const receiptCap = Math.max(0, maxChars - notice.length - boundedBase.length - separator.length * 2);
   const receiptsBlock = buildResidentCeoReadFollowupPrompt({
     roundIndex: input.roundIndex,
     ...(input.maxTurns === undefined ? {} : { maxTurns: input.maxTurns }),
     actionReceipts: input.actionReceipts,
-    maxChars: receiptCap,
+    maxChars: maxReceiptChars,
   });
-  return boundText(`${notice}${separator}${boundedBase}${separator}${receiptsBlock}`, maxChars);
+  return `${notice}\n\n${withConstraints}\n\n${receiptsBlock}`;
 }
 
 export function mergeResidentCeoExecutionSummaries(

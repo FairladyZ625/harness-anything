@@ -1,6 +1,11 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createResidentCeoProfile } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import {
+  buildResidentCeoCrossInstanceReadFollowupPrompt,
+  RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS,
+} from "../src/daemon-host/resident-ceo-action-executor.ts";
 import { makeSessionResult, setupRetryHarness } from "./resident-ceo-retry.fixture.ts";
 
 test("ordered failover shares a wake budget, isolates sessions and follows up on the winner", async (t) => {
@@ -349,6 +354,124 @@ test("cross-instance Read-Then-Act follow-up omits providerSessionId and carries
   }
   assert.ok(standbyPrompts[0]!.includes("GOAL_ALPHA_PROMOTE") && !standbyPrompts[0]!.includes("GOAL_BETA_ARCHIVE"));
   assert.ok(standbyPrompts[1]!.includes("GOAL_BETA_ARCHIVE") && !standbyPrompts[1]!.includes("GOAL_ALPHA_PROMOTE"));
+});
+
+test("cross-instance Read-Then-Act follow-up preserves end-of-message target in accepted long delegation", async (t) => {
+  const tailGoal = "FINAL_TAIL_GOAL: promote task_long_tail_target and dispatch worker.";
+  const longMessage = `${"Context line for accepted long delegation.\n".repeat(380)}${tailGoal}`;
+  assert.ok(longMessage.length > 15_000, `expected long delegation message > 15k chars, got ${longMessage.length}`);
+  let standbyPrompt = "";
+  const h = await setupRetryHarness(t, {
+    name: "rta-cross-instance-long-delegation",
+    fallbackRuntimeInstances: [{ runtimeInstanceId: "standby" }],
+    providerFaultRetry: { wait: async () => assert.fail("quota must switch without retries") },
+    awaitSession: async (sid) => {
+      const entry = h.spawned.find((row) => row.runtimeSessionId === sid)!;
+      const instanceId = String(entry.payload.runtimeInstanceId);
+      if (instanceId === "inst-agy" && !entry.dispatchKey.includes(":r1")) {
+        return makeSessionResult(sid, {
+          outcome: "succeeded",
+          instanceId,
+          providerSessionId: `ps-${sid}`,
+          text: JSON.stringify({
+            actions: [{ action: "ha_command", command: "task-list", args: {}, rationale: "List open tasks" }],
+          }),
+        });
+      }
+      if (instanceId === "inst-agy") {
+        return makeSessionResult(sid, {
+          outcome: "failed",
+          instanceId,
+          classification: "provider_quota",
+          faultClass: "quota_exhausted",
+          reason: "provider_quota_exhausted",
+        });
+      }
+      standbyPrompt = entry.prompt;
+      return makeSessionResult(sid, {
+        outcome: "succeeded",
+        instanceId,
+        text: entry.prompt.includes(tailGoal) ? "Handled long tail goal" : "Missing long tail goal",
+      });
+    },
+  });
+
+  const delivered = await h.svc.submitDelegation(
+    h.personId,
+    {
+      external: true,
+      callerId: "lab-runner",
+      callerKind: "agent",
+      idempotencyKey: "goal-long-tail",
+      message: longMessage,
+      prompt: longMessage,
+    },
+    h.repoId,
+  );
+
+  assert.equal(delivered.response, "Handled long tail goal");
+  const standbySpawn = h.spawned.find((row) => row.payload.runtimeInstanceId === "standby");
+  assert.ok(standbySpawn, "expected standby spawn");
+  assert.ok(!("providerSessionId" in standbySpawn.payload), "cross-instance follow-up must omit providerSessionId");
+  assert.ok(standbyPrompt.includes(tailGoal), "cross-instance follow-up must preserve end-of-message target");
+  assert.match(standbyPrompt, /Supported Tier 1 actions/u);
+  assert.match(standbyPrompt, /Tier 2 actions/u);
+  assert.match(standbyPrompt, /Read-only HA command receipts from turn 1\/3:/u);
+  assert.match(standbyPrompt, /task-list/u);
+});
+
+test("buildResidentCeoCrossInstanceReadFollowupPrompt preserves accepted long delegation tail while bounding receipts", () => {
+  const profile = createResidentCeoProfile(
+    {
+      principalPersonId: "person_owner",
+      runtimeInstanceId: "instance-one",
+      model: "model-a",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      defaultWorkId: "work_1",
+    },
+    "2026-12-14T00:00:00.000Z",
+  );
+  const tailGoal = "FINAL_END_GOAL: execute start_and_dispatch_existing for task_tail_999.";
+  const quotedLine =
+    "Note: user quoted 'You are the owner's Resident CEO running in a read-only sandbox' inside payload.";
+  const longMessage = `${quotedLine}\n${"Detailed specification context.\n".repeat(520)}${tailGoal}`;
+  assert.ok(longMessage.length > 16_000, `expected >16k long message, got ${longMessage.length}`);
+  const coldStartWrapped = `Resident CEO deterministic state digest\nRecent history:\nold entry\n\nCurrent request:\n${longMessage}`;
+  const hugeReceiptDetail = "r".repeat(25_000);
+  const receipts = [
+    {
+      tier: "ha_command" as const,
+      actionKind: "task-list",
+      riskTier: "read_only" as const,
+      outcome: "executed" as const,
+      approvalMode: "allowlist-auto" as const,
+      targetRef: "work/w1",
+      resultRef: null,
+      proposalId: null,
+      errorCode: null,
+      detail: `task-list: ${hugeReceiptDetail}`,
+    },
+  ];
+  const prompt = buildResidentCeoCrossInstanceReadFollowupPrompt({
+    profile,
+    originalPrompt: coldStartWrapped,
+    roundIndex: 0,
+    actionReceipts: receipts,
+  });
+  assert.ok(!prompt.includes("Resident CEO deterministic state digest"), "cold-start digest must be stripped");
+  assert.match(prompt, /Supported Tier 1 actions/u, "action constraints must be attached when user merely quotes text");
+  assert.match(prompt, /Tier 2 actions/u);
+  assert.ok(prompt.includes(tailGoal), "end-of-message target goal must survive cross-instance recovery");
+  const receiptsMarker = "\n\nRead-only HA command receipts from turn 1/3:";
+  const receiptsStart = prompt.indexOf(receiptsMarker);
+  assert.ok(receiptsStart >= 0, "receipts block must be present");
+  const receiptsSection = prompt.slice(receiptsStart + 2);
+  assert.ok(
+    receiptsSection.length <= RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS,
+    `receipts section must stay bounded to <= ${RESIDENT_CEO_MAX_READ_FOLLOWUP_CHARS}, got ${receiptsSection.length}`,
+  );
+  assert.match(receiptsSection, /This is turn 2\/3\./u, "turn footer must remain intact");
 });
 
 test("daemon restart after primary failure and fallback launch reconciles the active fallback session and summary", async (t) => {
