@@ -52,6 +52,15 @@ export function projectFlags(
   for (const [name, values] of flags.many) {
     const input = inputs?.get(commandId)?.inputs.find((candidate) => candidate.name === name),
       field = input?.field ?? projectedField(commandId, name);
+    if (field === "fallbackRuntimeInstances") {
+      projected[field] = values.map((value) => {
+        const separator = value.indexOf(":");
+        return separator < 0
+          ? { runtimeInstanceId: value }
+          : { runtimeInstanceId: value.slice(0, separator), model: value.slice(separator + 1) };
+      });
+      continue;
+    }
     projected[field] =
       input?.projection === "fact-hold-array"
         ? values.map((value) => {
@@ -66,7 +75,7 @@ export function projectFlags(
   }
   for (const name of flags.booleans) {
     const input = inputs?.get(commandId)?.inputs.find((candidate) => candidate.name === name);
-    projected[input?.field ?? projectedField(commandId, name)] = true;
+    projected[input?.field ?? projectedField(commandId, name)] = name === "--clear-fallback-instances" ? [] : true;
   }
   return projected;
 }

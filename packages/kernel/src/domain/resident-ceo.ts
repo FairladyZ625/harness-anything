@@ -124,6 +124,7 @@ export interface ResidentCeoWakeReceipt extends ResidentCeoDelegationBinding {
   readonly runtimeSessionId: string | null;
   readonly peerRequestId?: string;
   readonly detail: string | null;
+  readonly errorCode?: string;
 }
 
 export interface ResidentCeoProposalTerminalOutcome {
@@ -183,12 +184,52 @@ export interface ResidentCeoHaCommandProposal {
   readonly receiptOutcome?: string | null;
 }
 
+export interface ResidentCeoFallbackRuntimeInstance {
+  readonly runtimeInstanceId: string;
+  readonly model?: string | null;
+}
+
+export function validResidentCeoFallbacks(value: unknown): value is readonly ResidentCeoFallbackRuntimeInstance[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 8 &&
+    value.every(
+      (entry) =>
+        entry !== null &&
+        typeof entry === "object" &&
+        typeof entry.runtimeInstanceId === "string" &&
+        entry.runtimeInstanceId.trim().length > 0 &&
+        (entry.model == null || (typeof entry.model === "string" && entry.model.trim().length > 0)),
+    )
+  );
+}
+
+function normalizeFallbacks(input: ResidentCeoProfileInput) {
+  const list = input.fallbackRuntimeInstances;
+  if (list === undefined) return {};
+  if (!validResidentCeoFallbacks(list))
+    throw new ResidentCeoProfileError(
+      "resident_ceo_invalid_profile",
+      "Specify up to eight fallback instances with nonempty ids and optional models.",
+    );
+  const seen = new Set([input.runtimeInstanceId.trim()]);
+  const fallbackRuntimeInstances: ResidentCeoFallbackRuntimeInstance[] = [];
+  for (const entry of list) {
+    const runtimeInstanceId = entry.runtimeInstanceId.trim();
+    if (seen.has(runtimeInstanceId)) continue;
+    seen.add(runtimeInstanceId);
+    fallbackRuntimeInstances.push({ runtimeInstanceId, ...(entry.model == null ? {} : { model: entry.model.trim() }) });
+  }
+  return { fallbackRuntimeInstances };
+}
+
 export interface ResidentCeoProfile {
   readonly schema: typeof RESIDENT_CEO_PROFILE_SCHEMA;
   readonly principalPersonId: string;
   readonly repoId?: string;
   readonly runtimeInstanceId: string;
   readonly model: string;
+  readonly fallbackRuntimeInstances?: readonly ResidentCeoFallbackRuntimeInstance[];
   readonly heartbeatIntervalSec: number;
   readonly sessionIdleRotateSec?: number;
   readonly sessionMaxInputTokens?: number;
@@ -219,6 +260,7 @@ export type ResidentCeoProfileInput = Pick<
   | "principalPersonId"
   | "repoId"
   | "runtimeInstanceId"
+  | "fallbackRuntimeInstances"
   | "model"
   | "heartbeatIntervalSec"
   | "sessionIdleRotateSec"
@@ -1049,6 +1091,11 @@ export function resolveResidentCeoProfileConfiguration(
         ? { repoId: previous.repoId }
         : {}),
     runtimeInstanceId: request.runtimeInstanceId,
+    ...(request.fallbackRuntimeInstances !== undefined
+      ? { fallbackRuntimeInstances: request.fallbackRuntimeInstances }
+      : previous?.fallbackRuntimeInstances !== undefined
+        ? { fallbackRuntimeInstances: previous.fallbackRuntimeInstances }
+        : {}),
     model: request.model,
     heartbeatIntervalSec: request.heartbeatIntervalSec,
     ...(request.sessionIdleRotateSec !== undefined
@@ -1112,6 +1159,7 @@ export function createResidentCeoProfile(input: ResidentCeoProfileInput, updated
     principalPersonId: input.principalPersonId,
     ...(input.repoId === undefined ? {} : { repoId: input.repoId }),
     runtimeInstanceId: input.runtimeInstanceId,
+    ...normalizeFallbacks(input),
     model: input.model,
     heartbeatIntervalSec,
     sessionIdleRotateSec: input.sessionIdleRotateSec ?? RESIDENT_CEO_DEFAULT_SESSION_IDLE_ROTATE_SEC,
@@ -1163,6 +1211,7 @@ export function residentCeoWakeReceipt(input: {
   readonly peerRequestId?: string;
   readonly persistentSessionId?: string | null;
   readonly detail?: string | null;
+  readonly errorCode?: string;
 }): ResidentCeoProfile {
   const delegation = residentCeoDelegationForWake(input.profile, input.wakeId);
   const receipt: ResidentCeoWakeReceipt = {
@@ -1179,6 +1228,7 @@ export function residentCeoWakeReceipt(input: {
     runtimeSessionId: input.runtimeSessionId,
     ...(input.peerRequestId === undefined ? {} : { peerRequestId: input.peerRequestId }),
     detail: input.detail ?? null,
+    ...(input.errorCode ? { errorCode: input.errorCode } : {}),
   };
   return {
     ...input.profile,

@@ -43,6 +43,7 @@ export interface ResidentCeoHistoryEntry extends ResidentCeoDelegationBinding {
   readonly requestText: string | null;
   readonly responseText: string | null;
   readonly detail: string | null;
+  readonly errorCode?: string;
   readonly proposalId?: string | null;
   readonly execution?: ResidentCeoHistoryExecutionSummary | null;
 }
@@ -205,6 +206,7 @@ export function normalizeResidentCeoHistoryEntry(entry: ResidentCeoHistoryEntry)
     requestText: boundHistoryText(entry.requestText, RESIDENT_CEO_MAX_HISTORY_REQUEST_CHARS),
     responseText: boundHistoryText(entry.responseText, RESIDENT_CEO_MAX_HISTORY_RESPONSE_CHARS),
     detail: boundHistoryText(entry.detail, RESIDENT_CEO_MAX_HISTORY_DETAIL_CHARS),
+    ...(entry.errorCode ? { errorCode: entry.errorCode } : {}),
     ...(entry.proposalId === undefined ? {} : { proposalId: entry.proposalId }),
     ...(entry.execution === undefined ? {} : { execution: entry.execution }),
   };

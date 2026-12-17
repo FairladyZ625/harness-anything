@@ -123,6 +123,7 @@ export const daemonActionRoutes = Object.freeze([
       repo: shape({ repoId: "string" }),
       payload: shape({
         runtimeInstanceId: "string",
+        fallbackRuntimeInstances: "array?",
         model: "string",
         heartbeatIntervalSec: "number",
         sessionIdleRotateSec: "number?",

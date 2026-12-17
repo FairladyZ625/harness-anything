@@ -1060,7 +1060,15 @@ export function formatResidentCeoStatusSummary(
       lines.push(`  ... and ${pending.length - 5} more (run ha ceo proposals --status pending_approval)`);
     }
   }
+  if (profile.fallbackRuntimeInstances?.length)
+    lines.push(
+      "Fallback instances: " +
+        profile.fallbackRuntimeInstances
+          .map(({ runtimeInstanceId, model }) => (model ? `${runtimeInstanceId}:${model}` : runtimeInstanceId))
+          .join(" → "),
+    );
   if (profile.lastWake) {
+    if (profile.lastWake.errorCode) lines.push(`Error: ${profile.lastWake.errorCode}`);
     lines.push(`Last wake: ${profile.lastWake.cause} · ${profile.lastWake.status} · ${profile.lastWake.requestedAt}`);
   }
   if (!watcher.active && profile.status === "running" && watcher.lastErrorMessage) {

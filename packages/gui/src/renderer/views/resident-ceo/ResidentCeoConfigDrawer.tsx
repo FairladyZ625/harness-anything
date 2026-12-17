@@ -14,6 +14,24 @@ import { ActionError } from "../../components/runtime/ActionError.tsx";
 
 const TRUST_LEVELS = new Set(["delegation-only", "ha-operational", "ha-full-trusted"]);
 
+function formatFallbacks(profile: ResidentCeoProfileRead | null) {
+  return (profile?.fallbackRuntimeInstances ?? [])
+    .map(({ runtimeInstanceId, model }) => (model ? `${runtimeInstanceId}:${model}` : runtimeInstanceId))
+    .join(", ");
+}
+
+function parseFallbacks(text: string) {
+  if (!text.trim()) return [];
+  const rows = text.split(",").map((row) => row.trim());
+  if (rows.length > 8 || rows.some((row) => !/^[^:,\s]+(?::[^,\s]+)?$/u.test(row))) return null;
+  return rows.map((row) => {
+    const separator = row.indexOf(":");
+    return separator < 0
+      ? { runtimeInstanceId: row }
+      : { runtimeInstanceId: row.slice(0, separator), model: row.slice(separator + 1) };
+  });
+}
+
 function formatTrustedSenders(profile: ResidentCeoProfileRead | null): string {
   return (profile?.trustedSenders ?? []).map((entry) => `${entry.personId}=${entry.trust}`).join(", ");
 }
@@ -68,6 +86,7 @@ export function ResidentCeoConfigDrawer({
   readonly onSave: (input: ResidentCeoConfigureInput) => void;
 }) {
   const [instanceId, setInstanceId] = useState(profile?.runtimeInstanceId ?? "");
+  const [fallbacks, setFallbacks] = useState(formatFallbacks(profile));
   const [model, setModel] = useState(profile?.model ?? "");
   const [heartbeatIntervalSec, setHeartbeatIntervalSec] = useState(String(profile?.heartbeatIntervalSec ?? 300));
   const [executionPolicy, setExecutionPolicy] = useState<ResidentCeoExecutionPolicy>(
@@ -84,6 +103,7 @@ export function ResidentCeoConfigDrawer({
   useEffect(() => {
     if (!open) return;
     setInstanceId(profile?.runtimeInstanceId ?? "");
+    setFallbacks(formatFallbacks(profile));
     setModel(profile?.model ?? "");
     setHeartbeatIntervalSec(String(profile?.heartbeatIntervalSec ?? 300));
     setExecutionPolicy(profile?.executionPolicy ?? "advisory-only");
@@ -118,8 +138,14 @@ export function ResidentCeoConfigDrawer({
   const confidenceValid =
     gateMode === "off" || (Number.isFinite(parsedMinConfidence) && parsedMinConfidence > 0 && parsedMinConfidence <= 1);
   const trustedSenders = parseTrustedSenders(trustedSendersText);
+  const fallbackRuntimeInstances = parseFallbacks(fallbacks);
   const canSave =
-    Boolean(selectedInstance) && Boolean(selectedModel) && heartbeatValid && confidenceValid && trustedSenders !== null;
+    fallbackRuntimeInstances !== null &&
+    Boolean(selectedInstance) &&
+    Boolean(selectedModel) &&
+    heartbeatValid &&
+    confidenceValid &&
+    trustedSenders !== null;
 
   const handleSubmit = () => {
     if (!canSave || !selectedInstance) return;
@@ -131,6 +157,9 @@ export function ResidentCeoConfigDrawer({
       repoId,
       runtimeInstanceId: selectedInstance.instanceId,
       model: selectedModel,
+      ...(fallbackRuntimeInstances.length || profile?.fallbackRuntimeInstances?.length
+        ? { fallbackRuntimeInstances }
+        : {}),
       heartbeatIntervalSec: parsedHeartbeat,
       executionPolicy,
       defaultWorkId: defaultWorkId.trim() || null,
@@ -206,6 +235,27 @@ export function ResidentCeoConfigDrawer({
             </label>
             <p data-testid="resident-ceo-config-model-scope-hint" className="ui-micro text-text-faint">
               {t("residentCeo.modelScopeHint")}
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1 ui-meta text-text-muted">
+              {t("residentCeo.fallbacks")}
+              <TextInput
+                label={t("residentCeo.fallbacks")}
+                testId="resident-ceo-config-fallbacks"
+                value={fallbacks}
+                onChange={setFallbacks}
+                mono
+                placeholder="instance-b, instance-c:model"
+              />
+            </label>
+            <p
+              className={
+                fallbackRuntimeInstances === null ? "ui-micro text-status-blocked" : "ui-micro text-text-faint"
+              }
+            >
+              {fallbackRuntimeInstances === null ? t("residentCeo.fallbacksInvalid") : t("residentCeo.fallbacksHint")}
             </p>
           </div>
 

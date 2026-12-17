@@ -871,3 +871,29 @@ test("resident CEO history cursor codec, cause filtering, and reverse-chronologi
   assert.equal(reconstructed[0], "wake-1");
   assert.equal(reconstructed[154], "wake-155");
 });
+
+test("fallback runtime instances preserve order, exclude the primary and reject malformed or excessive lists", () => {
+  const fallbackRuntimeInstances = [
+    { runtimeInstanceId: " b ", model: " m-b " },
+    { runtimeInstanceId: profile.runtimeInstanceId },
+    { runtimeInstanceId: "b", model: "duplicate" },
+    { runtimeInstanceId: "c", model: null },
+  ];
+  assert.deepEqual(
+    createResidentCeoProfile({ ...profile, fallbackRuntimeInstances }, profile.updatedAt).fallbackRuntimeInstances,
+    [{ runtimeInstanceId: "b", model: "m-b" }, { runtimeInstanceId: "c" }],
+  );
+  for (const list of [
+    null,
+    "b",
+    [{}],
+    [{ runtimeInstanceId: " " }],
+    [{ runtimeInstanceId: "b", model: 42 }],
+    Array.from({ length: 9 }, (_, i) => ({ runtimeInstanceId: "id" + i })),
+  ]) {
+    assert.throws(
+      () => createResidentCeoProfile({ ...profile, fallbackRuntimeInstances: list as never }, profile.updatedAt),
+      { code: "resident_ceo_invalid_profile" },
+    );
+  }
+});

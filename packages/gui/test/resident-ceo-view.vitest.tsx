@@ -899,6 +899,44 @@ describe("resident CEO cockpit view", () => {
     });
   });
 
+  it("shows structured provider errors and supports clearing an ordered fallback list", async () => {
+    const profile = {
+      ...phase3Profile,
+      fallbackRuntimeInstances: [{ runtimeInstanceId: "b" }, { runtimeInstanceId: "c", model: "m" }],
+    };
+    const { container } = await mountCockpit({
+      profile,
+      history: [
+        {
+          ...sampleHistory[2]!,
+          status: "failed",
+          responseText: null,
+          errorCode: "provider_auth_failed",
+          detail: "Login required",
+        },
+      ],
+    });
+    expect(container.textContent).toContain("provider_auth_failed");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="resident-ceo-open-config"]')!.click();
+    });
+    const input = container.querySelector<HTMLInputElement>('[data-testid="resident-ceo-config-fallbacks"]')!;
+    const save = container.querySelector<HTMLButtonElement>('[data-testid="resident-ceo-config-save"]')!;
+    expect(input.value).toBe("b, c:m");
+    await act(async () => {
+      setInputValue(input, "b:");
+    });
+    expect(save.disabled).toBe(true);
+    await act(async () => {
+      setInputValue(input, "");
+    });
+    api.configureResidentCeo.mockResolvedValue({ ok: true, profile: phase3Profile });
+    await act(async () => {
+      save.click();
+    });
+    expect(api.configureResidentCeo).toHaveBeenCalledWith(expect.objectContaining({ fallbackRuntimeInstances: [] }));
+  });
+
   it("opens the collapsed config drawer and saves Phase 2/3 configuration fields", async () => {
     const { container } = await mountCockpit();
     expect(container.querySelector('[data-testid="resident-ceo-config-drawer"]')).toBeNull();
@@ -925,6 +963,10 @@ describe("resident CEO cockpit view", () => {
       setInputValue(gateModeSelect, "secondary-guard");
       setInputValue(confidenceInput, "0.9");
       setInputValue(allowlistInput, "person_alice, person_bob");
+      setInputValue(
+        container.querySelector<HTMLInputElement>('[data-testid="resident-ceo-config-fallbacks"]')!,
+        "alt, other:m:2",
+      );
     });
 
     const saveBtn = container.querySelector('[data-testid="resident-ceo-config-save"]') as HTMLButtonElement;
@@ -942,6 +984,7 @@ describe("resident CEO cockpit view", () => {
       defaultWorkId: "task_work_1",
       defaultAgentId: "neon",
       autoApproveSenders: ["person_alice", "person_bob"],
+      fallbackRuntimeInstances: [{ runtimeInstanceId: "alt" }, { runtimeInstanceId: "other", model: "m:2" }],
       gateMode: "secondary-guard",
       gateProviderId: "decider-1",
       gateMinConfidence: 0.9,

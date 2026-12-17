@@ -102,6 +102,7 @@ export interface ResidentCeoRuntime {
   readonly run: (input: {
     readonly principalPersonId: string;
     readonly runtimeInstanceId: string;
+    readonly fallbackRuntimeInstances?: ResidentCeoProfile["fallbackRuntimeInstances"];
     readonly model: string;
     readonly persistentSessionId: string | null;
     readonly cause: ResidentCeoWakeCause;
@@ -884,6 +885,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         readonly runtimeSessionId: string | null;
         readonly responseText: string | null;
         readonly detail: string | null;
+        readonly errorCode?: string;
         readonly proposalId?: string | null;
         readonly execution?: ResidentCeoHistoryExecutionSummary | null;
       },
@@ -905,6 +907,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       requestText,
       responseText: patch.responseText,
       detail: patch.detail,
+      ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
       ...(patch.proposalId === undefined ? {} : { proposalId: patch.proposalId }),
       execution: {
         ...(patch.execution ?? {
@@ -982,6 +985,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         principalPersonId,
         runtimeInstanceId: profile.runtimeInstanceId,
         model: profile.model,
+        ...(profile.fallbackRuntimeInstances && { fallbackRuntimeInstances: profile.fallbackRuntimeInstances }),
         persistentSessionId: coldStart ? null : profile.persistentSessionId,
         cause,
         message: runtimeMessage,
@@ -999,6 +1003,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         runtimeSessionId,
         responseText: null,
         detail: error instanceof Error ? error.message : String(error),
+        errorCode: errorCodeOf(error, "resident_ceo_runtime_failed"),
       });
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), { residentCeoProfile: saved });
     }
@@ -1012,7 +1017,9 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         ...(result.proposalId === undefined ? {} : { proposalId: result.proposalId }),
         ...(result.execution === undefined ? {} : { execution: result.execution }),
       },
-      result.persistentSessionId,
+      result.execution?.runtimeInstanceId && result.execution.runtimeInstanceId !== profile.runtimeInstanceId
+        ? null
+        : result.persistentSessionId,
     );
     return {
       profile: saved,
@@ -1036,6 +1043,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       settlement: {
         readonly runtimeSessionId: string;
         readonly succeeded: boolean;
+        readonly errorCode?: string;
         readonly persistentSessionId: string | null;
         readonly detail: string | null;
         readonly responseText?: string | null;
@@ -1062,6 +1070,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         requestText: existingHistory?.requestText ?? null,
         responseText: settlement.responseText ?? existingHistory?.responseText ?? null,
         detail: settlement.detail,
+        ...(settlement.errorCode ? { errorCode: settlement.errorCode } : {}),
         ...(settlement.proposalId !== undefined
           ? { proposalId: settlement.proposalId }
           : existingHistory?.proposalId !== undefined
@@ -1090,8 +1099,17 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         status: settlement.succeeded ? "succeeded" : "failed",
         runtimeSessionId: settlement.runtimeSessionId,
         ...(wake.peerRequestId === undefined ? {} : { peerRequestId: wake.peerRequestId }),
-        ...(settlement.succeeded ? { persistentSessionId: settlement.persistentSessionId } : {}),
+        ...(settlement.succeeded
+          ? {
+              persistentSessionId:
+                settlement.execution?.runtimeInstanceId &&
+                settlement.execution.runtimeInstanceId !== profile.runtimeInstanceId
+                  ? null
+                  : settlement.persistentSessionId,
+            }
+          : {}),
         detail: settlement.detail,
+        ...(settlement.errorCode ? { errorCode: settlement.errorCode } : {}),
       });
       const reconciled = applyResidentCeoWake(
         profile,

@@ -398,6 +398,11 @@ export function ResidentCeoTimeline({
                     </Button>
                   </div>
                 </div>
+                {entry.status === "failed" && entry.errorCode ? (
+                  <p className="mt-2 break-words ui-meta text-danger">
+                    {t("residentCeo.errorCode")} <code>{entry.errorCode}</code>
+                  </p>
+                ) : null}
                 {entry.status === "running" ? (
                   <RunningTurn repoId={repoId} sessionId={entry.runtimeSessionId} onSettled={onSettled} />
                 ) : entry.responseText ? (
