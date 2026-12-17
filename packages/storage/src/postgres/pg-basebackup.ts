@@ -13,7 +13,12 @@ import type { Pool } from "pg";
 import type { ContentBlobStore } from "./content-blob-store.ts";
 import { resolvePgContentBlobRow } from "./pg-blob-read.ts";
 import { createContentBlobStore } from "./s3-content-blob-store.ts";
-import { materializeSqliteBaseBackup } from "./pg-basebackup-sqlite.ts";
+import {
+  discardStagedSqliteBaseBackup,
+  isPreparedPriorCompatible,
+  materializeSqliteBaseBackup,
+  preparePriorSqliteBaseBackup,
+} from "./pg-basebackup-sqlite.ts";
 
 const PG_BLOB_QUERY_BATCH_SIZE = 4096;
 
@@ -46,6 +51,19 @@ export async function prepareSqlBaseBackup(
     blobStore = blobStoreOverride ?? ownedBlobStore;
   await /* @gate-identity state-store/task.backup-postgres */ mkdir(store, { recursive: true });
   try {
+    const priorSqliteBaseBackupDirectory =
+      input.priorSqliteBaseBackupDirectory ??
+      (input.sqliteBaseBackupCacheDirectory
+        ? readPriorSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory)
+        : undefined);
+    const preparedPrior = priorSqliteBaseBackupDirectory
+      ? await preparePriorSqliteBaseBackup({
+          repoId: input.repoId,
+          payloadRoot: payload,
+          priorSqliteBaseBackupDirectory,
+          hotSetThresholdBytes: input.hotSetThresholdBytes,
+        })
+      : null;
     return await withPostgresTransaction(
       pool,
       async (client) => {
@@ -76,14 +94,13 @@ export async function prepareSqlBaseBackup(
           throw new TaskEventStoreError("invalid_store", "PostgreSQL writer fence cannot seed a generation ledger");
         }
 
-        const tracker = createHotSetTracker({
-          coldThresholdBytes: input.hotSetThresholdBytes,
-        });
-        const priorSqliteBaseBackupDirectory =
-          input.priorSqliteBaseBackupDirectory ??
-          (input.sqliteBaseBackupCacheDirectory
-            ? readPriorSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory)
-            : undefined);
+        const priorCompatible = preparedPrior !== null && isPreparedPriorCompatible(preparedPrior, position);
+        const tracker = priorCompatible
+          ? preparedPrior.tracker
+          : createHotSetTracker({ coldThresholdBytes: input.hotSetThresholdBytes });
+        if (preparedPrior !== null && !priorCompatible) {
+          discardStagedSqliteBaseBackup(payload);
+        }
         await materializeSqliteBaseBackup({
           client,
           scope,
@@ -92,7 +109,7 @@ export async function prepareSqlBaseBackup(
           position,
           writer,
           tracker,
-          priorSqliteBaseBackupDirectory,
+          preparedPrior: priorCompatible ? preparedPrior : null,
           blobStore,
         });
         if (input.sqliteBaseBackupCacheDirectory && !input.deferSqliteBaseBackupCachePublish)

@@ -28,6 +28,7 @@ import {
 } from "../src/index.ts";
 import { prepareSqlBaseBackup } from "../src/postgres/pg-basebackup.ts";
 import { openReplicaProjection } from "../src/replica-projection.ts";
+import { assertPerformanceBudget } from "../../../tools/fixtures/performance-budget.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 function sha256(bytes: Uint8Array | string): string {
@@ -1076,4 +1077,209 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
   });
   assert.equal(existsSync(path.join(hydrateStoreDir, "ledger.sqlite")), true);
   assert.equal(existsSync(path.join(hydrateStoreDir, "canonical-seed.ndjson")), false);
+});
+
+test("createHotSetTracker matches longest hyphenated task prefix and preserves lazy coldTaskId semantics", () => {
+  const tracker = createHotSetTracker();
+  const longestMatchDone = sha256("longest-match-done");
+  const middleMatchActive = sha256("middle-match-active");
+  const shortestMatchDone = sha256("shortest-match-done");
+  const exactActiveMatch = sha256("exact-active-match");
+  const exactDoneMatch = sha256("exact-done-match");
+  const multiDoneShared = sha256("multi-done-shared");
+  const multiMixedShared = sha256("multi-mixed-shared");
+  const tripleDoneShared = sha256("triple-done-shared");
+  const pinnedHotAfterCold = sha256("pinned-hot-after-cold");
+  const unknownPrefixFallback = sha256("unknown-prefix-fallback");
+
+  // Register overlapping hyphenated task IDs:
+  // task_x (done), task_x-sub (active), task_x-sub-slug (done), task_other (done), task_active2 (active).
+  tracker.observeEvent(makeTaskCreatedEvent(1, "task_x"));
+  tracker.observeEvent(makeTaskCreatedEvent(2, "task_x-sub"));
+  tracker.observeEvent(makeTaskCreatedEvent(3, "task_x-sub-slug"));
+  tracker.observeEvent(makeTaskCreatedEvent(4, "task_other"));
+  tracker.observeEvent(makeTaskCreatedEvent(5, "task_active2"));
+
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-prefix",
+      revision: 6,
+      changes: [
+        // Longest prefix is task_x-sub-slug (done), not task_x-sub (active).
+        { path: "tasks/task_x-sub-slug-extra/artifacts/a.bin", sha256: longestMatchDone, size: 1024 },
+        // Longest prefix is task_x-sub (active), not task_x (done).
+        { path: "tasks/task_x-sub-other/artifacts/b.bin", sha256: middleMatchActive, size: 1024 },
+        // Matches task_x (done).
+        { path: "tasks/task_x-unrelated/artifacts/c.bin", sha256: shortestMatchDone, size: 1024 },
+        // Exact folder === taskId matches.
+        { path: "tasks/task_x-sub/artifacts/exact-active.bin", sha256: exactActiveMatch, size: 1024 },
+        { path: "tasks/task_x-sub-slug/artifacts/exact-done.bin", sha256: exactDoneMatch, size: 1024 },
+        // Shared across two terminal tasks -> lazy string -> Set<string>, both terminal -> cold.
+        { path: "tasks/task_x-slug/artifacts/shared-done.bin", sha256: multiDoneShared, size: 1024 },
+        { path: "tasks/task_other-slug/artifacts/shared-done.bin", sha256: multiDoneShared, size: 1024 },
+        // Shared across terminal + active tasks -> lazy string -> Set<string>, mixed -> hot.
+        { path: "tasks/task_x-slug/artifacts/shared-mixed.bin", sha256: multiMixedShared, size: 1024 },
+        { path: "tasks/task_active2-slug/artifacts/shared-mixed.bin", sha256: multiMixedShared, size: 1024 },
+        // Shared across three terminal tasks -> Set<string>.add() path -> cold.
+        { path: "tasks/task_x-slug/artifacts/triple.bin", sha256: tripleDoneShared, size: 1024 },
+        { path: "tasks/task_x-sub-slug-extra/artifacts/triple.bin", sha256: tripleDoneShared, size: 1024 },
+        { path: "tasks/task_other-slug/artifacts/triple.bin", sha256: tripleDoneShared, size: 1024 },
+        // First claimed as cold-eligible by task_x, then pinned hot by shared ledger doc -> stays hot.
+        { path: "tasks/task_x-slug/artifacts/pinned.bin", sha256: pinnedHotAfterCold, size: 1024 },
+        // Unknown task folder falls back to TASK_ID_PREFIX_RE (status unknown -> hot).
+        { path: "tasks/task_unknown99-slug/artifacts/u.bin", sha256: unknownPrefixFallback, size: 1024 },
+      ],
+    }),
+  );
+  // Pin pinnedHotAfterCold via a shared ledger fact document in a later event, then retire everything.
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-prefix",
+      revision: 7,
+      changes: [{ path: "facts/F-PINNED.md", sha256: pinnedHotAfterCold, size: 1024 }],
+    }),
+  );
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-prefix",
+      revision: 8,
+      changes: [
+        { path: "tasks/task_x-sub-slug-extra/artifacts/a.bin", baseBlobSha256: longestMatchDone, retire: true },
+        { path: "tasks/task_x-sub-other/artifacts/b.bin", baseBlobSha256: middleMatchActive, retire: true },
+        { path: "tasks/task_x-unrelated/artifacts/c.bin", baseBlobSha256: shortestMatchDone, retire: true },
+        { path: "tasks/task_x-sub/artifacts/exact-active.bin", baseBlobSha256: exactActiveMatch, retire: true },
+        { path: "tasks/task_x-sub-slug/artifacts/exact-done.bin", baseBlobSha256: exactDoneMatch, retire: true },
+        { path: "tasks/task_x-slug/artifacts/shared-done.bin", baseBlobSha256: multiDoneShared, retire: true },
+        { path: "tasks/task_other-slug/artifacts/shared-done.bin", baseBlobSha256: multiDoneShared, retire: true },
+        { path: "tasks/task_x-slug/artifacts/shared-mixed.bin", baseBlobSha256: multiMixedShared, retire: true },
+        { path: "tasks/task_active2-slug/artifacts/shared-mixed.bin", baseBlobSha256: multiMixedShared, retire: true },
+        { path: "tasks/task_x-slug/artifacts/triple.bin", baseBlobSha256: tripleDoneShared, retire: true },
+        { path: "tasks/task_x-sub-slug-extra/artifacts/triple.bin", baseBlobSha256: tripleDoneShared, retire: true },
+        { path: "tasks/task_other-slug/artifacts/triple.bin", baseBlobSha256: tripleDoneShared, retire: true },
+        { path: "tasks/task_x-slug/artifacts/pinned.bin", baseBlobSha256: pinnedHotAfterCold, retire: true },
+        { path: "facts/F-PINNED.md", baseBlobSha256: pinnedHotAfterCold, retire: true },
+        { path: "tasks/task_unknown99-slug/artifacts/u.bin", baseBlobSha256: unknownPrefixFallback, retire: true },
+      ],
+    }),
+  );
+
+  tracker.observeEvent(makeTaskCompletedEvent(9, "task_x"));
+  tracker.observeEvent(makeTaskCompletedEvent(10, "task_x-sub-slug"));
+  tracker.observeEvent(makeTaskCompletedEvent(11, "task_other"));
+
+  const result = tracker.finalize();
+  const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
+  assert.equal(byHash.get(longestMatchDone), "cold", "longest prefix task_x-sub-slug (done) wins over task_x-sub");
+  assert.equal(byHash.get(middleMatchActive), "hot", "longest prefix task_x-sub (active) wins over task_x");
+  assert.equal(byHash.get(shortestMatchDone), "cold", "prefix task_x (done) matches unrelated hyphen suffix");
+  assert.equal(byHash.get(exactActiveMatch), "hot", "exact folder match resolves task_x-sub (active)");
+  assert.equal(byHash.get(exactDoneMatch), "cold", "exact folder match resolves task_x-sub-slug (done)");
+  assert.equal(byHash.get(multiDoneShared), "cold", "two terminal tasks sharing a retired blob stay cold");
+  assert.equal(byHash.get(multiMixedShared), "hot", "terminal + active task sharing a retired blob stay hot");
+  assert.equal(byHash.get(tripleDoneShared), "cold", "three terminal tasks sharing a retired blob stay cold");
+  assert.equal(byHash.get(pinnedHotAfterCold), "hot", "shared ledger pin keeps blob hot after retirement");
+  assert.equal(byHash.get(unknownPrefixFallback), "hot", "unknown task prefix stays hot");
+  assert.equal(result.coldCount, 5);
+  assert.equal(result.hotCount, 5);
+});
+
+test("createHotSetTracker scales linearly for 5,000 tasks and 20,000 hyphenated task-folder claims", (t) => {
+  const tracker = createHotSetTracker();
+  const taskCount = 5_000;
+  const claimCount = 20_000;
+  let revision = 0;
+
+  // Seed 5,000 known tasks including overlapping hyphenated IDs (task_x, task_x-sub, task_x-sub-slug).
+  const overlapping = ["task_x", "task_x-sub", "task_x-sub-slug"] as const;
+  for (const id of overlapping) {
+    tracker.observeEvent(makeTaskCreatedEvent(++revision, id));
+  }
+  for (let i = overlapping.length; i < taskCount; i += 1) {
+    tracker.observeEvent(makeTaskCreatedEvent(++revision, `task_scale_${i}`));
+  }
+  tracker.observeEvent(makeTaskCompletedEvent(++revision, "task_x"));
+  tracker.observeEvent(makeTaskCompletedEvent(++revision, "task_x-sub-slug"));
+  for (let i = overlapping.length; i < taskCount; i += 2) {
+    tracker.observeEvent(makeTaskCompletedEvent(++revision, `task_scale_${i}`));
+  }
+
+  // Build 20,000 task-folder claims with no event.taskId so extractTaskIdFromFolder runs on every claim.
+  const batchSize = 50;
+  const probeDone = sha256("scale-probe-task_x-sub-slug");
+  const probeActive = sha256("scale-probe-task_x-sub");
+  const probeRootDone = sha256("scale-probe-task_x");
+  const docEvents: PersistedCanonicalEventV1[] = [];
+  for (let offset = 0; offset < claimCount; offset += batchSize) {
+    const changes: Array<{
+      readonly path: string;
+      readonly sha256: string;
+      readonly size: number;
+      readonly policyId: string;
+    }> = [];
+    for (let j = 0; j < batchSize && offset + j < claimCount; j += 1) {
+      const idx = offset + j;
+      if (idx === 0) {
+        changes.push({
+          path: "tasks/task_x-sub-slug-perf/artifacts/p0.bin",
+          sha256: probeDone,
+          size: 512,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        });
+      } else if (idx === 1) {
+        changes.push({
+          path: "tasks/task_x-sub-perf/artifacts/p1.bin",
+          sha256: probeActive,
+          size: 512,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        });
+      } else if (idx === 2) {
+        changes.push({
+          path: "tasks/task_x-perf/artifacts/p2.bin",
+          sha256: probeRootDone,
+          size: 512,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        });
+      } else {
+        const ownerIndex = overlapping.length + (idx % (taskCount - overlapping.length));
+        const hex = idx.toString(16).padStart(64, "0");
+        changes.push({
+          path: `tasks/task_scale_${ownerIndex}-slug-part-extra/artifacts/item_${idx}.bin`,
+          sha256: hex,
+          size: 256,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        });
+      }
+    }
+    docEvents.push(makeDocEvent({ repoId: "repo-scale", revision: ++revision, changes }));
+  }
+  const retireEvent = makeDocEvent({
+    repoId: "repo-scale",
+    revision: ++revision,
+    changes: [
+      { path: "tasks/task_x-sub-slug-perf/artifacts/p0.bin", baseBlobSha256: probeDone, retire: true },
+      { path: "tasks/task_x-sub-perf/artifacts/p1.bin", baseBlobSha256: probeActive, retire: true },
+      { path: "tasks/task_x-perf/artifacts/p2.bin", baseBlobSha256: probeRootDone, retire: true },
+    ],
+  });
+
+  const startedAt = performance.now();
+  for (const event of docEvents) tracker.observeEvent(event);
+  tracker.observeEvent(retireEvent);
+  const result = tracker.finalize();
+  const elapsedMs = performance.now() - startedAt;
+  t.diagnostic(`hotset scale (${taskCount} tasks, ${claimCount} claims): ${elapsedMs.toFixed(1)}ms`);
+
+  // O(E * T) linear scan takes ~10-20s+ here; O(E * dashes) finishes in a few hundred milliseconds.
+  assertPerformanceBudget(
+    elapsedMs,
+    3_000,
+    `hotset tracking for ${taskCount} tasks / ${claimCount} claims took ${elapsedMs.toFixed(1)}ms (budget < 3000ms)`,
+    false,
+    true,
+  );
+  assert.equal(result.entries.length, claimCount);
+  const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
+  assert.equal(byHash.get(probeDone), "cold");
+  assert.equal(byHash.get(probeActive), "hot");
+  assert.equal(byHash.get(probeRootDone), "cold");
 });

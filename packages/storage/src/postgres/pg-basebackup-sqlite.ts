@@ -1,6 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { copyFileWithParent, syncFile } from "../durable-file.ts";
+import { copyFileWithParent, removeFileDurably, syncFile } from "../durable-file.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
@@ -13,7 +13,7 @@ import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/tas
 import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import type { PoolClient, QueryResult } from "pg";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
-import type { HotSetTracker } from "../fleet-basebackup-hotset.ts";
+import { createHotSetTracker, type HotSetTracker } from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
 import { requiresEventShapeReplay } from "../projection/algebraic-delta/delta-ops.ts";
 import { partitionBatchContentClaims } from "../projection/rebuildable-task-projection-event-application.ts";
@@ -77,6 +77,101 @@ interface PgOutcomeQueryRow {
   readonly member_op_ids: string[] | null;
 }
 
+export interface PreparedPriorBaseBackup {
+  readonly history: string;
+  readonly revision: number;
+  readonly sequence: number;
+  readonly tracker: HotSetTracker;
+}
+
+interface VerifiedPriorMetadata {
+  readonly history: string;
+  readonly revision: number;
+  readonly sequence: number;
+}
+
+type PriorCheckResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error?: unknown };
+
+function stagedSqlitePaths(root: string): { readonly ledgerPath: string; readonly projectionPath: string } {
+  return {
+    ledgerPath: path.join(root, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3", "ledger.sqlite"),
+    projectionPath: path.join(root, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"),
+  };
+}
+
+export function isPreparedPriorCompatible(
+  prior: Pick<PreparedPriorBaseBackup, "history" | "revision" | "sequence">,
+  position: { readonly history: string; readonly sequence: number; readonly revision: number },
+): boolean {
+  return (
+    prior.history === position.history &&
+    prior.revision <= position.revision &&
+    prior.sequence <= position.sequence &&
+    (prior.sequence !== position.sequence || prior.revision === position.revision)
+  );
+}
+
+export function discardStagedSqliteBaseBackup(payloadRoot: string): void {
+  const { ledgerPath, projectionPath } = stagedSqlitePaths(payloadRoot);
+  for (const base of [ledgerPath, projectionPath]) {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      const file = `${base}${suffix}`;
+      if (existsSync(file)) removeFileDurably(file, undefined, false);
+    }
+  }
+}
+
+/**
+ * Validate, copy, and hotset-scan a local prior SQLite basebackup cache before opening a
+ * PostgreSQL repeatable-read transaction so local file I/O never holds PG idle in transaction.
+ * Fails closed to `null` on missing, incompatible-schema, or corrupted local cache files.
+ */
+export async function preparePriorSqliteBaseBackup(input: {
+  readonly repoId: string;
+  readonly payloadRoot: string;
+  readonly priorSqliteBaseBackupDirectory: string;
+  readonly hotSetThresholdBytes?: number;
+}): Promise<PreparedPriorBaseBackup | null> {
+  const priorPaths = stagedSqlitePaths(input.priorSqliteBaseBackupDirectory);
+  if (!existsSync(priorPaths.ledgerPath) || !existsSync(priorPaths.projectionPath)) return null;
+  const meta = readVerifiedPriorMetadata(priorPaths.ledgerPath, priorPaths.projectionPath, input.repoId);
+  if (!meta.ok) return null;
+  const staged = await stageAndScanPriorBase(priorPaths, input, meta.value);
+  return staged.ok ? staged.value : null;
+}
+
+async function stageAndScanPriorBase(
+  priorPaths: { readonly ledgerPath: string; readonly projectionPath: string },
+  input: {
+    readonly repoId: string;
+    readonly payloadRoot: string;
+    readonly hotSetThresholdBytes?: number;
+  },
+  meta: VerifiedPriorMetadata,
+): Promise<PriorCheckResult<PreparedPriorBaseBackup>> {
+  const targetPaths = stagedSqlitePaths(input.payloadRoot);
+  try {
+    await copyFileWithParent(priorPaths.ledgerPath, targetPaths.ledgerPath);
+    syncFile(targetPaths.ledgerPath);
+    await copyFileWithParent(priorPaths.projectionPath, targetPaths.projectionPath);
+    syncFile(targetPaths.projectionPath);
+    const tracker = scanStagedPriorEvents(
+      targetPaths.ledgerPath,
+      input.repoId,
+      meta.revision,
+      input.hotSetThresholdBytes,
+    );
+    if (!tracker) {
+      discardStagedSqliteBaseBackup(input.payloadRoot);
+      return { ok: false };
+    }
+    return { ok: true, value: { ...meta, tracker } };
+  } catch (error) {
+    discardStagedSqliteBaseBackup(input.payloadRoot);
+    return { ok: false, error };
+  }
+}
+
 /**
  * Stream one confirmed PostgreSQL cut into the generation-3 ledger and task projection that an
  * edge install opens directly. Caller holds the repeatable-read snapshot. Split mode never writes
@@ -91,21 +186,11 @@ export async function materializeSqliteBaseBackup(input: {
   readonly position: { readonly history: string; readonly sequence: number; readonly revision: number };
   readonly writer: SqliteWriterFence;
   readonly tracker: HotSetTracker;
-  readonly priorSqliteBaseBackupDirectory?: string;
+  readonly preparedPrior?: PreparedPriorBaseBackup | null;
   readonly blobStore?: ContentBlobStore;
 }): Promise<void> {
-  const ledgerPath = path.join(
-      input.payloadRoot,
-      BASE_BACKUP_ARCHIVE_ROOT,
-      "store",
-      "generations",
-      "3",
-      "ledger.sqlite",
-    ),
-    projectionPath = path.join(input.payloadRoot, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"),
-    prior = input.priorSqliteBaseBackupDirectory
-      ? await installVerifiedPriorBase(input.priorSqliteBaseBackupDirectory, ledgerPath, projectionPath, input)
-      : null,
+  const { ledgerPath, projectionPath } = stagedSqlitePaths(input.payloadRoot),
+    prior = input.preparedPrior ?? null,
     importer = openSqliteEventStore({
       repoId: input.repoId,
       databasePath: ledgerPath,
@@ -116,16 +201,6 @@ export async function materializeSqliteBaseBackup(input: {
     });
   let replayProjectionFromZero = false;
   try {
-    if (prior) {
-      for (let afterRevision = 0; afterRevision < prior.revision; ) {
-        const events = importer.eventsAfter(afterRevision, SQLITE_IMPORT_BATCH_SIZE);
-        for (const event of events) input.tracker.observeEvent(event);
-        const nextRevision = events.at(-1)?.workspaceRevision;
-        if (nextRevision === undefined || nextRevision <= afterRevision)
-          throw new TaskEventStoreError("invalid_store", "prior basebackup event scan did not advance");
-        afterRevision = nextRevision;
-      }
-    }
     for await (const batch of iteratePgOutcomeBatches(
       input.client,
       input.scope,
@@ -179,37 +254,23 @@ export async function materializeSqliteBaseBackup(input: {
   rejectSqliteSidecars(projectionPath);
 }
 
-async function installVerifiedPriorBase(
-  priorDirectory: string,
-  ledgerPath: string,
-  projectionPath: string,
-  input: {
-    readonly repoId: string;
-    readonly position: { readonly history: string; readonly sequence: number; readonly revision: number };
-  },
-): Promise<{ readonly revision: number; readonly sequence: number } | null> {
-  const priorLedgerPath = path.join(
-      priorDirectory,
-      BASE_BACKUP_ARCHIVE_ROOT,
-      "store",
-      "generations",
-      "3",
-      "ledger.sqlite",
-    ),
-    priorProjectionPath = path.join(priorDirectory, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite");
-  if (!existsSync(priorLedgerPath) || !existsSync(priorProjectionPath)) return null;
+function readVerifiedPriorMetadata(
+  priorLedgerPath: string,
+  priorProjectionPath: string,
+  repoId: string,
+): PriorCheckResult<VerifiedPriorMetadata> {
   let ledger: DatabaseSync | undefined;
   let projection: DatabaseSync | undefined;
   try {
     ledger = new DatabaseSync(sqliteDatabasePath(priorLedgerPath), { readOnly: true });
     projection = new DatabaseSync(sqliteDatabasePath(priorProjectionPath), { readOnly: true });
     if (
-      /* @gate-identity state-store/task.backup-postgres-sqlite */ ledger.prepare("PRAGMA integrity_check").get()
-        ?.integrity_check !== "ok" ||
-      /* @gate-identity state-store/task.backup-postgres-sqlite */ projection.prepare("PRAGMA integrity_check").get()
-        ?.integrity_check !== "ok"
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ ledger.prepare("PRAGMA quick_check").get()
+        ?.quick_check !== "ok" ||
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ projection.prepare("PRAGMA quick_check").get()
+        ?.quick_check !== "ok"
     )
-      return null;
+      return { ok: false };
     const ledgerState = /* @gate-identity state-store/task.backup-postgres-sqlite */ ledger
         .prepare(
           "SELECT repo_id,generation,revision,history,sequence FROM ledger_meta JOIN replication_state USING(singleton)",
@@ -234,54 +295,62 @@ async function installVerifiedPriorBase(
     if (
       !ledgerState ||
       !projectionState ||
-      ledgerState.repo_id !== input.repoId ||
+      ledgerState.repo_id !== repoId ||
       Number(ledgerState.generation) !== 3 ||
-      ledgerState.history !== input.position.history ||
-      Number(ledgerState.revision) > input.position.revision ||
-      Number(ledgerState.sequence) > input.position.sequence ||
-      (Number(ledgerState.sequence) === input.position.sequence &&
-        Number(ledgerState.revision) !== input.position.revision) ||
       !replicationAnchor ||
       Number(replicationAnchor.revision) !== Number(ledgerState.revision) ||
       Number(projectionState.watermark) !== Number(ledgerState.revision) ||
       Number(projectionState.schema_version) !== taskProjectionSchemaVersion
     )
-      return null;
+      return { ok: false };
     if (
       /* @gate-identity state-store/task.backup-postgres-sqlite */ ledger.prepare("PRAGMA journal_mode").get()
         ?.journal_mode !== "delete" ||
       /* @gate-identity state-store/task.backup-postgres-sqlite */ projection.prepare("PRAGMA journal_mode").get()
         ?.journal_mode !== "delete"
     )
-      return null;
-    return await finishVerifiedPriorCopy(priorLedgerPath, priorProjectionPath, ledgerPath, projectionPath, {
+      return { ok: false };
+    const prior: VerifiedPriorMetadata = {
+      history: ledgerState.history,
       revision: Number(ledgerState.revision),
       sequence: Number(ledgerState.sequence),
-    });
+    };
+    const validationStore = openSqliteEventStore({ databasePath: priorLedgerPath, generation: 3, readOnly: true });
+    try {
+      if (!validationStore.verifyRevisionContinuity(prior.revision).continuous) return { ok: false };
+    } finally {
+      validationStore.close();
+    }
+    return { ok: true, value: prior };
+  } catch (error) {
+    return { ok: false, error };
   } finally {
     projection?.close();
     ledger?.close();
   }
 }
 
-async function finishVerifiedPriorCopy(
-  priorLedgerPath: string,
-  priorProjectionPath: string,
+function scanStagedPriorEvents(
   ledgerPath: string,
-  projectionPath: string,
-  prior: { readonly revision: number; readonly sequence: number },
-): Promise<{ readonly revision: number; readonly sequence: number } | null> {
-  const validationStore = openSqliteEventStore({ databasePath: priorLedgerPath, generation: 3, readOnly: true });
+  repoId: string,
+  revision: number,
+  hotSetThresholdBytes?: number,
+): HotSetTracker | null {
+  const tracker = createHotSetTracker({ coldThresholdBytes: hotSetThresholdBytes });
+  if (revision <= 0) return tracker;
+  const reader = openSqliteEventStore({ repoId, databasePath: ledgerPath, generation: 3, readOnly: true });
   try {
-    if (!validationStore.verifyRevisionContinuity(prior.revision).continuous) return null;
+    for (let afterRevision = 0; afterRevision < revision; ) {
+      const events = reader.eventsAfter(afterRevision, SQLITE_IMPORT_BATCH_SIZE);
+      for (const event of events) tracker.observeEvent(event);
+      const nextRevision = events.at(-1)?.workspaceRevision;
+      if (nextRevision === undefined || nextRevision <= afterRevision) return null;
+      afterRevision = nextRevision;
+    }
+    return tracker;
   } finally {
-    validationStore.close();
+    reader.close();
   }
-  await copyFileWithParent(priorLedgerPath, ledgerPath);
-  syncFile(ledgerPath);
-  await copyFileWithParent(priorProjectionPath, projectionPath);
-  syncFile(projectionPath);
-  return prior;
 }
 
 async function* iteratePgEventBatches(
