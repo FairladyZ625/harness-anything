@@ -9,7 +9,7 @@ import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createZstdCompress } from "node:zlib";
+import { constants as zlibConstants, createZstdCompress } from "node:zlib";
 import * as tar from "tar";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { syncFile, writeFileDurably } from "./durable-file.ts";
@@ -62,7 +62,12 @@ if (format === "v4") {
     BASE_BACKUP_ARCHIVE_ROOT,
   ]);
   const outputStream = /* @gate-identity state-store/task.backup-sqlite */ createWriteStream(file);
-  await pipeline(tarStream, createZstdCompress(), hashTap, outputStream);
+  await pipeline(
+    tarStream,
+    createZstdCompress({ params: { [zlibConstants.ZSTD_c_compressionLevel]: 1 } }),
+    hashTap,
+    outputStream,
+  );
   syncFile(file);
   sha256 = digest.digest("hex");
   archiveSize = writtenBytes;

@@ -1,9 +1,12 @@
 // harness-test-tier: integration
 import test, { after, describe, before } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, readFileSync, realpathSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, createReadStream, existsSync, readFileSync, realpathSync, mkdtempSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pipeline } from "node:stream/promises";
+import { createZstdDecompress } from "node:zlib";
+import * as tar from "tar";
 import type { Pool } from "pg";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import {
@@ -13,7 +16,8 @@ import {
 import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
 import { sha256Text, sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../../src/fleet-basebackup-layout.ts";
-import { SQLITE_IMPORT_BATCH_SIZE } from "../../src/postgres/pg-basebackup-sqlite.ts";
+import { startBaseBackup } from "../../src/fleet-basebackup.ts";
+import { HOTSET_STATE_FILENAME, SQLITE_IMPORT_BATCH_SIZE } from "../../src/postgres/pg-basebackup-sqlite.ts";
 import { prepareSqlBaseBackup } from "../../src/postgres/pg-basebackup.ts";
 import { openReplicaProjection } from "../../src/replica-projection.ts";
 import { sqliteDatabasePath } from "../../src/store/sqlite-ledger-layout.ts";
@@ -1273,6 +1277,131 @@ describe("pg-basebackup-sqlite-incremental", () => {
       aheadProj.close();
       rev2Proj.close();
     }
+  });
+
+  test("rolling PG v4 worker basebackup publishes hotset-state.json without leaking into base.tar.zst and hits cache with 0 prior event reads", async () => {
+    const repoId = "repo-sqlite-hotset-worker-v4";
+    const makeSeed = (count: number) => {
+      const events = Array.from({ length: count }, (_, index) => seedEvent(index + 1));
+      return { events, outcomes: events.map((event) => acceptedOutcome(event.opId, event.revision)) };
+    };
+    const rollingCacheDir = path.join(fixture.root, "worker-v4-rolling-cache");
+
+    // 1. First rolling backup via startBaseBackup (exercises zstd level 1 + deferSqliteBaseBackupCachePublish).
+    await seedRepository({ repoId, history: "worker-v4-history", epoch: 12, ...makeSeed(3) });
+    const firstOutDir = path.join(fixture.root, "worker-v4-first");
+    const firstStarted = await startBaseBackup({
+      repoId,
+      directory: firstOutDir,
+      format: "v4",
+      mode: "split",
+      storage: {
+        backend: "postgres",
+        connectionString: fixture.connectionString,
+        authorityConnectionString: fixture.managementConnectionString,
+        scope,
+      },
+      sqliteBaseBackupCacheDirectory: rollingCacheDir,
+      deferSqliteBaseBackupCachePublish: true,
+    });
+    const firstArchive = await firstStarted.complete;
+    assert.equal(firstArchive.metadata.schema, "fleet-basebackup/v4");
+    assert.equal(path.basename(firstArchive.file), "base.tar.zst");
+    assert.equal(existsSync(path.join(rollingCacheDir, HOTSET_STATE_FILENAME)), true);
+    assert.equal(existsSync(path.join(rollingCacheDir, "current.json")), true);
+
+    // Decompress base.tar.zst and verify hotset-state.json NEVER enters the archive.
+    const archiveEntries: string[] = [];
+    await pipeline(createReadStream(firstArchive.file), createZstdDecompress(), async (tarStream) => {
+      const iterator = tarStream[Symbol.asyncIterator]();
+      await tar.list({
+        input: {
+          [Symbol.asyncIterator]: () => ({
+            next: () => iterator.next(),
+            return: async () => ({ value: undefined, done: true }),
+          }),
+        },
+        onEntry(entry) {
+          archiveEntries.push(entry.path);
+        },
+      });
+      for (;;) {
+        const trailing = await iterator.next();
+        if (trailing.done) break;
+      }
+    });
+    assert.ok(archiveEntries.includes("backup.json"), `expected backup.json in archive: ${archiveEntries.join(", ")}`);
+    assert.ok(
+      archiveEntries.some((entry) => entry.endsWith("ledger.sqlite")),
+      `expected ledger.sqlite in archive: ${archiveEntries.join(", ")}`,
+    );
+    assert.ok(
+      archiveEntries.some((entry) => entry.endsWith("task.sqlite")),
+      `expected task.sqlite in archive: ${archiveEntries.join(", ")}`,
+    );
+    assert.equal(
+      archiveEntries.some((entry) => entry.includes(HOTSET_STATE_FILENAME) || entry.includes("objects.json")),
+      false,
+      `hotset-state.json and objects.json must never leak into base.tar.zst: ${archiveEntries.join(", ")}`,
+    );
+
+    // 2. Advance PG to revision 5 and verify next rolling prepareSqlBaseBackup skips prior event scan (0 prior reads).
+    await clearRepository(repoId);
+    await seedRepository({ repoId, history: "worker-v4-history", epoch: 12, ...makeSeed(5) });
+    const secondOutDir = path.join(fixture.root, "worker-v4-second");
+    const canonicalSecondLedger = path.join(
+      realpathSync(fixture.root),
+      "worker-v4-second",
+      "payload",
+      BASE_BACKUP_ARCHIVE_ROOT,
+      "store/generations/3/ledger.sqlite",
+    );
+    let priorEventReads = 0;
+    const origPrepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function prepare(this: DatabaseSync, sql: string) {
+      const stmt = origPrepare.call(this, sql);
+      const rawLocation = this.location();
+      const canonicalLocation =
+        typeof rawLocation === "string" && existsSync(rawLocation) ? realpathSync(rawLocation) : null;
+      if (canonicalLocation === canonicalSecondLedger && /FROM\s+event\b/iu.test(sql) && sql.includes("event_json")) {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...args: Parameters<typeof origAll>) => {
+          const rows = origAll(...args) as ReadonlyArray<{ readonly event_json?: unknown }>;
+          for (const row of rows) {
+            if (typeof row.event_json === "string") {
+              const parsed = JSON.parse(row.event_json) as { readonly workspaceRevision?: unknown };
+              if (typeof parsed.workspaceRevision === "number" && parsed.workspaceRevision <= 3) priorEventReads += 1;
+            }
+          }
+          return rows;
+        }) as typeof stmt.all;
+      }
+      return stmt;
+    };
+    try {
+      const secondMeta = await prepareSqlBaseBackup(
+        {
+          repoId,
+          directory: secondOutDir,
+          format: "v4",
+          mode: "split",
+          storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+          sqliteBaseBackupCacheDirectory: rollingCacheDir,
+        },
+        () => undefined,
+        fixture.pool,
+      );
+      assert.equal(secondMeta.position.revision, 5);
+    } finally {
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
+    assert.equal(priorEventReads, 0, "rolling PG backup with valid hotset-state.json must perform 0 prior event reads");
+    const updatedCheckpoint = JSON.parse(readFileSync(path.join(rollingCacheDir, HOTSET_STATE_FILENAME), "utf8")) as {
+      readonly revision: number;
+      readonly sequence: number;
+    };
+    assert.equal(updatedCheckpoint.revision, 5);
+    assert.equal(updatedCheckpoint.sequence, 5);
   });
 });
 

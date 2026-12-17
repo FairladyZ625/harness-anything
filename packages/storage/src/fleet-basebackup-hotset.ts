@@ -269,6 +269,24 @@ function coldEligibleTaskIdForDigest(
   return null;
 }
 
+const HOTSET_TRACKER_SNAPSHOT_SCHEMA = "hotset-tracker-snapshot/v1";
+
+export interface HotSetTrackerSnapshot {
+  readonly schema: typeof HOTSET_TRACKER_SNAPSHOT_SCHEMA;
+  readonly hotsetVersion: number;
+  readonly coldThresholdBytes: number | null;
+  readonly requireTextDocumentsHot: boolean;
+  readonly taskStatuses: readonly (readonly [string, string])[];
+  readonly sessionTaskIds: readonly (readonly [string, string])[];
+  readonly documentHeads: readonly (readonly [string, string | null])[];
+  readonly objects: readonly (readonly [
+    sha256: string,
+    size: number,
+    pinnedHot: boolean,
+    coldTaskId: string | readonly string[] | null,
+  ])[];
+}
+
 export interface HotSetTracker {
   readonly observeEvent: (event: PersistedCanonicalEventV1) => void;
   readonly finalize: (resolveSize?: (sha256: string) => number) => {
@@ -277,33 +295,24 @@ export interface HotSetTracker {
     readonly coldCount: number;
   };
   readonly claimedSha256s: () => readonly string[];
+  readonly exportSnapshot: () => HotSetTrackerSnapshot;
 }
 
-/**
- * Deterministic single-pass hot/cold classifier for `fleet-basebackup/v4`.
- *
- * Hot set (always eagerly transferred during Edge Join):
- * - Every currently reachable `document_head` blob, including terminal-task plans, logs, and
- *   artifacts. Schema v40 `hydrateDocumentRow` and `applyCanonicalTree` read those bytes from
- *   local CAS during the replica stream; cold deferral would fail closed before blob fetch.
- * - Every shared ledger document outside `tasks/` (decisions, facts, agents, squads, schedules,
- *   settings, KB), including superseded revisions.
- * - Every blob belonging to an active/non-terminal task, including its historical revisions.
- * - Any blob shared between a cold payload and any hot reference (hot wins).
- *
- * Cold set (deferred for on-demand `fleet.blob.get/v1` or explicit `prefetch --all`):
- * - Terminal-task content that is not a live `document_head`: superseded task documents
- *   (`task_plan.md`, `closeout.md`, logs), retired or replaced artifacts, and runtime/CI/handoff
- *   payloads. Size is not a floor unless the caller passes a positive `coldThresholdBytes`.
- */
-export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetTracker {
+interface HotSetTrackerState {
+  readonly taskStatuses: Map<string, string>;
+  readonly sessionTaskIds: Map<string, string>;
+  readonly documentHeads: Map<string, string | null>;
+  readonly objects: Map<string, TrackedObject>;
+}
+
+function buildHotSetTracker(options: HotSetTrackerOptions, initial?: HotSetTrackerState): HotSetTracker {
   const coldThresholdBytes = options.coldThresholdBytes ?? COLD_BLOB_SIZE_THRESHOLD_BYTES;
   const hasExplicitColdThreshold = options.coldThresholdBytes !== undefined;
   const requireTextDocumentsHot = options.requireTextDocumentsHot ?? false;
-  const taskStatuses = new Map<string, string>();
-  const sessionTaskIds = new Map<string, string>();
-  const documentHeads = new Map<string, string | null>();
-  const objects = new Map<string, TrackedObject>();
+  const taskStatuses = initial?.taskStatuses ?? new Map<string, string>();
+  const sessionTaskIds = initial?.sessionTaskIds ?? new Map<string, string>();
+  const documentHeads = initial?.documentHeads ?? new Map<string, string | null>();
+  const objects = initial?.objects ?? new Map<string, TrackedObject>();
 
   return {
     observeEvent(event: PersistedCanonicalEventV1): void {
@@ -368,6 +377,30 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
       return [...objects.keys()];
     },
 
+    exportSnapshot(): HotSetTrackerSnapshot {
+      const serializedObjects: Array<
+        readonly [sha256: string, size: number, pinnedHot: boolean, coldTaskId: string | readonly string[] | null]
+      > = [];
+      for (const tracked of objects.values()) {
+        serializedObjects.push([
+          tracked.sha256,
+          tracked.size,
+          tracked.pinnedHot,
+          tracked.coldTaskId instanceof Set ? [...tracked.coldTaskId] : tracked.coldTaskId,
+        ]);
+      }
+      return {
+        schema: HOTSET_TRACKER_SNAPSHOT_SCHEMA,
+        hotsetVersion: FLEET_BASEBACKUP_V4_HOTSET_VERSION,
+        coldThresholdBytes: hasExplicitColdThreshold ? coldThresholdBytes : null,
+        requireTextDocumentsHot,
+        taskStatuses: [...taskStatuses.entries()],
+        sessionTaskIds: [...sessionTaskIds.entries()],
+        documentHeads: [...documentHeads.entries()],
+        objects: serializedObjects,
+      };
+    },
+
     finalize(resolveSize?: (sha256: string) => number) {
       const liveDocumentHeadDigests = new Set<string>();
       for (const digest of documentHeads.values()) {
@@ -394,6 +427,128 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
       };
     },
   };
+}
+
+function parseStringMap(raw: unknown): Map<string, string> | null {
+  if (!Array.isArray(raw)) return null;
+  const map = new Map<string, string>();
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length !== 2) return null;
+    const [key, value] = entry as [unknown, unknown];
+    if (typeof key !== "string" || key.length === 0 || typeof value !== "string" || value.length === 0) return null;
+    if (map.has(key)) return null;
+    map.set(key, value);
+  }
+  return map;
+}
+
+function parseDocumentHeadsMap(raw: unknown): Map<string, string | null> | null {
+  if (!Array.isArray(raw)) return null;
+  const map = new Map<string, string | null>();
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length !== 2) return null;
+    const [docPath, digest] = entry as [unknown, unknown];
+    if (typeof docPath !== "string" || docPath.length === 0) return null;
+    if (digest !== null && (typeof digest !== "string" || digest.length === 0)) return null;
+    if (map.has(docPath)) return null;
+    map.set(docPath, digest);
+  }
+  return map;
+}
+
+function parseTrackedObjectsMap(raw: unknown): Map<string, TrackedObject> | null {
+  if (!Array.isArray(raw)) return null;
+  const map = new Map<string, TrackedObject>();
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length !== 4) return null;
+    const [sha256, size, pinnedHot, rawColdTaskId] = entry as [unknown, unknown, unknown, unknown];
+    if (typeof sha256 !== "string" || sha256.length === 0 || map.has(sha256)) return null;
+    if (typeof size !== "number" || !Number.isFinite(size) || size < 0) return null;
+    if (typeof pinnedHot !== "boolean") return null;
+    let coldTaskId: string | Set<string> | null;
+    if (rawColdTaskId === null) {
+      coldTaskId = null;
+    } else if (typeof rawColdTaskId === "string") {
+      if (rawColdTaskId.length === 0) return null;
+      coldTaskId = rawColdTaskId;
+    } else if (Array.isArray(rawColdTaskId) && rawColdTaskId.length > 0) {
+      const taskIds = new Set<string>();
+      for (const item of rawColdTaskId) {
+        if (typeof item !== "string" || item.length === 0) return null;
+        taskIds.add(item);
+      }
+      coldTaskId = taskIds;
+    } else {
+      return null;
+    }
+    if (pinnedHot && coldTaskId !== null) return null;
+    map.set(sha256, { sha256, size, pinnedHot, coldTaskId });
+  }
+  return map;
+}
+
+/**
+ * Deterministic single-pass hot/cold classifier for `fleet-basebackup/v4`.
+ *
+ * Hot set (always eagerly transferred during Edge Join):
+ * - Every currently reachable `document_head` blob, including terminal-task plans, logs, and
+ *   artifacts. Schema v40 `hydrateDocumentRow` and `applyCanonicalTree` read those bytes from
+ *   local CAS during the replica stream; cold deferral would fail closed before blob fetch.
+ * - Every shared ledger document outside `tasks/` (decisions, facts, agents, squads, schedules,
+ *   settings, KB), including superseded revisions.
+ * - Every blob belonging to an active/non-terminal task, including its historical revisions.
+ * - Any blob shared between a cold payload and any hot reference (hot wins).
+ *
+ * Cold set (deferred for on-demand `fleet.blob.get/v1` or explicit `prefetch --all`):
+ * - Terminal-task content that is not a live `document_head`: superseded task documents
+ *   (`task_plan.md`, `closeout.md`, logs), retired or replaced artifacts, and runtime/CI/handoff
+ *   payloads. Size is not a floor unless the caller passes a positive `coldThresholdBytes`.
+ */
+export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetTracker {
+  return buildHotSetTracker(options);
+}
+
+function isOptionalFiniteNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isFinite(value));
+}
+
+/**
+ * Hydrate a `HotSetTracker` from a validated `hotset-tracker-snapshot/v1` payload.
+ * Returns `null` (fail closed) on schema/version/option mismatch or malformed structure.
+ */
+export function createHotSetTrackerFromSnapshot(
+  snapshot: unknown,
+  expectedOptions?: HotSetTrackerOptions,
+): HotSetTracker | null {
+  const record = asRecord(snapshot);
+  if (!record) return null;
+  if (record.schema !== HOTSET_TRACKER_SNAPSHOT_SCHEMA) return null;
+  if (record.hotsetVersion !== FLEET_BASEBACKUP_V4_HOTSET_VERSION) return null;
+  const rawThreshold = record.coldThresholdBytes;
+  if (!isOptionalFiniteNumber(rawThreshold)) return null;
+  if (typeof record.requireTextDocumentsHot !== "boolean") return null;
+  if (expectedOptions !== undefined) {
+    const expectedColdThreshold = expectedOptions.coldThresholdBytes ?? null;
+    const expectedRequireTextDocumentsHot = expectedOptions.requireTextDocumentsHot ?? false;
+    if (rawThreshold !== expectedColdThreshold || record.requireTextDocumentsHot !== expectedRequireTextDocumentsHot) {
+      return null;
+    }
+  }
+  const taskStatuses = parseStringMap(record.taskStatuses);
+  if (!taskStatuses) return null;
+  const sessionTaskIds = parseStringMap(record.sessionTaskIds);
+  if (!sessionTaskIds) return null;
+  const documentHeads = parseDocumentHeadsMap(record.documentHeads);
+  if (!documentHeads) return null;
+  const objects = parseTrackedObjectsMap(record.objects);
+  if (!objects) return null;
+  return buildHotSetTracker(
+    {
+      ...(rawThreshold !== null ? { coldThresholdBytes: rawThreshold } : {}),
+      requireTextDocumentsHot: record.requireTextDocumentsHot,
+    },
+    { taskStatuses, sessionTaskIds, documentHeads, objects },
+  );
 }
 
 /** Lists all distinct content object SHA-256 digests claimed by events in a SQLite replica ledger. */

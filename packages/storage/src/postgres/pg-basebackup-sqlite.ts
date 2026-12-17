@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { copyFileWithParent, removeFileDurably, syncFile } from "../durable-file.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
@@ -13,7 +13,12 @@ import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/tas
 import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import type { PoolClient, QueryResult } from "pg";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
-import { createHotSetTracker, type HotSetTracker } from "../fleet-basebackup-hotset.ts";
+import {
+  createHotSetTracker,
+  createHotSetTrackerFromSnapshot,
+  type HotSetTracker,
+  type HotSetTrackerOptions,
+} from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
 import { requiresEventShapeReplay } from "../projection/algebraic-delta/delta-ops.ts";
 import { partitionBatchContentClaims } from "../projection/rebuildable-task-projection-event-application.ts";
@@ -29,6 +34,7 @@ import { readPgContentBlobDual, resolvePgContentBlobRow } from "./pg-blob-read.t
 
 /** One PostgreSQL page and one SQLite/projection batch. Never retain the repository in a JS array. */
 export const SQLITE_IMPORT_BATCH_SIZE = 1000;
+export const HOTSET_STATE_FILENAME = "hotset-state.json";
 const INTERPRETED_BLOB_QUERY_BATCH_SIZE = 32;
 
 interface ReplicationStamp {
@@ -145,22 +151,24 @@ async function stageAndScanPriorBase(
   input: {
     readonly repoId: string;
     readonly payloadRoot: string;
+    readonly priorSqliteBaseBackupDirectory: string;
     readonly hotSetThresholdBytes?: number;
   },
   meta: VerifiedPriorMetadata,
 ): Promise<PriorCheckResult<PreparedPriorBaseBackup>> {
   const targetPaths = stagedSqlitePaths(input.payloadRoot);
   try {
+    // Unpublished scratch copies stay unsynced; sealSqliteDatabase and publishSqliteBaseBackupCache enforce final durability.
     await copyFileWithParent(priorPaths.ledgerPath, targetPaths.ledgerPath);
-    syncFile(targetPaths.ledgerPath);
     await copyFileWithParent(priorPaths.projectionPath, targetPaths.projectionPath);
-    syncFile(targetPaths.projectionPath);
-    const tracker = scanStagedPriorEvents(
-      targetPaths.ledgerPath,
-      input.repoId,
-      meta.revision,
-      input.hotSetThresholdBytes,
-    );
+    const checkpointPath = path.join(input.priorSqliteBaseBackupDirectory, HOTSET_STATE_FILENAME);
+    const checkpoint = readVerifiedHotSetCheckpoint(checkpointPath, meta, {
+      coldThresholdBytes: input.hotSetThresholdBytes,
+      requireTextDocumentsHot: false,
+    });
+    const tracker = checkpoint.ok
+      ? checkpoint.value
+      : scanStagedPriorEvents(targetPaths.ledgerPath, input.repoId, meta.revision, input.hotSetThresholdBytes);
     if (!tracker) {
       discardStagedSqliteBaseBackup(input.payloadRoot);
       return { ok: false };
@@ -170,6 +178,27 @@ async function stageAndScanPriorBase(
     discardStagedSqliteBaseBackup(input.payloadRoot);
     return { ok: false, error };
   }
+}
+
+function readVerifiedHotSetCheckpoint(
+  checkpointPath: string,
+  meta: VerifiedPriorMetadata,
+  expectedOptions: HotSetTrackerOptions,
+): PriorCheckResult<HotSetTracker> {
+  if (!existsSync(checkpointPath)) return { ok: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(checkpointPath, "utf8"));
+  } catch (error) {
+    return { ok: false, error };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { ok: false };
+  const record = parsed as Record<string, unknown>;
+  if (record.history !== meta.history || record.sequence !== meta.sequence || record.revision !== meta.revision) {
+    return { ok: false };
+  }
+  const tracker = createHotSetTrackerFromSnapshot(record, expectedOptions);
+  return tracker ? { ok: true, value: tracker } : { ok: false };
 }
 
 /**
