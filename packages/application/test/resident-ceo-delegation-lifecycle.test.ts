@@ -464,3 +464,81 @@ test("cancelled delegation allows terminalOutcome writeback on promoted proposal
     { code: "resident_ceo_delegation_cancelled" },
   );
 });
+
+const chat = { external: false, message: "owner request", prompt: "owner prompt" };
+
+for (const outcome of ["succeeded", "failed", "cancelled"] as const) {
+  test(`detached chat holds the owner wake until ${outcome} settlement`, async () => {
+    const release = Promise.withResolvers<void>();
+    const tracked: Promise<void>[] = [];
+    let occupied = false;
+    let active = true;
+    const db = fixture({
+      trackOwnerWake: async (_, run) => {
+        occupied = true;
+        try {
+          return await run();
+        } finally {
+          occupied = false;
+        }
+      },
+      trackTask: (task) => tracked.push(task),
+      run: async () => ({
+        runtimeSessionId: "chat-session",
+        awaitResponse: async () => {
+          await release.promise;
+          if (outcome === "failed") throw new Error("provider failed");
+          return { response: "final", persistentSessionId: "resumed" };
+        },
+      }),
+      isActive: async () => active,
+      cancel: async () => {
+        active = false;
+      },
+    });
+    const service = db.open();
+    const receipt = await service.submitDelegation(owner, { ...chat, detach: true });
+    assert.equal(receipt.response, null);
+    assert.equal(receipt.delegation.status, "running");
+    assert.equal(db.current().lastWake?.runtimeSessionId, "chat-session");
+    const history = async () => (await service.listHistoryPage(owner)).entries[0]!;
+    assert.equal((await history()).runtimeSessionId, "chat-session");
+    assert.equal(occupied, true);
+    assert.equal(tracked.length, 1);
+    if (outcome === "cancelled") {
+      const proof = await service.cancelDelegation(owner, receipt.delegationId, "withdraw");
+      assert.deepEqual(proof.cancelledWakeRuntimeSessionIds, ["chat-session"]);
+    }
+    release.resolve();
+    await Promise.all(tracked);
+    assert.equal(occupied, false);
+    const { delegation } = await service.getDelegation(owner, receipt.delegationId);
+    assert.equal(delegation.status, outcome === "succeeded" ? "completed" : outcome);
+    assert.equal((await history()).status, outcome === "succeeded" ? outcome : "failed");
+    assert.equal((await history()).responseText, outcome === "succeeded" ? "final" : null);
+    assert.equal(
+      (await history()).detail,
+      outcome === "succeeded" ? null : outcome === "failed" ? "provider failed" : "withdraw",
+    );
+    assert.equal(db.current().persistentSessionId, outcome === "succeeded" ? "resumed" : "owner-session");
+  });
+}
+
+test("chat waits for final response by default and with detach false, and surfaces detached spawn failure", async () => {
+  for (const options of [{}, { detach: false }]) {
+    const service = fixture({
+      run: async () => ({
+        runtimeSessionId: "session",
+        awaitResponse: async () => ({ response: "reply", persistentSessionId: "resumed" }),
+      }),
+    }).open();
+    assert.equal((await service.submitDelegation(owner, { ...chat, ...options })).response, "reply");
+  }
+  const db = fixture({
+    run: async () => {
+      throw new Error("launch failed");
+    },
+  });
+  await assert.rejects(db.open().submitDelegation(owner, { ...chat, detach: true }), /launch failed/);
+  assert.equal(db.current().delegations?.[0]?.status, "failed");
+});

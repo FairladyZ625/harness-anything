@@ -97,6 +97,7 @@ export interface ResidentCeoActionReceipt {
 export interface ResidentCeoRuntime {
   readonly cancel?: (runtimeSessionId: string, reason: string) => Promise<void>;
   readonly isActive?: (runtimeSessionId: string) => Promise<boolean>;
+  readonly trackTask?: (task: Promise<void>) => void;
   readonly trackOwnerWake?: <T>(person: string, run: () => Promise<T>) => Promise<T>;
   readonly run: (input: {
     readonly principalPersonId: string;
@@ -120,6 +121,7 @@ export interface ResidentCeoRuntime {
 }
 
 export interface ResidentCeoWakeMetadata {
+  readonly onStarted?: (profile: ResidentCeoProfile) => void;
   readonly delegation?: ResidentCeoDelegationRecord;
   readonly fromPersonId?: string | null;
   readonly peerSummary?: string | null;
@@ -988,6 +990,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       });
       runtimeSessionId = run.runtimeSessionId;
       profile = await save({ ...running, runtimeSessionId });
+      metadata?.onStarted?.(profile);
       result = await run.awaitResponse();
     } catch (error) {
       const saved = await save({

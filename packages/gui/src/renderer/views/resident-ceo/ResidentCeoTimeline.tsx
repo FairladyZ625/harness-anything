@@ -1,4 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useStickToBottom } from "use-stick-to-bottom";
+import { ArrowDown } from "@phosphor-icons/react";
+import { agentRuntimeClient, runtimeQueryKeys } from "../../agent-runtime-client.ts";
+import { sessionDispatchIdOf } from "../../sessions-model.ts";
+import { SessionTranscript } from "../../components/sessions/SessionTranscript.tsx";
+import { useEntryMotion } from "../../motion-config.tsx";
 import type { ResidentCeoHistoryEntryRead, ResidentCeoWakeCause } from "../../api-client.ts";
 import { t } from "../../i18n/index.tsx";
 import { formatListTime, formatTime } from "../../model/time.ts";
@@ -109,7 +116,53 @@ function ExecutionDetails({
   );
 }
 
+function RunningTurn({
+  repoId,
+  sessionId,
+  onSettled,
+}: {
+  readonly repoId: string;
+  readonly sessionId: string | null;
+  readonly onSettled: () => void;
+}) {
+  const sessionQuery = useQuery({
+    queryKey: runtimeQueryKeys.session(repoId, sessionId ?? ""),
+    enabled: Boolean(sessionId),
+    queryFn: () => agentRuntimeClient.session(repoId, sessionId!),
+    refetchInterval: (query) => (query.state.data?.session.lifecycle?.dispatchId ? false : 2_000),
+  });
+  const session = sessionQuery.data?.session;
+  const dispatchId = session?.lifecycle?.dispatchId ?? sessionDispatchIdOf(session, null);
+  if (dispatchId)
+    return <SessionTranscript repoId={repoId} dispatchId={dispatchId} live embedded onSettled={onSettled} />;
+  return (
+    <p className="mt-2 ui-meta text-text-muted">{sessionQuery.error?.message ?? t("residentCeo.waitingForStream")}</p>
+  );
+}
+
+function ExternalPrompt({ text }: { readonly text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > 400 || text.split("\n", 7).length > 6;
+  return (
+    <>
+      {long && (
+        <Button size="sm" variant="ghost" onClick={() => setExpanded(!expanded)}>
+          {t(expanded ? "residentCeo.hidePrompt" : "residentCeo.showPrompt")}
+        </Button>
+      )}
+      {(!long || expanded) && (
+        <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] ui-meta text-text-muted">{text}</p>
+      )}
+    </>
+  );
+}
+
 export function ResidentCeoTimeline({
+  repoId,
+  sentAt,
+  onSettled,
+  onCancel,
+  cancelling,
   entries,
   filter,
   configured,
@@ -121,6 +174,11 @@ export function ResidentCeoTimeline({
   onLoadOlder,
   onNavigateEntity,
 }: {
+  readonly repoId: string;
+  readonly sentAt: number;
+  readonly onSettled: () => void;
+  readonly onCancel: (id: string) => void;
+  readonly cancelling: string | null;
   readonly entries: readonly ResidentCeoHistoryEntryRead[];
   readonly filter: ResidentCeoTimelineFilter;
   readonly configured: boolean;
@@ -134,27 +192,37 @@ export function ResidentCeoTimeline({
 }) {
   const [expandedDetails, setExpandedDetails] = useState<Readonly<Record<string, boolean>>>(() => ({}));
   const [expandedHeartbeats, setExpandedHeartbeats] = useState<Readonly<Record<string, boolean>>>(() => ({}));
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const pendingAnchorRef = useRef<{ readonly prevHeight: number; readonly prevTop: number } | null>(null);
-
+  const { enabled, reduced } = useEntryMotion();
+  const animation = enabled && !reduced ? "smooth" : "instant";
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
+    initial: "instant",
+    resize: animation,
+  });
+  const pendingAnchorRef = useRef<{ element: HTMLElement; offset: number } | null>(null);
   const visible = entries.filter((item) => matchesResidentCeoTimelineFilter(item.cause, filter));
 
   useLayoutEffect(() => {
-    const anchor = pendingAnchorRef.current;
-    const container = scrollContainerRef.current;
-    if (!anchor || !container || loadingOlder) return;
+    if (!sentAt) return;
     pendingAnchorRef.current = null;
-    const delta = container.scrollHeight - anchor.prevHeight;
-    if (delta > 0) {
-      container.scrollTop = anchor.prevTop + delta;
+    void scrollToBottom("instant");
+  }, [sentAt, scrollToBottom]);
+
+  // Only compensate for prepended rows. Live output can grow below the anchor during the read.
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    if (!anchor || loadingOlder) return;
+    pendingAnchorRef.current = null;
+    if (scrollRef.current && anchor.element.isConnected) {
+      scrollRef.current.scrollTop += anchor.element.offsetTop - anchor.offset;
     }
-  }, [entries, loadingOlder]);
+  }, [entries, loadingOlder, scrollRef]);
 
   const triggerLoadOlder = () => {
-    if (!hasMore || loadingOlder) return;
-    const container = scrollContainerRef.current;
-    if (container) {
-      pendingAnchorRef.current = { prevHeight: container.scrollHeight, prevTop: container.scrollTop };
+    if (!hasMore || loadingOlder || pendingAnchorRef.current) return;
+    const element = contentRef.current?.querySelector("article");
+    if (element) {
+      stopScroll();
+      pendingAnchorRef.current = { element, offset: element.offsetTop };
     }
     onLoadOlder();
   };
@@ -175,6 +243,180 @@ export function ResidentCeoTimeline({
     { id: "heartbeat", label: t("residentCeo.filter.heartbeat") },
     { id: "all", label: t("residentCeo.filter.all") },
   ];
+
+  const content = (
+    <div ref={contentRef} className="relative flex min-w-0 flex-col gap-3 px-5 py-4">
+      {hasMore || (hasLoadedOlder && visible.length > 0) || loadOlderError ? (
+        <div data-testid="resident-ceo-load-older-bar" className="flex flex-col items-center gap-1 pb-1">
+          {hasMore ? (
+            <Button
+              size="sm"
+              variant="plain"
+              loading={loadingOlder}
+              testId="resident-ceo-load-older"
+              onClick={triggerLoadOlder}
+            >
+              {loadingOlder ? t("residentCeo.loadingOlder") : t("residentCeo.loadOlder")}
+            </Button>
+          ) : hasLoadedOlder ? (
+            <span data-testid="resident-ceo-history-start" className="ui-micro text-text-faint">
+              {t("residentCeo.historyStart")}
+            </span>
+          ) : null}
+          {loadOlderError ? (
+            <span data-testid="resident-ceo-load-older-error" className="ui-micro text-danger">
+              {t("residentCeo.loadOlderFailed")}: {loadOlderError}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {visible.length === 0 ? (
+        <Empty>{configured ? t("residentCeo.emptyHistory") : t("residentCeo.notConfiguredHint")}</Empty>
+      ) : (
+        visible.map((entry) => {
+          const timeLabel = formatListTime(entry.requestedAt);
+          const fullTime = formatTime(entry.requestedAt, { style: "date-time-seconds" }) ?? entry.requestedAt;
+
+          if (entry.cause === "heartbeat") {
+            const isOpen = Boolean(expandedHeartbeats[entry.wakeId]);
+            const compactNote = entry.detail ?? entry.responseText ?? entry.requestText ?? "";
+            return (
+              <article
+                key={entry.wakeId}
+                data-testid={`resident-ceo-heartbeat-${entry.wakeId}`}
+                data-entry-cause="heartbeat"
+                className="rounded border border-border/80 bg-surface/60 px-3 py-1.5"
+              >
+                <div className="flex flex-wrap items-center gap-2 ui-micro text-text-faint">
+                  <StatusTag tone="neutral" label={causeLabel("heartbeat")} tip={t("residentCeo.heartbeatHint")} />
+                  <StatusTag tone={wakeStatusTone(entry.status)} label={t(`residentCeo.wakeStatus.${entry.status}`)} />
+                  <span className="min-w-0 flex-1 truncate text-text-muted">{compactNote}</span>
+                  <span className="font-mono" title={fullTime}>
+                    {timeLabel}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    testId={`resident-ceo-heartbeat-toggle-${entry.wakeId}`}
+                    onClick={() => toggleHeartbeat(entry.wakeId)}
+                  >
+                    {isOpen ? t("residentCeo.collapseHeartbeat") : t("residentCeo.expandHeartbeat")}
+                  </Button>
+                </div>
+                {isOpen ? (
+                  <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
+                    {entry.responseText ? (
+                      <div className="prose-harness break-words ui-meta text-text" data-layout="single">
+                        <MarkdownDocument content={entry.responseText} />
+                      </div>
+                    ) : null}
+                    <ExecutionDetails entry={entry} onNavigateEntity={onNavigateEntity} />
+                  </div>
+                ) : null}
+              </article>
+            );
+          }
+
+          const detailsOpen = Boolean(expandedDetails[entry.wakeId]);
+          const isPeer = entry.cause === "peer-request";
+          const isDelegation = entry.cause === "delegation";
+          const externalCaller = entry.caller
+            ? `${entry.caller.id} (${entry.caller.kind})`
+            : (entry.fromPersonId ?? null);
+          const externalRefId = isPeer ? entry.peerRequestId : entry.delegationId;
+
+          return (
+            <article
+              key={entry.wakeId}
+              data-testid={`resident-ceo-entry-${entry.wakeId}`}
+              data-entry-cause={entry.cause}
+              className="flex flex-col gap-2"
+            >
+              {isPeer || isDelegation ? (
+                <div className="rounded-md border border-border-strong bg-surface px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2 ui-micro">
+                    <StatusTag tone={isDelegation ? "active" : "wait"} label={causeLabel(entry.cause)} />
+                    {externalCaller ? (
+                      <span className="font-mono text-text">
+                        {t("residentCeo.peerFrom")}: {externalCaller}
+                      </span>
+                    ) : null}
+                    {externalRefId ? <span className="font-mono text-text-faint">{externalRefId}</span> : null}
+                    <span className="ml-auto font-mono text-text-faint" title={fullTime}>
+                      {timeLabel}
+                    </span>
+                  </div>
+                  {entry.peerSummary ? <p className="mt-1 ui-body font-medium text-text">{entry.peerSummary}</p> : null}
+                  {entry.requestText && entry.requestText !== entry.peerSummary ? (
+                    <ExternalPrompt text={entry.requestText} />
+                  ) : null}
+                </div>
+              ) : entry.requestText ? (
+                <div className="ml-auto max-w-[82%] rounded-md border border-accent/35 bg-accent/10 px-3.5 py-2">
+                  <div className="mb-1 flex items-center justify-between gap-3 ui-micro text-text-faint">
+                    <span className="font-semibold text-text">{t("residentCeo.ownerLabel")}</span>
+                    <span className="font-mono" title={fullTime}>
+                      {timeLabel}
+                    </span>
+                  </div>
+                  <p className="whitespace-pre-wrap break-words ui-body text-text">{entry.requestText}</p>
+                </div>
+              ) : null}
+
+              <div className="max-w-[90%] rounded-md border border-border bg-surface-raised px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-2 ui-micro">
+                  <span className="font-semibold text-text">{t("residentCeo.ceoLabel")}</span>
+                  <StatusTag tone={wakeStatusTone(entry.status)} label={t(`residentCeo.wakeStatus.${entry.status}`)} />
+                  {entry.proposalId ? (
+                    <StatusTag tone="wait" label={`${t("residentCeo.linkedProposal")}: ${entry.proposalId}`} mono />
+                  ) : null}
+                  {entry.execution?.toolCallCount ? (
+                    <span className="font-mono text-text-faint">
+                      {t("residentCeo.detail.tools")}: {entry.execution.toolCallCount}
+                    </span>
+                  ) : null}
+                  {entry.status === "running" && entry.delegationId ? (
+                    <Button
+                      size="sm"
+                      loading={cancelling === entry.delegationId}
+                      onClick={() => onCancel(entry.delegationId!)}
+                    >
+                      {t("residentCeo.cancelTurn")}
+                    </Button>
+                  ) : null}
+                  <div className="ml-auto">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      testId={`resident-ceo-entry-details-toggle-${entry.wakeId}`}
+                      onClick={() => toggleDetail(entry.wakeId)}
+                    >
+                      {detailsOpen ? t("residentCeo.hideDetails") : t("residentCeo.showDetails")}
+                    </Button>
+                  </div>
+                </div>
+                {entry.status === "running" ? (
+                  <RunningTurn repoId={repoId} sessionId={entry.runtimeSessionId} onSettled={onSettled} />
+                ) : entry.responseText ? (
+                  <div
+                    data-testid={`resident-ceo-entry-response-${entry.wakeId}`}
+                    className="prose-harness mt-2 break-words ui-body text-text"
+                    data-layout="single"
+                  >
+                    <MarkdownDocument content={entry.responseText} />
+                  </div>
+                ) : entry.detail ? (
+                  <p className="mt-2 whitespace-pre-wrap break-words ui-meta text-danger">{entry.detail}</p>
+                ) : null}
+                {detailsOpen ? <ExecutionDetails entry={entry} onNavigateEntity={onNavigateEntity} /> : null}
+              </div>
+            </article>
+          );
+        })
+      )}
+    </div>
+  );
 
   return (
     <div data-testid="resident-ceo-timeline-region" className="flex min-h-0 flex-1 flex-col">
@@ -200,184 +442,33 @@ export function ResidentCeoTimeline({
         ))}
       </div>
 
-      <div
-        ref={scrollContainerRef}
-        data-testid="resident-ceo-timeline"
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
-        onScroll={(event) => {
-          const el = event.currentTarget;
-          if (el.scrollTop <= 48 && el.scrollHeight > el.clientHeight && hasMore && !loadingOlder && !loadOlderError) {
-            triggerLoadOlder();
-          }
-        }}
-      >
-        {hasMore || (hasLoadedOlder && visible.length > 0) || loadOlderError ? (
-          <div data-testid="resident-ceo-load-older-bar" className="flex flex-col items-center gap-1 pb-1">
-            {hasMore ? (
-              <Button
-                size="sm"
-                variant="plain"
-                loading={loadingOlder}
-                testId="resident-ceo-load-older"
-                onClick={triggerLoadOlder}
-              >
-                {loadingOlder ? t("residentCeo.loadingOlder") : t("residentCeo.loadOlder")}
-              </Button>
-            ) : hasLoadedOlder ? (
-              <span data-testid="resident-ceo-history-start" className="ui-micro text-text-faint">
-                {t("residentCeo.historyStart")}
-              </span>
-            ) : null}
-            {loadOlderError ? (
-              <span data-testid="resident-ceo-load-older-error" className="ui-micro text-danger">
-                {t("residentCeo.loadOlderFailed")}: {loadOlderError}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-
-        {visible.length === 0 ? (
-          <Empty>{configured ? t("residentCeo.emptyHistory") : t("residentCeo.notConfiguredHint")}</Empty>
-        ) : (
-          visible.map((entry) => {
-            const timeLabel = formatListTime(entry.requestedAt);
-            const fullTime = formatTime(entry.requestedAt, { style: "date-time-seconds" }) ?? entry.requestedAt;
-
-            if (entry.cause === "heartbeat") {
-              const isOpen = Boolean(expandedHeartbeats[entry.wakeId]);
-              const compactNote = entry.detail ?? entry.responseText ?? entry.requestText ?? "";
-              return (
-                <article
-                  key={entry.wakeId}
-                  data-testid={`resident-ceo-heartbeat-${entry.wakeId}`}
-                  data-entry-cause="heartbeat"
-                  className="rounded border border-border/80 bg-surface/60 px-3 py-1.5"
-                >
-                  <div className="flex flex-wrap items-center gap-2 ui-micro text-text-faint">
-                    <StatusTag tone="neutral" label={causeLabel("heartbeat")} tip={t("residentCeo.heartbeatHint")} />
-                    <StatusTag
-                      tone={wakeStatusTone(entry.status)}
-                      label={t(`residentCeo.wakeStatus.${entry.status}`)}
-                    />
-                    <span className="min-w-0 flex-1 truncate text-text-muted">{compactNote}</span>
-                    <span className="font-mono" title={fullTime}>
-                      {timeLabel}
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      testId={`resident-ceo-heartbeat-toggle-${entry.wakeId}`}
-                      onClick={() => toggleHeartbeat(entry.wakeId)}
-                    >
-                      {isOpen ? t("residentCeo.collapseHeartbeat") : t("residentCeo.expandHeartbeat")}
-                    </Button>
-                  </div>
-                  {isOpen ? (
-                    <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
-                      {entry.responseText ? (
-                        <div className="prose-harness break-words ui-meta text-text" data-layout="single">
-                          <MarkdownDocument content={entry.responseText} />
-                        </div>
-                      ) : null}
-                      <ExecutionDetails entry={entry} onNavigateEntity={onNavigateEntity} />
-                    </div>
-                  ) : null}
-                </article>
-              );
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          data-testid="resident-ceo-timeline"
+          className="h-full overflow-auto [overflow-anchor:none]"
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            if (
+              el.scrollTop <= 48 &&
+              el.scrollHeight > el.clientHeight &&
+              hasMore &&
+              !loadingOlder &&
+              !loadOlderError
+            ) {
+              triggerLoadOlder();
             }
-
-            const detailsOpen = Boolean(expandedDetails[entry.wakeId]);
-            const isPeer = entry.cause === "peer-request";
-            const isDelegation = entry.cause === "delegation";
-            const externalCaller = entry.caller
-              ? `${entry.caller.id} (${entry.caller.kind})`
-              : (entry.fromPersonId ?? null);
-            const externalRefId = isPeer ? entry.peerRequestId : entry.delegationId;
-
-            return (
-              <article
-                key={entry.wakeId}
-                data-testid={`resident-ceo-entry-${entry.wakeId}`}
-                data-entry-cause={entry.cause}
-                className="flex flex-col gap-2"
-              >
-                {isPeer || isDelegation ? (
-                  <div className="rounded-md border border-border-strong bg-surface px-3.5 py-2.5">
-                    <div className="flex flex-wrap items-center gap-2 ui-micro">
-                      <StatusTag tone={isDelegation ? "active" : "wait"} label={causeLabel(entry.cause)} />
-                      {externalCaller ? (
-                        <span className="font-mono text-text">
-                          {t("residentCeo.peerFrom")}: {externalCaller}
-                        </span>
-                      ) : null}
-                      {externalRefId ? <span className="font-mono text-text-faint">{externalRefId}</span> : null}
-                      <span className="ml-auto font-mono text-text-faint" title={fullTime}>
-                        {timeLabel}
-                      </span>
-                    </div>
-                    {entry.peerSummary ? (
-                      <p className="mt-1 ui-body font-medium text-text">{entry.peerSummary}</p>
-                    ) : null}
-                    {entry.requestText && entry.requestText !== entry.peerSummary ? (
-                      <p className="mt-1 whitespace-pre-wrap break-words ui-meta text-text-muted">
-                        {entry.requestText}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : entry.requestText ? (
-                  <div className="ml-auto max-w-[82%] rounded-md border border-accent/35 bg-accent/10 px-3.5 py-2">
-                    <div className="mb-1 flex items-center justify-between gap-3 ui-micro text-text-faint">
-                      <span className="font-semibold text-text">{t("residentCeo.ownerLabel")}</span>
-                      <span className="font-mono" title={fullTime}>
-                        {timeLabel}
-                      </span>
-                    </div>
-                    <p className="whitespace-pre-wrap break-words ui-body text-text">{entry.requestText}</p>
-                  </div>
-                ) : null}
-
-                <div className="max-w-[90%] rounded-md border border-border bg-surface-raised px-3.5 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2 ui-micro">
-                    <span className="font-semibold text-text">{t("residentCeo.ceoLabel")}</span>
-                    <StatusTag
-                      tone={wakeStatusTone(entry.status)}
-                      label={t(`residentCeo.wakeStatus.${entry.status}`)}
-                    />
-                    {entry.proposalId ? (
-                      <StatusTag tone="wait" label={`${t("residentCeo.linkedProposal")}: ${entry.proposalId}`} mono />
-                    ) : null}
-                    {entry.execution?.toolCallCount ? (
-                      <span className="font-mono text-text-faint">
-                        {t("residentCeo.detail.tools")}: {entry.execution.toolCallCount}
-                      </span>
-                    ) : null}
-                    <div className="ml-auto">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        testId={`resident-ceo-entry-details-toggle-${entry.wakeId}`}
-                        onClick={() => toggleDetail(entry.wakeId)}
-                      >
-                        {detailsOpen ? t("residentCeo.hideDetails") : t("residentCeo.showDetails")}
-                      </Button>
-                    </div>
-                  </div>
-                  {entry.responseText ? (
-                    <div
-                      data-testid={`resident-ceo-entry-response-${entry.wakeId}`}
-                      className="prose-harness mt-2 break-words ui-body text-text"
-                      data-layout="single"
-                    >
-                      <MarkdownDocument content={entry.responseText} />
-                    </div>
-                  ) : entry.detail ? (
-                    <p className="mt-2 whitespace-pre-wrap break-words ui-meta text-danger">{entry.detail}</p>
-                  ) : null}
-                  {detailsOpen ? <ExecutionDetails entry={entry} onNavigateEntity={onNavigateEntity} /> : null}
-                </div>
-              </article>
-            );
-          })
+          }}
+        >
+          {content}
+        </div>
+        {!isAtBottom && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-sm bg-surface-raised shadow-sm">
+            <Button size="sm" testId="resident-ceo-scroll-bottom" onClick={() => void scrollToBottom(animation)}>
+              <ArrowDown aria-hidden />
+              {t("residentCeo.scrollBottom")}
+            </Button>
+          </div>
         )}
       </div>
     </div>

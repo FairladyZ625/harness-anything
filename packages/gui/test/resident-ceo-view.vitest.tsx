@@ -8,6 +8,7 @@ import {
   isResidentCeoConversationCause,
   residentCeoHistoryCauseFilters,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import { assertRendererRpc } from "../src/preload/allowlist.ts";
 import { setActiveLocale } from "../src/renderer/i18n/core.ts";
 import {
   isResidentCeoHistoryEntry,
@@ -28,6 +29,9 @@ const api = vi.hoisted(() => ({
   startResidentCeo: vi.fn(),
   stopResidentCeo: vi.fn(),
   chatResidentCeo: vi.fn(),
+  cancelResidentCeoDelegation: vi.fn(),
+  session: vi.fn(),
+  tailObservability: vi.fn(),
   getResidentCeoHistory: vi.fn(),
   listResidentCeoProposals: vi.fn(),
   approveResidentCeoProposal: vi.fn(),
@@ -40,6 +44,10 @@ const api = vi.hoisted(() => ({
 vi.mock("../src/renderer/api-client.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/renderer/api-client.ts")>()),
   harnessClient: api,
+}));
+vi.mock("../src/renderer/agent-runtime-client.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/renderer/agent-runtime-client.ts")>()),
+  agentRuntimeClient: { session: api.session },
 }));
 vi.mock("../src/renderer/runtime-instance-client.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/renderer/runtime-instance-client.ts")>()),
@@ -590,11 +598,17 @@ describe("resident CEO cockpit view", () => {
     expect(loadOlderBtn).not.toBeNull();
     expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-0"]')).toBeNull();
 
+    const timeline = container.querySelector<HTMLElement>('[data-testid="resident-ceo-timeline"]')!;
+    const first = timeline.querySelector<HTMLElement>("article")!;
+    Object.defineProperty(first, "offsetTop", {
+      get: () => (timeline.querySelector("[data-testid=resident-ceo-entry-wake-chat-0]") ? 240 : 40),
+    });
     await act(async () => {
       loadOlderBtn.click();
       await new Promise((resolve) => setTimeout(resolve, 15));
     });
 
+    expect(timeline.scrollTop).toBe(200);
     expect(api.getResidentCeoHistory).toHaveBeenNthCalledWith(2, {
       repoId: "repo-one",
       limit: 40,
@@ -791,7 +805,7 @@ describe("resident CEO cockpit view", () => {
       await new Promise((resolve) => setTimeout(resolve, 15));
     });
 
-    expect(api.chatResidentCeo).toHaveBeenCalledWith({ repoId: "repo-one", message: "Review the plan" });
+    expect(api.chatResidentCeo).toHaveBeenCalledWith({ repoId: "repo-one", message: "Review the plan", detach: true });
     expect(
       container.querySelector('[data-testid="resident-ceo-entry-response-wake-chat-2"]')?.textContent?.trim(),
     ).toBe("The current plan is ready.");
@@ -1318,5 +1332,148 @@ describe("resident CEO cockpit view", () => {
     } finally {
       setActiveLocale("en-US");
     }
+  });
+});
+
+describe("live Resident CEO conversation", () => {
+  const live = {
+    ...sampleHistory[2]!,
+    delegationId: "del_live",
+    status: "running" as const,
+    completedAt: null,
+    responseText: null,
+  };
+
+  it("passes detached chat and targeted stop through the real Electron allowlist", async () => {
+    const { harnessClient } = await vi.importActual<typeof import("../src/renderer/api-client.ts")>(
+      "../src/renderer/api-client.ts",
+    );
+    const request = vi.fn(async (method: string, params: unknown) => {
+      assertRendererRpc(method, params);
+      return { ok: true, profile: phase3Profile, response: null };
+    });
+    vi.stubGlobal("harness", { request });
+    try {
+      await harnessClient.chatResidentCeo({ repoId: "repo-one", message: "go", detach: true });
+      await harnessClient.cancelResidentCeoDelegation({ repoId: "repo-one", delegationId: "del_live" });
+      const repo = { repoId: "repo-one" };
+      expect(request.mock.calls).toEqual([
+        ["repo.residentCeo.chat", { repo, payload: { message: "go", detach: true } }],
+        ["repo.residentCeo.stop", { repo, payload: { delegationId: "del_live" } }],
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(["", "new draft"])(
+    "clears on submit and restores only an untouched draft on rejection (%s)",
+    async (next) => {
+      const request = Promise.withResolvers<never>();
+      api.chatResidentCeo.mockReturnValueOnce(request.promise);
+      const { container } = await mountCockpit();
+      const input = container.querySelector<HTMLInputElement>('input[aria-label="Send message"]')!;
+      const send = container.querySelector<HTMLButtonElement>('[data-testid="resident-ceo-send"]')!;
+      await act(async () => setInputValue(input, " original "));
+      await act(async () => send.click());
+      expect(input.value).toBe("");
+      expect(input.disabled).toBe(false);
+      expect(api.chatResidentCeo).toHaveBeenCalledWith({ repoId: "repo-one", message: "original", detach: true });
+      if (next) await act(async () => setInputValue(input, next));
+      await act(async () => request.reject(new Error("launch refused")));
+      await vi.waitFor(() => expect(input.value).toBe(next || " original "));
+      await vi.waitFor(() => expect(container.textContent).toContain("launch refused"));
+    },
+  );
+
+  it("uses dispatch history and follow, renders Markdown deltas and refreshes on exit", async () => {
+    const cursor = { kind: "dispatch", offset: 20 };
+    const event = (payload: object) => ({ kind: "provider_event", event: { type: "model.streaming", payload } });
+    api.session.mockResolvedValue({ session: { lifecycle: { dispatchId: "dispatch_live" } } });
+    const end = Promise.withResolvers<unknown>();
+    api.tailObservability
+      .mockResolvedValueOnce({
+        items: [
+          event({ kind: "reasoning_delta", delta: "checking scope" }),
+          event({ kind: "tool_call", toolName: "inspect", toolCallId: "tc1", input: {} }),
+          event({ kind: "text_delta", delta: "**partial" }),
+        ],
+        done: true,
+        liveCursor: cursor,
+      })
+      .mockReturnValueOnce(end.promise);
+    const { container } = await mountCockpit({ history: [live] });
+    const dispatch = { repoId: "repo-one", kind: "dispatch", dispatchId: "dispatch_live" };
+    await vi.waitFor(() =>
+      expect(container.querySelector("[data-testid=session-transcript-text] strong")?.textContent).toBe("partial"),
+    );
+    expect(api.session).toHaveBeenCalledWith("repo-one", "session-chat-1");
+    expect(api.tailObservability).toHaveBeenCalledWith({ ...dispatch, direction: "history" });
+    expect(container.querySelector("[data-testid=session-transcript-thinking]")?.textContent).toContain(
+      "checking scope",
+    );
+    expect(container.querySelector("[data-testid=session-transcript-tool_call]")?.textContent).toContain("inspect");
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Send message"]')!;
+    await act(async () => setInputValue(input, "next"));
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="resident-ceo-send"]')?.disabled).toBe(true);
+    await vi.waitFor(
+      () => expect(api.tailObservability).toHaveBeenCalledWith({ ...dispatch, direction: "follow", cursor }),
+      { timeout: 1800 },
+    );
+    api.getResidentCeoHistory.mockResolvedValue({ ok: true, history: sampleHistory });
+    api.getResidentCeoHistory.mockClear();
+    api.getResidentCeo.mockClear();
+    await act(async () => end.resolve({ items: [{ kind: "process_exit" }], done: true }));
+    expect(api.getResidentCeoHistory).toHaveBeenCalledOnce();
+    expect(api.getResidentCeo).toHaveBeenCalledOnce();
+    expect(input.value).toBe("next");
+  });
+
+  it("offers targeted cancellation and collapses large delegation prompts in both locales", async () => {
+    api.cancelResidentCeoDelegation.mockResolvedValue({ ok: true, profile: phase3Profile });
+    for (const [locale, label, show, hide, prompt] of [
+      ["en-US", "Cancel turn", "Show prompt", "Hide prompt", "x".repeat(401)],
+      ["zh-CN", "取消本轮", "展开请求", "收起请求", "one\ntwo\nthree\nfour\nfive\nsix\nseven"],
+    ] as const) {
+      setActiveLocale(locale);
+      try {
+        const { container } = await mountCockpit({
+          history: [{ ...live, cause: "delegation", runtimeSessionId: null, requestText: prompt }],
+        });
+        const button = (text: string) =>
+          Array.from(container.querySelectorAll("button")).find((b) => b.textContent === text)!;
+        expect(container.textContent).not.toContain(prompt);
+        await act(async () => button(show).click());
+        expect(container.textContent).toContain(prompt);
+        await act(async () => button(hide).click());
+        expect(container.textContent).not.toContain(prompt);
+        await act(async () => button(label).click());
+        expect(api.cancelResidentCeoDelegation).toHaveBeenCalledWith({ repoId: "repo-one", delegationId: "del_live" });
+      } finally {
+        setActiveLocale("en-US");
+      }
+    }
+  });
+
+  it("leaves the bottom on upward scroll and returns on demand", async () => {
+    const { container } = await mountCockpit();
+    const viewport = container.querySelector<HTMLElement>("[data-testid=resident-ceo-timeline]")!;
+    Object.defineProperties(viewport, { scrollHeight: { value: 1200 }, clientHeight: { value: 300 } });
+    let position = 0;
+    Object.defineProperty(viewport, "scrollTop", {
+      get: () => position,
+      set: (top: number) => {
+        position = Math.round(top);
+      },
+    });
+    viewport.style.overflow = "auto";
+    await act(async () => {
+      viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+    });
+    const jump = container.querySelector<HTMLButtonElement>("[data-testid=resident-ceo-scroll-bottom]");
+    expect(jump?.textContent).toContain("Scroll to bottom");
+    await act(async () => jump!.click());
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThanOrEqual(899), { timeout: 3000 });
+    expect(container.querySelector("[data-testid=resident-ceo-scroll-bottom]")).toBeNull();
   });
 });

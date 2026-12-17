@@ -192,7 +192,10 @@ export const daemonActionRoutes = Object.freeze([
     actionKind: "ceo-chat",
     requiresRepo: true,
     commandClass: "admin",
-    params: shape({ repo: shape({ repoId: "string" }), payload: residentCeoSubmission }),
+    params: shape({
+      repo: shape({ repoId: "string" }),
+      payload: shape({ ...residentCeoSubmission.fields, detach: "boolean?" }),
+    }),
   },
   {
     id: "ceo-history",
