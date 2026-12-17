@@ -1681,6 +1681,18 @@ describe("runtime-explicit-stop-start-adoption", () => {
       let dispatchId = "";
       let runtimeSessionId = "";
       let workerPid: number | null = null;
+      const readStartedWorkerPid = (): number | null => {
+        if (!dispatchId) return null;
+        try {
+          const record = readDispatchStream(repo, dispatchId)?.records.find(
+            (entry) => entry.kind === "process_started",
+          );
+          return typeof record?.pid === "number" && Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null;
+        } catch (error) {
+          consumeKnownError(error);
+          return null;
+        }
+      };
       try {
         await start("release-A");
         cli(repo, env, ["init", "--repo-id", repoId, "--person-id", "owner", "--display-name", "Owner"]);
@@ -1730,12 +1742,7 @@ describe("runtime-explicit-stop-start-adoption", () => {
           const status = cliMaybe(repo, env, ["runtime", "status", runtimeSessionId]).receipt;
           return status.session?.liveness === "live" ? status : null;
         });
-        workerPid = await waitFor(() => {
-          const record = readDispatchStream(repo, dispatchId)?.records.find(
-            (entry) => entry.kind === "process_started",
-          );
-          return Number.isInteger(record?.pid) ? record.pid : null;
-        });
+        workerPid = await waitFor(readStartedWorkerPid);
         const samples: Array<{ at: string; alive: boolean }> = [],
           stopAt = new Date().toISOString(),
           stop = cli(repo, env, ["daemon", "stop"]),
@@ -1787,19 +1794,41 @@ describe("runtime-explicit-stop-start-adoption", () => {
         );
         assert.equal(daemonProcessAlive(workerPid), false, "worker-host must exit after adopted runtime cancellation");
       } finally {
-        if (runtimeSessionId && workerPid !== null && daemonProcessAlive(workerPid)) {
-          cliMaybe(repo, env, ["runtime", "cancel", runtimeSessionId]);
-        }
-        rmSync(release, { force: true });
-        cliMaybe(repo, env, ["daemon", "stop", "--force"]);
-        for (const child of daemonChildren) {
-          if (child.exitCode === null) child.kill("SIGKILL");
-        }
-        if (workerPid !== null && daemonProcessAlive(workerPid)) {
+        workerPid ??= readStartedWorkerPid();
+        if (
+          runtimeSessionId &&
+          (workerPid === null || daemonProcessAlive(process.platform === "win32" ? workerPid : -workerPid))
+        ) {
           try {
-            process.kill(process.platform === "win32" ? workerPid : -workerPid, "SIGKILL");
+            cliMaybe(repo, env, ["runtime", "cancel", runtimeSessionId]);
           } catch (error) {
             consumeKnownError(error);
+          }
+        }
+        rmSync(release, { force: true });
+        try {
+          cliMaybe(repo, env, ["daemon", "stop", "--force"]);
+        } catch (error) {
+          consumeKnownError(error);
+        }
+        for (const child of daemonChildren) {
+          if (child.exitCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch (error) {
+              consumeKnownError(error);
+            }
+          }
+        }
+        workerPid ??= readStartedWorkerPid();
+        if (workerPid !== null) {
+          const workerTarget = process.platform === "win32" ? workerPid : -workerPid;
+          if (daemonProcessAlive(workerTarget)) {
+            try {
+              process.kill(workerTarget, "SIGKILL");
+            } catch (error) {
+              consumeKnownError(error);
+            }
           }
         }
         removeTempRepository(scratch);
