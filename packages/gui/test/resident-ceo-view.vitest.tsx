@@ -1234,7 +1234,7 @@ describe("resident CEO cockpit view", () => {
       },
     };
 
-    const { container } = await mountCockpit({
+    const { container, queryClient } = await mountCockpit({
       profile: delegationProfile,
       history: [hbEntry, delegationEntry, chatEntry],
       proposals: [],
@@ -1261,30 +1261,42 @@ describe("resident CEO cockpit view", () => {
     expect(delFilterBtn.textContent).toContain("Delegation");
     await act(async () => {
       delFilterBtn.click();
-      await new Promise((resolve) => setTimeout(resolve, 15));
     });
-    expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
-      repoId: "repo-one",
-      limit: 40,
-      cause: "delegation",
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
+          repoId: "repo-one",
+          limit: 40,
+          cause: "delegation",
+        });
+        const queryState = queryClient.getQueryState(["resident-ceo-history", "repo-one", "delegation"]);
+        expect(queryState?.status).toBe("success");
+        expect(queryState?.fetchStatus).toBe("idle");
+        expect(container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).toBeNull();
+      });
     });
-    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).toBeNull();
 
     // "all" filter renders delegation, human-chat, and heartbeat.
     const allFilterBtn = container.querySelector('[data-testid="resident-ceo-filter-all"]') as HTMLButtonElement;
     await act(async () => {
       allFilterBtn.click();
-      await new Promise((resolve) => setTimeout(resolve, 15));
     });
-    expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
-      repoId: "repo-one",
-      limit: 40,
-      cause: "all",
+    await act(async () => {
+      await vi.waitFor(() => {
+        expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
+          repoId: "repo-one",
+          limit: 40,
+          cause: "all",
+        });
+        const queryState = queryClient.getQueryState(["resident-ceo-history", "repo-one", "all"]);
+        expect(queryState?.status).toBe("success");
+        expect(queryState?.fetchStatus).toBe("idle");
+        expect(container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).not.toBeNull();
+        expect(container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]')).not.toBeNull();
+      });
     });
-    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-del-ui-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-ui-1"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]')).not.toBeNull();
 
     // Verify zh-CN localized filter & badge labels.
     try {
