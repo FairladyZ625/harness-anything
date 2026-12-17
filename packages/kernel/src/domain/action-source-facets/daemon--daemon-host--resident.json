@@ -82,6 +82,20 @@
         "route": "ceo-approve"
       }
     ],
+    "ceo-chat": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.runTurn.childId:198ccf559e5883cc455ce4ee9f1888ba",
+        "route": "ceo-chat"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.runtimeSessionId:473eb459cc46c008fa596985892a5051",
+        "route": "ceo-chat"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.tracked:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "ceo-chat"
+      }
+    ],
     "ceo-config": [
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.peerAsk.receipt:07cd9c76730d2e8376da5f7d57c73cac",

@@ -372,12 +372,32 @@ export const daemonRuntimeSessionPolicySources = [
 
 export const daemonResidentCeoPolicySources = [
   [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime-failure.ts#residentCeoSettlementCode:2d49207130f719d64b58bc16d16da52f",
+    "residentCeoRuntime",
+    "Quota exhaustion switches to the next configured instance immediately.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime-failure.ts#residentCeoSettlementCode:919c73e83728cad7c5239f0cd3dfee6d",
+    "residentCeoRuntime",
+    "Transient provider faults consume the current instance retry budget first.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.spawn:c0493fba86116e3b21933fe8dbe24f12",
+    "residentCeoRuntime",
+    "A rejected spawn advances only on a recognized provider availability failure.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-delegation-lifecycle.ts#stalledResidentCeoDispatch:e5c7fe4f4822fa8471d4fc0d2d5a976d",
+    "residentCeoDelegation",
+    "A stalled delegation requires closed dispatches, no live process and no pending fallback.",
+  ],
+  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#WATCHER_RETRY_DELAY_MS:a475cdc82efd581ee76044914908638b",
     "residentCeoInbox",
     "Resident CEO inbox watcher retries recoverable errors on a bounded 5-second interval unless nudged earlier.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.receipt.mcpPolicy:10b79b4f8c0b0052d770c191c1551d40",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.spawn.mcpPolicy:10b79b4f8c0b0052d770c191c1551d40",
     "residentCeoRuntime",
     "Resident CEO runtime turns use the disabled MCP policy.",
   ],
