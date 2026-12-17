@@ -121,11 +121,40 @@ test("runtime directory accepts JSON/JSONL and malformed or absent directories d
     mkdirSync(path.join(directory, "nested"));
     writeFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(basePr(7))}\n`);
     writeFileSync(path.join(directory, "runtime-metadata.json"), JSON.stringify({ events: [] }));
-    const report = collectTelemetry({ runtimeDir: directory, noGh: true, windowDays: 7, prNumber: null });
+    const report = collectTelemetry({ runtimeDir: directory, noGh: true, windowDays: 7, prNumber: null, now });
     assert.equal(report.sources.runtime, "available");
     assert.equal(report.status, "partial");
     assert.equal(report.pullRequests.length, 1);
     assert.equal(report.pullRequests[0].number, 7);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("collectTelemetry filters PRs against explicit now rather than wall clock", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "pr-telemetry-window-"));
+  const day = 86_400_000;
+  try {
+    writeFileSync(path.join(directory, "events.jsonl"), `${JSON.stringify(basePr(7))}\n`);
+    const retained = collectTelemetry({
+      runtimeDir: directory,
+      noGh: true,
+      windowDays: 7,
+      prNumber: null,
+      now: now + 6 * day,
+    });
+    assert.equal(retained.pullRequests.length, 1);
+    assert.equal(retained.pullRequests[0].number, 7);
+
+    const dropped = collectTelemetry({
+      runtimeDir: directory,
+      noGh: true,
+      windowDays: 7,
+      prNumber: null,
+      now: now + 7 * day,
+    });
+    assert.equal(dropped.pullRequests.length, 0);
+    assert.equal(dropped.generatedAt, new Date(now + 7 * day).toISOString());
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
