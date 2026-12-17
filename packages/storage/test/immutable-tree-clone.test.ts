@@ -330,3 +330,166 @@ test("optional Windows ReFS probe and mutable cloner fall back cleanly when unav
   assert.equal(readFileSync(dstFallback, "utf8"), "mutable-sqlite-payload-bytes");
   assert.notEqual(statSync(dstFallback).ino, statSync(srcFile).ino);
 });
+
+test("immutable Git objects (SHA-1 & SHA-256 loose objects and packfiles) pass whitelist while mutable .git/ files are strictly rejected", () => {
+  const sha1LoosePrefix = "ab";
+  const sha1LooseRest = "0123456789abcdef0123456789abcdef012345";
+  const sha1PackHash = `${sha1LoosePrefix}${sha1LooseRest}`;
+  const sha256LoosePrefix = "cd";
+  const sha256LooseRest = sha256Hex("git-sha256-object").slice(2);
+  const sha256PackHash = `${sha256LoosePrefix}${sha256LooseRest}`;
+
+  const accepted = [
+    `.git/objects/${sha1LoosePrefix}/${sha1LooseRest}`,
+    `harness/.git/objects/${sha1LoosePrefix}/${sha1LooseRest}`,
+    `repo\\harness\\.git\\objects\\${sha1LoosePrefix}\\${sha1LooseRest}`,
+    `.git/objects/${sha256LoosePrefix}/${sha256LooseRest}`,
+    `harness/.git/objects/${sha256LoosePrefix}/${sha256LooseRest}`,
+    `.git/objects/pack/pack-${sha1PackHash}.pack`,
+    `.git/objects/pack/pack-${sha1PackHash}.idx`,
+    `.git/objects/pack/pack-${sha1PackHash}.rev`,
+    `.git/objects/pack/pack-${sha1PackHash}.bitmap`,
+    `harness/.git/objects/pack/pack-${sha1PackHash}.pack`,
+    `.git/objects/pack/pack-${sha256PackHash}.pack`,
+    `.git/objects/pack/pack-${sha256PackHash}.idx`,
+    `.git/objects/pack/pack-${sha256PackHash}.rev`,
+    `.git/objects/pack/pack-${sha256PackHash}.bitmap`,
+  ];
+  for (const candidate of accepted) {
+    assert.equal(isImmutableCasObjectPath(candidate), true, `must accept immutable git object: ${candidate}`);
+    assert.equal(isMutableFilePath(candidate), false, `must not classify as mutable: ${candidate}`);
+  }
+
+  const rejected = [
+    ".git/HEAD",
+    "harness/.git/HEAD",
+    ".git/index",
+    "harness/.git/index",
+    ".git/config",
+    ".git/packed-refs",
+    ".git/refs/heads/main",
+    ".git/refs/ha/canonical",
+    ".git/logs/HEAD",
+    ".git/logs/refs/heads/main",
+    ".git/objects/info/packs",
+    ".git/objects/info/commit-graph",
+    ".git/objects/info/alternates",
+    ".git/objects/pack/multi-pack-index",
+    ".git/objects/pack/tmp_pack_abc123",
+    `.git/objects/pack/pack-${sha1PackHash}.tmp`,
+    `.git/objects/pack/pack-${sha1PackHash}.pack.tmp`,
+    `.git/objects/pack/pack-${sha1PackHash}.keep`,
+    `.git/objects/pack/pack-${sha1PackHash}.mtimes`,
+    `.git/objects/${sha1LoosePrefix}/${sha1LooseRest.toUpperCase()}`,
+    `.git/objects/${sha1LoosePrefix}/${sha1LooseRest.slice(0, 37)}`,
+    `.git/objects/${sha1LoosePrefix}/${sha1LooseRest}a`,
+    `.git/objects/${sha1LoosePrefix}/tmp_obj_xyz`,
+    `.git/objects/${sha1LoosePrefix}/${sha1LooseRest}.lock`,
+    `.git/objects/../HEAD`,
+    `foo.git/objects/${sha1LoosePrefix}/${sha1LooseRest}`,
+  ];
+  for (const candidate of rejected) {
+    assert.equal(
+      isImmutableCasObjectPath(candidate),
+      false,
+      `must reject mutable/non-immutable git path: ${candidate}`,
+    );
+    assert.equal(isMutableFilePath(candidate), true, `must classify as mutable: ${candidate}`);
+  }
+});
+
+test("cloneImmutableTree, cloneTreeSync, and cloneFileWithHardlinkPreferenceSync hardlink immutable .git/objects and isolate mutable .git/ files", async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-immutable-clone-git-"));
+  t.after(() => removeTempRepository(parent));
+
+  const sha1Hash = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+  const sha256Hash = sha256Hex("git-sha256-pack-object");
+  const srcRoot = path.join(parent, "src");
+  const immutableRelPaths = [
+    `harness/.git/objects/${sha1Hash.slice(0, 2)}/${sha1Hash.slice(2)}`,
+    `harness/.git/objects/${sha256Hash.slice(0, 2)}/${sha256Hash.slice(2)}`,
+    `harness/.git/objects/pack/pack-${sha1Hash}.pack`,
+    `harness/.git/objects/pack/pack-${sha1Hash}.idx`,
+    `harness/.git/objects/pack/pack-${sha1Hash}.rev`,
+    `harness/.git/objects/pack/pack-${sha1Hash}.bitmap`,
+    `harness/.git/objects/pack/pack-${sha256Hash}.pack`,
+    `harness/.git/objects/pack/pack-${sha256Hash}.idx`,
+  ];
+  const mutableRelPaths = [
+    "harness/.git/HEAD",
+    "harness/.git/index",
+    "harness/.git/config",
+    "harness/.git/packed-refs",
+    "harness/.git/refs/heads/main",
+    "harness/.git/logs/HEAD",
+    "harness/.git/objects/info/packs",
+    "harness/.git/objects/pack/multi-pack-index",
+    "harness/.git/objects/pack/tmp_pack_abc",
+    `harness/.git/objects/pack/pack-${sha1Hash}.tmp`,
+  ];
+
+  for (const rel of [...immutableRelPaths, ...mutableRelPaths]) {
+    const abs = path.join(srcRoot, ...rel.split("/"));
+    mkdirSync(path.dirname(abs), { recursive: true });
+    writeFileSync(abs, `body:${rel}\n`, "utf8");
+  }
+
+  // Async cloneImmutableTree
+  const dstAsync = path.join(parent, "dst-async");
+  const asyncStats = await cloneImmutableTree(srcRoot, dstAsync);
+  assert.equal(asyncStats.hardlinkedFiles, immutableRelPaths.length);
+  assert.equal(asyncStats.clonedFiles + asyncStats.copiedFiles, mutableRelPaths.length);
+
+  // Sync cloneTreeSync
+  const dstSync = path.join(parent, "dst-sync");
+  const syncStats = cloneTreeSync(srcRoot, dstSync);
+  assert.equal(syncStats.hardlinkedFiles, immutableRelPaths.length);
+  assert.equal(syncStats.clonedFiles + syncStats.copiedFiles, mutableRelPaths.length);
+
+  for (const dstRoot of [dstAsync, dstSync]) {
+    for (const rel of immutableRelPaths) {
+      const srcPath = path.join(srcRoot, ...rel.split("/"));
+      const dstPath = path.join(dstRoot, ...rel.split("/"));
+      assert.equal(statSync(dstPath).ino, statSync(srcPath).ino, `immutable git object must hardlink: ${rel}`);
+      assert.ok(statSync(dstPath).nlink >= 2);
+    }
+    for (const rel of mutableRelPaths) {
+      const srcPath = path.join(srcRoot, ...rel.split("/"));
+      const dstPath = path.join(dstRoot, ...rel.split("/"));
+      assert.notEqual(statSync(dstPath).ino, statSync(srcPath).ino, `mutable git file must NOT hardlink: ${rel}`);
+      assert.equal(statSync(dstPath).nlink, 1);
+      writeFileSync(dstPath, `mutated:${rel}\n`, "utf8");
+      assert.equal(readFileSync(srcPath, "utf8"), `body:${rel}\n`, `mutating ${rel} copy must not affect source`);
+    }
+  }
+
+  // Direct single-file sync API method assertions
+  const singleDstDir = path.join(parent, "single");
+  mkdirSync(singleDstDir, { recursive: true });
+  const gitObjRes = cloneFileWithHardlinkPreferenceSync(
+    path.join(srcRoot, ...immutableRelPaths[0]!.split("/")),
+    path.join(singleDstDir, "loose-obj"),
+    immutableRelPaths[0]!,
+    { session: createSyncCloneSessionState() },
+  );
+  assert.equal(gitObjRes.method, "hardlink");
+  assert.equal(
+    statSync(path.join(singleDstDir, "loose-obj")).ino,
+    statSync(path.join(srcRoot, ...immutableRelPaths[0]!.split("/"))).ino,
+  );
+
+  const headRes = cloneFileWithHardlinkPreferenceSync(
+    path.join(srcRoot, "harness/.git/HEAD"),
+    path.join(singleDstDir, "HEAD"),
+    "harness/.git/HEAD",
+    { session: createSyncCloneSessionState() },
+  );
+  assert.notEqual(headRes.method, "hardlink");
+  assert.notEqual(statSync(path.join(singleDstDir, "HEAD")).ino, statSync(path.join(srcRoot, "harness/.git/HEAD")).ino);
+
+  // Direct `.git/objects` source root also hardlinks immutable git objects cleanly.
+  const directGitObjectsDst = path.join(parent, "dst-direct-git-objects");
+  const directStats = cloneTreeSync(path.join(srcRoot, "harness", ".git", "objects"), directGitObjectsDst);
+  assert.equal(directStats.hardlinkedFiles, immutableRelPaths.length);
+  assert.equal(directStats.clonedFiles + directStats.copiedFiles, 4); // info/packs, multi-pack-index, tmp_pack_abc, .tmp
+});
