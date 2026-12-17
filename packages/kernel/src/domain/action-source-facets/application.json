@@ -16,7 +16,7 @@
     ],
     "ceo-chat": [
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.run:93139fe243a195e513aede5ec42e2d24",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.run:c35cdb46fcb095bc1e4a7a9ff9267a5b",
         "route": "ceo-chat"
       },
       {

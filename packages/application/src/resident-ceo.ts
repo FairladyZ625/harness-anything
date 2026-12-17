@@ -109,6 +109,7 @@ export interface ResidentCeoRuntime {
     readonly message: string;
     readonly wakeId: string;
     readonly peerRequestId?: string;
+    readonly onRuntimeSession?: (runtimeSessionId: string) => Promise<void>;
   }) => Promise<{
     readonly runtimeSessionId: string;
     readonly awaitResponse: () => Promise<{
@@ -979,6 +980,37 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
     const running = { status: "running" as const, completedAt: null, detail: null, responseText: null };
     profile = await save({ ...running, runtimeSessionId: null }, coldStart ? null : undefined);
     let runtimeSessionId: string | null = null;
+    let activeRuntimeSessionId: string | null = null;
+    const onRuntimeSession = async (sessionId: string) => {
+      if (cause !== "delegation") activeRuntimeSessionId = sessionId;
+      await commitProfileMutation(principalPersonId, repoId, (current) => {
+        const nowAt = input.now();
+        let next = current;
+        if (
+          next.lastWake?.wakeId === wakeId &&
+          next.lastWake.status === "running" &&
+          next.lastWake.runtimeSessionId !== sessionId
+        ) {
+          next = {
+            ...next,
+            lastWake: { ...next.lastWake, runtimeSessionId: sessionId },
+            updatedAt: nowAt,
+          };
+        }
+        const record = residentCeoDelegationForWake(next, wakeId);
+        if (record && !record.childRuntimeSessionIds.includes(sessionId)) {
+          next = updateResidentCeoDelegation(
+            next,
+            {
+              ...record,
+              childRuntimeSessionIds: [...record.childRuntimeSessionIds, sessionId],
+            },
+            nowAt,
+          );
+        }
+        return next;
+      });
+    };
     let result: Awaited<ReturnType<Awaited<ReturnType<ResidentCeoRuntime["run"]>>["awaitResponse"]>>;
     try {
       const run = await input.runtime.run({
@@ -991,8 +1023,10 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         message: runtimeMessage,
         wakeId,
         ...(peerRequestId === undefined ? {} : { peerRequestId }),
+        onRuntimeSession,
       });
       runtimeSessionId = run.runtimeSessionId;
+      activeRuntimeSessionId = run.runtimeSessionId;
       profile = await save({ ...running, runtimeSessionId });
       metadata?.onStarted?.(profile);
       result = await run.awaitResponse();
@@ -1000,7 +1034,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const saved = await save({
         status: "failed",
         completedAt: input.now(),
-        runtimeSessionId,
+        runtimeSessionId: activeRuntimeSessionId ?? runtimeSessionId,
         responseText: null,
         detail: error instanceof Error ? error.message : String(error),
         errorCode: errorCodeOf(error, "resident_ceo_runtime_failed"),
@@ -1011,7 +1045,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       {
         status: "succeeded",
         completedAt: input.now(),
-        runtimeSessionId,
+        runtimeSessionId: activeRuntimeSessionId ?? runtimeSessionId,
         responseText: result.response,
         detail: null,
         ...(result.proposalId === undefined ? {} : { proposalId: result.proposalId }),

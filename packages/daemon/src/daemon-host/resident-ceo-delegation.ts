@@ -625,9 +625,30 @@ function submissionReviews(parsed: Record<string, unknown> | null, iteration: nu
       : null;
   return {
     latestSubmittedExecutionId,
+    latestSubmissionDigest,
     latestReviewVerdict,
     hasApprovedReviewForLatestSubmission: matchingReviews.some((review) => review.verdict === "approved"),
   };
+}
+
+function taskSnapshotRevision(
+  receipt: { readonly revision?: unknown; readonly expectedVersion?: unknown },
+  parsed: Record<string, unknown> | null,
+): number | null {
+  for (const candidate of [parsed?.revision, receipt.expectedVersion, receipt.revision]) {
+    if (typeof candidate === "number" && Number.isSafeInteger(candidate)) return candidate;
+  }
+  return null;
+}
+
+function receiptCommittedRevision(receipt: { readonly proof?: unknown }): number | null {
+  const proof =
+    receipt.proof && typeof receipt.proof === "object" && !Array.isArray(receipt.proof)
+      ? (receipt.proof as { readonly committedRevision?: unknown })
+      : null;
+  return typeof proof?.committedRevision === "number" && Number.isSafeInteger(proof.committedRevision)
+    ? proof.committedRevision
+    : null;
 }
 
 export async function syncResidentCeoPromotedTaskOutcomes(input: {
@@ -670,16 +691,45 @@ export async function syncResidentCeoPromotedTaskOutcomes(input: {
     let summary = title;
     if (task.status === "active" || task.status === "in_review") {
       if (leaseIsEffective((parsed?.lease as LeaseV1 | null) ?? null)) continue;
+      const initialReview = task.status === "in_review" ? submissionReviews(parsed, task.iteration ?? 0) : null;
       if (
         task.status === "in_review" &&
-        (!Array.isArray(parsed?.reviews) ||
-          submissionReviews(parsed, task.iteration ?? 0).hasApprovedReviewForLatestSubmission)
+        (!Array.isArray(parsed?.reviews) || initialReview!.hasApprovedReviewForLatestSubmission)
       )
         continue;
       const read = await input.host.read(input.repoId, "repo.task.dispatches", { taskId }, input.auth);
       if (read.status !== "ready" || !("dispatches" in read)) continue;
       const latest = stalledResidentCeoDispatch(read.dispatches);
       if (!latest) continue;
+      const confirmed = await input.host.run(input.repoId, { kind: "task-show", taskId }, input.auth);
+      if (confirmed.outcome !== "applied" && confirmed.outcome !== "no_changes") continue;
+      const confirmedParsed = parseReceiptEvidence(confirmed.evidence);
+      const confirmedTask =
+        confirmedParsed?.task && typeof confirmedParsed.task === "object" && !Array.isArray(confirmedParsed.task)
+          ? (confirmedParsed.task as { readonly status?: unknown; readonly iteration?: number })
+          : null;
+      const initialRev = taskSnapshotRevision(shown, parsed);
+      const confirmedRev = taskSnapshotRevision(confirmed, confirmedParsed);
+      const confirmedCut = receiptCommittedRevision(confirmed);
+      if (
+        !confirmedTask ||
+        confirmedTask.status !== task.status ||
+        (confirmedTask.iteration ?? 0) !== (task.iteration ?? 0) ||
+        initialRev !== confirmedRev ||
+        (typeof read.sourceRevision === "number" && confirmedCut !== null && confirmedCut < read.sourceRevision) ||
+        leaseIsEffective((confirmedParsed?.lease as LeaseV1 | null) ?? null)
+      )
+        continue;
+      if (confirmedTask.status === "in_review") {
+        if (!Array.isArray(confirmedParsed?.reviews)) continue;
+        const confirmedReview = submissionReviews(confirmedParsed, confirmedTask.iteration ?? 0);
+        if (
+          confirmedReview.hasApprovedReviewForLatestSubmission ||
+          confirmedReview.latestSubmittedExecutionId !== initialReview!.latestSubmittedExecutionId ||
+          confirmedReview.latestSubmissionDigest !== initialReview!.latestSubmissionDigest
+        )
+          continue;
+      }
       taskStatus = "stalled";
       const command = task.status === "in_review" ? "dispatch-review" : "run";
       summary = `${title} (${taskId}) stalled in ${task.status}. Dispatch ${latest.dispatchId} ended with ${latest.outcome}. Recover with ha task ${command} ${taskId}`;

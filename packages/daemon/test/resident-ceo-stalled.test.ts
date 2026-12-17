@@ -126,3 +126,192 @@ test("a previous submission's approval does not hide a newer stalled review", as
   const parent = await sync("in_review", [closed], { reviews: [{ ...approved, submissionDigest: "old" }] });
   assert.equal(parent.status, "failed");
 });
+
+test("interleaved approval, revision bump, lease, or lagging cut after dispatch read skips stall settlement", async () => {
+  const cases: ReadonlyArray<{
+    readonly label: string;
+    readonly firstShow: Record<string, unknown>;
+    readonly dispatchRead: Record<string, unknown>;
+    readonly secondShow: Record<string, unknown>;
+    readonly expectStatus: "running" | "failed";
+  }> = [
+    {
+      label: "approved review recorded between task-show and dispatch closure",
+      firstShow: {
+        outcome: "applied",
+        revision: 5,
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      dispatchRead: { status: "ready", sourceRevision: 100, dispatches: [earlier, closed] },
+      secondShow: {
+        outcome: "applied",
+        revision: 6,
+        proof: { committedRevision: 101 },
+        evidence: JSON.stringify({
+          revision: 6,
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [approved],
+          lease: null,
+        }),
+      },
+      expectStatus: "running",
+    },
+    {
+      label: "approved review recorded even without revision fields",
+      firstShow: {
+        outcome: "applied",
+        evidence: JSON.stringify({
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      dispatchRead: { status: "ready", dispatches: [closed] },
+      secondShow: {
+        outcome: "applied",
+        evidence: JSON.stringify({
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [approved],
+          lease: null,
+        }),
+      },
+      expectStatus: "running",
+    },
+    {
+      label: "new lease held on confirming read",
+      firstShow: {
+        outcome: "applied",
+        revision: 5,
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "active", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      dispatchRead: { status: "ready", sourceRevision: 100, dispatches: [closed] },
+      secondShow: {
+        outcome: "applied",
+        revision: 5,
+        proof: { committedRevision: 100 },
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "active", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: { phase: "held" },
+        }),
+      },
+      expectStatus: "running",
+    },
+    {
+      label: "confirming task-show cut lags behind dispatch sourceRevision",
+      firstShow: {
+        outcome: "applied",
+        revision: 5,
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      dispatchRead: { status: "ready", sourceRevision: 105, dispatches: [closed] },
+      secondShow: {
+        outcome: "applied",
+        revision: 5,
+        proof: { committedRevision: 104 },
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      expectStatus: "running",
+    },
+    {
+      label: "consistent snapshot at equal or newer cut still settles stalled",
+      firstShow: {
+        outcome: "applied",
+        revision: 5,
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      dispatchRead: { status: "ready", sourceRevision: 105, dispatches: [closed] },
+      secondShow: {
+        outcome: "applied",
+        revision: 5,
+        proof: { committedRevision: 105 },
+        evidence: JSON.stringify({
+          revision: 5,
+          task: { status: "in_review", iteration: 1 },
+          executions: [{ iteration: 1, executionId: "exe", submission }],
+          reviews: [],
+          lease: null,
+        }),
+      },
+      expectStatus: "failed",
+    },
+  ];
+  for (const scenario of cases) {
+    let showCalls = 0;
+    const profile = {
+      delegations: [
+        {
+          delegationId: "d",
+          rootDelegationVersion: 1,
+          version: 1,
+          status: "running",
+          wake: { status: "succeeded", wakeId: "wake" },
+          wakeResponse: "accepted",
+          delivery: null,
+        },
+      ],
+      proposals: [
+        {
+          proposalId: "p",
+          delegationId: "d",
+          rootDelegationVersion: 1,
+          status: "promoted",
+          promotedTaskId: "task_one",
+          proposedTitle: "Child",
+          terminalOutcome: null,
+        },
+      ],
+    };
+    const result = await syncResidentCeoPromotedTaskOutcomes({
+      host: {
+        run: async () => {
+          showCalls += 1;
+          return showCalls === 1 ? scenario.firstShow : scenario.secondShow;
+        },
+        read: async () => scenario.dispatchRead,
+      } as never,
+      repoId: "repo",
+      profile: profile as never,
+      auth: {} as never,
+      persistOutcome: false,
+      reportOutcome: async () => assert.fail("no writes"),
+    });
+    assert.equal(showCalls, 2, scenario.label);
+    assert.equal(result.delegations![0]!.status, scenario.expectStatus, scenario.label);
+  }
+});

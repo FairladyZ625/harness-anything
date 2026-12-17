@@ -132,9 +132,11 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
   // dec_7AA16C3758FA4E0C4C177CEBBA/CH1 (Slice D1) retires migration-import*.ts (keeping task-contract-restatement.ts):
   // 49 -> 38 files, 188 -> 157 actions, 60 -> 52 policies.
   // PR #5165 (owner SHA-256 hygiene cleanup) replaces 1 non-crypto createHash("sha256").update(...) call in this slice: 157 -> 156 actions.
+  // dec_307FE4E908C1D13252AB83593F/CH2 adds 3 registered `ceo-chat` failover/spawn actions (`childId`, `runtimeSessionId`, `tracked`)
+  // and 1 registered `residentCeoRuntime` spawn availability policy in `resident-ceo-runtime.ts`: 156 -> 159 actions, 52 -> 53 policies.
   assert.equal(new Set(classified.map((row) => row.file)).size, 38);
-  assert.equal(classified.filter((row) => row.category === "action").length, 156);
-  assert.equal(classified.filter((row) => row.category === "policy").length, 52);
+  assert.equal(classified.filter((row) => row.category === "action").length, 159);
+  assert.equal(classified.filter((row) => row.category === "policy").length, 53);
   assertRegistered(classified); // Includes the node-local replica settlement branch.
   assertEmpty(result.findings.filter((row) => scope.test(row.file)));
   for (const [symbol, owner] of [

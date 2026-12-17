@@ -392,6 +392,11 @@ export const daemonResidentCeoPolicySources = [
     "A stalled delegation requires closed dispatches, no live process and no pending fallback.",
   ],
   [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#syncResidentCeoPromotedTaskOutcomes:7dd4a82fafbce25456db1ba97c1aeb10",
+    "residentCeoDelegation",
+    "Confirming task-show skips stall settlement if task status, iteration, revision, cut, or lease changed.",
+  ],
+  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#WATCHER_RETRY_DELAY_MS:a475cdc82efd581ee76044914908638b",
     "residentCeoInbox",
     "Resident CEO inbox watcher retries recoverable errors on a bounded 5-second interval unless nudged earlier.",

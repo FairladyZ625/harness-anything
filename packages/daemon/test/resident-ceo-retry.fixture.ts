@@ -17,10 +17,13 @@ export interface StubSessionOutcome {
     | "dispatch_stalled"
     | null;
   readonly faultClass?: "quota_exhausted" | "rate_limited";
+  readonly settlementCode?: string | null;
   readonly reason?: string | null;
+  readonly attemptReason?: string | null;
   readonly text?: string | null;
   readonly omitAttemptChain?: boolean;
   readonly providerSessionId?: string | null;
+  readonly instanceId?: string;
 }
 
 export function makeSessionResult(runtimeSessionId: string, spec: StubSessionOutcome) {
@@ -30,7 +33,7 @@ export function makeSessionResult(runtimeSessionId: string, spec: StubSessionOut
     session: {
       runtimeSessionId,
       providerSessionId: spec.providerSessionId ?? `ps-${runtimeSessionId}`,
-      instanceId: "inst-agy",
+      instanceId: spec.instanceId ?? "inst-agy",
       effectivePermissionMode: "read-only" as const,
       metrics: { inputTokens: 12, cacheReadTokens: 0, outputTokens: 6, totalTokens: 18, toolCallCount: 0 },
       ...(spec.omitAttemptChain
@@ -43,9 +46,9 @@ export function makeSessionResult(runtimeSessionId: string, spec: StubSessionOut
                   dispatchId: `disp-${runtimeSessionId}`,
                   runtimeSessionId,
                   attemptIndex: 0,
-                  provider: { instance: "inst-agy", model: "gemini-4-neon" },
+                  provider: { instance: spec.instanceId ?? "inst-agy", model: "gemini-4-neon" },
                   classification: spec.classification ?? null,
-                  reason: spec.reason ?? null,
+                  reason: spec.attemptReason !== undefined ? spec.attemptReason : (spec.reason ?? null),
                   ...(spec.faultClass ? { faultClass: spec.faultClass } : {}),
                   fallbackState: null,
                   nextDispatchId: null,
@@ -57,7 +60,7 @@ export function makeSessionResult(runtimeSessionId: string, spec: StubSessionOut
     settlement: {
       outcome: spec.outcome,
       exitCode: spec.outcome === "succeeded" ? 0 : 1,
-      code: spec.outcome === "succeeded" ? null : (spec.faultClass ?? "provider_exit"),
+      code: spec.outcome === "succeeded" ? null : (spec.settlementCode ?? spec.faultClass ?? "provider_exit"),
       reason: spec.reason ?? null,
     },
     result: spec.text !== undefined && spec.text !== null ? { ref: `res-${runtimeSessionId}`, text: spec.text } : null,
@@ -91,6 +94,22 @@ export async function setupRetryHarness(
       runtimeSessionId: string,
       receivedAuth: Readonly<{ oidcPrincipal?: { readonly accessToken: string; readonly expiresAt: number } }>,
     ) => Promise<ReturnType<typeof makeSessionResult>>;
+    readonly readSession?: (runtimeSessionId: string) => Promise<
+      | ReturnType<typeof makeSessionResult>
+      | {
+          readonly ok: true;
+          readonly status: "ready";
+          readonly session: {
+            readonly runtimeSessionId: string;
+            readonly providerSessionId: string | null;
+            readonly instanceId: string;
+          };
+          readonly settlement: null;
+          readonly result: null;
+          readonly watermark: number;
+          readonly sourceRevision: number;
+        }
+    >;
     readonly onRunAction?: (
       action: Readonly<{ kind: string; [key: string]: unknown }>,
     ) => Promise<Readonly<Record<string, unknown>>>;
@@ -166,6 +185,7 @@ export async function setupRetryHarness(
       assertFreshAuth(receivedAuth);
       if (method === "repo.agentRuntime.sessions.read") {
         const sid = payload.runtimeSessionId ?? "";
+        if (options.readSession) return options.readSession(sid);
         return {
           ok: true,
           status: "ready",
@@ -229,54 +249,57 @@ export async function setupRetryHarness(
     runtimeInstance: async () => ({ ok: true }),
   };
 
-  const controller = createResidentCeoRuntimeController({
-    context: {
-      closeSignal: ac.signal,
-      closing: false,
-      now: () => new Date(clockMs).toISOString(),
-      code: (error: unknown) =>
-        error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
-          ? error.code
-          : "",
-      daemonErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      hostCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
-      requiredCell: () => cell,
-      cells: new Map([[repoId, cell]]),
-      warming: new Map(),
-      unavailable: new Map(),
-      binding: async (
-        _root: string,
-        receivedAuth: { readonly oidcPrincipal?: { readonly accessToken: string; readonly expiresAt: number } },
-      ) => {
-        assertFreshAuth(receivedAuth);
-        return {};
-      },
-      oidc: {
-        bind: async (incomingAuth: Record<string, unknown>) => {
-          oidcBindCalls += 1;
-          const renewed = options.onOidcBind?.() ?? {
-            accessToken: `tok-renewed-${oidcBindCalls}`,
-            expiresAt: clockMs + 300_000,
-          };
-          return {
-            ...incomingAuth,
-            oidcPrincipal: makePrincipal(personId, renewed.accessToken, renewed.expiresAt),
-          };
+  const makeController = (closeSignal = ac.signal) =>
+    createResidentCeoRuntimeController({
+      context: {
+        closeSignal,
+        closing: false,
+        now: () => new Date(clockMs).toISOString(),
+        code: (error: unknown) =>
+          error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
+            ? error.code
+            : "",
+        daemonErrorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        hostCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
+        requiredCell: () => cell,
+        cells: new Map([[repoId, cell]]),
+        warming: new Map(),
+        unavailable: new Map(),
+        binding: async (
+          _root: string,
+          receivedAuth: { readonly oidcPrincipal?: { readonly accessToken: string; readonly expiresAt: number } },
+        ) => {
+          assertFreshAuth(receivedAuth);
+          return {};
         },
-      },
-      instances: {
-        list: () => [
-          { instanceId: "standby", defaultModel: "model-b" },
-          { instanceId: "unlisted", defaultModel: "never" },
-        ],
-      },
-      decisionProviders: { list: () => [], port: {} as never },
-      host: fakeHost,
-    } as never,
-    guardCenterRelocation: () => undefined,
-    runtimeNodeId: () => "center",
-    ...(options.providerFaultRetry ? { providerFaultRetry: options.providerFaultRetry } : {}),
-  });
+        oidc: {
+          bind: async (incomingAuth: Record<string, unknown>) => {
+            oidcBindCalls += 1;
+            const renewed = options.onOidcBind?.() ?? {
+              accessToken: `tok-renewed-${oidcBindCalls}`,
+              expiresAt: clockMs + 300_000,
+            };
+            return {
+              ...incomingAuth,
+              oidcPrincipal: makePrincipal(personId, renewed.accessToken, renewed.expiresAt),
+            };
+          },
+        },
+        instances: {
+          list: () => [
+            { instanceId: "standby", defaultModel: "model-b" },
+            { instanceId: "unlisted", defaultModel: "never" },
+          ],
+        },
+        decisionProviders: { list: () => [], port: {} as never },
+        host: fakeHost,
+      } as never,
+      guardCenterRelocation: () => undefined,
+      runtimeNodeId: () => "center",
+      ...(options.providerFaultRetry ? { providerFaultRetry: options.providerFaultRetry } : {}),
+    });
+
+  const controller = makeController();
   t.after(async () => {
     await controller.closeResidentCeos();
   });
@@ -308,6 +331,16 @@ export async function setupRetryHarness(
     repoId,
     rootDir,
     controller,
+    recreateController: () => {
+      const nextAc = new AbortController();
+      const rebuilt = makeController(nextAc.signal);
+      t.after(async () => {
+        nextAc.abort();
+        await rebuilt.closeResidentCeos();
+      });
+      return rebuilt;
+    },
+    abortController: ac,
     svc,
     initialAuth,
     activeSessions,

@@ -18,6 +18,7 @@ import { createMailboxWakePump, type MailboxWakePumpEntry } from "./mailbox-wake
 import { PEER_BODY_MAX_LENGTH } from "./protocol/daemon-protocol-commands.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
 import {
+  buildResidentCeoCrossInstanceReadFollowupPrompt,
   buildResidentCeoReadFollowupPrompt,
   mergeResidentCeoExecutionSummaries,
   settleResidentCeoHumanChatTurn,
@@ -634,8 +635,9 @@ export function createResidentCeoRuntimeController(input: {
             }
             await ensureWakeActive(wakeHandle);
           };
-          const spawn = async (key: string, prompt: string): Promise<string> => {
+          const spawn = async (key: string, resolvePrompt: string | (() => string)): Promise<string> => {
             for (;;) {
+              const prompt = typeof resolvePrompt === "function" ? resolvePrompt() : resolvePrompt;
               const dispatchKey =
                 key + (candidateIndex ? `:fb:${candidateIndex}` : "") + (retries ? `:retry:${retries}` : "");
               const [attempt] = await Promise.allSettled([
@@ -679,7 +681,7 @@ export function createResidentCeoRuntimeController(input: {
               if (index >= 0) activeResidentCeoWakes.splice(index, 1);
             }
           };
-          const runTurn = (key: string, prompt: string, initialId?: string) =>
+          const runTurn = (key: string, resolvePrompt: string | (() => string), initialId?: string) =>
             tracked(async () => {
               let id = initialId;
               for (;;) {
@@ -691,13 +693,17 @@ export function createResidentCeoRuntimeController(input: {
                     async () => {
                       await ensureWakeActive(wakeHandle);
                       await resolveFreshAuth(backoffSignal);
-                      const childId = await spawn(key, prompt);
-                      await service.recordChildRuntimeSession(
-                        request.principalPersonId,
-                        repoId,
-                        request.wakeId,
-                        childId,
-                      );
+                      const childId = await spawn(key, resolvePrompt);
+                      if (request.onRuntimeSession) {
+                        await request.onRuntimeSession(childId);
+                      } else {
+                        await service.recordChildRuntimeSession(
+                          request.principalPersonId,
+                          repoId,
+                          request.wakeId,
+                          childId,
+                        );
+                      }
                       return childId;
                     },
                   );
@@ -718,10 +724,15 @@ export function createResidentCeoRuntimeController(input: {
                     persistentSessionId = settled.session.providerSessionId ?? persistentSessionId;
                     return settled;
                   }
+                  const attemptReason = settled?.session.attemptChain?.attempts.find(
+                    (row) => row.runtimeSessionId === settled.session.runtimeSessionId,
+                  )?.reason;
                   await advance(
                     context.hostCodedError(
                       residentCeoSettlementCode(settled),
-                      settled?.settlement?.reason ?? "Resident CEO runtime did not complete successfully.",
+                      settled?.settlement?.reason ??
+                        attemptReason ??
+                        "Resident CEO runtime did not complete successfully.",
                     ),
                   );
                 }
@@ -846,7 +857,15 @@ export function createResidentCeoRuntimeController(input: {
                       roundIndex,
                       actionReceipts: settledChat.actionReceipts,
                     });
-                    const followupSession = await runTurn(`${baseDispatchKey}:r${nextRound}`, followupPrompt);
+                    const crossInstanceFollowupPrompt = buildResidentCeoCrossInstanceReadFollowupPrompt({
+                      profile: preSpawnProfile,
+                      originalPrompt: request.message,
+                      roundIndex,
+                      actionReceipts: allReceipts,
+                    });
+                    const followupSession = await runTurn(`${baseDispatchKey}:r${nextRound}`, () =>
+                      persistentSessionId ? followupPrompt : crossInstanceFollowupPrompt,
+                    );
                     executions.push(extractResidentCeoExecutionSummary(followupSession, candidate()));
                     const followupResponse =
                       followupSession.result?.text?.trim() ||
