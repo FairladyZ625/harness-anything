@@ -26,6 +26,8 @@ export interface PageRegionHostActions {
   readonly dockable: (target: string, zone: RegionDockZone) => boolean;
   /** 折叠本区域(grid 可见性:DOM 保留、尺寸缓存,恢复回原位原尺寸)。 */
   readonly collapse: (id: string) => void;
+  /** 当前是否允许折叠该区域(至少有两个可见已注册区域且该区域自身可见)。 */
+  readonly canCollapse: (id: string) => boolean;
   /** 恢复折叠的区域;召回入口由宿主的折叠条常驻提供。 */
   readonly expand: (id: string) => void;
 }

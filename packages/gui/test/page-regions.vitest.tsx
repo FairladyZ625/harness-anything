@@ -8,7 +8,7 @@ import {
   RegionDragHandle,
   RegionLayoutControls,
 } from "../src/renderer/components/primitives/page-regions.tsx";
-import { readSplitPreferences } from "../src/renderer/split-layout-preferences.ts";
+import { readSplitPreferences, writeSplitPreferences } from "../src/renderer/split-layout-preferences.ts";
 import { setActiveLocale } from "../src/renderer/i18n/core.ts";
 
 /**
@@ -635,4 +635,215 @@ it("reorders the untouched default layout by declared columns without remounting
   expect(order()).toEqual(["plan", "progress", "files"]);
   expect(region("progress").querySelector('[data-body="progress"]')).toBe(body);
   expect(layoutTree()).toBeNull();
+});
+
+function makeDocRegions(ids: readonly string[]) {
+  return ids.map((id) => ({
+    id,
+    title: id,
+    content: (
+      <section>
+        <header>
+          <RegionDragHandle />
+          {id}
+          <RegionLayoutControls />
+        </header>
+        <button data-body={id}>read {id}</button>
+      </section>
+    ),
+  }));
+}
+
+function hiddenIdsInSnapshot(snapshot: unknown): string[] {
+  const hidden: string[] = [];
+  const walk = (node: unknown): void => {
+    const record = node as { type?: string; data?: unknown; visible?: boolean };
+    if (record?.type === "branch") {
+      for (const child of (record.data as unknown[]) ?? []) walk(child);
+      return;
+    }
+    const id = (record?.data as { views?: string[] })?.views?.[0];
+    if (id !== undefined && record.visible === false) hidden.push(id);
+  };
+  walk((snapshot as { grid?: { root?: unknown } })?.grid?.root);
+  return hidden;
+}
+
+it("prevents collapsing the last visible region and renders a CaretRight icon on CollapsedStrip buttons", async () => {
+  const two = makeDocRegions(["files", "content"]);
+  act(() =>
+    root.render(
+      <PageRegions
+        connectionId="local"
+        repoId="repo"
+        slot="page"
+        regions={two}
+        columns={[["files"], ["content"]]}
+        testId="board"
+      />,
+    ),
+  );
+  await settle();
+
+  const collapseFiles = host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-files"]')!;
+  const collapseContent = host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-content"]')!;
+  expect(collapseFiles.disabled).toBe(false);
+  expect(collapseContent.disabled).toBe(false);
+
+  // 折叠第一个区域(files)成功,召回条按钮带 CaretRight 图标。
+  await act(async () => {
+    collapseFiles.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const expandFiles = host.querySelector<HTMLButtonElement>('[data-testid="board-expand-files"]');
+  expect(expandFiles).not.toBeNull();
+  expect(expandFiles!.querySelector("svg")).not.toBeNull();
+  expect(hiddenIdsInSnapshot(readSplitPreferences(localStorage, "local", "repo").page?.snapshot)).toEqual(["files"]);
+
+  // 仅剩 content 可见时,折叠按钮置灰禁用且点击后 content 仍保持可见(绝不零面板白屏)。
+  expect(collapseContent.disabled).toBe(true);
+  await act(async () => {
+    collapseContent.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(host.querySelector('[data-testid="board-expand-content"]')).toBeNull();
+  expect(hiddenIdsInSnapshot(readSplitPreferences(localStorage, "local", "repo").page?.snapshot)).toEqual(["files"]);
+
+  // 负对照:从召回条展开 files 后,两个面板都可见且折叠按钮重新启用。
+  await act(async () => {
+    expandFiles!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(host.querySelector('[data-testid="board-collapsed"]')).toBeNull();
+  expect(collapseFiles.disabled).toBe(false);
+  expect(collapseContent.disabled).toBe(false);
+});
+
+it("auto-heals an all-hidden snapshot (direct and after pruning a retired visible leaf) and persists the healed layout", async () => {
+  // 1. 构造含 3 面板的旧快照:files 与 content 已折叠,只有 timeline 可见。
+  const three = makeDocRegions(["files", "content", "timeline"]);
+  act(() =>
+    root.render(
+      <PageRegions
+        connectionId="local"
+        repoId="repo"
+        slot="page"
+        regions={three}
+        columns={[["files"], ["content", "timeline"]]}
+        testId="board"
+      />,
+    ),
+  );
+  await settle();
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-files"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-content"]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(hiddenIdsInSnapshot(readSplitPreferences(localStorage, "local", "repo").page?.snapshot).sort()).toEqual([
+    "content",
+    "files",
+  ]);
+
+  // 2. 裁剪恢复(timeline 退役后只剩 files/content):剩余叶子全 visible:false,必须自愈为全可见并落盘。
+  act(() => root.unmount());
+  root = createRoot(host);
+  const two = makeDocRegions(["files", "content"]);
+  act(() =>
+    root.render(
+      <PageRegions
+        connectionId="local"
+        repoId="repo"
+        slot="page"
+        regions={two}
+        columns={[["files"], ["content"]]}
+        settled={true}
+        testId="board"
+      />,
+    ),
+  );
+  await settle();
+  expect(host.querySelector('[data-testid="board-collapsed"]')).toBeNull();
+  expect(hiddenIdsInSnapshot(readSplitPreferences(localStorage, "local", "repo").page?.snapshot)).toEqual([]);
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-files"]')!.disabled).toBe(false);
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-content"]')!.disabled).toBe(false);
+
+  // 3. 直接恢复旧版本遗留的「全部 visible:false」快照:同样自动自愈并覆盖 localStorage。
+  const markAllHidden = (node: unknown): unknown => {
+    const record = node as { type?: string; data?: unknown };
+    if (record?.type === "branch") {
+      return { ...record, data: ((record.data as unknown[]) ?? []).map(markAllHidden) };
+    }
+    return { ...record, visible: false };
+  };
+  const currentSnapshot = readSplitPreferences(localStorage, "local", "repo").page!.snapshot as {
+    grid: { root: unknown };
+  };
+  writeSplitPreferences(localStorage, "local", "repo", {
+    page: {
+      snapshot: {
+        ...currentSnapshot,
+        grid: { ...currentSnapshot.grid, root: markAllHidden(currentSnapshot.grid.root) },
+      },
+    },
+  });
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() =>
+    root.render(
+      <PageRegions
+        connectionId="local"
+        repoId="repo"
+        slot="page"
+        regions={two}
+        columns={[["files"], ["content"]]}
+        settled={true}
+        testId="board"
+      />,
+    ),
+  );
+  await settle();
+  expect(host.querySelector('[data-testid="board-collapsed"]')).toBeNull();
+  expect(hiddenIdsInSnapshot(readSplitPreferences(localStorage, "local", "repo").page?.snapshot)).toEqual([]);
+});
+
+it("auto-heals remaining collapsed regions when reconcile removes the last visible region live", async () => {
+  const three = makeDocRegions(["files", "content", "timeline"]);
+  act(() =>
+    root.render(
+      <PageRegions
+        connectionId="local"
+        repoId="repo"
+        slot="page"
+        regions={three}
+        columns={[["files"], ["content", "timeline"]]}
+        testId="board"
+      />,
+    ),
+  );
+  await settle();
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-files"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="region-collapse-content"]')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(host.querySelector('[data-testid="board-collapsed"]')).not.toBeNull();
+
+  // 运行时 timeline 消失,reconcile 移除最后可见面板:剩余面板必须自动恢复可见,不能全黑/白屏。
+  const two = makeDocRegions(["files", "content"]);
+  act(() =>
+    root.render(
+      <PageRegions
+        connectionId="local"
+        repoId="repo"
+        slot="page"
+        regions={two}
+        columns={[["files"], ["content"]]}
+        testId="board"
+      />,
+    ),
+  );
+  await settle();
+  expect(host.querySelector('[data-testid="board-collapsed"]')).toBeNull();
+  expect(hiddenIdsInSnapshot(readSplitPreferences(localStorage, "local", "repo").page?.snapshot)).toEqual([]);
 });

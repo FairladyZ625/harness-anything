@@ -155,6 +155,7 @@ function RegionHandleCluster({ id, title }: { readonly id: string; readonly titl
       </h2>
       <button
         type="button"
+        disabled={!host.canCollapse(id)}
         aria-label={t("components.pageRegions.collapse", { title })}
         title={t("components.pageRegions.collapse", { title })}
         data-testid={`region-collapse-${id}`}
@@ -163,7 +164,7 @@ function RegionHandleCluster({ id, title }: { readonly id: string; readonly titl
           event.stopPropagation();
           host.collapse(id);
         }}
-        className="ui-control grid size-6 shrink-0 place-items-center rounded-sm text-text-faint hover:bg-surface-raised hover:text-text focus-visible:outline-2 focus-visible:outline-accent"
+        className="ui-control grid size-6 shrink-0 place-items-center rounded-sm text-text-faint hover:bg-surface-raised hover:text-text focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40"
       >
         <CaretLeft aria-hidden="true" />
       </button>
