@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { DockviewReact, type DockviewApi, type DockviewReadyEvent, type SerializedDockview } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
-import { ArrowCounterClockwise, ArrowUUpLeft } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowUUpLeft, CaretRight } from "@phosphor-icons/react";
 import { consumeKnownError } from "../../../api/error-consumption.ts";
 import { directionalPane, type PaneBox, type PaneDirection } from "../../terminal-pane-focus.ts";
 import {
@@ -354,16 +354,48 @@ function PageRegionsHost({
   }, []);
 
   /** 折叠/恢复:grid 可见性(不用 maximize)。折叠区域的 DOM 保留(display 收起)、
-   * 尺寸由 grid 缓存,恢复回原尺寸;状态随布局快照持久化。 */
+   * 尺寸由 grid 缓存,恢复回原尺寸;状态随布局快照持久化。禁止折叠最后一个可见区域。 */
+  const collapsedSet = useMemo(() => new Set(collapsedIds), [collapsedIds]);
+  const visibleCount = useMemo(
+    () => regions.filter((region) => !collapsedSet.has(region.id)).length,
+    [collapsedSet, regions],
+  );
+  const canCollapse = useCallback(
+    (id: string) => registry.has(id) && !collapsedSet.has(id) && visibleCount > 1,
+    [collapsedSet, registry, visibleCount],
+  );
   const collapse = useCallback(
     (id: string) => {
-      const group = apiRef.current?.getPanel(id)?.api.group;
-      if (group === undefined || !group.api.isVisible) return;
+      const api = apiRef.current;
+      const group = api?.getPanel(id)?.api.group;
+      if (api === null || group === undefined || !group.api.isVisible) return;
+      let visible = 0;
+      for (const region of regions) {
+        if (api.getPanel(region.id)?.api.group.api.isVisible) visible += 1;
+      }
+      if (visible <= 1) return;
       touchedRef.current = true;
       group.api.setVisible(false);
       syncCollapsed();
     },
-    [syncCollapsed],
+    [regions, syncCollapsed],
+  );
+  /** 保证至少一个已注册区域可见:若所有已注册面板均处于隐藏态(如全隐藏快照、裁剪后
+   * 只剩隐藏面板,或最后可见面板被移除),全部恢复可见并按需持久化自愈后的布局。 */
+  const ensureAnyVisible = useCallback(
+    (api: DockviewApi, persistHealed = false): boolean => {
+      if (registry.size === 0) return false;
+      const groups: NonNullable<ReturnType<DockviewApi["getPanel"]>>["api"]["group"][] = [];
+      for (const id of registry.keys()) {
+        const group = api.getPanel(id)?.api.group;
+        if (group !== undefined) groups.push(group);
+      }
+      if (groups.length === 0 || groups.some((group) => group.api.isVisible)) return false;
+      for (const group of groups) group.api.setVisible(true);
+      if (persistHealed) persist(api.toJSON());
+      return true;
+    },
+    [persist, registry],
   );
   const expand = useCallback(
     (id: string) => {
@@ -531,7 +563,12 @@ function PageRegionsHost({
       const wanted = regions.map((region) => region.id);
       // 区域集增减是数据驱动(投影追平有时差),不算用户改动:不置 touched,重载后由
       // 快照+reconcile 重新收敛,而不是把「暂时缺席的区域被移除」当成布局写进偏好。
-      for (const panel of [...api.panels]) if (!wanted.includes(panel.id)) api.removePanel(panel);
+      let removed = false;
+      for (const panel of [...api.panels])
+        if (!wanted.includes(panel.id)) {
+          api.removePanel(panel);
+          removed = true;
+        }
       if (api.panels.length === 0) {
         buildDefault(api);
         return;
@@ -549,13 +586,14 @@ function PageRegionsHost({
           });
           last = id;
         }
+      if (removed) ensureAnyVisible(api, restoredRef.current || touchedRef.current);
       if (!pending && !touchedRef.current && !restoredRef.current) {
         // 用户未动过且无快照:调用方的列序是布局权威(总览按 daemon 权重落位),区域集或
         // 次序变了就按新默认重排(group 级移动,面板不重挂);一旦动过/恢复过,布局只归用户。
         arrange(api);
       }
     },
-    [arrange, buildDefault, regions],
+    [arrange, buildDefault, ensureAnyVisible, regions],
   );
 
   const onReady = useCallback(
@@ -601,6 +639,7 @@ function PageRegionsHost({
       );
       if (!lossless && settled !== true) {
         reconcile(api);
+        syncCollapsed();
         return;
       }
       pendingSnapshotRef.current = undefined;
@@ -608,6 +647,7 @@ function PageRegionsHost({
         (pending as { grid?: { root?: unknown } })?.grid?.root,
         new Set(regions.map((region) => region.id)),
       );
+      let restoredFromSnapshot = false;
       if (pruned !== null) {
         try {
           api.clear();
@@ -616,20 +656,22 @@ function PageRegionsHost({
             grid: { ...(pending as { grid?: object }).grid, root: pruned },
           } as SerializedDockview);
           restoredRef.current = true;
+          restoredFromSnapshot = true;
         } catch (cause) {
           // 快照与当前面板集不匹配等损坏:回落默认布局,不静默吞。
           consumeKnownError(cause);
           api.clear();
         }
       }
+      reconcile(api);
+      ensureAnyVisible(api, restoredFromSnapshot);
       syncCollapsed();
       relayout();
-      reconcile(api);
       return;
     }
     reconcile(api);
     syncCollapsed();
-  }, [ready, reconcile, regions, relayout, settled, syncCollapsed]);
+  }, [ensureAnyVisible, ready, reconcile, regions, relayout, settled, syncCollapsed]);
 
   useEffect(
     () => () => {
@@ -647,9 +689,10 @@ function PageRegionsHost({
       resizeSeam,
       dockable,
       collapse,
+      canCollapse,
       expand,
     }),
-    [available, collapse, controls, dock, dockKeyboard, dockable, expand, registry, resizeSeam],
+    [available, canCollapse, collapse, controls, dock, dockKeyboard, dockable, expand, registry, resizeSeam],
   );
 
   if (regions.length === 0) return <div data-testid={testId} className="min-h-0 min-w-0 flex-1" />;
@@ -784,8 +827,9 @@ function CollapsedStrip({
           title={t("components.pageRegions.expand", { title: titles.get(id)?.title ?? id })}
           onClick={onExpand.bind(null, id)}
           data-testid={`${testId}-expand-${id}`}
-          className="flex h-6 shrink-0 items-center gap-1 rounded-sm border border-border px-1.5 text-text-faint ui-meta hover:border-border-strong hover:bg-surface-raised hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="flex h-6 shrink-0 items-center gap-1 rounded-sm border border-border-strong/70 bg-surface-raised/80 px-1.5 text-text-muted ui-meta hover:border-accent/60 hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
+          <CaretRight weight="bold" aria-hidden="true" className="size-3 shrink-0" />
           {titles.get(id)?.title ?? id}
         </button>
       ))}
