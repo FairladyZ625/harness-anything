@@ -120,7 +120,7 @@ const identity = (key) => createHash("sha256").update(`gui-e2e-catalog\0${key}`)
       key: "lanes-live",
       status: "running",
       agent: "GLM-5.3",
-      startedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+      startedAt: new Date(Date.now() - 15 * 60_000).toISOString(),
     },
   ],
   roundIds = (rows) =>
@@ -389,7 +389,18 @@ export async function seedGuiE2eRuntimeSessions(rootDir, repoId, writerFence, ta
           providerSessionId: `provider-${row.key}`,
           transcriptRef: `file:transcript/${row.key}.log`,
         });
-        if (row.status !== "running") {
+        if (row.status === "running") {
+          // Recovery reads active dispatch headers on restart, before any scenario runs.
+          openDispatchStream(rootDir, {
+            dispatchId,
+            taskId: task,
+            executionId: `exe-${row.key}`,
+            runtimeSessionId,
+            instanceId,
+            kindId: "codex",
+            startedAt: row.startedAt,
+          });
+        } else {
           append("runtime_session_exited", { runtimeSessionId });
           const body = `gui-e2e hierarchy fixture ${row.key} ${row.status}\n`,
             resultClaim = claim(body);
