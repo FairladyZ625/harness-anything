@@ -58,13 +58,6 @@
         "order": 789
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#createSharedWorkerHost.failActiveMonitors:d1552202197b274b4ed934cb6fe9b3b7",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#SharedMonitorEntry.append",
-        "order": 844
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#createSharedWorkerHost.forceTerminate:f4f67a0092ae65b768463d9ff4bc7057",
         "route": "daemon-local-state",
         "role": "technical-port",

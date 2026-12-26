@@ -1,7 +1,7 @@
 import { AsyncResource } from "node:async_hooks";
-import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
 import { Worker } from "node:worker_threads";
-import { runtimeErrorCode, runtimeErrorMessage } from "./runtime-spawn-errors.ts";
+import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
+import { runtimeErrorMessage } from "./runtime-spawn-errors.ts";
 import type { WorkspaceMonitorObservation } from "./runtime-workspace-monitor.ts";
 
 export type WorkspaceMonitorHostMessage =
@@ -21,9 +21,16 @@ export type WorkspaceMonitorWorkerMessage =
   | { readonly kind: "closed"; readonly id: number };
 
 const mapDelete = Map.prototype.delete;
+const setDelete = Set.prototype.delete;
+const REBUILD_BACKOFF_MS = [10, 50, 150] as const;
+const WORKER_STABLE_RESET_MS = 30_000;
+const DEGRADED_COOLDOWN_MS = 60_000;
 
 interface SharedMonitorEntry {
   readonly id: number;
+  readonly rootDir: string;
+  readonly cwd: string;
+  readonly lastActivityBuffer: SharedArrayBuffer;
   readonly append: (record: WorkspaceMonitorObservation) => void;
   readonly resolveReady: () => void;
   readonly resolveClosed: () => void;
@@ -31,6 +38,8 @@ interface SharedMonitorEntry {
   terminal: boolean;
   closing: boolean;
   closedOnWorker: boolean;
+  degraded: boolean;
+  host: SharedWorkerHost | null;
 }
 
 interface SharedWorkerHost {
@@ -38,10 +47,19 @@ interface SharedWorkerHost {
   readonly postMessage: (message: WorkspaceMonitorHostMessage) => void;
   readonly isExited: () => boolean;
   readonly shutdownPromise: () => Promise<void> | null;
-  readonly forceTerminate: () => Promise<void>;
+  readonly detachTimedOutMonitor: (entry: SharedMonitorEntry) => void;
+}
+
+interface PendingRecovery {
+  readonly entries: Map<number, SharedMonitorEntry>;
+  timer: NodeJS.Timeout | null;
 }
 
 let sharedHost: SharedWorkerHost | null = null;
+let pendingRecovery: PendingRecovery | null = null;
+const degradedMonitors = new Set<SharedMonitorEntry>();
+let consecutiveCrashes = 0;
+let degradedUntilMs = 0;
 let nextMonitorId = 1;
 const monitorHostAsyncScope = new AsyncResource("runtime-workspace-monitor-host");
 
@@ -58,6 +76,109 @@ async function waitWithGrace(promise: Promise<void>): Promise<"done" | "timeout"
   }
 }
 
+function resetRecoveryStateIfIdle(): void {
+  if (sharedHost === null && pendingRecovery === null && degradedMonitors.size === 0) {
+    consecutiveCrashes = 0;
+    degradedUntilMs = 0;
+  }
+}
+
+function attachEntryToHost(host: SharedWorkerHost, entry: SharedMonitorEntry): void {
+  entry.host = host;
+  entry.closedOnWorker = false;
+  entry.degraded = false;
+  host.monitors.set(entry.id, entry);
+  host.postMessage({
+    kind: "open",
+    id: entry.id,
+    rootDir: entry.rootDir,
+    cwd: entry.cwd,
+    lastActivity: entry.lastActivityBuffer,
+  });
+}
+
+function degradeEntries(entries: readonly SharedMonitorEntry[], detail: string, warn: boolean): void {
+  const active = entries.filter((entry) => !entry.closing && !entry.terminal);
+  if (active.length === 0) {
+    resetRecoveryStateIfIdle();
+    return;
+  }
+  degradedUntilMs = Date.now() + DEGRADED_COOLDOWN_MS;
+  for (const entry of active) {
+    entry.degraded = true;
+    entry.closedOnWorker = true;
+    entry.host = null;
+    degradedMonitors.add(entry);
+    entry.resolveReady();
+    entry.resolveClosed();
+  }
+  if (warn) {
+    process.emitWarning(
+      `Shared workspace monitor degraded after ${String(consecutiveCrashes)} consecutive Worker failures (${detail}); keeping ${String(active.length)} active runtime(s) alive without workspace observation.`,
+      { code: "WORKSPACE_MONITOR_DEGRADED" },
+    );
+  }
+}
+
+function spawnSharedHost():
+  | { readonly ok: true; readonly host: SharedWorkerHost }
+  | { readonly ok: false; readonly error: unknown } {
+  try {
+    const host = monitorHostAsyncScope.runInAsyncScope(createSharedWorkerHost);
+    sharedHost = host;
+    return { ok: true, host };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+function scheduleRecovery(entries: readonly SharedMonitorEntry[], detail: string): void {
+  const active = entries.filter((entry) => !entry.closing && !entry.terminal);
+  if (active.length === 0) {
+    resetRecoveryStateIfIdle();
+    return;
+  }
+  consecutiveCrashes += 1;
+  if (consecutiveCrashes > REBUILD_BACKOFF_MS.length) {
+    const all = pendingRecovery ? [...pendingRecovery.entries.values(), ...active] : active;
+    if (pendingRecovery) {
+      if (pendingRecovery.timer) clearTimeout(pendingRecovery.timer);
+      pendingRecovery = null;
+    }
+    degradeEntries(all, detail, true);
+    return;
+  }
+  const delayMs = REBUILD_BACKOFF_MS[consecutiveCrashes - 1]!;
+  if (!pendingRecovery) {
+    pendingRecovery = { entries: new Map(), timer: null };
+  }
+  for (const entry of active) {
+    entry.host = null;
+    pendingRecovery.entries.set(entry.id, entry);
+  }
+  if (pendingRecovery.timer) clearTimeout(pendingRecovery.timer);
+  const recovery = pendingRecovery;
+  recovery.timer = setTimeout(() => {
+    if (pendingRecovery !== recovery) return;
+    pendingRecovery = null;
+    recovery.timer = null;
+    const toAttach = [...recovery.entries.values()].filter((entry) => !entry.closing && !entry.terminal);
+    recovery.entries.clear();
+    if (toAttach.length === 0) {
+      resetRecoveryStateIfIdle();
+      return;
+    }
+    const hostResult =
+      sharedHost && !sharedHost.isExited() ? { ok: true as const, host: sharedHost } : spawnSharedHost();
+    if (!hostResult.ok) {
+      scheduleRecovery(toAttach, runtimeErrorMessage(hostResult.error));
+      return;
+    }
+    for (const entry of toAttach) attachEntryToHost(hostResult.host, entry);
+  }, delayMs);
+  recovery.timer.unref();
+}
+
 function createSharedWorkerHost(): SharedWorkerHost {
   const extension = import.meta.url.endsWith(".js") ? ".js" : ".ts",
     worker = new Worker(new URL(`./runtime-workspace-monitor-worker${extension}`, import.meta.url), {
@@ -66,9 +187,28 @@ function createSharedWorkerHost(): SharedWorkerHost {
   labelWorkerMemory(worker, "workspace-monitor");
   const monitors = new Map<number, SharedMonitorEntry>();
   let exited = false,
+    expectedShutdown = false,
+    handledFailure = false,
     resolveExit!: () => void,
     shutdownPromise: Promise<void> | null = null,
-    terminatePromise: Promise<void> | null = null;
+    terminatePromise: Promise<void> | null = null,
+    stableTimer: NodeJS.Timeout | null =
+      consecutiveCrashes > 0
+        ? setTimeout(() => {
+            stableTimer = null;
+            if (!exited && !handledFailure && !expectedShutdown) {
+              consecutiveCrashes = 0;
+              degradedUntilMs = 0;
+            }
+          }, WORKER_STABLE_RESET_MS)
+        : null;
+  stableTimer?.unref();
+  const clearStableTimer = (): void => {
+    if (stableTimer) {
+      clearTimeout(stableTimer);
+      stableTimer = null;
+    }
+  };
   const exit = new Promise<void>((resolve) => {
     resolveExit = resolve;
   });
@@ -87,6 +227,8 @@ function createSharedWorkerHost(): SharedWorkerHost {
     return terminatePromise;
   };
   const shutdown = (): Promise<void> => {
+    expectedShutdown = true;
+    clearStableTimer();
     detach();
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
@@ -97,20 +239,34 @@ function createSharedWorkerHost(): SharedWorkerHost {
     })();
     return shutdownPromise;
   };
-  const failActiveMonitors = (record: WorkspaceMonitorObservation, includeClosing: boolean): void => {
+  const detachTimedOutMonitor = (entry: SharedMonitorEntry): void => {
+    if (entry.closedOnWorker) return;
+    entry.closedOnWorker = true;
+    mapDelete.call(monitors, entry.id);
+    entry.resolveReady();
+    entry.resolveClosed();
+    if (monitors.size === 0) void shutdown();
+  };
+  const handleUnexpectedFailure = (detail: string): void => {
+    if (handledFailure) return;
+    handledFailure = true;
+    clearStableTimer();
     detach();
-    const active = [...monitors.values()];
+    const drained = [...monitors.values()];
     monitors.clear();
-    for (const entry of active) {
-      entry.closedOnWorker = true;
-      entry.resolveReady();
-      entry.resolveClosed();
+    const activeToRecover: SharedMonitorEntry[] = [];
+    for (const entry of drained) {
+      entry.host = null;
+      if (entry.closing || entry.terminal) {
+        entry.closedOnWorker = true;
+        entry.resolveReady();
+        entry.resolveClosed();
+      } else {
+        activeToRecover.push(entry);
+      }
     }
-    for (const entry of active) {
-      if (entry.terminal || (!includeClosing && entry.closing)) continue;
-      entry.terminal = true;
-      entry.append(record);
-    }
+    if (activeToRecover.length > 0) scheduleRecovery(activeToRecover, detail);
+    else resetRecoveryStateIfIdle();
   };
   worker.on("message", (message: WorkspaceMonitorWorkerMessage) => {
     const entry = monitors.get(message.id);
@@ -141,26 +297,17 @@ function createSharedWorkerHost(): SharedWorkerHost {
     entry.append(record);
   });
   worker.on("error", (error) => {
-    failActiveMonitors(
-      {
-        kind: "workspace_observation_failed",
-        code: runtimeErrorCode(error),
-        message: runtimeErrorMessage(error),
-      },
-      true,
-    );
+    handleUnexpectedFailure(runtimeErrorMessage(error));
     if (!exited) void forceTerminate();
   });
   worker.on("exit", (code) => {
     exited = true;
-    failActiveMonitors(
-      {
-        kind: "workspace_observation_failed",
-        code: "workspace_monitor_exit",
-        message: `Workspace monitor exited with code ${String(code)}.`,
-      },
-      false,
-    );
+    clearStableTimer();
+    if (!expectedShutdown) {
+      handleUnexpectedFailure(`Workspace monitor exited with code ${String(code)}.`);
+    } else if (code === 0) {
+      resetRecoveryStateIfIdle();
+    }
     resolveExit();
   });
   worker.unref();
@@ -168,8 +315,8 @@ function createSharedWorkerHost(): SharedWorkerHost {
     monitors,
     postMessage: (message) => worker.postMessage(message),
     isExited: () => exited,
-    shutdownPromise: () => terminatePromise ?? shutdownPromise,
-    forceTerminate,
+    shutdownPromise: () => shutdownPromise,
+    detachTimedOutMonitor,
   };
   return host;
 }
@@ -180,11 +327,8 @@ export function openRuntimeWorkspaceMonitor(
   cwd: string,
   append: (record: WorkspaceMonitorObservation) => void,
 ): { readonly ready: Promise<void>; readonly close: () => Promise<number | null> } {
-  const lastActivity = new BigInt64Array(new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT * 2)),
-    host =
-      sharedHost && !sharedHost.isExited()
-        ? sharedHost
-        : (sharedHost = monitorHostAsyncScope.runInAsyncScope(createSharedWorkerHost)),
+  const lastActivityBuffer = new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT * 2),
+    lastActivity = new BigInt64Array(lastActivityBuffer),
     id = nextMonitorId++,
     boundAppend = AsyncResource.bind(append, "runtime-workspace-monitor-observation");
   let resolveReady!: () => void,
@@ -198,6 +342,9 @@ export function openRuntimeWorkspaceMonitor(
     }),
     entry: SharedMonitorEntry = {
       id,
+      rootDir,
+      cwd,
+      lastActivityBuffer,
       append: boundAppend,
       resolveReady,
       resolveClosed,
@@ -205,24 +352,59 @@ export function openRuntimeWorkspaceMonitor(
       terminal: false,
       closing: false,
       closedOnWorker: false,
+      degraded: false,
+      host: null,
     };
-  host.monitors.set(id, entry);
-  host.postMessage({ kind: "open", id, rootDir, cwd, lastActivity: lastActivity.buffer });
+  if (degradedMonitors.size > 0 && Date.now() < degradedUntilMs) {
+    degradeEntries([entry], "shared workspace monitor is degraded", false);
+  } else if (pendingRecovery) {
+    pendingRecovery.entries.set(id, entry);
+  } else {
+    if (degradedMonitors.size === 0 && degradedUntilMs > 0 && Date.now() >= degradedUntilMs) {
+      consecutiveCrashes = 0;
+      degradedUntilMs = 0;
+    }
+    const hostResult =
+      sharedHost && !sharedHost.isExited() ? { ok: true as const, host: sharedHost } : spawnSharedHost();
+    if (hostResult.ok) attachEntryToHost(hostResult.host, entry);
+    else scheduleRecovery([entry], runtimeErrorMessage(hostResult.error));
+  }
   return {
     ready,
     close: () => {
       if (closePromise) return closePromise;
       entry.closing = true;
       closePromise = (async () => {
-        if (!entry.closedOnWorker && !host.isExited()) {
-          host.postMessage({ kind: "close", id });
-          const outcome = await waitWithGrace(closedAck);
-          if (outcome === "timeout" && !entry.closedOnWorker && !host.isExited()) {
-            await host.forceTerminate();
+        if (entry.degraded) {
+          setDelete.call(degradedMonitors, entry);
+          resetRecoveryStateIfIdle();
+        } else if (pendingRecovery && pendingRecovery.entries.has(id)) {
+          mapDelete.call(pendingRecovery.entries, id);
+          entry.closedOnWorker = true;
+          entry.resolveReady();
+          entry.resolveClosed();
+          if (pendingRecovery.entries.size === 0) {
+            if (pendingRecovery.timer) clearTimeout(pendingRecovery.timer);
+            pendingRecovery = null;
+            resetRecoveryStateIfIdle();
           }
+        } else {
+          const currentHost = entry.host;
+          if (!entry.closedOnWorker && currentHost && !currentHost.isExited()) {
+            currentHost.postMessage({ kind: "close", id });
+            const outcome = await waitWithGrace(closedAck);
+            if (
+              outcome === "timeout" &&
+              !entry.closedOnWorker &&
+              entry.host === currentHost &&
+              !currentHost.isExited()
+            ) {
+              currentHost.detachTimedOutMonitor(entry);
+            }
+          }
+          const pendingShutdown = currentHost?.shutdownPromise();
+          if (pendingShutdown) await pendingShutdown;
         }
-        const pendingShutdown = host.shutdownPromise();
-        if (pendingShutdown) await pendingShutdown;
         const observedAt = Number(Atomics.load(lastActivity, 0));
         return Atomics.load(lastActivity, 1) === 0n && observedAt > entry.lastRecordedAt && observedAt > 0
           ? observedAt
