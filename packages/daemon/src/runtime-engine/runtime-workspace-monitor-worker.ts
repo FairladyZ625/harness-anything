@@ -59,7 +59,14 @@ port.on("message", (message: WorkspaceMonitorHostMessage) => {
       post({ kind: "observation", id: message.id, record });
     },
     (occurredAt) => {
-      if (!terminal) Atomics.store(lastActivity, 0, BigInt(occurredAt));
+      if (terminal) return;
+      const next = BigInt(occurredAt);
+      let current = Atomics.load(lastActivity, 0);
+      while (next > current) {
+        const observed = Atomics.compareExchange(lastActivity, 0, current, next);
+        if (observed === current) break;
+        current = observed;
+      }
     },
   );
   if (!opened.ok) {

@@ -431,7 +431,12 @@ test("watcher filters test, download, cache, git, and dependency noise paths", (
   }
   assert.deepEqual(records, []);
 
-  // Similar prefix names and real source paths must still trigger workspace activity.
+  // Similar prefix names, empty paths, and real source paths must still trigger workspace activity.
+  assert.equal(isIgnoredWorkspacePath("", ".harness"), false);
+  assert.equal(isIgnoredWorkspacePath(".harness", ".harness"), true);
+  assert.equal(isIgnoredWorkspacePath("runtime/dispatches", "runtime/dispatches"), true);
+  assert.equal(isIgnoredWorkspacePath("runtime/dispatches/run.jsonl", "runtime/dispatches"), true);
+  assert.equal(isIgnoredWorkspacePath("runtime/dispatches-worker.txt", "runtime/dispatches"), false);
   assert.equal(isIgnoredWorkspacePath(".harness-test-logs-worker.txt", ".harness"), false);
   assert.equal(isIgnoredWorkspacePath("packages/daemon/src/index.ts", ".harness"), false);
   changed!("change", ".harness-test-logs-worker.txt");
