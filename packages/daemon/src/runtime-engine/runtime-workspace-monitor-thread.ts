@@ -1,7 +1,8 @@
 import { AsyncResource } from "node:async_hooks";
+import { statSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { labelWorkerMemory } from "../writer-cell/daemon-diagnostics-memory.ts";
-import { runtimeErrorMessage } from "./runtime-spawn-errors.ts";
+import { runtimeErrorCode, runtimeErrorMessage } from "./runtime-spawn-errors.ts";
 import type { WorkspaceMonitorObservation } from "./runtime-workspace-monitor.ts";
 
 export type WorkspaceMonitorHostMessage =
@@ -58,6 +59,7 @@ interface PendingRecovery {
 let sharedHost: SharedWorkerHost | null = null;
 let pendingRecovery: PendingRecovery | null = null;
 const degradedMonitors = new Set<SharedMonitorEntry>();
+let degradedRecoveryTimer: NodeJS.Timeout | null = null;
 let consecutiveCrashes = 0;
 let degradedUntilMs = 0;
 let nextMonitorId = 1;
@@ -76,10 +78,18 @@ async function waitWithGrace(promise: Promise<void>): Promise<"done" | "timeout"
   }
 }
 
+function clearDegradedRecoveryTimer(): void {
+  if (degradedRecoveryTimer) {
+    clearTimeout(degradedRecoveryTimer);
+    degradedRecoveryTimer = null;
+  }
+}
+
 function resetRecoveryStateIfIdle(): void {
   if (sharedHost === null && pendingRecovery === null && degradedMonitors.size === 0) {
     consecutiveCrashes = 0;
     degradedUntilMs = 0;
+    clearDegradedRecoveryTimer();
   }
 }
 
@@ -97,27 +107,100 @@ function attachEntryToHost(host: SharedWorkerHost, entry: SharedMonitorEntry): v
   });
 }
 
-function degradeEntries(entries: readonly SharedMonitorEntry[], detail: string, warn: boolean): void {
-  const active = entries.filter((entry) => !entry.closing && !entry.terminal);
-  if (active.length === 0) {
+function probeWorkspacePath(cwd: string): WorkspaceMonitorObservation | null {
+  try {
+    return statSync(cwd, { throwIfNoEntry: false }) ? null : { kind: "workspace_removed" };
+  } catch (error) {
+    return {
+      kind: "workspace_observation_failed",
+      code: runtimeErrorCode(error),
+      message: runtimeErrorMessage(error),
+    };
+  }
+}
+
+function emitTerminalObservation(entry: SharedMonitorEntry, record: WorkspaceMonitorObservation): void {
+  entry.terminal = true;
+  entry.closedOnWorker = true;
+  entry.degraded = false;
+  entry.host = null;
+  Atomics.store(new BigInt64Array(entry.lastActivityBuffer), 1, 1n);
+  queueMicrotask(() => {
+    entry.resolveReady();
+    entry.resolveClosed();
+    if (!entry.closing) entry.append(record);
+  });
+}
+
+function addDegradedEntry(entry: SharedMonitorEntry): boolean {
+  const terminalRecord = probeWorkspacePath(entry.cwd);
+  if (terminalRecord) {
+    emitTerminalObservation(entry, terminalRecord);
+    return false;
+  }
+  entry.degraded = true;
+  entry.closedOnWorker = true;
+  entry.host = null;
+  degradedMonitors.add(entry);
+  entry.resolveReady();
+  return true;
+}
+
+function scheduleDegradedRecovery(): void {
+  clearDegradedRecoveryTimer();
+  if (degradedMonitors.size === 0 || degradedUntilMs === 0) return;
+  const delayMs = Math.max(0, degradedUntilMs - Date.now());
+  degradedRecoveryTimer = setTimeout(() => {
+    degradedRecoveryTimer = null;
+    recoverDegradedMonitors();
+  }, delayMs);
+  degradedRecoveryTimer.unref();
+}
+
+function enterDegradedMode(entries: readonly SharedMonitorEntry[], detail: string): void {
+  let added = 0;
+  for (const entry of entries) {
+    if (entry.closing || entry.terminal) continue;
+    if (addDegradedEntry(entry)) added += 1;
+  }
+  if (degradedMonitors.size === 0) {
     resetRecoveryStateIfIdle();
     return;
   }
   degradedUntilMs = Date.now() + DEGRADED_COOLDOWN_MS;
-  for (const entry of active) {
-    entry.degraded = true;
-    entry.closedOnWorker = true;
-    entry.host = null;
-    degradedMonitors.add(entry);
-    entry.resolveReady();
-    entry.resolveClosed();
-  }
-  if (warn) {
+  scheduleDegradedRecovery();
+  if (added > 0) {
     process.emitWarning(
-      `Shared workspace monitor degraded after ${String(consecutiveCrashes)} consecutive Worker failures (${detail}); keeping ${String(active.length)} active runtime(s) alive without workspace observation.`,
+      `Shared workspace monitor degraded after ${String(consecutiveCrashes)} consecutive Worker failures (${detail}); keeping ${String(degradedMonitors.size)} active runtime(s) alive without workspace observation.`,
       { code: "WORKSPACE_MONITOR_DEGRADED" },
     );
   }
+}
+
+function recoverDegradedMonitors(extraEntry?: SharedMonitorEntry): void {
+  clearDegradedRecoveryTimer();
+  degradedUntilMs = 0;
+  const toRecover: SharedMonitorEntry[] = [];
+  for (const entry of degradedMonitors) {
+    entry.degraded = false;
+    if (!entry.closing && !entry.terminal) toRecover.push(entry);
+  }
+  degradedMonitors.clear();
+  if (extraEntry && !extraEntry.closing && !extraEntry.terminal) {
+    toRecover.push(extraEntry);
+  }
+  if (toRecover.length === 0) {
+    resetRecoveryStateIfIdle();
+    return;
+  }
+  // Bounded probe after cooldown: one spawn attempt, with 30s healthy operation resetting the full retry budget.
+  consecutiveCrashes = REBUILD_BACKOFF_MS.length;
+  const hostResult = sharedHost && !sharedHost.isExited() ? { ok: true as const, host: sharedHost } : spawnSharedHost();
+  if (!hostResult.ok) {
+    scheduleRecovery(toRecover, runtimeErrorMessage(hostResult.error));
+    return;
+  }
+  for (const entry of toRecover) attachEntryToHost(hostResult.host, entry);
 }
 
 function spawnSharedHost():
@@ -145,7 +228,7 @@ function scheduleRecovery(entries: readonly SharedMonitorEntry[], detail: string
       if (pendingRecovery.timer) clearTimeout(pendingRecovery.timer);
       pendingRecovery = null;
     }
-    degradeEntries(all, detail, true);
+    enterDegradedMode(all, detail);
     return;
   }
   const delayMs = REBUILD_BACKOFF_MS[consecutiveCrashes - 1]!;
@@ -355,15 +438,13 @@ export function openRuntimeWorkspaceMonitor(
       degraded: false,
       host: null,
     };
-  if (degradedMonitors.size > 0 && Date.now() < degradedUntilMs) {
-    degradeEntries([entry], "shared workspace monitor is degraded", false);
+  if (degradedUntilMs > 0 && Date.now() >= degradedUntilMs) {
+    recoverDegradedMonitors(entry);
+  } else if (degradedMonitors.size > 0 && Date.now() < degradedUntilMs) {
+    addDegradedEntry(entry);
   } else if (pendingRecovery) {
     pendingRecovery.entries.set(id, entry);
   } else {
-    if (degradedMonitors.size === 0 && degradedUntilMs > 0 && Date.now() >= degradedUntilMs) {
-      consecutiveCrashes = 0;
-      degradedUntilMs = 0;
-    }
     const hostResult =
       sharedHost && !sharedHost.isExited() ? { ok: true as const, host: sharedHost } : spawnSharedHost();
     if (hostResult.ok) attachEntryToHost(hostResult.host, entry);
@@ -376,7 +457,10 @@ export function openRuntimeWorkspaceMonitor(
       entry.closing = true;
       closePromise = (async () => {
         if (entry.degraded) {
+          entry.degraded = false;
           setDelete.call(degradedMonitors, entry);
+          entry.resolveReady();
+          entry.resolveClosed();
           resetRecoveryStateIfIdle();
         } else if (pendingRecovery && pendingRecovery.entries.has(id)) {
           mapDelete.call(pendingRecovery.entries, id);
