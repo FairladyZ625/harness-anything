@@ -319,10 +319,18 @@ export function retainedForItsWork(result: WorktreeReclaim): boolean {
   );
 }
 
-/** Whether the work a reclaim kept this worktree for is still there; reads only. */
-export async function worktreeHoldsWork(cwd: string): Promise<boolean> {
-  if (isLinkedWorktree(cwd)) return hasUncommittedChanges(cwd);
-  return existsSync(cwd) && readdirSync(cwd).length > 0;
+/**
+ * Whether a worktree kept for its work still has to stay; reads only. Null once that work is gone. A directory whose
+ * state cannot be read stays too, with the reason, so one unreadable worktree never decides for the others.
+ */
+export async function stillKeptWorktree(cwd: string): Promise<WorktreeReclaim | null> {
+  try {
+    if (isLinkedWorktree(cwd))
+      return (await hasUncommittedChanges(cwd)) ? { outcome: "retained", reason: UNCOMMITTED_CHANGES } : null;
+    return existsSync(cwd) && readdirSync(cwd).length > 0 ? { outcome: "retained", reason: UNLINKED_USER_FILES } : null;
+  } catch (error) {
+    return { outcome: "retained", reason: `check failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
 }
 
 /** `--ignore-submodules=none` makes a dirty submodule visible here whatever the repository config prefers. */

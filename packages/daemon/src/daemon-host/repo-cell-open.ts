@@ -81,7 +81,7 @@ import type {
 } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import { makeRuntimeSpawner, type RuntimeAttemptTerminal } from "./runtime-spawn.ts";
 import { withOnlineRuntimeSession } from "./runtime-online-binding.ts";
-import { reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
+import { closedWorktreeSweeper, reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
 import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-runtime.ts";
 
 import { withWriterEpochFenceDescriptor } from "@harness-anything/storage";
@@ -810,30 +810,14 @@ export async function openRepoWriterCell(
     },
   });
   const keptClosedWorktrees = new Set<string>();
-  let closedWorktreeSweepRunning = false;
-  const requestClosedWorktreeSweep = (): void => {
-    if (closedWorktreeSweepRunning || state === "closed") return;
-    closedWorktreeSweepRunning = true;
-    runSettlement(() =>
-      reconcileAbandonedTaskWorktrees(
-        taskWorktreeInput(operationalContext),
-        {},
-        {
-          kept: keptClosedWorktrees,
-          write: async (work) => {
-            // A repository closed meanwhile skips the turn; the next start sweeps again.
-            let rows: Awaited<ReturnType<typeof work>> = [];
-            await schedule(async () => {
-              rows = await work();
-            });
-            return rows;
-          },
-        },
-      ).finally(() => {
-        closedWorktreeSweepRunning = false;
-      }),
-    );
-  };
+  const sweepClosedWorktrees = closedWorktreeSweeper(
+    async () => {
+      const held = taskWorktreeInput(operationalContext);
+      for (const reclaim of await reconcileAbandonedTaskWorktrees(held, keptClosedWorktrees)) await schedule(reclaim);
+    },
+    () => state === "closed",
+  );
+  const requestClosedWorktreeSweep = (): void => runSettlement(sweepClosedWorktrees);
   const runtimeContext = Object.assign(extracted, {
     mode,
     runtimeSpawner,

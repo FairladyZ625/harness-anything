@@ -26,10 +26,10 @@ import { readDispatchStageClock, withDispatchStageClock } from "../src/daemon-ho
 import {
   applyTaskWorktreeLifecycle,
   checkoutTaskWorktree,
+  closedWorktreeSweeper,
   pinnedReviewWorktreeDefect,
   prepareTaskStartWorktree,
   reclaimReviewWorktree,
-  reconcileClosedTaskWorktrees,
   resolveManagedReviewWorktreePath,
   taskWorkspaceView,
   verifyReviewCheckout,
@@ -44,6 +44,7 @@ import {
   worktreeSetupFailure,
   taskWorktreeDocumentBase,
 } from "../src/daemon-host/worktree-setup.ts";
+import { sweepClosedWorktrees } from "./fixtures/closed-worktree-sweep.ts";
 import { initRepo, git } from "./task-surface.fixtures.ts";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -831,7 +832,7 @@ describe("task-worktree.test.ts", () => {
           assert.doesNotMatch(String((later as { summary?: string }).summary), new RegExp(taskId, "u"));
           assert.equal(later.warnings, undefined);
           assert.equal(sweeps, 2, "each close asks for one background pass");
-          await reconcileClosedTaskWorktrees(sweepInput(fixture.root, readTask));
+          await sweepClosedWorktrees(sweepInput(fixture.root, readTask));
           assert.equal(existsSync(cwd), !clean);
           assert.equal(git(fixture.root, "branch", "--list", taskId).length > 0, !clean);
           assert.equal(existsSync(unbound), true);
@@ -852,7 +853,7 @@ describe("task-worktree.test.ts", () => {
       let writeTurns = 0;
       const kept = new Set<string>(),
         sweep = () =>
-          reconcileClosedTaskWorktrees(sweepInput(fixture.root, readTask), {
+          sweepClosedWorktrees(sweepInput(fixture.root, readTask), {
             kept,
             write: (work) => {
               writeTurns += 1;
@@ -877,13 +878,80 @@ describe("task-worktree.test.ts", () => {
     }
   });
 
+  test("a kept worktree that cannot be read is named and does not stop the others from being reclaimed", async (t) => {
+    const fixture = repositoryFixture(t),
+      otherId = "task_87654321",
+      closed = (id: string): TaskV2 => ({ ...boundTask("active"), taskId: id, status: "cancelled" }),
+      tasks = new Map<string, TaskV2>([[taskId, closed(taskId)]]),
+      kept = new Set<string>(),
+      sweep = () =>
+        sweepClosedWorktrees(
+          sweepInput(fixture.root, (id) => tasks.get(id) ?? null),
+          { kept, write: (work) => work() },
+        );
+    try {
+      const cwd = (await checkoutTaskWorktree(fixture.root, taskId, binding, noWorktreeSetup()))!.cwd;
+      writeFileSync(path.join(cwd, "draft.txt"), "draft\n");
+      await sweep();
+      assert.deepEqual([...kept], [cwd]);
+      const otherCwd = (await checkoutTaskWorktree(fixture.root, otherId, bindingOf(otherId), noWorktreeSetup()))!.cwd;
+      tasks.set(otherId, closed(otherId));
+      writeFileSync(path.join(cwd, ".git"), "gitdir: /nonexistent\n");
+      const rows = await sweep();
+      assert.deepEqual(rows.map((row) => [row.taskId, row.result.outcome]).sort(), [
+        [taskId, "retained"],
+        [otherId, "removed"],
+      ]);
+      assert.match(String(rows.find((row) => row.taskId === taskId)!.detail), /retained .*check failed/u);
+      assert.equal(existsSync(path.join(cwd, "draft.txt")), true);
+      assert.equal(existsSync(otherCwd), false);
+    } finally {
+      removeTempRepository(fixture.base);
+    }
+  });
+
+  test("a sweep requested while one runs is answered by exactly one more, never by two at once", async () => {
+    const passes: (() => void)[] = [];
+    let running = 0,
+      most = 0,
+      closed = false;
+    const request = closedWorktreeSweeper(
+        async () => {
+          running += 1;
+          most = Math.max(most, running);
+          await new Promise<void>((resolve) => passes.push(resolve));
+          running -= 1;
+        },
+        () => closed,
+      ),
+      turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const first = request();
+    assert.equal(passes.length, 1);
+    await Promise.all([request(), request()]);
+    assert.equal(passes.length, 1, "a request made meanwhile waits for the running pass");
+    passes[0]!();
+    await turn();
+    assert.equal(passes.length, 2, "and is answered right after it");
+    passes[1]!();
+    await first;
+    assert.equal(passes.length, 2, "with no further pass nobody asked for");
+    const later = request();
+    assert.equal(passes.length, 3, "a later close starts a sweep again");
+    await request();
+    closed = true;
+    passes[2]!();
+    await later;
+    assert.equal(passes.length, 3, "a closed repository starts no further pass");
+    assert.equal(most, 1);
+  });
+
   test("a task reopened before its removal turn keeps its checkout", async (t) => {
     const fixture = repositoryFixture(t),
       tasks = new Map<string, TaskV2>([[taskId, { ...boundTask("active"), status: "cancelled" }]]),
       readTask = (id: string) => tasks.get(id) ?? null;
     try {
       const cwd = (await checkoutTaskWorktree(fixture.root, taskId, binding, noWorktreeSetup()))!.cwd,
-        rows = await reconcileClosedTaskWorktrees(sweepInput(fixture.root, readTask), {
+        rows = await sweepClosedWorktrees(sweepInput(fixture.root, readTask), {
           kept: new Set(),
           write: (work) => {
             tasks.set(taskId, boundTask("active"));
@@ -924,7 +992,7 @@ describe("task-worktree.test.ts", () => {
           // The daemon-start pass runs once the dirt is gone; the still-dirty task keeps its worktree.
           rmSync(path.join(otherCwd, "draft.txt"));
           if (clean) rmSync(path.join(cwd, "draft.txt"));
-          const rows = await reconcileClosedTaskWorktrees({
+          const rows = await sweepClosedWorktrees({
               rootDir: fixture.root,
               readTask,
               readPresetSnapshot: repositoryDiff,
