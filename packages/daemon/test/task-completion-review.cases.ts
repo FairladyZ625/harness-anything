@@ -974,7 +974,8 @@ export const case_18: CaseFn = async () => {
     const freshHeader = readDispatchStream(f.root, fresh.payload.dispatchId)?.header;
     assert.equal(freshHeader?.instanceId, sourceHeader.instanceId, "rework keeps the submitting worker instance");
     assert.equal(freshHeader?.model, sourceHeader.model, "rework keeps the submitting worker model");
-    assert.equal(readDispatchStream(f.root, fresh.payload.dispatchId)?.providerSessionId, null);
+    // The fake provider reports its own new session on a later tick, so freshness is read from the launch itself.
+    assert.ok(!f.launches.at(-1)!.args.includes("review-provider-session"), "fallback must not resume the old session");
     assert.match(f.launches.at(-1)!.prompt, /# Owner return/u);
     assert.match(f.launches.at(-1)!.prompt, /Pre-merge CI is red/u);
     assert.match(f.launches.at(-1)!.prompt, /# Previous submitted conclusion/u);
