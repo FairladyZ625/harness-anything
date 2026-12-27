@@ -87,28 +87,35 @@ interface AsyncGitDeliveryCache {
   readonly isAncestor: Record<string, boolean>;
   /** `merge-base --is-ancestor` answers a page already read in one process; an absent pair is asked live. */
   readonly rawAncestor: Record<string, boolean>;
+  /** One comparison per baseline, delivery and merge; rows naming the same three share it, running or done. */
+  readonly containment: Map<string, Promise<DeliveryContainment>>;
 }
 
-const emptyDeliveryCache = (): AsyncGitDeliveryCache => ({ hasCommit: {}, isAncestor: {}, rawAncestor: {} });
+export const emptyDeliveryCache = (): AsyncGitDeliveryCache => ({
+  hasCommit: {},
+  isAncestor: {},
+  rawAncestor: {},
+  containment: new Map(),
+});
 
 const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 /**
- * Relations between full commit ids never change, so later pages and refreshes reuse what Git already answered.
- * A movable ref is never part of a key, and an answer Git could not give (a missing object) is never kept.
+ * Relations between full commit ids that Git confirmed; they stay true, so later pages and refreshes reuse them.
+ * A "no" is asked again by every read: a shallow clone answers "no" until its missing history is fetched.
  */
-const immutableRelations = new Map<string, boolean>();
-const MAX_IMMUTABLE_RELATIONS = 20_000;
+const confirmedRelations = new Set<string>();
+const MAX_CONFIRMED_RELATIONS = 20_000;
 /** Bounds one page's unmerged-commit list well inside the output limit of a Git read. */
 const MAX_UNREACHED_COMMITS = 20_000;
 
 /** Null when any side is not a full commit id: such a relation can change and is asked every time. */
-function immutableRelationKey(relation: string, rootDir: string, ...commits: readonly string[]): string | null {
+function confirmedRelationKey(relation: string, rootDir: string, ...commits: readonly string[]): string | null {
   return commits.every((commit) => FULL_COMMIT_ID.test(commit)) ? factKey(relation, rootDir, ...commits) : null;
 }
 
-function rememberRelation(key: string | null, holds: boolean): void {
-  if (key !== null && immutableRelations.size < MAX_IMMUTABLE_RELATIONS) immutableRelations.set(key, holds);
+function confirmRelation(key: string | null): void {
+  if (key !== null && confirmedRelations.size < MAX_CONFIRMED_RELATIONS) confirmedRelations.add(key);
 }
 
 async function runGitOutcomeBounded(
@@ -149,14 +156,13 @@ async function isRawAncestorAsync(
   signal?: AbortSignal,
   known?: Record<string, boolean>,
 ): Promise<boolean> {
-  const relation = immutableRelationKey("ancestor", rootDir, ancestor, descendant),
+  const relation = confirmedRelationKey("ancestor", rootDir, ancestor, descendant),
     answered =
       known?.[factKey(rootDir, ancestor, descendant)] ??
-      (relation === null ? undefined : immutableRelations.get(relation));
+      (relation !== null && confirmedRelations.has(relation) ? true : undefined);
   if (answered !== undefined) return answered;
   const outcome = await runGitOutcomeBounded(rootDir, ["merge-base", "--is-ancestor", ancestor, descendant], signal);
-  // Exit 1 is Git's "no"; anything above it is a question Git could not answer.
-  if (outcome.exitCode <= 1) rememberRelation(relation, outcome.exitCode === 0);
+  if (outcome.exitCode === 0) confirmRelation(relation);
   return outcome.exitCode === 0;
 }
 
@@ -305,7 +311,7 @@ async function pathsMatchAsync(
   return await compare();
 }
 
-async function deliveryContainmentAsync(
+function deliveryContainmentAsync(
   rootDir: string,
   baseline: string | null,
   deliveryCommit: string,
@@ -313,14 +319,30 @@ async function deliveryContainmentAsync(
   cache: AsyncGitDeliveryCache,
   signal?: AbortSignal,
 ): Promise<DeliveryContainment> {
+  const key = factKey(rootDir, baseline, deliveryCommit, mergeCommit),
+    shared =
+      cache.containment.get(key) ?? compareDeliveryAsync(rootDir, baseline, deliveryCommit, mergeCommit, cache, signal);
+  cache.containment.set(key, shared);
+  return shared;
+}
+
+async function compareDeliveryAsync(
+  rootDir: string,
+  baseline: string | null,
+  deliveryCommit: string,
+  mergeCommit: string,
+  cache: AsyncGitDeliveryCache,
+  signal?: AbortSignal,
+): Promise<DeliveryContainment> {
+  const relation =
+    baseline === null ? null : confirmedRelationKey("contained", rootDir, baseline, deliveryCommit, mergeCommit);
+  if (relation !== null && confirmedRelations.has(relation)) return "contained";
   if (await isRawAncestorAsync(rootDir, deliveryCommit, mergeCommit, signal, cache.rawAncestor)) return "contained";
   if (
     baseline === null ||
     (baseline !== EMPTY_TREE_SHA && !(await hasCommitAsync(rootDir, baseline, cache.hasCommit, signal)))
   )
     return "unavailable";
-  const relation = immutableRelationKey("contained", rootDir, baseline, deliveryCommit, mergeCommit);
-  if (relation !== null && immutableRelations.get(relation) === true) return "contained";
   const diffOutcome = await runGitOutcomeBounded(
     rootDir,
     ["diff", "--no-renames", "--name-only", "-z", baseline, deliveryCommit, "--"],
@@ -330,7 +352,7 @@ async function deliveryContainmentAsync(
   const changedPaths = diffOutcome.stdout.split("\0").filter((target) => target.length > 0);
   if (changedPaths.length === 0) return "missing";
   if (!(await pathsMatchAsync(rootDir, deliveryCommit, mergeCommit, changedPaths, signal))) return "missing";
-  rememberRelation(relation, true);
+  confirmRelation(relation);
   return "contained";
 }
 
