@@ -1,4 +1,3 @@
-import { consumeKnownError } from "@harness-anything/kernel";
 import { keycloakTlsFailure } from "./keycloak-tls-error.ts";
 import type * as AuthorizationReceipt from "@harness-anything/kernel/internal/domain/receipt-frame.ts";
 import {
@@ -1634,23 +1633,26 @@ export class KeycloakPolicyAdapter
       });
     const sendWithRetry = async (accessToken: string): Promise<Response> => {
       for (let attempt = 0; attempt <= retryBackoffMs.length; attempt += 1) {
-        try {
-          const response = await send(accessToken);
-          if (
-            attempt < retryBackoffMs.length &&
-            (response.status === 502 || response.status === 503 || response.status === 504)
-          ) {
-            await response.body?.cancel().catch(consumeKnownError);
+        const outcome = await send(accessToken).then(
+          (response) => ({ ok: true as const, response }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        if (outcome.ok) {
+          if (attempt < retryBackoffMs.length && (outcome.response.status === 502 || outcome.response.status === 504)) {
+            if (outcome.response.body)
+              await outcome.response.body.cancel().then(
+                () => undefined,
+                () => undefined,
+              );
             await waitRetryDelay(retryBackoffMs[attempt]!);
             continue;
           }
-          return response;
-        } catch (error) {
-          const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-          if (attempt >= retryBackoffMs.length || code !== "daemon_error" || init.signal?.aborted) throw error;
-          consumeKnownError(error);
-          await waitRetryDelay(retryBackoffMs[attempt]!);
+          return outcome.response;
         }
+        const { error } = outcome,
+          code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+        if (attempt >= retryBackoffMs.length || code !== "daemon_error" || init.signal?.aborted) throw error;
+        await waitRetryDelay(retryBackoffMs[attempt]!);
       }
       return await send(accessToken);
     };

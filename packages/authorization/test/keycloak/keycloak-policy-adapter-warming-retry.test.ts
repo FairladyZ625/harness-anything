@@ -21,7 +21,7 @@ test("KeycloakPolicyAdapter retries idempotent lookup and policy evaluation on t
     }
     if (url.endsWith("/authz/resource-server/policy/evaluate")) {
       evalCalls += 1;
-      if (evalCalls === 1) return new Response("Service Unavailable", { status: 503 });
+      if (evalCalls === 1) return new Response("Bad Gateway", { status: 502 });
       return new Response(JSON.stringify({ status: "PERMIT", results: [{ status: "PERMIT" }] }), { status: 200 });
     }
     throw new Error(`Unexpected fetch URL: ${url}`);
@@ -43,10 +43,10 @@ test("KeycloakPolicyAdapter retries idempotent lookup and policy evaluation on t
   });
   assert.equal(decision.outcome, "allowed");
   assert.equal(userCalls, 2, "GET /users must retry once after transient AbortError");
-  assert.equal(evalCalls, 2, "POST policy/evaluate must retry once after HTTP 503");
+  assert.equal(evalCalls, 2, "POST policy/evaluate must retry once after HTTP 502");
 });
 
-test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, TLS certificate errors, and non-idempotent writes without retrying", async () => {
+test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, HTTP 503, TLS certificate errors, and non-idempotent writes without retrying", async () => {
   let tlsCalls = 0;
   const tlsFailFetch: typeof fetch = async () => {
     tlsCalls += 1;
@@ -87,6 +87,26 @@ test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, TLS certificat
   );
   assert.equal(forbiddenCalls, 1, "HTTP 403 must never retry");
 
+  let unavailableCalls = 0;
+  const unavailableAdapter = new KeycloakPolicyAdapter(
+    {
+      url: "http://127.0.0.1:62413",
+      realm: "harness",
+      resourceServerClientId: "harness-center",
+    },
+    async () => {
+      unavailableCalls += 1;
+      return new Response("Service Unavailable", { status: 503 });
+    },
+  );
+  await assert.rejects(
+    unavailableAdapter.findUserId("admin-token", "person_zeyu"),
+    (error: unknown) =>
+      (error as { code?: unknown; status?: unknown })?.code === "keycloak_admin_rejected" &&
+      (error as { status?: unknown })?.status === 503,
+  );
+  assert.equal(unavailableCalls, 1, "HTTP 503 is an explicit availability rejection and must never retry");
+
   let writeCalls = 0;
   const writeAdapter = new KeycloakPolicyAdapter(
     {
@@ -101,7 +121,7 @@ test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, TLS certificat
       }
       if ((init?.method ?? "GET").toUpperCase() === "PUT" && url.endsWith("/reset-password")) {
         writeCalls += 1;
-        return new Response("Service Unavailable", { status: 503 });
+        return new Response("Bad Gateway", { status: 502 });
       }
       throw new Error(`Unexpected fetch URL: ${url}`);
     },
@@ -110,29 +130,29 @@ test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, TLS certificat
     writeAdapter.writePasswordCredential("admin-token", "person_zeyu", "secret-pass"),
     (error: unknown) =>
       (error as { code?: unknown; status?: unknown })?.code === "keycloak_admin_rejected" &&
-      (error as { status?: unknown })?.status === 503,
+      (error as { status?: unknown })?.status === 502,
   );
-  assert.equal(writeCalls, 1, "non-idempotent PUT must never retry on HTTP 503");
+  assert.equal(writeCalls, 1, "non-idempotent PUT must never retry on HTTP 502");
 });
 
 test("KeycloakPolicyAdapter exhausts bounded warming retries and surfaces the underlying error", async () => {
-  let persistent503Calls = 0;
-  const unavailableAdapter = new KeycloakPolicyAdapter(
+  let persistent502Calls = 0;
+  const gatewayAdapter = new KeycloakPolicyAdapter(
     {
       url: "http://127.0.0.1:62413",
       realm: "harness",
       resourceServerClientId: "harness-center",
     },
     async () => {
-      persistent503Calls += 1;
-      return new Response("Service Unavailable", { status: 503 });
+      persistent502Calls += 1;
+      return new Response("Bad Gateway", { status: 502 });
     },
   );
   await assert.rejects(
-    unavailableAdapter.findUserId("admin-token", "person_zeyu"),
+    gatewayAdapter.findUserId("admin-token", "person_zeyu"),
     (error: unknown) =>
       (error as { code?: unknown; status?: unknown })?.code === "keycloak_admin_rejected" &&
-      (error as { status?: unknown })?.status === 503,
+      (error as { status?: unknown })?.status === 502,
   );
-  assert.equal(persistent503Calls, 3, "GET must attempt initial request plus 2 warming retries");
+  assert.equal(persistent502Calls, 3, "GET must attempt initial request plus 2 warming retries");
 });
