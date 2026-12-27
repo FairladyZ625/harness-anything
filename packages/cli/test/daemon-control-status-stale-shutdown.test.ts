@@ -12,14 +12,14 @@ import { processStartedAfter } from "@harness-anything/daemon/internal/process-p
 import { status } from "../src/daemon/control-status.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
-test("processStartedAfter detects PID reuse from an older lifecycle timestamp while retaining current processes", () => {
+test("processStartedAfter detects PID reuse from an older lifecycle timestamp while retaining current processes", async () => {
   assert.equal(
-    processStartedAfter(process.pid, "2020-01-01T00:00:00.000Z"),
+    await processStartedAfter(process.pid, "2020-01-01T00:00:00.000Z"),
     true,
     "a process spawned years after a stale lifecycle timestamp must be recognized as a reused PID",
   );
   assert.equal(
-    processStartedAfter(process.pid, new Date(Date.now() + 60_000).toISOString()),
+    await processStartedAfter(process.pid, new Date(Date.now() + 60_000).toISOString()),
     false,
     "a process spawned before the lifecycle timestamp must not be treated as PID reuse",
   );

@@ -2,7 +2,7 @@ import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cl
 import { cmdShellInvocation } from "@harness-anything/storage/cmd-command-line";
 import { runProcessText } from "../runtime-engine/process-text.ts";
 import { statSync } from "node:fs";
-import { execFile, spawn, spawnSync, type ChildProcess, type ExecFileException } from "node:child_process";
+import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
 import { terminateRuntimePid } from "../runtime-engine/runtime-process-signals.ts";
 import { closeDaemonOutputFd, openDaemonOutputFd } from "./lifecycle-log.ts";
 import { classifyRemoteGitInvocation, writePortExternalObservation } from "./write-port-external-observation.ts";
@@ -434,12 +434,12 @@ export function processLockHolderDead(lockPath: string, pid: number): boolean {
  * when the OS process start time cannot be read. A 5s tolerance absorbs 1s `ps -o lstart=`
  * truncation and clock skew so genuinely draining daemons stay visible.
  */
-export function processStartedAfter(pid: number, sinceIso: string): boolean {
+export async function processStartedAfter(pid: number, sinceIso: string): Promise<boolean> {
   const sinceMs = Date.parse(sinceIso);
   if (!Number.isFinite(sinceMs)) return false;
-  const timeout = daemonRuntimePolicy.defaultValue.process.lockHolderProbeTimeoutMs;
+  const timeoutMs = daemonRuntimePolicy.defaultValue.process.lockHolderProbeTimeoutMs;
   if (process.platform === "win32") {
-    const result = spawnSync(
+    const outcome = await launchProcessText(
       "powershell.exe",
       [
         "-NoProfile",
@@ -447,22 +447,29 @@ export function processStartedAfter(pid: number, sinceIso: string): boolean {
         "-Command",
         `$ErrorActionPreference = 'Stop'; (Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`,
       ],
-      { encoding: "utf8", timeout, windowsHide: true },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { timeoutMs },
     );
-    if (result.error || result.status !== 0) return false;
-    const output = (result.stdout ?? "").trim();
+    if (outcome.error) return false;
+    const output = outcome.stdout.trim();
     if (!/^[0-9]+$/u.test(output) || BigInt(output) <= 0n) return false;
     const startedAtMs = Number(BigInt(output) / 10_000n - 11_644_473_600_000n);
     return Number.isFinite(startedAtMs) && startedAtMs > sinceMs + 5_000;
   }
-  const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart="], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-    timeout,
-    windowsHide: true,
-  });
-  if (result.error || result.status !== 0) return false;
-  const startedAtMs = Date.parse((result.stdout ?? "").trim());
+  const outcome = await launchProcessText(
+    "ps",
+    ["-p", String(pid), "-o", "lstart="],
+    undefined,
+    { ...process.env, LC_ALL: "C" },
+    undefined,
+    undefined,
+    { timeoutMs },
+  );
+  if (outcome.error) return false;
+  const startedAtMs = Date.parse(outcome.stdout.trim());
   return Number.isFinite(startedAtMs) && startedAtMs > sinceMs + 5_000;
 }
 

@@ -124,7 +124,10 @@ async function liveShutdownProcesses(userRoot: string, daemonId: string) {
   const alive = [...processes.values()].filter((entry) => daemonProcessAlive(entry.pid));
   if (alive.length === 0) return alive;
   const { processStartedAfter } = await import("@harness-anything/daemon/internal/process-port");
-  return alive.filter((entry) => !processStartedAfter(entry.pid, entry.since));
+  const checked = await Promise.all(
+    alive.map(async (entry) => ((await processStartedAfter(entry.pid, entry.since)) ? null : entry)),
+  );
+  return checked.filter((entry): entry is (typeof alive)[number] => entry !== null);
 }
 // A daemon that self-exited (build_superseded, a signalled stop, a failed startup) leaves no operator
 // stop marker, so its own account in the lifecycle log is the only record of why it is gone. Only the
