@@ -134,7 +134,14 @@ export function publishGeneratedArtifact(input: {
   });
 }
 
+function isAbortError(error: unknown): boolean {
+  return error !== null && typeof error === "object" && "name" in error && error.name === "AbortError";
+}
+
 export function fatalCellError(error: unknown): boolean {
+  // Caller cancellation/abort never mutates or corrupts the repository ledger; reject only the
+  // aborted operation instead of latching the whole RepoCell unavailable as data-shape.
+  if (isAbortError(error)) return false;
   // A command's own stale fence rejects only that command, not the repository writer. Store and
   // writer divergence carry the same codes under their own types and still latch below.
   if (error instanceof DomainConflictError) return false;
