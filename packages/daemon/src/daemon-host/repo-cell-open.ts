@@ -81,7 +81,7 @@ import type {
 } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import { makeRuntimeSpawner, type RuntimeAttemptTerminal } from "./runtime-spawn.ts";
 import { withOnlineRuntimeSession } from "./runtime-online-binding.ts";
-import { reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
+import { closedWorktreeSweeper, reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
 import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-runtime.ts";
 
 import { withWriterEpochFenceDescriptor } from "@harness-anything/storage";
@@ -809,9 +809,19 @@ export async function openRepoWriterCell(
       recoveryUncertain = value;
     },
   });
+  const keptClosedWorktrees = new Set<string>();
+  const sweepClosedWorktrees = closedWorktreeSweeper(
+    async () => {
+      const held = taskWorktreeInput(operationalContext);
+      for (const reclaim of await reconcileAbandonedTaskWorktrees(held, keptClosedWorktrees)) await schedule(reclaim);
+    },
+    () => state === "closed",
+  );
+  const requestClosedWorktreeSweep = (): void => runSettlement(sweepClosedWorktrees);
   const runtimeContext = Object.assign(extracted, {
     mode,
     runtimeSpawner,
+    requestClosedWorktreeSweep,
     shouldPreserveLeaseForThreadWaiting: runtimeSpawner.shouldPreserveLeaseForThreadWaiting,
   });
   runtimeContext satisfies RepoCellRuntimeContext;
@@ -1050,7 +1060,7 @@ export async function openRepoWriterCell(
               if (state !== "closed") scheduleArchivedDispatchStreamCompaction(rootDir, schedule);
             },
           });
-          schedule(() => reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext)));
+          requestClosedWorktreeSweep();
         },
         (error: unknown) => {
           console.error("[runtime-recovery]", error);

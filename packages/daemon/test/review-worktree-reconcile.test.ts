@@ -5,13 +5,14 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import type { DispatchLifecycleRead, TaskV2 } from "@harness-anything/kernel";
+import type { DispatchLifecycleRead, TaskV2, WriteReceiptDraft } from "@harness-anything/kernel";
 import {
+  applyTaskWorktreeLifecycle,
   checkoutTaskWorktree,
   inWorktreeTurn,
   reclaimReviewWorktree,
-  reconcileClosedTaskWorktrees,
 } from "../src/daemon-host/task-worktree.ts";
+import { sweepClosedWorktrees } from "./fixtures/closed-worktree-sweep.ts";
 import { noWorktreeSetup } from "../src/daemon-host/worktree-setup.ts";
 import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -101,7 +102,7 @@ test("reclaimReviewWorktree prunes empty <taskId> and .review directories on nor
   assert.equal(git(fixture.root, "worktree", "list", "--porcelain").includes(".review"), false);
 });
 
-test("reconcileClosedTaskWorktrees reclaims closed review entries and preserves open or unknown tasks", async (t) => {
+test("the closed-worktree sweep reclaims closed review entries and preserves open or unknown tasks", async (t) => {
   const fixture = repositoryFixture(t),
     doneId = "task_closed_done",
     cancelledId = "task_closed_cancelled",
@@ -153,19 +154,16 @@ test("reconcileClosedTaskWorktrees reclaims closed review entries and preserves 
     [openId, makeTask(openId, "in_review")],
   ]);
 
-  const rows = await reconcileClosedTaskWorktrees(
-    {
-      rootDir: fixture.root,
-      readTask: (id) => tasks.get(id) ?? null,
-      readPresetSnapshot: repositoryDiff,
-      readWorktree: noWorktreeSetup,
-    },
-    [doneId],
-  );
+  const rows = await sweepClosedWorktrees({
+    rootDir: fixture.root,
+    readTask: (id) => tasks.get(id) ?? null,
+    readPresetSnapshot: repositoryDiff,
+    readWorktree: noWorktreeSetup,
+  });
 
-  assert.deepEqual(rows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
-    [cancelledId, false, "removed"],
-    [doneId, true, "removed"],
+  assert.deepEqual(rows.map((row) => [row.taskId, row.result.outcome]).sort(), [
+    [cancelledId, "removed"],
+    [doneId, "removed"],
   ]);
   assert.equal(existsSync(doneReview.cwd), false);
   assert.equal(existsSync(cancelledReview.cwd), false);
@@ -183,7 +181,7 @@ test("reconcileClosedTaskWorktrees reclaims closed review entries and preserves 
   assert.equal(worktrees.includes(openId), true);
 });
 
-test("reconcileClosedTaskWorktrees preserves review worktrees while task projection is unavailable", async (t) => {
+test("the closed-worktree sweep preserves review worktrees while task projection is unavailable", async (t) => {
   const fixture = repositoryFixture(t),
     taskId = "task_projection_pending_review",
     review = (await checkoutTaskWorktree(
@@ -196,7 +194,7 @@ test("reconcileClosedTaskWorktrees preserves review worktrees while task project
       { pinnedCommit: fixture.commitA },
     ))!;
 
-  const rows = await reconcileClosedTaskWorktrees({
+  const rows = await sweepClosedWorktrees({
     rootDir: fixture.root,
     readTask: () => null,
     readPresetSnapshot: repositoryDiff,
@@ -208,7 +206,7 @@ test("reconcileClosedTaskWorktrees preserves review worktrees while task project
   assert.equal(existsSync(review.cwd), true, "unknown task must not authorize review worktree reclamation");
 });
 
-test("reconcileClosedTaskWorktrees protects active review dispatches across canonical lifecycle, pending projection, and concurrent turns", async (t) => {
+test("the closed-worktree sweep protects active review dispatches across canonical lifecycle, pending projection, and concurrent turns", async (t) => {
   const fixture = repositoryFixture(t),
     lifecycleTaskId = "task_active_lifecycle_review",
     turnTaskId = "task_active_turn_review";
@@ -238,7 +236,7 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
   ]);
 
   // 1. Fail-closed when dispatch lifecycle projection is pending.
-  const pendingRows = await reconcileClosedTaskWorktrees({
+  const pendingRows = await sweepClosedWorktrees({
     rootDir: fixture.root,
     readTask: (id) => tasks.get(id) ?? null,
     readPresetSnapshot: repositoryDiff,
@@ -276,19 +274,16 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
     heldTurn = inWorktreeTurn(turnReview.cwd, () => turnGate);
 
   try {
-    const guardedRows = await reconcileClosedTaskWorktrees(
-      {
-        rootDir: fixture.root,
-        readTask: (id) => tasks.get(id) ?? null,
-        readPresetSnapshot: repositoryDiff,
-        readWorktree: noWorktreeSetup,
-        readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
-      },
-      [lifecycleTaskId],
-    );
-    assert.deepEqual(guardedRows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
-      [lifecycleTaskId, true, "retained"],
-      [turnTaskId, false, "retained"],
+    const guardedRows = await sweepClosedWorktrees({
+      rootDir: fixture.root,
+      readTask: (id) => tasks.get(id) ?? null,
+      readPresetSnapshot: repositoryDiff,
+      readWorktree: noWorktreeSetup,
+      readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
+    });
+    assert.deepEqual(guardedRows.map((row) => [row.taskId, row.result.outcome]).sort(), [
+      [lifecycleTaskId, "retained"],
+      [turnTaskId, "retained"],
     ]);
     assert.equal(existsSync(lifecycleReview.cwd), true);
     assert.equal(existsSync(turnReview.cwd), true);
@@ -311,7 +306,7 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
     }),
   );
 
-  const settledRows = await reconcileClosedTaskWorktrees({
+  const settledRows = await sweepClosedWorktrees({
     rootDir: fixture.root,
     readTask: (id) => tasks.get(id) ?? null,
     readPresetSnapshot: repositoryDiff,
@@ -324,5 +319,42 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
   ]);
   assert.equal(existsSync(lifecycleReview.cwd), false);
   assert.equal(existsSync(turnReview.cwd), false);
+  assert.equal(existsSync(path.join(fixture.root, ".worktrees", ".review")), false);
+});
+
+test("a close reads only its own review checkouts, and a sweep removes the others one write turn each", async (t) => {
+  const fixture = repositoryFixture(t),
+    ids = ["task_named", "task_other_a", "task_other_b"] as const,
+    review = async (id: string) =>
+      (await checkoutTaskWorktree(fixture.root, id, bindingOf(id), noWorktreeSetup(), undefined, undefined, {
+        pinnedCommit: fixture.commitA,
+      }))!.cwd,
+    named = await review(ids[0]),
+    others = [await review(ids[1]), await review(ids[2])],
+    emptyBucket = path.join(fixture.root, ".worktrees", ".review", "task_empty_shell"),
+    tasks = new Map<string, TaskV2>(ids.map((id) => [id, makeTask(id, "done")])),
+    input = {
+      rootDir: fixture.root,
+      readTask: (id: string) => tasks.get(id) ?? null,
+      readPresetSnapshot: repositoryDiff,
+      readWorktree: noWorktreeSetup,
+    };
+  mkdirSync(emptyBucket);
+  await applyTaskWorktreeLifecycle(input, { kind: "task-complete", taskId: ids[0] }, "local", () =>
+    Promise.resolve({ outcome: "applied" } as WriteReceiptDraft),
+  );
+  assert.equal(existsSync(named), false);
+  assert.deepEqual(others.map(existsSync), [true, true]);
+  assert.equal(existsSync(emptyBucket), true, "a close leaves another task's directory alone");
+
+  const heldAtTurn: number[] = [];
+  await sweepClosedWorktrees(input, {
+    kept: new Set(),
+    write: (work) => {
+      heldAtTurn.push(others.filter(existsSync).length);
+      return work();
+    },
+  });
+  assert.deepEqual(heldAtTurn, [2, 1], "each checkout is removed in a write turn of its own");
   assert.equal(existsSync(path.join(fixture.root, ".worktrees", ".review")), false);
 });

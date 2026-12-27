@@ -286,16 +286,13 @@ export async function reclaimManagedWorktree(rootDir: string, worktree: ManagedW
     unlinkWorktreeLedger(rootDir, worktree.cwd);
     // Git would discover the enclosing repository here; it has no authority over this directory's contents.
     if (!isLinkedWorktree(worktree.cwd)) {
-      if (readdirSync(worktree.cwd).length > 0)
-        return { outcome: "retained", reason: "missing .git marker; directory contains user files" };
+      if (readdirSync(worktree.cwd).length > 0) return { outcome: "retained", reason: UNLINKED_USER_FILES };
       removeEmptyWorktreeDirectory(worktree.cwd);
       await git(rootDir, "worktree", "prune", "--expire=now");
       // There is no checkout HEAD to archive; leave the branch reachable rather than guess its history.
       return { outcome: "removed", archiveTag: null, unmergedCommits: 0 };
     }
-    // `--ignore-submodules=none` makes a dirty submodule visible here whatever the repository config prefers.
-    if ((await git(worktree.cwd, "status", "--porcelain", "--ignore-submodules=none")).length > 0)
-      return { outcome: "retained", reason: "uncommitted changes" };
+    if (await hasUncommittedChanges(worktree.cwd)) return { outcome: "retained", reason: UNCOMMITTED_CHANGES };
     const unmergedCommits = (await git(worktree.cwd, "cherry", worktree.baseRef, "HEAD"))
         .split("\n")
         .filter((line) => line.startsWith("+")).length,
@@ -310,6 +307,35 @@ export async function reclaimManagedWorktree(rootDir: string, worktree: ManagedW
   } catch (error) {
     return { outcome: "retained", reason: `cleanup failed: ${error instanceof Error ? error.message : String(error)}` };
   }
+}
+
+const UNCOMMITTED_CHANGES = "uncommitted changes",
+  UNLINKED_USER_FILES = "missing .git marker; directory contains user files";
+
+/** True when a reclaim kept the worktree for work it holds, not because the cleanup itself failed. */
+export function retainedForItsWork(result: WorktreeReclaim): boolean {
+  return (
+    result.outcome === "retained" && (result.reason === UNCOMMITTED_CHANGES || result.reason === UNLINKED_USER_FILES)
+  );
+}
+
+/**
+ * Whether a worktree kept for its work still has to stay; reads only. Null once that work is gone. A directory whose
+ * state cannot be read stays too, with the reason, so one unreadable worktree never decides for the others.
+ */
+export async function stillKeptWorktree(cwd: string): Promise<WorktreeReclaim | null> {
+  try {
+    if (isLinkedWorktree(cwd))
+      return (await hasUncommittedChanges(cwd)) ? { outcome: "retained", reason: UNCOMMITTED_CHANGES } : null;
+    return existsSync(cwd) && readdirSync(cwd).length > 0 ? { outcome: "retained", reason: UNLINKED_USER_FILES } : null;
+  } catch (error) {
+    return { outcome: "retained", reason: `check failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/** `--ignore-submodules=none` makes a dirty submodule visible here whatever the repository config prefers. */
+async function hasUncommittedChanges(cwd: string): Promise<boolean> {
+  return (await git(cwd, "status", "--porcelain", "--ignore-submodules=none")).length > 0;
 }
 
 /**

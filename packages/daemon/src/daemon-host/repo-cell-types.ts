@@ -770,6 +770,11 @@ export interface RepoCellActionContext extends TaskQueryCell {
 export interface RepoCellRuntimeContext extends RepoCellActionContext {
   readonly mode: DaemonRepoMode;
   readonly runtimeSpawner: ReturnType<typeof makeRuntimeSpawner>;
+  /**
+   * Starts one background pass over closed tasks' worktrees; a pass already running absorbs the request. Absent on
+   * a query-only cell, which has no write queue to reclaim through.
+   */
+  readonly requestClosedWorktreeSweep?: () => void;
 }
 
 export interface RepoCellOperationalContext extends RepoCellRuntimeContext {
