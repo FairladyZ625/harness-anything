@@ -70,7 +70,14 @@
         "order": 220
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.armIdle:bfbdc7e9953b081a0638bee0bec5c87a",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.armIdle:06d19a2b25a2f246a2eb20c6cd5bc384:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 222
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.armIdle:1d40ba990aa13027015b4882ddc32a5b",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
@@ -157,7 +164,7 @@
         "order": 217
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.sendControl.watchdog:cc6d6302ecf90b7ec90b85cdf7295bdc",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.sendControl.watchdog:f582260e540cb140513b31e74ace4c16",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",

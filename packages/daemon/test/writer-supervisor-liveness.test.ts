@@ -317,6 +317,118 @@ test("a writer receipt records the queue head a waiting request was behind", asy
   }
 });
 
+test("background restart ready timeout does not trigger unhandledRejection and recovers on next restart", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = new FakeWriter(true),
+    stalled = new FakeWriter(true),
+    recovered = new FakeWriter(true),
+    workers = [first, stalled, recovered],
+    unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  context.after(() => process.off("unhandledRejection", onUnhandled));
+
+  const opening = openWriterSupervisor(supervisorInput, {
+    createWorker: () => workers.shift() as unknown as Worker,
+  });
+  first.publish(writerStatus("ready", attachedStatus()));
+  const supervisor = await opening;
+  try {
+    // Unexpected exit triggers background restart with backoff delay.
+    first.emit("exit", 1);
+    context.mock.timers.tick(25);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    // Replacement stalls past ready watchdog with no caller awaiting ready.
+    context.mock.timers.tick(WRITER_READY_WATCHDOG_MS);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    assert.equal(stalled.terminateCalls, 1, "stalled background restart worker must be terminated");
+    // Flush microtasks/macrotasks to ensure no unhandledRejection fires.
+    context.mock.timers.tick(50);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    assert.deepEqual(unhandled, [], "background restart ready timeout must never crash daemon via unhandledRejection");
+
+    recovered.publish(writerStatus("ready", attachedStatus()));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    assert.equal(supervisor.status().state, "attached");
+  } finally {
+    await supervisor.close();
+  }
+});
+
+test("synchronous capability call from a retired worker wakes its SharedArrayBuffer instead of deadlocking", async () => {
+  const first = new FakeWriter(true),
+    second = new FakeWriter(true),
+    workers = [first, second];
+  const opening = openWriterSupervisor(supervisorInput, {
+    createWorker: () => workers.shift() as unknown as Worker,
+  });
+  first.publish(writerStatus("ready", attachedStatus()));
+  const supervisor = await opening;
+  try {
+    // Force retirement/exit of first worker so worker !== first.
+    first.emit("exit", 1);
+    const state = new Int32Array(new SharedArrayBuffer(12)),
+      bytes = new SharedArrayBuffer(64 * 1024);
+    Atomics.store(state, 0, 0);
+    Atomics.store(state, 1, 0);
+    Atomics.store(state, 2, 1);
+    first.emit("message", {
+      schema: "harness-repo-writer-capability-call/v1",
+      callId: "stale-sync-call",
+      capability: "now",
+      payload: null,
+      sync: { state: state.buffer, bytes },
+    });
+    assert.equal(Atomics.load(state, 0), 1, "stale sync capability must wake Atomics.wait immediately");
+    const length = Atomics.load(state, 1),
+      decoded = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 0, length))) as {
+        outcome: string;
+        error?: { code?: string };
+      };
+    assert.equal(decoded.outcome, "error");
+    assert.equal(decoded.error?.code, "daemon_closed");
+  } finally {
+    second.publish(writerStatus("ready", attachedStatus()));
+    await supervisor.close();
+  }
+});
+
+test("synchronous attach-progress emitted inside connectHost is not dropped before message listener registration", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const writer = new FakeWriter(true),
+    postMessage = writer.postMessage.bind(writer),
+    terminate = writer.terminate.bind(writer);
+  Object.setPrototypeOf(writer, Worker.prototype);
+  writer.postMessage = postMessage;
+  writer.terminate = terminate;
+  const published: RepoCellStatus[] = [],
+    openingHeartbeat = warmingStatus({ phase: "opening", applied: null, total: null, watermark: null });
+  const opening = openWriterSupervisor(supervisorInput, {
+    createWorker: () => writer as unknown as Worker,
+    connectHost: (candidate) => {
+      // Mirrors repo-orchestration-host posting initial attach-progress synchronously on connect.
+      candidate.emit("message", writerStatus("attach-progress", openingHeartbeat));
+    },
+    onAttachStatus: (status) => published.push(status),
+  });
+  assert.equal(published.length, 1, "initial synchronous attach-progress must be observed by supervisor");
+  context.mock.timers.tick(WRITER_READY_WATCHDOG_MS - 1);
+  writer.emit("message", writerStatus("status", openingHeartbeat));
+  context.mock.timers.tick(WRITER_READY_WATCHDOG_MS - 1);
+  assert.equal(
+    writer.terminateCalls,
+    0,
+    "opening status heartbeats must extend ready watchdog when initial progress was captured",
+  );
+  writer.emit("message", writerStatus("ready", attachedStatus()));
+  const supervisor = await opening;
+  try {
+    assert.equal(supervisor.status().state, "attached");
+  } finally {
+    await supervisor.close();
+  }
+});
+
 class FakeWriter extends EventEmitter {
   terminateCalls = 0;
   private readonly emitExitOnTerminate: boolean;

@@ -73,23 +73,44 @@ export function connectRepoWriterHost(
   attachScheduleBackupHostBridge(currentHost);
   const channel = new MessageChannel(),
     nativePost = writer.postMessage.bind(writer),
-    commitState = new Int32Array(new SharedArrayBuffer(8));
+    commitState = new Int32Array(new SharedArrayBuffer(8)),
+    syncState = new Int32Array(new SharedArrayBuffer(12));
   Atomics.store(commitState, 1, 1);
-  channel.port1.on("message", (message: { schema?: string; response?: import("node:worker_threads").MessagePort }) => {
-    if (message.schema === "canonical-commit/v1") nativePost(message, [message.response!]);
-    else if (message.schema === "canonical-writer-crash/v1") nativePost(message);
-    else writer.emit("message", message);
-  });
+  Atomics.store(syncState, 2, 1);
   let writerExited = false;
+  const wakeDisconnected = () => {
+    Atomics.store(commitState, 1, 0);
+    Atomics.compareExchange(commitState, 0, 0, -1);
+    Atomics.notify(commitState, 0);
+    Atomics.store(syncState, 2, 0);
+    Atomics.compareExchange(syncState, 0, 0, -1);
+    Atomics.notify(syncState, 0);
+  };
+  channel.port1.on("message", (message: { schema?: string; response?: import("node:worker_threads").MessagePort }) => {
+    if (message.schema === "canonical-commit/v1") {
+      if (writerExited) {
+        wakeDisconnected();
+        message.response?.close();
+        return;
+      }
+      void new Promise<void>((resolve) => {
+        nativePost(message, [message.response!]);
+        resolve();
+      }).catch((error: unknown) => {
+        message.response?.close();
+        failHost(error instanceof Error ? error : new Error(String(error)));
+      });
+    } else if (message.schema === "canonical-writer-crash/v1") {
+      if (!writerExited) nativePost(message);
+    } else writer.emit("message", message);
+  });
   const cleanupHostListeners = () => {
     currentHost.off("error", hostFailure);
     currentHost.off("exit", hostExit);
   };
   const failHost = (error: Error) => {
     if (writerExited) return;
-    Atomics.store(commitState, 1, 0);
-    Atomics.store(commitState, 0, -1);
-    Atomics.notify(commitState, 0);
+    wakeDisconnected();
     if (sharedEntry && sharedShards[shardIndex] === sharedEntry) sharedShards[shardIndex] = undefined;
     cleanupHostListeners();
     writer.emit("error", error);
@@ -107,9 +128,7 @@ export function connectRepoWriterHost(
   currentHost.on("exit", hostExit);
   writer.once("exit", () => {
     writerExited = true;
-    Atomics.store(commitState, 1, 0);
-    Atomics.store(commitState, 0, -1);
-    Atomics.notify(commitState, 0);
+    wakeDisconnected();
     channel.port1.close();
     cleanupHostListeners();
     if (dedicated) {
@@ -134,6 +153,7 @@ export function connectRepoWriterHost(
       bootstrap: {
         ...bootstrap,
         commitState: commitState.buffer as SharedArrayBuffer,
+        syncState: syncState.buffer as SharedArrayBuffer,
       },
       port: channel.port2,
     },
