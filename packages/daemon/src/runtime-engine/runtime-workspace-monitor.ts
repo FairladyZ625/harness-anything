@@ -26,16 +26,36 @@ const IGNORED_WORKSPACE_DIRS = new Set([
   "temp",
 ]);
 
+const IS_WIN32 = process.platform === "win32";
+const NEEDS_SEP_NORMALIZE = path.sep !== "/";
+
+function matchesIgnoredSegment(normalized: string): boolean {
+  let start = 0;
+  while (start < normalized.length) {
+    const slash = normalized.indexOf("/", start);
+    const end = slash === -1 ? normalized.length : slash;
+    if (end > start) {
+      const segment = normalized.slice(start, end);
+      if (IGNORED_WORKSPACE_DIRS.has(IS_WIN32 ? segment.toLowerCase() : segment)) return true;
+    }
+    if (slash === -1) break;
+    start = slash + 1;
+  }
+  return false;
+}
+
 /** Noise directories (test logs, downloaded runtimes, VCS metadata, dependencies) never reflect coding progress. */
 export function isIgnoredWorkspacePath(relativePath: string, ignoredRoot = ""): boolean {
-  const normalized = relativePath.replaceAll(path.sep, "/");
+  const normalized =
+    NEEDS_SEP_NORMALIZE && relativePath.includes(path.sep) ? relativePath.replaceAll(path.sep, "/") : relativePath;
   return (
     normalized !== "" &&
-    (normalized === ignoredRoot ||
-      (ignoredRoot !== "" && normalized.startsWith(`${ignoredRoot}/`)) ||
-      normalized
-        .split("/")
-        .some((segment) => IGNORED_WORKSPACE_DIRS.has(process.platform === "win32" ? segment.toLowerCase() : segment)))
+    ((ignoredRoot !== "" &&
+      (normalized === ignoredRoot ||
+        (normalized.length > ignoredRoot.length &&
+          normalized.charCodeAt(ignoredRoot.length) === 47 &&
+          normalized.startsWith(ignoredRoot)))) ||
+      matchesIgnoredSegment(normalized))
   );
 }
 
@@ -49,7 +69,8 @@ export function observeRuntimeWorkspace(
   const relativeRoot = path.relative(cwd, resolveHarnessLayout(rootDir).localRoot),
     ignoredRoot = (
       relativeRoot === "" || relativeRoot === "." ? path.join("runtime", "dispatches") : relativeRoot
-    ).replaceAll(path.sep, "/");
+    ).replaceAll(path.sep, "/"),
+    activityIntervalMs = daemonRuntimePolicy.defaultValue.runtime.workspaceActivityIntervalMs;
   let watcher: Pick<FSWatcher, "close" | "unref" | "on"> | ReturnType<typeof watchLinuxWorkspace> | null = null,
     timer: NodeJS.Timeout | null = null,
     pendingRename = false,
@@ -94,16 +115,18 @@ export function observeRuntimeWorkspace(
   };
   const onChange = (eventType: string, filename: string | Buffer | null): void => {
     if (closed) return;
-    const normalized = (typeof filename === "string" ? filename : String(filename ?? "")).replaceAll(path.sep, "/");
-    if (isIgnoredWorkspacePath(normalized, ignoredRoot)) return;
-    pendingRename ||= eventType === "rename";
-    if (normalized) {
-      pendingActivity = Date.now();
-      noteActivity(pendingActivity);
+    const raw = typeof filename === "string" ? filename : filename === null ? "" : filename.toString();
+    if (raw !== "" && isIgnoredWorkspacePath(raw, ignoredRoot)) return;
+    if (eventType === "rename") pendingRename = true;
+    const now = Date.now();
+    if (raw !== "" && now !== pendingActivity) {
+      pendingActivity = now;
+      noteActivity(now);
     }
-    const remaining = lastEmittedAt + daemonRuntimePolicy.defaultValue.runtime.workspaceActivityIntervalMs - Date.now();
+    if (timer) return;
+    const remaining = lastEmittedAt + activityIntervalMs - now;
     if (remaining <= 0) flush();
-    else if (!timer) {
+    else {
       timer = setTimeout(flush, remaining);
       timer.unref();
     }

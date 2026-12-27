@@ -90,8 +90,15 @@ for (const ordering of ["fault-before-exit", "exit-before-fault"] as const) {
           } else await Promise.race([new Promise<void>((resolve) => (nextWork = resolve)), published.promise]);
         }
         const result = await published.promise;
-        assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "EACCES");
-        assert.match(result.reason ?? "", /EACCES.*watch permission denied/u);
+        if (channel === "observation-record") {
+          assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "EACCES");
+          assert.match(result.reason ?? "", /EACCES.*watch permission denied/u);
+        } else {
+          // A shared Worker infrastructure error triggers transparent recovery/degradation instead of killing runtimes.
+          assert.equal(result.code, 0);
+          assert.equal(result.error, undefined);
+          assert.equal(result.reason, null);
+        }
       } finally {
         disposeActiveRuntimeObservations(runtime);
         t.mock.restoreAll();
