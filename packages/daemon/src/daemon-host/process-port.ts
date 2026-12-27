@@ -429,6 +429,50 @@ export function processLockHolderDead(lockPath: string, pid: number): boolean {
   return startedAtMs > statSync(lockPath).mtimeMs;
 }
 
+/**
+ * Proves a live PID was spawned after a recorded lifecycle timestamp (PID reuse), never guessing
+ * when the OS process start time cannot be read. A 5s tolerance absorbs 1s `ps -o lstart=`
+ * truncation and clock skew so genuinely draining daemons stay visible.
+ */
+export async function processStartedAfter(pid: number, sinceIso: string): Promise<boolean> {
+  const sinceMs = Date.parse(sinceIso);
+  if (!Number.isFinite(sinceMs)) return false;
+  const timeoutMs = daemonRuntimePolicy.defaultValue.process.lockHolderProbeTimeoutMs;
+  if (process.platform === "win32") {
+    const outcome = await launchProcessText(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$ErrorActionPreference = 'Stop'; (Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`,
+      ],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { timeoutMs },
+    );
+    if (outcome.error) return false;
+    const output = outcome.stdout.trim();
+    if (!/^[0-9]+$/u.test(output) || BigInt(output) <= 0n) return false;
+    const startedAtMs = Number(BigInt(output) / 10_000n - 11_644_473_600_000n);
+    return Number.isFinite(startedAtMs) && startedAtMs > sinceMs + 5_000;
+  }
+  const outcome = await launchProcessText(
+    "ps",
+    ["-p", String(pid), "-o", "lstart="],
+    undefined,
+    { ...process.env, LC_ALL: "C" },
+    undefined,
+    undefined,
+    { timeoutMs },
+  );
+  if (outcome.error) return false;
+  const startedAtMs = Date.parse(outcome.stdout.trim());
+  return Number.isFinite(startedAtMs) && startedAtMs > sinceMs + 5_000;
+}
+
 // Git controls the line format (paths, dates or short marker matches). Drain the
 // pipe incrementally and retain the caller's slot through close, including abort.
 export function runGitLines(
