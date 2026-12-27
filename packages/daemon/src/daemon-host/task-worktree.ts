@@ -42,6 +42,8 @@ import {
   publishedBranchRef,
   reclaimDetail,
   reclaimManagedWorktree,
+  retainedForItsWork,
+  worktreeHoldsWork,
   remoteDefaultBranch,
   repositoryBaseRef,
   hasGitWorkTree,
@@ -672,6 +674,8 @@ export interface TaskWorktreeLifecycleInput {
   readonly readWorktree: () => WorktreeSetupSettings;
   /** Stable acquisition revision after the start write; renewal leaves it unchanged. */
   readonly readLeaseAcquiredRevision?: (taskId: string, executionId: string) => number | null;
+  /** Asks the repository for one background pass over the closed tasks' worktrees a write did not name. */
+  readonly requestClosedWorktreeSweep?: () => void;
 }
 
 type TaskWorktreeAction = {
@@ -1069,9 +1073,9 @@ export function prepareTaskStartWorktree(
 
 /**
  * An applied write that closes a task (done, cancelled, archived) reclaims its worktree on this node. A reclaim
- * failure never undoes the lifecycle write: it comes back as a warning. The same close retries every other closed
- * task's worktree still on this node, so one retained for uncommitted changes goes once it is clean; only its
- * removal is reported, since the write did not name it.
+ * failure never undoes the lifecycle write: it comes back as a warning. The write turn touches only the tasks it
+ * names, so its cost does not follow how many worktrees this node still holds; every other closed task's worktree
+ * is retried by the background sweep the close requests, and one retained for uncommitted changes goes once clean.
  */
 export async function applyTaskWorktreeLifecycle(
   input: TaskWorktreeLifecycleInput,
@@ -1095,8 +1099,13 @@ export async function applyTaskWorktreeLifecycle(
   )
     return receipt;
   let settled = receipt;
-  for (const row of await reconcileClosedTaskWorktrees(input, taskIds)) {
-    if (row.result.outcome === "retained" && row.named) settled = withNotes(settled, [], [row.detail!]);
+  const named = [
+    ...(await reclaimClosedTaskWorktrees(input, taskIds)),
+    ...(await reconcileClosedReviewWorktrees(input, taskIds)),
+  ];
+  input.requestClosedWorktreeSweep?.();
+  for (const row of named) {
+    if (row.result.outcome === "retained") settled = withNotes(settled, [], [row.detail!]);
     else if (row.result.outcome === "removed")
       settled = withNotes(
         settled,
@@ -1110,41 +1119,79 @@ export async function applyTaskWorktreeLifecycle(
 /** One reconciliation row: what this node still holds for a closed task, and what the reclaim did to it. */
 export interface ReconciledTaskWorktree {
   readonly taskId: string;
-  /** True when the closing write itself named this task, so a retained worktree is its warning to carry. */
-  readonly named: boolean;
   readonly worktree: ManagedWorktree;
   readonly result: WorktreeReclaim;
   readonly detail: string | null;
 }
 
-/**
- * The reentrant reconciliation both a close and a daemon start run: every directory under this node's `.worktrees/`
- * names a task, and each task the ledger says is closed has its worktree reclaimed here and now. Inputs come from
- * the shared ledger; the directories are this node's own — each node reconciles only what it holds.
- */
-export async function reconcileClosedTaskWorktrees(
+async function reclaimClosedTaskWorktrees(
   input: TaskWorktreeLifecycleInput,
-  namedTaskIds: readonly string[] = [],
+  taskIds: Iterable<string>,
 ): Promise<readonly ReconciledTaskWorktree[]> {
   const rows: ReconciledTaskWorktree[] = [];
-  for (const taskId of new Set([...namedTaskIds, ...worktreeDirectories(input.rootDir)])) {
-    const task = input.readTask(taskId),
-      binding = task && taskClosed(task) ? taskWorktreeBinding(task, input.readPresetSnapshot) : null,
+  for (const taskId of new Set(taskIds)) {
+    const binding = closedTaskWorktreeBinding(input, taskId),
       row = binding && (await reclaimClosedTaskWorktree(input.rootDir, taskId, binding));
-    if (row) rows.push({ ...row, named: namedTaskIds.includes(taskId) });
+    if (row) rows.push(row);
   }
-  for (const row of await reconcileClosedReviewWorktrees(input, namedTaskIds)) rows.push(row);
   return rows;
 }
 
-function retainedReviewWorktreeRow(
-  entry: ManagedReviewWorktreeEntry,
-  namedTaskIds: readonly string[],
-  reason: string,
-): ReconciledTaskWorktree {
+function closedTaskWorktreeBinding(input: TaskWorktreeLifecycleInput, taskId: string): TaskWorktreeBindingV1 | null {
+  const task = input.readTask(taskId);
+  return task && taskClosed(task) ? taskWorktreeBinding(task, input.readPresetSnapshot) : null;
+}
+
+/** How a sweep reaches the repository: its own Git reads run in the background, each removal in a write turn. */
+export interface ClosedWorktreeSweepTurns {
+  readonly write: (
+    work: () => Promise<readonly ReconciledTaskWorktree[]>,
+  ) => Promise<readonly ReconciledTaskWorktree[]>;
+  /** Worktrees an earlier pass judged in full and kept for the work they hold; the owner carries it across passes. */
+  readonly kept: Set<string>;
+}
+
+/**
+ * The reentrant reconciliation a daemon start and every close request: every directory under this node's
+ * `.worktrees/` names a task, and each task the ledger says is closed has its worktree reclaimed. Inputs come from
+ * the shared ledger; the directories are this node's own — each node reconciles only what it holds.
+ *
+ * A worktree already kept for the work it holds costs one background read per pass and reaches a write turn again
+ * only once that work is gone. The turn rereads the task, so one reopened meanwhile keeps its checkout.
+ */
+export async function reconcileClosedTaskWorktrees(
+  input: TaskWorktreeLifecycleInput,
+  turns: ClosedWorktreeSweepTurns = { write: (work) => work(), kept: new Set() },
+): Promise<readonly ReconciledTaskWorktree[]> {
+  const reclaims: (() => Promise<readonly ReconciledTaskWorktree[]>)[] = [];
+  for (const taskId of worktreeDirectories(input.rootDir)) {
+    const binding = closedTaskWorktreeBinding(input, taskId);
+    if (!binding) continue;
+    const cwd = path.join(input.rootDir, binding.path);
+    if (turns.kept.has(cwd) && (await worktreeHoldsWork(cwd))) continue;
+    reclaims.push(async () => {
+      const reclaimed = await reclaimClosedTaskWorktrees(input, [taskId]);
+      if (reclaimed.some(({ result }) => retainedForItsWork(result))) turns.kept.add(cwd);
+      return reclaimed;
+    });
+  }
+  if (scanManagedReviewDirectory(input.rootDir).entries.some(({ taskId }) => taskClosedInLedger(input, taskId)))
+    reclaims.push(() => reconcileClosedReviewWorktrees(input));
+  else pruneEmptyReviewAncestors(input.rootDir);
+  const rows: ReconciledTaskWorktree[] = [];
+  // One write turn per reclaim, so other writes interleave with a long sweep.
+  for (const reclaim of reclaims) rows.push(...(await turns.write(reclaim)));
+  return rows;
+}
+
+function taskClosedInLedger(input: TaskWorktreeLifecycleInput, taskId: string): boolean {
+  const task = input.readTask(taskId);
+  return task !== null && task !== undefined && taskClosed(task);
+}
+
+function retainedReviewWorktreeRow(entry: ManagedReviewWorktreeEntry, reason: string): ReconciledTaskWorktree {
   return {
     taskId: entry.taskId,
-    named: namedTaskIds.includes(entry.taskId),
     worktree: { cwd: entry.targetPath, branch: entry.entryName, baseRef: entry.entryName },
     result: { outcome: "retained", reason },
     detail: `Review worktree retained at ${entry.targetPath} (${reason}).`,
@@ -1173,14 +1220,13 @@ async function collectActiveDispatchViews(
 
 async function reconcileClosedReviewWorktrees(
   input: TaskWorktreeLifecycleInput,
-  namedTaskIds: readonly string[],
+  onlyTaskIds?: readonly string[],
 ): Promise<readonly ReconciledTaskWorktree[]> {
   const scan = scanManagedReviewDirectory(input.rootDir);
   for (const emptyDir of scan.emptyTaskDirectories) pruneEmptyReviewDirectory(emptyDir);
-  const candidates = scan.entries.filter((entry) => {
-    const task = input.readTask(entry.taskId);
-    return task !== null && task !== undefined && taskClosed(task);
-  });
+  const candidates = scan.entries.filter(
+    ({ taskId }) => (onlyTaskIds === undefined || onlyTaskIds.includes(taskId)) && taskClosedInLedger(input, taskId),
+  );
   if (candidates.length === 0) {
     pruneEmptyReviewAncestors(input.rootDir);
     return [];
@@ -1189,9 +1235,7 @@ async function reconcileClosedReviewWorktrees(
   if (input.readDispatchLifecycle) {
     const observed = await collectActiveDispatchViews(input.readDispatchLifecycle);
     if (!observed.ready) {
-      return candidates.map((entry) =>
-        retainedReviewWorktreeRow(entry, namedTaskIds, "dispatch lifecycle projection pending"),
-      );
+      return candidates.map((entry) => retainedReviewWorktreeRow(entry, "dispatch lifecycle projection pending"));
     }
     lifecycleViews = observed.views;
   }
@@ -1200,7 +1244,7 @@ async function reconcileClosedReviewWorktrees(
   for (const entry of candidates) {
     const targetKey = canonicalWorktreeTurnKey(entry.targetPath);
     if (busyByLifecycle.has(targetKey) || pendingWorktreeTurnUnder(entry.targetPath)) {
-      rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, "active review runtime"));
+      rows.push(retainedReviewWorktreeRow(entry, "active review runtime"));
       continue;
     }
     const failure = await reclaimReviewWorktree(
@@ -1209,16 +1253,15 @@ async function reconcileClosedReviewWorktrees(
       () => !pendingWorktreeTurnUnder(entry.targetPath, targetKey),
     );
     if (failure !== null) {
-      rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, `cleanup failed: ${failure.message}`));
+      rows.push(retainedReviewWorktreeRow(entry, `cleanup failed: ${failure.message}`));
       continue;
     }
     if (lstatSync(entry.targetPath, { throwIfNoEntry: false }) !== undefined) {
-      rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, "active review runtime"));
+      rows.push(retainedReviewWorktreeRow(entry, "active review runtime"));
       continue;
     }
     rows.push({
       taskId: entry.taskId,
-      named: namedTaskIds.includes(entry.taskId),
       worktree: { cwd: entry.targetPath, branch: entry.entryName, baseRef: entry.entryName },
       result: { outcome: "removed", archiveTag: null, unmergedCommits: 0 },
       detail: `Review worktree ${entry.targetPath} removed.`,
@@ -1229,14 +1272,14 @@ async function reconcileClosedReviewWorktrees(
 }
 
 /**
- * Reclaims what this node holds for one closed task: the one rule a close, a daemon start and an edge's mirror
+ * Reclaims what this node holds for one closed task: the one rule a close, a sweep and an edge's mirror
  * sync all end a task worktree by. Null when this node has no checkout of it, or no default branch to judge by.
  */
 export async function reclaimClosedTaskWorktree(
   rootDir: string,
   taskId: string,
   binding: TaskWorktreeBindingV1,
-): Promise<Omit<ReconciledTaskWorktree, "named"> | null> {
+): Promise<ReconciledTaskWorktree | null> {
   const cwd = path.join(rootDir, binding.path),
     baseRef = existsSync(cwd) ? repositoryBaseRef(rootDir) : null;
   if (!baseRef) return null;
@@ -1251,14 +1294,15 @@ export interface StartupTaskWorktreeReconciliation {
   readonly report?: (note: string, warning: boolean) => void;
 }
 
-/** What a daemon start runs once per attached repository: reclaims abandoned task worktrees and logs outcomes. */
+/** One background pass over an attached repository: reclaims closed tasks' worktrees and logs each new outcome. */
 export async function reconcileAbandonedTaskWorktrees(
   input: TaskWorktreeLifecycleInput,
   startup: StartupTaskWorktreeReconciliation = {},
+  turns?: ClosedWorktreeSweepTurns,
 ): Promise<void> {
   const report =
     startup.report ?? ((note, warning) => (warning ? console.warn : console.log)(`[task-worktree] ${note}`));
-  for (const row of await reconcileClosedTaskWorktrees(input)) {
+  for (const row of await reconcileClosedTaskWorktrees(input, turns)) {
     if (row.result.outcome === "absent") continue;
     report(
       row.detail ?? `Worktree ${row.worktree.cwd} and branch ${row.worktree.branch} removed.`,
@@ -1375,7 +1419,8 @@ export async function verifyHandoffWorktree(cwd: string, acceptedCommit: string)
 }
 
 export function taskWorktreeInput(
-  cell: Pick<RepoCellOperationalContext, "rootDir" | "projection" | "settings">,
+  cell: Pick<RepoCellOperationalContext, "rootDir" | "projection" | "settings"> &
+    Partial<Pick<RepoCellOperationalContext, "requestClosedWorktreeSweep">>,
 ): TaskWorktreeLifecycleInput {
   return {
     rootDir: cell.rootDir,
@@ -1383,6 +1428,7 @@ export function taskWorktreeInput(
     readPresetSnapshot: presetSnapshotReader(cell.projection),
     readWorktree: () => cell.settings.read().worktree,
     readDispatchLifecycle: (query) => cell.projection.readDispatchLifecycle(query),
+    requestClosedWorktreeSweep: cell.requestClosedWorktreeSweep,
     readLeaseAcquiredRevision: (taskId, executionId) => taskLeaseAcquiredRevision(cell.projection, taskId, executionId),
   };
 }

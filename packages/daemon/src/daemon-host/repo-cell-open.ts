@@ -809,9 +809,35 @@ export async function openRepoWriterCell(
       recoveryUncertain = value;
     },
   });
+  const keptClosedWorktrees = new Set<string>();
+  let closedWorktreeSweepRunning = false;
+  const requestClosedWorktreeSweep = (): void => {
+    if (closedWorktreeSweepRunning || state === "closed") return;
+    closedWorktreeSweepRunning = true;
+    runSettlement(() =>
+      reconcileAbandonedTaskWorktrees(
+        taskWorktreeInput(operationalContext),
+        {},
+        {
+          kept: keptClosedWorktrees,
+          write: async (work) => {
+            // A repository closed meanwhile skips the turn; the next start sweeps again.
+            let rows: Awaited<ReturnType<typeof work>> = [];
+            await schedule(async () => {
+              rows = await work();
+            });
+            return rows;
+          },
+        },
+      ).finally(() => {
+        closedWorktreeSweepRunning = false;
+      }),
+    );
+  };
   const runtimeContext = Object.assign(extracted, {
     mode,
     runtimeSpawner,
+    requestClosedWorktreeSweep,
     shouldPreserveLeaseForThreadWaiting: runtimeSpawner.shouldPreserveLeaseForThreadWaiting,
   });
   runtimeContext satisfies RepoCellRuntimeContext;
@@ -1050,7 +1076,7 @@ export async function openRepoWriterCell(
               if (state !== "closed") scheduleArchivedDispatchStreamCompaction(rootDir, schedule);
             },
           });
-          schedule(() => reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext)));
+          requestClosedWorktreeSweep();
         },
         (error: unknown) => {
           console.error("[runtime-recovery]", error);

@@ -153,19 +153,16 @@ test("reconcileClosedTaskWorktrees reclaims closed review entries and preserves 
     [openId, makeTask(openId, "in_review")],
   ]);
 
-  const rows = await reconcileClosedTaskWorktrees(
-    {
-      rootDir: fixture.root,
-      readTask: (id) => tasks.get(id) ?? null,
-      readPresetSnapshot: repositoryDiff,
-      readWorktree: noWorktreeSetup,
-    },
-    [doneId],
-  );
+  const rows = await reconcileClosedTaskWorktrees({
+    rootDir: fixture.root,
+    readTask: (id) => tasks.get(id) ?? null,
+    readPresetSnapshot: repositoryDiff,
+    readWorktree: noWorktreeSetup,
+  });
 
-  assert.deepEqual(rows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
-    [cancelledId, false, "removed"],
-    [doneId, true, "removed"],
+  assert.deepEqual(rows.map((row) => [row.taskId, row.result.outcome]).sort(), [
+    [cancelledId, "removed"],
+    [doneId, "removed"],
   ]);
   assert.equal(existsSync(doneReview.cwd), false);
   assert.equal(existsSync(cancelledReview.cwd), false);
@@ -276,19 +273,16 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
     heldTurn = inWorktreeTurn(turnReview.cwd, () => turnGate);
 
   try {
-    const guardedRows = await reconcileClosedTaskWorktrees(
-      {
-        rootDir: fixture.root,
-        readTask: (id) => tasks.get(id) ?? null,
-        readPresetSnapshot: repositoryDiff,
-        readWorktree: noWorktreeSetup,
-        readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
-      },
-      [lifecycleTaskId],
-    );
-    assert.deepEqual(guardedRows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
-      [lifecycleTaskId, true, "retained"],
-      [turnTaskId, false, "retained"],
+    const guardedRows = await reconcileClosedTaskWorktrees({
+      rootDir: fixture.root,
+      readTask: (id) => tasks.get(id) ?? null,
+      readPresetSnapshot: repositoryDiff,
+      readWorktree: noWorktreeSetup,
+      readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
+    });
+    assert.deepEqual(guardedRows.map((row) => [row.taskId, row.result.outcome]).sort(), [
+      [lifecycleTaskId, "retained"],
+      [turnTaskId, "retained"],
     ]);
     assert.equal(existsSync(lifecycleReview.cwd), true);
     assert.equal(existsSync(turnReview.cwd), true);

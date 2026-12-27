@@ -68,6 +68,12 @@
         "order": 1222
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#reconcileClosedTaskWorktrees:46fb71432b9650a7ab76b0afc66db46e",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 20016
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#worktreeBaseUnavailableError:e84935a1d04c392c1b3c942eed7fd7dc",
         "route": "daemon:bin",
         "role": "support",
