@@ -56,7 +56,7 @@ export async function status(
       };
     } else {
       const stoppedAt = readDaemonStoppedAt(userRoot, daemonId);
-      const shuttingDownProcesses = liveShutdownProcesses(userRoot, daemonId);
+      const shuttingDownProcesses = await liveShutdownProcesses(userRoot, daemonId);
       if (shuttingDownProcesses.length > 0) {
         consumeKnownError(error);
         result = { ...daemonFailure("daemon-status", "daemon_stopping", "Daemon shutdown is still in progress.") };
@@ -91,7 +91,7 @@ export async function status(
     detail =
       `target: endpoint=${endpoint} daemonId=${daemonId} userRoot=${userRoot} ` +
       `repoId=${target.repoId ?? "none"} canonicalRoot=${target.canonicalRoot ?? "none"}`;
-  const shuttingDownProcesses = liveShutdownProcesses(userRoot, daemonId),
+  const shuttingDownProcesses = await liveShutdownProcesses(userRoot, daemonId),
     shutdownDetail = shuttingDownProcesses
       .map((entry) => `shutdown: pid=${entry.pid} state=${entry.state} outcome=${entry.outcome} since=${entry.since}`)
       .join("\n");
@@ -106,8 +106,10 @@ export async function status(
 // Lifecycle records describe each generation's intent; liveness is the independent witness that
 // exposes an old process even after a successor has taken over the endpoint and pid file. A
 // `process_exit` record is terminal, not a drain: keeping its pid in this list let a stale record
-// whose number had been reused hold `daemon_stopping` over every real error indefinitely.
-function liveShutdownProcesses(userRoot: string, daemonId: string) {
+// whose number had been reused hold `daemon_stopping` over every real error indefinitely. When a
+// process dies without writing `process_exit`, verifying the current PID did not start after
+// `since` prevents a later OS-recycled PID from holding `shutdown: state=stopping` forever.
+async function liveShutdownProcesses(userRoot: string, daemonId: string) {
   const processes = new Map<number, { pid: number; state: string; outcome: string; since: string }>();
   for (const record of readDaemonLifecycleRecords(userRoot, daemonId)) {
     if (record.event === "process_start" || record.event === "process_exit") processes.delete(record.pid);
@@ -119,7 +121,10 @@ function liveShutdownProcesses(userRoot: string, daemonId: string) {
         since: record.at,
       });
   }
-  return [...processes.values()].filter((entry) => daemonProcessAlive(entry.pid));
+  const alive = [...processes.values()].filter((entry) => daemonProcessAlive(entry.pid));
+  if (alive.length === 0) return alive;
+  const { processStartedAfter } = await import("@harness-anything/daemon/internal/process-port");
+  return alive.filter((entry) => !processStartedAfter(entry.pid, entry.since));
 }
 // A daemon that self-exited (build_superseded, a signalled stop, a failed startup) leaves no operator
 // stop marker, so its own account in the lifecycle log is the only record of why it is gone. Only the

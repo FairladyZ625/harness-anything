@@ -2,7 +2,7 @@ import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cl
 import { cmdShellInvocation } from "@harness-anything/storage/cmd-command-line";
 import { runProcessText } from "../runtime-engine/process-text.ts";
 import { statSync } from "node:fs";
-import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcess, type ExecFileException } from "node:child_process";
 import { terminateRuntimePid } from "../runtime-engine/runtime-process-signals.ts";
 import { closeDaemonOutputFd, openDaemonOutputFd } from "./lifecycle-log.ts";
 import { classifyRemoteGitInvocation, writePortExternalObservation } from "./write-port-external-observation.ts";
@@ -427,6 +427,43 @@ export function processLockHolderDead(lockPath: string, pid: number): boolean {
   // Round down to milliseconds: insufficient precision must retain the incumbent.
   const startedAtMs = Number(BigInt(output) / 10_000n - 11_644_473_600_000n);
   return startedAtMs > statSync(lockPath).mtimeMs;
+}
+
+/**
+ * Proves a live PID was spawned after a recorded lifecycle timestamp (PID reuse), never guessing
+ * when the OS process start time cannot be read. A 5s tolerance absorbs 1s `ps -o lstart=`
+ * truncation and clock skew so genuinely draining daemons stay visible.
+ */
+export function processStartedAfter(pid: number, sinceIso: string): boolean {
+  const sinceMs = Date.parse(sinceIso);
+  if (!Number.isFinite(sinceMs)) return false;
+  const timeout = daemonRuntimePolicy.defaultValue.process.lockHolderProbeTimeoutMs;
+  if (process.platform === "win32") {
+    const result = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$ErrorActionPreference = 'Stop'; (Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`,
+      ],
+      { encoding: "utf8", timeout, windowsHide: true },
+    );
+    if (result.error || result.status !== 0) return false;
+    const output = (result.stdout ?? "").trim();
+    if (!/^[0-9]+$/u.test(output) || BigInt(output) <= 0n) return false;
+    const startedAtMs = Number(BigInt(output) / 10_000n - 11_644_473_600_000n);
+    return Number.isFinite(startedAtMs) && startedAtMs > sinceMs + 5_000;
+  }
+  const result = spawnSync("ps", ["-p", String(pid), "-o", "lstart="], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+    timeout,
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) return false;
+  const startedAtMs = Date.parse((result.stdout ?? "").trim());
+  return Number.isFinite(startedAtMs) && startedAtMs > sinceMs + 5_000;
 }
 
 // Git controls the line format (paths, dates or short marker matches). Drain the

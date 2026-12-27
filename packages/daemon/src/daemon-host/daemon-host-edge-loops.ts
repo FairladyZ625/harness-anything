@@ -57,32 +57,59 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
     readonly mode: DaemonRepoMode;
     readonly cell: RepoCell;
   };
+  const autoDispatchSessionGuard = createBackgroundAutoDispatchSessionGuard({
+    readPersonalAccessToken: async (rootDir) =>
+      resolveBoundAccessToken(await ctx.oidc.bind({ transportKind: "unix-socket" }, rootDir)),
+    errorCode: (error) => runtimeErrorCode(error),
+  });
   const autoClaimSnapshots = new Map<string, NodeAutoClaimSnapshot>();
   const autoClaimRepos = (): AutoClaimRepo[] =>
     [...ctx.cells.entries()]
       .map(([repoId, cell]) => ({ repoId, rootDir: cell.status().rootDir, mode: cell.status().mode, cell }))
       .filter((repo): repo is AutoClaimRepo => repo.mode === "remote-edge");
-  const autoClaimBinding = async (repo: AutoClaimRepo): Promise<RepoCellBinding | null> => {
-    if (repo.mode !== "remote-edge") return null;
+  const bindAutoClaimRepo = async (repo: AutoClaimRepo): Promise<RepoCellBinding> => {
     const { nodeId } = resolveRuntimeLocation(ctx.input.userRoot, repo.repoId),
-      binding = {
+      bound = {
         ...(await ctx.binding(repo.rootDir, { transportKind: "unix-socket" })),
         source: { kind: "node", nodeId } as const,
       };
-    await repo.cell.readNodeAutoClaimAssignments(binding);
-    return binding;
+    await repo.cell.readNodeAutoClaimAssignments(bound);
+    return bound;
+  };
+  const autoClaimBinding = async (repo: AutoClaimRepo): Promise<RepoCellBinding | null> => {
+    if (repo.mode !== "remote-edge" || !readFleetEdgeConfig(ctx.input.userRoot, repo.repoId)) return null;
+    const [binding] = await autoDispatchSessionGuard
+      .readIfAuthenticated(repo, async () => [await bindAutoClaimRepo(repo)])
+      .then(
+        (items) => items,
+        (error: unknown) => {
+          if (ctx.closeSignal.aborted || !isUnconfiguredRemoteEdgeErrorCode(runtimeErrorCode(error))) throw error;
+          return [];
+        },
+      );
+    return binding ?? null;
   };
   const readAutoClaimSnapshot = async (repo: AutoClaimRepo): Promise<NodeAutoClaimSnapshot> => {
-    const binding = await autoClaimBinding(repo);
-    if (!binding) return { candidates: [], activeTaskIds: [] };
-    const result = await ctx.forwardRuntime({
-      repoId: repo.repoId,
-      method: "repo.tasks.autoClaimCandidates",
-      action: {},
-      auth: { transportKind: "unix-socket" },
-    });
-    if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
-    return parseNodeAutoClaimSnapshot(result);
+    if (repo.mode !== "remote-edge" || !readFleetEdgeConfig(ctx.input.userRoot, repo.repoId))
+      return { candidates: [], activeTaskIds: [] };
+    try {
+      const [snapshot] = await autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
+        await bindAutoClaimRepo(repo);
+        const result = await ctx.forwardRuntime({
+          repoId: repo.repoId,
+          method: "repo.tasks.autoClaimCandidates",
+          action: {},
+          auth: { transportKind: "unix-socket" },
+        });
+        if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
+        return [parseNodeAutoClaimSnapshot(result)];
+      });
+      return snapshot ?? { candidates: [], activeTaskIds: [] };
+    } catch (error) {
+      if (ctx.closeSignal.aborted) throw error;
+      if (isUnconfiguredRemoteEdgeErrorCode(runtimeErrorCode(error))) return { candidates: [], activeTaskIds: [] };
+      throw error;
+    }
   };
   const autoClaimLoop = openNodeAutoClaimLoop<AutoClaimRepo, NodeAutoClaimCandidate>({
     userRoot: ctx.input.userRoot,
@@ -152,11 +179,6 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
     remoteEdgeRoots: () => autoClaimRepos().map((repo) => repo.rootDir),
     autoClaimInFlightCount: () => autoClaimLoop.inFlightCount(),
     onAutoClaimResume: () => void autoClaimLoop.trigger("edge-auto-upgrade-resumed").catch(consumeKnownError),
-  });
-  const autoDispatchSessionGuard = createBackgroundAutoDispatchSessionGuard({
-    readPersonalAccessToken: async (rootDir) =>
-      resolveBoundAccessToken(await ctx.oidc.bind({ transportKind: "unix-socket" }, rootDir)),
-    errorCode: (error) => runtimeErrorCode(error),
   });
   const readAutoDispatchCandidates = async (
     repo: AutoClaimRepo,
