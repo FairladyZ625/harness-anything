@@ -993,6 +993,12 @@
         "order": 24
       },
       {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.sendWithRetry:494da71b3831fe0438116aac57bce93e",
+        "route": "rbac-bootstrap",
+        "role": "support",
+        "order": 53
+      },
+      {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken.response:db372d7fa39591d86d05ee912e011d1d",
         "route": "rbac-bootstrap",
         "role": "support",
@@ -1039,18 +1045,6 @@
         "route": "rbac-bootstrap",
         "role": "support",
         "order": 10
-      },
-      {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-keycloak-orphan.ts#findListenerProcesses:2a0a8bdbcd03b3da8a39cf43ffc59736",
-        "route": "rbac-bootstrap",
-        "role": "support",
-        "order": 7
-      },
-      {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-keycloak-orphan.ts#findListenerProcesses:a258e70e4422d4b04a3da3f18fcad58f",
-        "route": "rbac-bootstrap",
-        "role": "support",
-        "order": 8
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-keycloak-orphan.ts#portInUse:9aea25281468b57b75ff313233156344",

@@ -418,6 +418,7 @@ export const identityAdminNotFoundPolicy = {
   fixtures: [
     "packages/daemon/test/keycloak-policy-adapter.test.ts",
     "packages/daemon/test/oidc-session-service.test.ts",
+    "packages/authorization/test/keycloak/keycloak-policy-adapter-warming-retry.test.ts",
   ],
   sources: [
     {
@@ -434,6 +435,21 @@ export const identityAdminNotFoundPolicy = {
       candidateId:
         "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter:beeec620dd307bea6e8a1aa6cafde6a1",
       route: "policy-adapter-request",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.sendWithRetry.attempt:11ab76e8d0c02192aa2b1be4c6731dd8",
+      route: "policy-adapter-warming-retry-attempt",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.sendWithRetry:6375a420871d54a15f2fbd2025ac57b3",
+      route: "policy-adapter-warming-retry-status",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.sendWithRetry:c0ba489532a3c90838d19a051d6a3496",
+      route: "policy-adapter-warming-retry-transport",
     },
     {
       candidateId:

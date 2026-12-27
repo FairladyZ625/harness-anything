@@ -1616,6 +1616,9 @@ export class KeycloakPolicyAdapter
     init: RequestInit = {},
     allowNotFound: boolean = identityAdminNotFoundPolicy.defaultValue.allowNotFoundByDefault,
   ): Promise<Response> {
+    const method = (init.method ?? "GET").toUpperCase(),
+      retryable = method === "GET" || (method === "POST" && path.endsWith("/authz/resource-server/policy/evaluate")),
+      retryBackoffMs = retryable ? KEYCLOAK_WARMING_RETRY_BACKOFF_MS : [];
     const send = (accessToken: string) =>
       this.#fetch(this.#adminUrl(path), {
         ...init,
@@ -1628,11 +1631,44 @@ export class KeycloakPolicyAdapter
           })
         );
       });
-    let response = await send(this.#refreshedAdminAccessToken ?? token);
+    const sendWithRetry = async (accessToken: string): Promise<Response> => {
+      for (let attempt = 0; attempt <= retryBackoffMs.length; attempt += 1) {
+        const outcome = await send(accessToken).then(
+          (response) => ({ ok: true as const, response }),
+          (error: unknown) => ({ ok: false as const, error }),
+        );
+        if (outcome.ok) {
+          if (attempt < retryBackoffMs.length && (outcome.response.status === 502 || outcome.response.status === 504)) {
+            if (outcome.response.body)
+              await outcome.response.body.cancel().then(
+                () => undefined,
+                () => undefined,
+              );
+            await waitRetryDelay(retryBackoffMs[attempt]!);
+            continue;
+          }
+          return outcome.response;
+        }
+        const { error } = outcome,
+          candidate =
+            typeof error === "object" && error !== null
+              ? (error as { readonly code?: unknown; readonly cause?: unknown })
+              : null,
+          cause =
+            typeof candidate?.cause === "object" && candidate.cause !== null
+              ? (candidate.cause as { readonly name?: unknown; readonly code?: unknown })
+              : null,
+          aborted = init.signal?.aborted === true || cause?.name === "AbortError" || cause?.code === "ABORT_ERR";
+        if (attempt >= retryBackoffMs.length || candidate?.code !== "daemon_error" || aborted) throw error;
+        await waitRetryDelay(retryBackoffMs[attempt]!);
+      }
+      return await send(accessToken);
+    };
+    let response = await sendWithRetry(this.#refreshedAdminAccessToken ?? token);
     // dec_B0B79908FE04BBA7766035765B/CH3: at most one refresh per evaluation, even across lookups.
     if (response.status === 401 && this.#refreshAdminAccessToken && this.#refreshedAdminAccessToken === undefined) {
       this.#refreshedAdminAccessToken = await this.#refreshAdminAccessToken(token);
-      response = await send(this.#refreshedAdminAccessToken);
+      response = await sendWithRetry(this.#refreshedAdminAccessToken);
     }
     if (
       !response.ok &&
@@ -1653,6 +1689,15 @@ export class KeycloakPolicyAdapter
   #realmUrl(path: string): string {
     return `${this.#config.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(this.#config.realm)}${path}`;
   }
+}
+
+const KEYCLOAK_WARMING_RETRY_BACKOFF_MS = [150, 350] as const;
+
+function waitRetryDelay(delayMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delayMs);
+    timer.unref?.();
+  });
 }
 
 function staleIdentifierResponse(error: unknown): boolean {
