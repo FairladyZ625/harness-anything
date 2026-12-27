@@ -12,7 +12,7 @@ export function scheduleRuntimeLiveness(
   publishRuntimeEvent: RuntimeSpawnerContext["publishRuntimeEvent"],
 ): void {
   if (runtimeProcess.cloud) return;
-  input.schedule(async () => {
+  const run = async () => {
     await publishRuntimeEvent(
       "runtime_session_liveness_changed",
       {
@@ -27,7 +27,9 @@ export function scheduleRuntimeLiveness(
       randomUUID(),
       binding,
     );
-  }, scheduleBinding);
+  };
+  if (input.runSettlement) input.runSettlement(run, scheduleBinding);
+  else input.schedule(run, scheduleBinding);
 }
 
 export function activeRuntimeQueries(activeRuntimeHandles: Map<string, ActiveRuntime>) {
