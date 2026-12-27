@@ -37,7 +37,12 @@ function readFailure(failure: ReadFailure) {
   };
 }
 
-async function mountApp(options: { readonly summary: ReadFailure; readonly tasks: ReadFailure }): Promise<HTMLElement> {
+async function mountApp(options: {
+  readonly summary: ReadFailure;
+  readonly tasks: ReadFailure;
+  /** 首次失败后停在等待重试的状态,不让重试用尽。 */
+  readonly awaitingRetry?: boolean;
+}): Promise<HTMLElement> {
   const bridge: Record<string, (payload?: Record<string, unknown> | null) => Promise<unknown>> = {
     getSystemStatus: async () => ({
       schema: "gui-system-status/v1",
@@ -116,7 +121,9 @@ async function mountApp(options: { readonly summary: ReadFailure; readonly tasks
       },
     ),
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: options.awaitingRetry ? { retry: 3, retryDelay: 3_600_000 } : { retry: false } },
+  });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -171,6 +178,17 @@ describe("sidebar ledger failure surface", () => {
     expect(panel.querySelector('[data-testid="ledger-refresh-button"]')).toBeNull();
     // 系统运行区的健康行照常存在,删掉的只是重复的认证错误行。
     expect(panel.querySelector('[data-testid="sidebar-system-status-open"]')).not.toBeNull();
+  });
+
+  it("names the first read's failure while its retries are still pending", async () => {
+    // 2026-12-27 现场:首屏任务列表连续超时约两分半,重试期间侧栏一直停在「正在读取事件…」。
+    const timedOut = { code: "bootstrap_failed", hint: "This operation was aborted" };
+    const container = await mountApp({ summary: timedOut, tasks: timedOut, awaitingRetry: true });
+    const panel = statusPanel(container);
+    expect(panel.querySelector('[data-testid="task-error-state"]')?.textContent).toContain(
+      "This operation was aborted",
+    );
+    expect(panel.textContent).not.toContain("正在读取事件");
   });
 
   it("still shows a non-authentication ledger failure in full", async () => {

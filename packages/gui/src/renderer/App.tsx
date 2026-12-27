@@ -78,6 +78,7 @@ import { adaptProjectionRows } from "./task-adapter.ts";
 import { deriveAttestationLanes, type AttestationPoolTabId } from "./model/attestation-pool.ts";
 import {
   invalidateLedgerDependents,
+  firstReadFailure,
   invalidateLedgerDependentsForCutChange,
   invalidationTopicsForEventType,
   mergeTaskRows,
@@ -247,7 +248,9 @@ function AppShell() {
   );
   const ledgerReadError = ledgerErrors[0];
   const ledgerStatusError =
-    ledgerErrors.find((error) => !("code" in error && error.code === "authentication_required")) ?? ledgerReadError;
+    ledgerErrors.find((error) => !("code" in error && error.code === "authentication_required")) ??
+    ledgerReadError ??
+    firstReadFailure(tasksQuery);
   const ledgerReadCode =
     ledgerStatusError && "code" in ledgerStatusError && typeof ledgerStatusError.code === "string"
       ? ledgerStatusError.code
@@ -257,10 +260,10 @@ function AppShell() {
     revision: tasksQuery.data?.sourceRevision ?? null,
     refreshedAgoSec:
       tasksQuery.dataUpdatedAt > 0 ? Math.max(0, Math.round((Date.now() - tasksQuery.dataUpdatedAt) / 1_000)) : null,
-    connected: !tasksQuery.isRefetchError && !tasksQuery.isError && !workspaceSummaryQuery.isError,
+    connected: !tasksQuery.isRefetchError && ledgerStatusError === undefined,
     refreshing: tasksQuery.isFetching,
     empty: workspaceSummaryQuery.isSuccess === true && workspaceSummaryQuery.data.tasks.total === 0,
-    error: workspaceSummaryQuery.isError || tasksQuery.isError ? (ledgerStatusError?.message ?? "") : null,
+    error: ledgerStatusError?.message ?? null,
     errorCode: ledgerReadCode,
     syncProgress: extractReplicaSyncProgress(ledgerStatusError),
   };

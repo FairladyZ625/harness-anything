@@ -85,16 +85,41 @@ function factKey(...parts: readonly (string | null)[]): string {
 interface AsyncGitDeliveryCache {
   readonly hasCommit: Record<string, boolean>;
   readonly isAncestor: Record<string, boolean>;
+  /** `merge-base --is-ancestor` answers a page already read in one process; an absent pair is asked live. */
+  readonly rawAncestor: Record<string, boolean>;
+}
+
+const emptyDeliveryCache = (): AsyncGitDeliveryCache => ({ hasCommit: {}, isAncestor: {}, rawAncestor: {} });
+
+const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+/**
+ * Relations between full commit ids never change, so later pages and refreshes reuse what Git already answered.
+ * A movable ref is never part of a key, and an answer Git could not give (a missing object) is never kept.
+ */
+const immutableRelations = new Map<string, boolean>();
+const MAX_IMMUTABLE_RELATIONS = 20_000;
+/** Bounds one page's unmerged-commit list well inside the output limit of a Git read. */
+const MAX_UNREACHED_COMMITS = 20_000;
+
+/** Null when any side is not a full commit id: such a relation can change and is asked every time. */
+function immutableRelationKey(relation: string, rootDir: string, ...commits: readonly string[]): string | null {
+  return commits.every((commit) => FULL_COMMIT_ID.test(commit)) ? factKey(relation, rootDir, ...commits) : null;
+}
+
+function rememberRelation(key: string | null, holds: boolean): void {
+  if (key !== null && immutableRelations.size < MAX_IMMUTABLE_RELATIONS) immutableRelations.set(key, holds);
 }
 
 async function runGitOutcomeBounded(
   rootDir: string,
   args: readonly string[],
   signal?: AbortSignal,
+  input?: string,
 ): Promise<ProcessExitResult> {
   return await withBoundedGitSlot(
     () =>
-      runProcessExitAsync("git", args, rootDir, undefined, undefined, signal, {
+      runProcessExitAsync("git", args, rootDir, undefined, input, signal, {
         timeoutMs: storageReadPolicy.defaultValue.deadlines.query,
         maxBuffer: 2 * 1024 * 1024,
       }),
@@ -122,8 +147,16 @@ async function isRawAncestorAsync(
   ancestor: string,
   descendant: string,
   signal?: AbortSignal,
+  known?: Record<string, boolean>,
 ): Promise<boolean> {
+  const relation = immutableRelationKey("ancestor", rootDir, ancestor, descendant),
+    answered =
+      known?.[factKey(rootDir, ancestor, descendant)] ??
+      (relation === null ? undefined : immutableRelations.get(relation));
+  if (answered !== undefined) return answered;
   const outcome = await runGitOutcomeBounded(rootDir, ["merge-base", "--is-ancestor", ancestor, descendant], signal);
+  // Exit 1 is Git's "no"; anything above it is a question Git could not answer.
+  if (outcome.exitCode <= 1) rememberRelation(relation, outcome.exitCode === 0);
   return outcome.exitCode === 0;
 }
 
@@ -277,15 +310,17 @@ async function deliveryContainmentAsync(
   baseline: string | null,
   deliveryCommit: string,
   mergeCommit: string,
-  hasCommitCache: Record<string, boolean>,
+  cache: AsyncGitDeliveryCache,
   signal?: AbortSignal,
 ): Promise<DeliveryContainment> {
-  if (await isRawAncestorAsync(rootDir, deliveryCommit, mergeCommit, signal)) return "contained";
+  if (await isRawAncestorAsync(rootDir, deliveryCommit, mergeCommit, signal, cache.rawAncestor)) return "contained";
   if (
     baseline === null ||
-    (baseline !== EMPTY_TREE_SHA && !(await hasCommitAsync(rootDir, baseline, hasCommitCache, signal)))
+    (baseline !== EMPTY_TREE_SHA && !(await hasCommitAsync(rootDir, baseline, cache.hasCommit, signal)))
   )
     return "unavailable";
+  const relation = immutableRelationKey("contained", rootDir, baseline, deliveryCommit, mergeCommit);
+  if (relation !== null && immutableRelations.get(relation) === true) return "contained";
   const diffOutcome = await runGitOutcomeBounded(
     rootDir,
     ["diff", "--no-renames", "--name-only", "-z", baseline, deliveryCommit, "--"],
@@ -294,7 +329,9 @@ async function deliveryContainmentAsync(
   if (diffOutcome.exitCode !== 0) return "missing";
   const changedPaths = diffOutcome.stdout.split("\0").filter((target) => target.length > 0);
   if (changedPaths.length === 0) return "missing";
-  return (await pathsMatchAsync(rootDir, deliveryCommit, mergeCommit, changedPaths, signal)) ? "contained" : "missing";
+  if (!(await pathsMatchAsync(rootDir, deliveryCommit, mergeCommit, changedPaths, signal))) return "missing";
+  rememberRelation(relation, true);
+  return "contained";
 }
 
 async function isAncestorOrVerifiedMergeAsync(
@@ -306,7 +343,7 @@ async function isAncestorOrVerifiedMergeAsync(
 ): Promise<boolean> {
   const k = factKey(rootDir, ancestor, descendant);
   if (Object.hasOwn(cache.isAncestor, k)) return cache.isAncestor[k]!;
-  const direct = await isRawAncestorAsync(rootDir, ancestor, descendant, signal);
+  const direct = await isRawAncestorAsync(rootDir, ancestor, descendant, signal, cache.rawAncestor);
   const result =
     direct || (await verifiedDeliveryMergeOnTargetAsync(rootDir, ancestor, descendant, cache.hasCommit, signal));
   cache.isAncestor[k] = result;
@@ -320,7 +357,7 @@ async function isAncestorOrVerifiedMergeAsync(
 export async function resolveCompletionDeliveryStatusAsync(
   rootDir: string,
   basis: CompletionDeliveryBasis,
-  cache: AsyncGitDeliveryCache = { hasCommit: {}, isAncestor: {} },
+  cache: AsyncGitDeliveryCache = emptyDeliveryCache(),
   signal?: AbortSignal,
 ): Promise<CompletionDeliveryStatus> {
   let deliveryCommitSha = basis.submissionCommitSha,
@@ -373,7 +410,7 @@ export async function resolveCompletionDeliveryStatusAsync(
           basis.baselineRef,
           verified,
           mergeSha,
-          cache.hasCommit,
+          cache,
           signal,
         );
         if (containment === "unavailable") deliveryIssue = "delivery-evidence-unavailable";
@@ -395,8 +432,79 @@ export async function resolveCompletionDeliveryStatusAsync(
   };
 }
 
+/**
+ * Answers a page's shared Git questions with one process per question shape before any row is judged, so a page's
+ * process count follows the shapes it asks and not its merged rows. The relations are the ones the per-row probes
+ * ask; whatever a batch leaves unanswered (or a batch that fails) is asked live by the row that needs it.
+ */
+async function primeDeliveryFacts(
+  items: readonly { readonly rootDir: string; readonly basis: CompletionDeliveryBasis }[],
+  cache: AsyncGitDeliveryCache,
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const [rootDir, bases] of Map.groupBy(
+    items.filter(({ basis }) => basis.required && basis.mergeSha !== undefined),
+    (item) => item.rootDir,
+  )) {
+    if (bases.length < 2) continue;
+    const revisions = [
+        ...new Set(
+          bases.flatMap(({ basis }) =>
+            [basis.mergeSha, basis.resolvedTargetRef, basis.submissionCommitSha, basis.baselineRef].filter(
+              (revision): revision is string => typeof revision === "string" && /^[^\s\p{Cc}]+$/u.test(revision),
+            ),
+          ),
+        ),
+      ],
+      present = await runGitOutcomeBounded(
+        rootDir,
+        ["cat-file", "--batch-check"],
+        signal,
+        revisions.map((revision) => `${revision}^{commit}\n`).join(""),
+      ),
+      answers = present.stdout.split("\n");
+    if (present.exitCode !== 0 || answers.length < revisions.length) continue;
+    revisions.forEach((revision, index) => {
+      cache.hasCommit[factKey(rootDir, revision)] = /^(?:[0-9a-f]{40}|[0-9a-f]{64}) commit \d+$/u.test(answers[index]!);
+    });
+    const known = (revision: string | null | undefined): revision is string =>
+        typeof revision === "string" &&
+        FULL_COMMIT_ID.test(revision) &&
+        cache.hasCommit[factKey(rootDir, revision)] === true,
+      merges = [...new Set(bases.flatMap(({ basis }) => (known(basis.mergeSha) ? [basis.mergeSha] : [])))];
+    if (merges.length === 0) continue;
+    // `rev-list <merges> ^<target>` lists exactly the commits the target does not reach.
+    for (const target of new Set(bases.map(({ basis }) => basis.resolvedTargetRef))) {
+      if (cache.hasCommit[factKey(rootDir, target)] !== true) continue;
+      const outside = await runGitOutcomeBounded(
+          rootDir,
+          ["rev-list", `--max-count=${MAX_UNREACHED_COMMITS}`, "--stdin"],
+          signal,
+          `${merges.join("\n")}\n^${target}\n`,
+        ),
+        unreached = new Set(outside.stdout.split("\n").filter((line) => line.length > 0));
+      // A list cut at its bound cannot say what the target reaches; those rows ask live.
+      if (outside.exitCode !== 0 || unreached.size >= MAX_UNREACHED_COMMITS) continue;
+      for (const merge of merges) cache.rawAncestor[factKey(rootDir, merge, target)] = !unreached.has(merge);
+    }
+    // The delivered head is usually the merge itself or one of its parents: one parent read settles those pairs.
+    const parents = await runGitOutcomeBounded(
+      rootDir,
+      ["rev-list", "--no-walk", "--parents", "--stdin"],
+      signal,
+      `${merges.join("\n")}\n`,
+    );
+    if (parents.exitCode !== 0) continue;
+    for (const line of parents.stdout.split("\n")) {
+      const reached = line.split(" "),
+        merge = reached[0]!;
+      if (merge) for (const commit of reached) cache.rawAncestor[factKey(rootDir, commit, merge)] = true;
+    }
+  }
+}
+
 /** Runs bounded concurrent async delivery resolution without overflowing MAX_QUEUED_GIT_READS. */
-async function resolveDeliveryMapBounded<
+export async function resolveDeliveryMapBounded<
   Item extends { readonly rootDir: string; readonly basis: CompletionDeliveryBasis },
 >(
   items: readonly Item[],
@@ -406,6 +514,7 @@ async function resolveDeliveryMapBounded<
 ): Promise<Map<string, CompletionDeliveryStatus>> {
   const resolved = new Map<string, CompletionDeliveryStatus>();
   if (items.length === 0) return resolved;
+  await primeDeliveryFacts(items, cache, signal);
   let cursor = 0;
   const workerCount = Math.min(MAX_GIT_PROCESSES, items.length);
   await Promise.all(
@@ -429,7 +538,7 @@ export async function completeDeferredDeliveryEnvelopeAsync(
   envelope: DeferredDeliveryEnvelope,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const cache: AsyncGitDeliveryCache = { hasCommit: {}, isAncestor: {} };
+  const cache = emptyDeliveryCache();
   const spec = envelope.spec;
   switch (spec.kind) {
     case "task-list": {
