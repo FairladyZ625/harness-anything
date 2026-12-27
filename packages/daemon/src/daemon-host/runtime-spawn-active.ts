@@ -180,6 +180,61 @@ type RuntimeObservationHandles = {
 const observationHandles = new WeakMap<ActiveRuntime, RuntimeObservationHandles>();
 const stallSettlementStarted = new WeakSet<ActiveRuntime>();
 
+type SessionObservationQueue = {
+  readonly pending: Array<{
+    readonly work: () => void | Promise<void>;
+    readonly resolve: () => void;
+  }>;
+  draining: boolean;
+};
+
+const sessionObservationQueues = new WeakMap<ActiveRuntime, SessionObservationQueue>();
+
+/**
+ * Serialize per-runtime stream and workspace observations without entering the repository-wide
+ * exclusive write queue. Canonical ledger writes still acquire the writer exclusively via
+ * `writeRuntime` only after off-queue authorization and preparation complete.
+ */
+function scheduleSessionObservation(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  work: () => void | Promise<void>,
+): void | Promise<void> {
+  if (context.closed?.()) return;
+  if (!context.input.runSettlement) return context.input.schedule(work, active.binding);
+  let state = sessionObservationQueues.get(active);
+  if (!state) {
+    state = { pending: [], draining: false };
+    sessionObservationQueues.set(active, state);
+  }
+  const settled = Promise.withResolvers<void>();
+  state.pending.push({ work, resolve: settled.resolve });
+  const kick = (): void => {
+    if (state.draining || state.pending.length === 0 || context.closed?.()) return;
+    state.draining = true;
+    context.input.runSettlement!(async () => {
+      try {
+        while (state.pending.length > 0) {
+          const next = state.pending.shift()!;
+          await Promise.resolve()
+            .then(() => next.work())
+            .then(undefined, (error: unknown) => {
+              console.error(error);
+            })
+            .finally(() => {
+              next.resolve();
+            });
+        }
+      } finally {
+        state.draining = false;
+        if (state.pending.length > 0 && !context.closed?.()) kick();
+      }
+    }, active.binding);
+  };
+  kick();
+  return settled.promise;
+}
+
 function releaseActiveRuntimeObservations(active: ActiveRuntime, flushOnExit: boolean): Promise<number | null> {
   const handles = observationHandles.get(active);
   if (!handles) return Promise.resolve(null);
@@ -305,7 +360,7 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
   };
   observationHandles.set(active, handles);
   const observe = (work: () => void | Promise<void>, workspace = false): void => {
-    context.input.schedule(() => {
+    void scheduleSessionObservation(context, active, () => {
       if ((handles.disposed && !(workspace && handles.flushOnExit)) || active.exitSettlement) return;
       try {
         return work();
@@ -313,7 +368,7 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
         retireObservationFault(context, active, error, handles.flushOnExit);
         throw error;
       }
-    }, active.binding);
+    });
   };
   const progress = (workspaceChanged: boolean, observationAtMs?: number, substantive = true): void | Promise<void> => {
     if ((handles.disposed && !handles.flushOnExit) || active.exitSettlement || active.stalledAt !== null) return;
@@ -510,7 +565,7 @@ async function observeCanonicalLiveness(
   handles.pendingLivenessOpId = `runtime-observation-${active.dispatchId}-${randomUUID()}`;
   handles.livenessTimer = setTimeout(() => {
     handles.livenessTimer = null;
-    context.input.schedule(async () => {
+    void scheduleSessionObservation(context, active, async () => {
       if (
         handles.disposed ||
         context.closed?.() ||
@@ -522,7 +577,7 @@ async function observeCanonicalLiveness(
       handles.pendingProcessState = null;
       handles.pendingLivenessOpId = null;
       if (eventOpId) await publishStableCloudLiveness(context, active, targetProcessState, Date.now(), eventOpId);
-    }, active.binding);
+    });
   }, runtimeLivenessDebounceMs);
   handles.livenessTimer.unref();
 }
@@ -557,7 +612,7 @@ export function attachActiveRuntime(
     handlers = {
       output: (chunk: string, persisted = false) => {
         if (!active.exitSettlement && !context.closed?.())
-          return context.input.schedule(async () => {
+          return scheduleSessionObservation(context, active, async () => {
             if (!active.exitSettlement && !context.closed?.()) {
               active.stdoutObserved ||= chunk.length > 0;
               if (chunk.length > 0) {
@@ -573,17 +628,17 @@ export function attachActiveRuntime(
               if (active.spendCapExceeded && !context.exiting.has(runtimeSessionId))
                 await context.enforceSpendCap(active);
             }
-          }, active.binding);
+          });
       },
       error: (chunk: string) => {
         if (!active.exitSettlement && !context.closed?.()) {
-          return context.input.schedule(() => context.captureErrorOutput(active, chunk), active.binding);
+          return scheduleSessionObservation(context, active, () => context.captureErrorOutput(active, chunk));
         }
       },
       exit: (code: number | null, lossReason?: string, processObservation?: RuntimeProcessObservation) => {
         if (processObservation) {
           if (context.closed?.() || active.exitSettlement) return;
-          context.input.schedule(async () => {
+          void scheduleSessionObservation(context, active, async () => {
             if (context.closed?.() || active.exitSettlement) return;
             await context.publishRuntimeEvent(
               "runtime_session_liveness_changed",
@@ -605,7 +660,7 @@ export function attachActiveRuntime(
             removeRuntimeCallbackRelay(active.dispatchId);
             await consumeDurableOutput(context, active);
             await context.publishExit(active, null);
-          }, active.binding);
+          });
           return;
         }
         if (!active.exitSettlement && !context.closed?.()) {
@@ -615,7 +670,7 @@ export function attachActiveRuntime(
           }
           void exitState.closed.then(
             (finalProgressAt) => {
-              context.input.schedule(async () => {
+              void scheduleSessionObservation(context, active, async () => {
                 if (active.exitSettlement || context.closed?.()) return;
                 if (finalProgressAt !== null) await exitState.recordProgress?.(finalProgressAt);
                 if (lossReason && !active.observationError) active.lossReason = lossReason;
@@ -623,17 +678,17 @@ export function attachActiveRuntime(
                 if (context.input.runSettlement)
                   context.input.runSettlement(() => context.publishExit(active, code), active.binding);
                 else await context.publishExit(active, code);
-              }, active.binding);
+              });
             },
             (error: unknown) => {
-              context.input.schedule(async () => {
+              void scheduleSessionObservation(context, active, async () => {
                 if (active.exitSettlement || context.closed?.()) return;
                 retireObservationFault(context, active, error, true);
                 await context.consumeChunk(active, "", true);
                 if (context.input.runSettlement)
                   context.input.runSettlement(() => context.publishExit(active, code), active.binding);
                 else await context.publishExit(active, code);
-              }, active.binding);
+              });
             },
           );
         }
@@ -646,10 +701,10 @@ export function attachActiveRuntime(
     throw error;
   }
   active.process.cloud?.onLiveness((live) =>
-    context.input.schedule(async () => {
+    scheduleSessionObservation(context, active, async () => {
       if (active.exitSettlement || context.closed?.()) return;
       await observeCanonicalLiveness(context, active, live ? "alive" : "unknown", Date.now());
-    }, active.binding),
+    }),
   );
   if (resumeObservation) resumeObservation.activate(handlers);
   else {

@@ -16,6 +16,7 @@ const ALLOWED_JWT_ALGORITHMS = [
 ] as const;
 
 const DEFAULT_JWKS_TTL_MS = 5 * 60_000;
+const DEFAULT_JWKS_STALE_MAX_AGE_MS = 15 * 60_000;
 const DEFAULT_JWKS_MAX = 32;
 const DEFAULT_KID_MISS_COOLDOWN_MS = 5_000;
 const DEFAULT_USER_STATUS_TTL_MS = 30_000;
@@ -154,6 +155,7 @@ export class RevocationEpochTracker {
 
 export interface LocalJwksVerifierOptions {
   readonly jwksTtlMs?: number;
+  readonly jwksStaleMaxAgeMs?: number;
   readonly jwksMax?: number;
   readonly kidMissCooldownMs?: number;
   readonly userStatusTtlMs?: number;
@@ -179,6 +181,7 @@ export interface VerifyJwtInput {
  */
 export class LocalJwksVerifier {
   readonly #jwksCache: BoundedTtlCache<string, CachedJwks>;
+  readonly #staleJwksCache: BoundedTtlCache<string, CachedJwks>;
   readonly #userStatusCache: BoundedTtlCache<string, CachedUserStatus>;
   readonly #nodeStatusCache: BoundedTtlCache<string, CachedNodeStatus>;
   readonly #inFlightJwks = new Map<string, Promise<CachedJwks>>();
@@ -187,9 +190,16 @@ export class LocalJwksVerifier {
   readonly revocations: RevocationEpochTracker;
 
   constructor(options: LocalJwksVerifierOptions = {}) {
+    const jwksMax = options.jwksMax ?? DEFAULT_JWKS_MAX;
+    const jwksTtlMs = options.jwksTtlMs ?? DEFAULT_JWKS_TTL_MS;
+    const jwksStaleMaxAgeMs = Math.max(jwksTtlMs, options.jwksStaleMaxAgeMs ?? DEFAULT_JWKS_STALE_MAX_AGE_MS);
     this.#jwksCache = new BoundedTtlCache({
-      max: options.jwksMax ?? DEFAULT_JWKS_MAX,
-      defaultTtlMs: options.jwksTtlMs ?? DEFAULT_JWKS_TTL_MS,
+      max: jwksMax,
+      defaultTtlMs: jwksTtlMs,
+    });
+    this.#staleJwksCache = new BoundedTtlCache({
+      max: jwksMax,
+      defaultTtlMs: jwksStaleMaxAgeMs,
     });
     this.#userStatusCache = new BoundedTtlCache({
       max: options.userStatusMax ?? DEFAULT_USER_STATUS_MAX,
@@ -212,7 +222,16 @@ export class LocalJwksVerifier {
     const certsUrl = `${input.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(input.realm)}/protocol/openid-connect/certs`;
     let cached = this.#jwksCache.get(jwksKey, input.now);
     if (!cached) {
-      cached = await this.#loadJwks(jwksKey, certsUrl, input.fetch, input.now);
+      const loaded = await this.#attemptLoadJwks(jwksKey, certsUrl, input.fetch, input.now);
+      if ("value" in loaded) {
+        cached = loaded.value;
+      } else {
+        const stale = this.#isTransientJwksFailure(loaded.error)
+          ? this.#staleJwksCache.get(jwksKey, input.now)
+          : undefined;
+        if (!stale) throw loaded.error;
+        cached = stale;
+      }
     }
     const expectedIssuer: string | string[] = typeof input.issuer === "string" ? input.issuer : [...input.issuer];
     try {
@@ -281,9 +300,28 @@ export class LocalJwksVerifier {
 
   clear(): void {
     this.#jwksCache.clear();
+    this.#staleJwksCache.clear();
     this.#userStatusCache.clear();
     this.#nodeStatusCache.clear();
     this.#lastForcedRefresh.clear();
+  }
+
+  async #attemptLoadJwks(
+    jwksKey: string,
+    certsUrl: string,
+    fetchPort: typeof globalThis.fetch,
+    now: number,
+  ): Promise<{ readonly value: CachedJwks } | { readonly error: unknown }> {
+    try {
+      return { value: await this.#loadJwks(jwksKey, certsUrl, fetchPort, now) };
+    } catch (error) {
+      return { error };
+    }
+  }
+
+  #isTransientJwksFailure(error: unknown): boolean {
+    if (error === null || typeof error !== "object" || !("code" in error)) return false;
+    return error.code === "daemon_error" || error.code === "keycloak_jwks_unavailable";
   }
 
   async #loadJwks(
@@ -323,6 +361,7 @@ export class LocalJwksVerifier {
         fetchedAt: now,
       };
       this.#jwksCache.set(jwksKey, cached, { now });
+      this.#staleJwksCache.set(jwksKey, cached, { now });
       return cached;
     })();
     this.#inFlightJwks.set(jwksKey, promise);

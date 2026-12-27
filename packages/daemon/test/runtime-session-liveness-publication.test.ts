@@ -13,6 +13,8 @@ import {
   createActiveRuntime,
   disposeActiveRuntimeObservations,
 } from "../src/daemon-host/runtime-spawn-active.ts";
+import { scheduleRuntimeLiveness } from "../src/daemon-host/runtime-spawner-active-queries.ts";
+import { fatalCellError } from "../src/daemon-host/repo-cell-errors.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import type { ActiveRuntime, RuntimeProcessObservation } from "../src/daemon-host/runtime-spawn-types.ts";
 import { tasklessSettlementRuntime } from "./runtime-spawn-settlement.fixtures.ts";
@@ -286,4 +288,136 @@ test("new progress after a confirmed unknown process is durable within the same 
     ["live", "unknown", "live"],
   );
   assert.equal(new Set(fixture.events.map(({ opId }) => opId)).size, 3);
+});
+
+test("streaming output, stderr, exit flush, and startup liveness stay off the exclusive write queue when runSettlement is provided", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "runtime-off-queue-observations-"));
+  const worker = Object.assign(new EventEmitter(), {
+    unref: () => undefined,
+    postMessage: (message: { readonly kind?: string; readonly id?: number }) => {
+      if (message.kind === "close") queueMicrotask(() => worker.emit("message", { kind: "closed", id: message.id }));
+      else if (message.kind === "shutdown") queueMicrotask(() => worker.emit("exit", 0));
+    },
+    terminate: async () => 1,
+  });
+  t.mock.method(workerThreads, "Worker", function FakeWorker() {
+    return worker;
+  } as never);
+  syncBuiltinESMExports();
+  const base = tasklessSettlementRuntime(root, null);
+  let observeOutput: ((chunk: string) => void | Promise<void>) | undefined;
+  let observeError: ((chunk: string) => void | Promise<void>) | undefined;
+  let observeExit: ((code: number | null) => void) | undefined;
+  const process = {
+    pid: 42_424,
+    onOutput: (listener: (chunk: string) => void | Promise<void>) => {
+      observeOutput = listener;
+    },
+    onErrorOutput: (listener: (chunk: string) => void | Promise<void>) => {
+      observeError = listener;
+    },
+    onExit: (listener: (code: number | null) => void) => {
+      observeExit = listener;
+    },
+    terminate: () => undefined,
+  };
+  const runtime = createActiveRuntime({
+    ...base,
+    lastProgressAtMs: startAt,
+    lastRealProgressAtMs: startAt,
+    lastCanonicalActivityAtMs: startAt,
+    process,
+  } as never) as ActiveRuntime;
+  let exclusiveScheduleCalls = 0;
+  let settlementCalls = 0;
+  const order: string[] = [];
+  const firstChunkGate = Promise.withResolvers<void>();
+  const settlementTasks: Promise<void>[] = [];
+  let publishedExit = false;
+  const context = {
+    input: {
+      rootDir: root,
+      now: () => new Date(startAt).toISOString(),
+      schedule: () => {
+        exclusiveScheduleCalls += 1;
+      },
+      runSettlement: (work: () => void | Promise<void>) => {
+        settlementCalls += 1;
+        settlementTasks.push(Promise.resolve().then(work));
+      },
+    },
+    processes: new Map([[runtime.runtimeSessionId, runtime]]),
+    exiting: new Set<string>(),
+    consumeChunk: async (_active: ActiveRuntime, chunk: string, flush: boolean) => {
+      if (chunk === "chunk-1") await firstChunkGate.promise;
+      order.push(flush ? "flush" : chunk);
+    },
+    captureErrorOutput: (_active: ActiveRuntime, chunk: string) => {
+      order.push(`err:${chunk}`);
+    },
+    publishRuntimeEvent: async (type: string, payload: Record<string, unknown>) => {
+      order.push(`event:${type}:${String(payload.liveness)}`);
+      return {};
+    },
+    publishExit: async () => {
+      publishedExit = true;
+      order.push("publishExit");
+    },
+  } as unknown as RuntimeSpawnerContext;
+  t.after(async () => {
+    await disposeActiveRuntimeObservations(runtime);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    removeTempRepository(root);
+  });
+
+  attachActiveRuntime(context, runtime);
+  scheduleRuntimeLiveness(
+    context.input,
+    process,
+    runtime.runtimeSessionId,
+    runtime.binding,
+    runtime.binding,
+    context.publishRuntimeEvent,
+  );
+  const p1 = observeOutput!("chunk-1");
+  const p2 = observeOutput!("chunk-2");
+  const p3 = observeError!("warn-1");
+  observeExit!(0);
+  firstChunkGate.resolve();
+  await Promise.all([p1, p2, p3]);
+  await Promise.all(settlementTasks);
+  // Exit schedules final flush + publishExit asynchronously after monitor close resolves.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await Promise.all(settlementTasks);
+
+  assert.equal(
+    exclusiveScheduleCalls,
+    0,
+    "streaming output, stderr, exit flush, and startup liveness must not occupy the exclusive repo write queue",
+  );
+  assert.ok(settlementCalls >= 2);
+  assert.equal(publishedExit, true);
+  assert.equal(
+    order.indexOf("chunk-1") < order.indexOf("chunk-2"),
+    true,
+    `expected chunk-1 before chunk-2: ${JSON.stringify(order)}`,
+  );
+  assert.equal(
+    order.indexOf("chunk-2") < order.indexOf("err:warn-1"),
+    true,
+    `expected chunk-2 before err:warn-1: ${JSON.stringify(order)}`,
+  );
+  assert.equal(
+    order.indexOf("err:warn-1") < order.indexOf("flush"),
+    true,
+    `expected err:warn-1 before flush: ${JSON.stringify(order)}`,
+  );
+  assert.equal(order.includes("event:runtime_session_liveness_changed:live"), true);
+});
+
+test("fatalCellError treats AbortError cancellation as non-fatal so aborted requests do not latch RepoCell unavailable", () => {
+  assert.equal(fatalCellError(new DOMException("This operation was aborted", "AbortError")), false);
+  assert.equal(fatalCellError(Object.assign(new Error("aborted"), { name: "AbortError" })), false);
+  assert.equal(fatalCellError(new Error("unexpected corruption")), true);
 });
