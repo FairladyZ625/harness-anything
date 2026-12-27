@@ -1650,8 +1650,16 @@ export class KeycloakPolicyAdapter
           return outcome.response;
         }
         const { error } = outcome,
-          code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
-        if (attempt >= retryBackoffMs.length || code !== "daemon_error" || init.signal?.aborted) throw error;
+          candidate =
+            typeof error === "object" && error !== null
+              ? (error as { readonly code?: unknown; readonly cause?: unknown })
+              : null,
+          cause =
+            typeof candidate?.cause === "object" && candidate.cause !== null
+              ? (candidate.cause as { readonly name?: unknown; readonly code?: unknown })
+              : null,
+          aborted = init.signal?.aborted === true || cause?.name === "AbortError" || cause?.code === "ABORT_ERR";
+        if (attempt >= retryBackoffMs.length || candidate?.code !== "daemon_error" || aborted) throw error;
         await waitRetryDelay(retryBackoffMs[attempt]!);
       }
       return await send(accessToken);

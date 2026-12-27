@@ -448,7 +448,7 @@ export const identityAdminNotFoundPolicy = {
     },
     {
       candidateId:
-        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.sendWithRetry:5df68952d4534bed5700c6212b244f8f",
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.sendWithRetry:c0ba489532a3c90838d19a051d6a3496",
       route: "policy-adapter-warming-retry-transport",
     },
     {

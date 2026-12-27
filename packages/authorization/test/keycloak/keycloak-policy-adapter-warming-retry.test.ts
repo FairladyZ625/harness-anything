@@ -13,7 +13,10 @@ test("KeycloakPolicyAdapter retries idempotent lookup and policy evaluation on t
     }
     if (url.includes("/users?q=")) {
       userCalls += 1;
-      if (userCalls === 1) throw new DOMException("The operation was aborted", "AbortError");
+      if (userCalls === 1) {
+        const cause = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:62413"), { code: "ECONNREFUSED" });
+        throw Object.assign(new TypeError("fetch failed"), { cause });
+      }
       return new Response(JSON.stringify([{ id: "user-uuid", username: "zeyu" }]), { status: 200 });
     }
     if (url.includes("/authz/resource-server/resource")) {
@@ -42,11 +45,29 @@ test("KeycloakPolicyAdapter retries idempotent lookup and policy evaluation on t
     resource: { kind: "repository", repoId: "lab-next" },
   });
   assert.equal(decision.outcome, "allowed");
-  assert.equal(userCalls, 2, "GET /users must retry once after transient AbortError");
+  assert.equal(userCalls, 2, "GET /users must retry once after transient ECONNREFUSED");
   assert.equal(evalCalls, 2, "POST policy/evaluate must retry once after HTTP 502");
 });
 
-test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, HTTP 503, TLS certificate errors, and non-idempotent writes without retrying", async () => {
+test("KeycloakPolicyAdapter fails closed immediately on HTTP 403, HTTP 503, AbortError timeouts, TLS certificate errors, and non-idempotent writes without retrying", async () => {
+  let abortCalls = 0;
+  const abortAdapter = new KeycloakPolicyAdapter(
+    {
+      url: "http://127.0.0.1:62413",
+      realm: "harness",
+      resourceServerClientId: "harness-center",
+    },
+    async () => {
+      abortCalls += 1;
+      throw new DOMException("The operation was aborted", "AbortError");
+    },
+  );
+  await assert.rejects(
+    abortAdapter.findUserId("admin-token", "person_zeyu"),
+    (error: unknown) => (error as { code?: unknown })?.code === "daemon_error",
+  );
+  assert.equal(abortCalls, 1, "AbortError (including the 10s write-queue timeout) must never retry");
+
   let tlsCalls = 0;
   const tlsFailFetch: typeof fetch = async () => {
     tlsCalls += 1;
