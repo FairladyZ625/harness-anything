@@ -174,3 +174,118 @@ test("parseWindowsNetstatListeners extracts IPv4/IPv6 listening PIDs across Wind
   assert.deepEqual([...parsed.get(9000)!], [5678]);
   assert.deepEqual([...parsed.get(9999)!], []);
 });
+
+test("macOS orphan inspection skips lsof for unoccupied loopback ports and wraps lsof timeouts cleanly", async (t) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "ha-kc-darwin-orphan-"))),
+    java = path.join(root, "runtime", "java", "bin", "java"),
+    keycloakHome = path.join(root, "runtime", "keycloak");
+  t.after(() => removeTempRepository(root));
+  mkdirSync(path.dirname(java), { recursive: true });
+  mkdirSync(keycloakHome, { recursive: true });
+  writeFileSync(java, "fixture");
+
+  // 1. Free loopback port must not invoke lsof at all.
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const freePort = (probe.address() as { readonly port: number }).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+  const calls: string[] = [];
+  const freeHost: ManagedRbacHost = {
+    runProcessText: () => "",
+    runProcessTextAsync: async () => "",
+    runProcessExitAsync: async (command, args) => {
+      calls.push(`${command} ${args.join(" ")}`);
+      return { exitCode: 1, stdout: "", stderr: "" };
+    },
+    validateCertificateNames: () => undefined,
+    mapListenerBindError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+  };
+  await stopManagedKeycloakOrphan({
+    host: freeHost,
+    root,
+    java,
+    keycloakHome,
+    ports: [freePort],
+    platform: "darwin",
+  });
+  assert.deepEqual(calls, [], "unoccupied loopback port must skip full-system lsof scan on macOS");
+
+  // 2. Occupied loopback port invokes lsof with 15s timeout and wraps SIGTERM/timeout into rbac_process_inspection_failed.
+  const occupied = createServer();
+  await new Promise<void>((resolve) => occupied.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => occupied.close(() => resolve())));
+  const occupiedPort = (occupied.address() as { readonly port: number }).port;
+  let observedTimeoutMs: number | undefined;
+  const timeoutHost: ManagedRbacHost = {
+    runProcessText: () => "",
+    runProcessTextAsync: async () => "",
+    runProcessExitAsync: async (command, args, _cwd, _env, _input, _signal, options) => {
+      observedTimeoutMs = options?.timeoutMs;
+      throw Object.assign(new Error(`Command failed: ${command} ${args.join(" ")}`), {
+        code: null,
+        killed: true,
+        signal: "SIGTERM",
+      });
+    },
+    validateCertificateNames: () => undefined,
+    mapListenerBindError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+  };
+  await assert.rejects(
+    stopManagedKeycloakOrphan({
+      host: timeoutHost,
+      root,
+      java,
+      keycloakHome,
+      ports: [occupiedPort],
+      platform: "darwin",
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as { code?: unknown }).code, "rbac_process_inspection_failed");
+      assert.doesNotMatch(error.message, /Command failed: lsof/u);
+      return true;
+    },
+  );
+  assert.equal(observedTimeoutMs, 15_000, "macOS lsof inspection must use 15s timeout under load");
+
+  // 3. Listener PID inspection (lsof -p <pid>) timeout also wraps into rbac_process_inspection_failed with 15s timeout.
+  const processInspectTimeouts: (number | undefined)[] = [];
+  const pidTimeoutHost: ManagedRbacHost = {
+    runProcessText: () => "",
+    runProcessTextAsync: async () => "",
+    runProcessExitAsync: async (command, args, _cwd, _env, _input, _signal, options) => {
+      if (command === "lsof" && args.includes("-sTCP:LISTEN")) {
+        return { exitCode: 0, stdout: "4242\n", stderr: "" };
+      }
+      processInspectTimeouts.push(options?.timeoutMs);
+      throw Object.assign(new Error(`Command failed: ${command} ${args.join(" ")}`), {
+        code: null,
+        killed: true,
+        signal: "SIGTERM",
+      });
+    },
+    validateCertificateNames: () => undefined,
+    mapListenerBindError: (error: unknown) => (error instanceof Error ? error : new Error(String(error))),
+  };
+  await assert.rejects(
+    stopManagedKeycloakOrphan({
+      host: pidTimeoutHost,
+      root,
+      java,
+      keycloakHome,
+      ports: [occupiedPort],
+      platform: "darwin",
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as { code?: unknown }).code, "rbac_process_inspection_failed");
+      assert.doesNotMatch(error.message, /Command failed: lsof/u);
+      return true;
+    },
+  );
+  assert.ok(
+    processInspectTimeouts.length > 0 && processInspectTimeouts.every((timeout) => timeout === 15_000),
+    "macOS listener PID inspection must use 15s timeout",
+  );
+});

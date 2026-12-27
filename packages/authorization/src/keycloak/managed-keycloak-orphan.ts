@@ -1,11 +1,31 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, readlinkSync } from "node:fs";
+import { createServer } from "node:net";
 import path from "node:path";
 import { managedIdentityPolicy } from "@harness-anything/kernel/internal/domain/managed-identity-policy.ts";
 import type { ManagedRbacHost } from "./managed-host.ts";
 import { minimalWindowsPowerShellEnv } from "./windows-restricted-launch.ts";
 
-/** Windows PowerShell CIM/NetTCPIP cold start regularly exceeds 5s under concurrent JVM/PostgreSQL load. */
+/** Windows PowerShell CIM/NetTCPIP and macOS full-table lsof scans regularly exceed 5s under concurrent load. */
 const windowsInspectionTimeoutMs = managedIdentityPolicy.defaultValue.timeoutMs * 3;
+const darwinInspectionTimeoutMs = managedIdentityPolicy.defaultValue.timeoutMs * 3;
+
+function processInspectionError(message: string, cause?: unknown): Error {
+  const error = new Error(message, cause === undefined ? undefined : { cause }) as Error & { code: string };
+  error.code = "rbac_process_inspection_failed";
+  return error;
+}
+
+/** Fast loopback probe on macOS: an unoccupied port needs no full-system lsof FD table scan. */
+async function isLoopbackPortFree(port: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const server = createServer();
+    server.unref();
+    server.once("error", () => resolve(false));
+    server.listen({ host: "127.0.0.1", port, exclusive: true }, () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
 
 export async function stopManagedKeycloakOrphan(input: {
   readonly host: ManagedRbacHost;
@@ -67,26 +87,33 @@ async function findListenerProcesses(input: {
   const byPort = new Map<number, Set<number>>(),
     unresolvedPorts = new Set<number>();
   for (const port of input.ports) {
-    const result =
-      input.platform === "darwin"
-        ? await input.host.runProcessExitAsync(
-            "lsof",
-            ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            { timeoutMs: managedIdentityPolicy.defaultValue.timeoutMs },
-          )
-        : null;
-    if (!result)
-      throw Object.assign(new Error(`Cannot inspect managed Keycloak listeners on ${input.platform}.`), {
-        code: "rbac_process_inspection_failed",
-      });
+    if (input.platform === "darwin" && (await isLoopbackPortFree(port))) {
+      byPort.set(port, new Set());
+      continue;
+    }
+    let result: Awaited<ReturnType<ManagedRbacHost["runProcessExitAsync"]>> | null;
+    try {
+      result =
+        input.platform === "darwin"
+          ? await input.host.runProcessExitAsync(
+              "lsof",
+              ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"],
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              { timeoutMs: darwinInspectionTimeoutMs },
+            )
+          : null;
+    } catch (error) {
+      throw processInspectionError(
+        `Could not inspect listeners on Keycloak port ${port} (listener inspection timed out or failed).`,
+        error,
+      );
+    }
+    if (!result) throw processInspectionError(`Cannot inspect managed Keycloak listeners on ${input.platform}.`);
     if (result.exitCode !== 0 && result.exitCode !== 1)
-      throw Object.assign(new Error(`Could not inspect listeners on Keycloak port ${port}.`), {
-        code: "rbac_process_inspection_failed",
-      });
+      throw processInspectionError(`Could not inspect listeners on Keycloak port ${port}.`);
     byPort.set(port, parsePidLines(result.stdout));
   }
   return { byPort, unresolvedPorts };
@@ -234,35 +261,45 @@ async function matchesManagedKeycloakProcess(
     );
   }
   if (input.platform === "darwin") {
-    const [image, directory, commandLine] = await Promise.all([
-      input.host.runProcessExitAsync(
-        "lsof",
-        ["-nP", "-a", "-p", String(pid), "-d", "txt", "-Fn"],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { timeoutMs: managedIdentityPolicy.defaultValue.timeoutMs },
-      ),
-      input.host.runProcessExitAsync(
-        "lsof",
-        ["-nP", "-a", "-p", String(pid), "-d", "cwd", "-Fn"],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { timeoutMs: managedIdentityPolicy.defaultValue.timeoutMs },
-      ),
-      input.host.runProcessExitAsync(
-        "ps",
-        ["-p", String(pid), "-o", "command="],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { timeoutMs: managedIdentityPolicy.defaultValue.timeoutMs },
-      ),
-    ]);
+    let image: Awaited<ReturnType<ManagedRbacHost["runProcessExitAsync"]>>,
+      directory: Awaited<ReturnType<ManagedRbacHost["runProcessExitAsync"]>>,
+      commandLine: Awaited<ReturnType<ManagedRbacHost["runProcessExitAsync"]>>;
+    try {
+      [image, directory, commandLine] = await Promise.all([
+        input.host.runProcessExitAsync(
+          "lsof",
+          ["-nP", "-a", "-p", String(pid), "-d", "txt", "-Fn"],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { timeoutMs: darwinInspectionTimeoutMs },
+        ),
+        input.host.runProcessExitAsync(
+          "lsof",
+          ["-nP", "-a", "-p", String(pid), "-d", "cwd", "-Fn"],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { timeoutMs: darwinInspectionTimeoutMs },
+        ),
+        input.host.runProcessExitAsync(
+          "ps",
+          ["-p", String(pid), "-o", "command="],
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { timeoutMs: darwinInspectionTimeoutMs },
+        ),
+      ]);
+    } catch (error) {
+      throw processInspectionError(
+        `Could not inspect listener process ${pid} for managed Keycloak (process inspection timed out or failed).`,
+        error,
+      );
+    }
     return (
       image.exitCode === 0 &&
       image.stdout.split(/\r?\n/u).includes(`n${java}`) &&

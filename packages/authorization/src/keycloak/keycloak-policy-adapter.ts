@@ -1,3 +1,4 @@
+import { consumeKnownError } from "@harness-anything/kernel";
 import { keycloakTlsFailure } from "./keycloak-tls-error.ts";
 import type * as AuthorizationReceipt from "@harness-anything/kernel/internal/domain/receipt-frame.ts";
 import {
@@ -1616,6 +1617,9 @@ export class KeycloakPolicyAdapter
     init: RequestInit = {},
     allowNotFound: boolean = identityAdminNotFoundPolicy.defaultValue.allowNotFoundByDefault,
   ): Promise<Response> {
+    const method = (init.method ?? "GET").toUpperCase(),
+      retryable = method === "GET" || (method === "POST" && path.endsWith("/authz/resource-server/policy/evaluate")),
+      retryBackoffMs = retryable ? KEYCLOAK_WARMING_RETRY_BACKOFF_MS : [];
     const send = (accessToken: string) =>
       this.#fetch(this.#adminUrl(path), {
         ...init,
@@ -1628,11 +1632,33 @@ export class KeycloakPolicyAdapter
           })
         );
       });
-    let response = await send(this.#refreshedAdminAccessToken ?? token);
+    const sendWithRetry = async (accessToken: string): Promise<Response> => {
+      for (let attempt = 0; attempt <= retryBackoffMs.length; attempt += 1) {
+        try {
+          const response = await send(accessToken);
+          if (
+            attempt < retryBackoffMs.length &&
+            (response.status === 502 || response.status === 503 || response.status === 504)
+          ) {
+            await response.body?.cancel().catch(consumeKnownError);
+            await waitRetryDelay(retryBackoffMs[attempt]!);
+            continue;
+          }
+          return response;
+        } catch (error) {
+          const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+          if (attempt >= retryBackoffMs.length || code !== "daemon_error" || init.signal?.aborted) throw error;
+          consumeKnownError(error);
+          await waitRetryDelay(retryBackoffMs[attempt]!);
+        }
+      }
+      return await send(accessToken);
+    };
+    let response = await sendWithRetry(this.#refreshedAdminAccessToken ?? token);
     // dec_B0B79908FE04BBA7766035765B/CH3: at most one refresh per evaluation, even across lookups.
     if (response.status === 401 && this.#refreshAdminAccessToken && this.#refreshedAdminAccessToken === undefined) {
       this.#refreshedAdminAccessToken = await this.#refreshAdminAccessToken(token);
-      response = await send(this.#refreshedAdminAccessToken);
+      response = await sendWithRetry(this.#refreshedAdminAccessToken);
     }
     if (
       !response.ok &&
@@ -1653,6 +1679,15 @@ export class KeycloakPolicyAdapter
   #realmUrl(path: string): string {
     return `${this.#config.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(this.#config.realm)}${path}`;
   }
+}
+
+const KEYCLOAK_WARMING_RETRY_BACKOFF_MS = [150, 350] as const;
+
+function waitRetryDelay(delayMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, delayMs);
+    timer.unref?.();
+  });
 }
 
 function staleIdentifierResponse(error: unknown): boolean {
