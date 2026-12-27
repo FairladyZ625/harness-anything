@@ -1084,7 +1084,7 @@ export async function openRepoWriterCell(
 
   const apiContext = {
     canHibernate: () => {
-      if (restoringRuntimes || !runtimeSpawner.isIdle()) return false;
+      if (restoringRuntimes || backgroundWork.size > 0 || !runtimeSpawner.isIdle()) return false;
       // The active index includes a fallback waiting for its next attempt, with no live process.
       // Existence needs one indexed row, not a scan of historical sessions/tasks.
       const active = projection.readDispatchLifecycle({

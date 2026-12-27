@@ -443,8 +443,6 @@ export async function openWriterSupervisor(
           new Worker(writerWorkerUrl(import.meta.url, input.storage), workerOptions),
         "repo-writer",
       );
-      if (candidate instanceof Worker)
-        (options.connectHost ?? connectRepoWriterHost)(candidate, workerOptions.workerData);
       let settled = false,
         lastAttachProgress: RepoCellAttachProgress | null = null;
       let readyWatchdog: ReturnType<typeof setTimeout>,
@@ -478,7 +476,20 @@ export async function openWriterSupervisor(
       armReadyWatchdog();
       worker = candidate;
       candidate.on("message", (message: unknown) => {
-        if (worker !== candidate) return;
+        if (worker !== candidate) {
+          // A retired or superseded worker can still have a synchronous capability call in flight
+          // on a shared orchestration shard; wake its SharedArrayBuffer immediately so the shard
+          // thread never freezes in Atomics.wait.
+          if (isCapabilityCall(message) && message.sync) {
+            const disconnected = new Error("RepoWriterCell is disconnected") as Error & { code: string };
+            disconnected.code = "daemon_closed";
+            respondCapability(candidate, message, {
+              outcome: "error",
+              error: serializeWriterError(disconnected),
+            });
+          }
+          return;
+        }
         if (isReceipt(message)) {
           const operation = pending.get(message.requestId);
           if (!operation) return;
@@ -623,9 +634,16 @@ export async function openWriterSupervisor(
             }, delay);
             timer.unref?.();
           });
+          // Observe background restart rejections so a ready timeout never crashes the daemon via
+          // UnhandledPromiseRejection when no caller is currently awaiting `ready`.
+          void Promise.allSettled([ready]);
         }
         writes.workerExited(error);
       });
+      // Connect after message/error/exit listeners are attached so synchronous startup progress
+      // (such as initial attach-progress(opening)) is never dropped before listener registration.
+      if (candidate instanceof Worker)
+        (options.connectHost ?? connectRepoWriterHost)(candidate, workerOptions.workerData);
     });
   }
 
@@ -645,7 +663,8 @@ export async function openWriterSupervisor(
           new Error(`Writer control ${command} did not acknowledge within ${WRITER_READY_WATCHDOG_MS}ms`),
           { code: "writer_control_timeout" },
         );
-        status = { ...status, state: "unavailable", lastError: error.message, causeClass: "infrastructure" };
+        if (command !== "hibernate")
+          status = { ...status, state: "unavailable", lastError: error.message, causeClass: "infrastructure" };
         reject(error);
       }, WRITER_READY_WATCHDOG_MS);
       watchdog.unref?.();
@@ -685,21 +704,28 @@ export async function openWriterSupervisor(
           if (worker === active) worker = null;
         }
       })()
-        .catch((error: unknown) => {
-          // A failed close may have already released cell resources; never retry it as an idle veto.
+        .catch(async (error: unknown) => {
+          // A hibernate timeout or failed close must never permanently latch `ready` rejected or
+          // reuse a partially closed cell; force-terminate the worker so the next acquireWriter()
+          // cold-starts cleanly while preserving the host's readable attached cut.
+          console.error("[writer-hibernate]", error);
+          expectedExits.add(active);
+          await active.terminate().catch((termError: unknown) => console.error("[writer-termination]", termError));
+          if (worker === active) worker = null;
           status = {
             ...status,
-            state: "unavailable",
+            state: closed ? "closed" : "attached",
+            queueDepth: 0,
             lastError: error instanceof Error ? error.message : String(error),
-            causeClass: "infrastructure",
+            causeClass: null,
           };
-          throw error;
+          publishMetricsStatus();
         })
         .finally(() => {
           retiring = false;
           armIdle();
         });
-      // Observe background rejection; admission still receives the original rejected barrier.
+      // Observe background settlement; admission still waits on this retirement barrier.
       void Promise.allSettled([ready]);
     }, WRITER_IDLE_TIMEOUT_MS);
     idleTimer.unref?.();

@@ -145,20 +145,24 @@ test("close during idle drain rejects waiting writes without starting a successo
   assert.equal(created.length, 1);
 });
 
-test("a missing idle drain acknowledgement fails closed with a bounded control error", async (t) => {
+test("a missing idle drain acknowledgement force-terminates the wedged worker and recovers cleanly", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const writer = new Writer();
-  writer.hibernate = "hold";
-  const { supervisor, created } = await open(writer);
+  const old = new Writer(),
+    next = new Writer();
+  old.hibernate = "hold";
+  const { supervisor, created } = await open(old, [next]);
   t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
-  const request = assert.rejects(supervisor.request("run", "blocked"), { code: "writer_control_timeout" });
+  const request = supervisor.request("run", "recovered");
   t.mock.timers.tick(WRITER_READY_WATCHDOG_MS);
-  await request;
-  assert.equal(created.length, 1);
-  assert.equal(writer.writes.length, 0);
-  assert.equal(supervisor.status().state, "unavailable");
-  await assert.rejects(supervisor.close(), { code: "writer_control_timeout" });
-  assert.equal(writer.terminated, 1);
+  assert.equal(await request, "recovered");
+  assert.equal(old.terminated, 1, "wedged writer must be force-terminated on hibernate timeout");
+  assert.equal(old.writes.length, 0, "wedged writer must never receive writes after hibernate timeout");
+  assert.equal(created.length, 2, "next write must cold-start a fresh replacement worker");
+  assert.equal(next.writes.length, 1);
+  assert.equal(supervisor.status().state, "attached");
+  assert.equal(supervisor.status().queueDepth, 0);
+  await supervisor.close();
+  assert.equal(next.terminated, 1);
 });
 
 test("replacement generations increase even when the wall clock steps backwards", async (t) => {
@@ -214,28 +218,33 @@ test("waking a parked isolate retains the attached repository cut while startup 
   await supervisor.close();
 });
 
-test("a failed idle drain preserves its error and cannot re-admit work on a closed cell", async (t) => {
+test("a failed idle drain force-terminates the old worker and cold-starts cleanly on next write", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const writer = new Writer();
-  writer.hibernate = "hold";
-  const { supervisor, created } = await open(writer);
+  const old = new Writer(),
+    next = new Writer();
+  old.hibernate = "hold";
+  const { supervisor, created } = await open(old, [next]);
   t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS);
-  writer.emit("message", {
+  old.emit("message", {
     schema: "harness-repo-writer-receipt/v1",
-    requestId: writer.controls[0]!.requestId,
+    requestId: old.controls[0]!.requestId,
     outcome: "error",
     error: { name: "Error", message: "drain failed after close", code: "writer_drain_failed" },
   });
   await turn();
-  assert.equal(supervisor.status().state, "unavailable");
+  assert.equal(old.terminated, 1, "partially closed worker must be terminated instead of reused");
+  assert.equal(supervisor.status().state, "attached");
+  assert.equal(supervisor.status().queueDepth, 0);
+  assert.match(supervisor.status().lastError ?? "", /drain failed after close/u);
   t.mock.timers.tick(WRITER_IDLE_TIMEOUT_MS * 2);
   await turn();
-  assert.equal(writer.controls.length, 1, "a partially closed cell cannot become an idle veto and heal admission");
-  await assert.rejects(supervisor.request("run", "blocked"), { code: "writer_drain_failed" });
-  assert.equal(writer.writes.length, 0);
-  assert.equal(created.length, 1);
-  await assert.rejects(supervisor.close(), { code: "writer_drain_failed" });
-  assert.equal(writer.terminated, 1);
+  assert.equal(old.controls.length, 1, "a terminated worker cannot be re-probed for idle retirement");
+  assert.equal(await supervisor.request("run", "fresh"), "fresh");
+  assert.equal(old.writes.length, 0, "work must never re-admit onto the failed worker");
+  assert.equal(created.length, 2);
+  assert.equal(next.writes.length, 1);
+  await supervisor.close();
+  assert.equal(next.terminated, 1);
 });
 
 test("hasBuiltinExecutor probe on a hibernated writer returns false without waking a new worker", async (t) => {

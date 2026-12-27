@@ -8,6 +8,7 @@ import {
   type AuthorizationProvider,
   type RuntimeExecutionPrincipal,
 } from "@harness-anything/kernel";
+import { writerLifecyclePolicy } from "@harness-anything/kernel/internal/domain/writer-lifecycle-policy.ts";
 import { fleetBaseBackupTrace, withProjectionSqlHeartbeat, withStorageWriteRequest } from "@harness-anything/storage";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import { openRepoWriterCell } from "./repo-cell-open.ts";
@@ -56,6 +57,12 @@ const NON_LEDGER_WRITER_METHODS = new Set<RepoWriterRequestV1["method"]>([
   "pruneReplicationLog",
   "fleetBackup",
 ]);
+
+function writerCodedError(message: string, code: string): Error {
+  const error = new Error(message) as Error & { code: string };
+  error.code = code;
+  return error;
+}
 
 /** Select the authoritative post-write cut without adding keys to closed JSON receipts. */
 export function pickWriterReceiptCut(
@@ -819,20 +826,33 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     }
 
     function syncCapability<T>(capability: RepoWriterCapabilityCallV1["capability"], payload: unknown): T {
-      syncState ??= new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2);
+      syncState ??= bootstrap.syncState ?? new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 3);
       syncBytes ??= new SharedArrayBuffer(1024 * 1024);
       const view = new Int32Array(syncState),
-        call: RepoWriterCapabilityCallV1 = {
-          schema: "harness-repo-writer-capability-call/v1",
-          callId: randomUUID(),
-          capability,
-          payload,
-          sync: { state: syncState, bytes: syncBytes },
-        };
+        hasHostLiveness = bootstrap.syncState !== undefined;
+      if (hasHostLiveness && Atomics.load(view, 2) === 0)
+        throw writerCodedError("RepoWriterCell is disconnected", "daemon_closed");
+      const call: RepoWriterCapabilityCallV1 = {
+        schema: "harness-repo-writer-capability-call/v1",
+        callId: randomUUID(),
+        capability,
+        payload,
+        sync: { state: syncState, bytes: syncBytes },
+      };
       Atomics.store(view, 0, 0);
       Atomics.store(view, 1, 0);
+      if (hasHostLiveness && Atomics.load(view, 2) === 0)
+        throw writerCodedError("RepoWriterCell is disconnected", "daemon_closed");
       parentPort!.postMessage(call);
-      while (Atomics.load(view, 0) === 0) Atomics.wait(view, 0, 0);
+      Atomics.wait(view, 0, 0, writerLifecyclePolicy.defaultValue.idleTimeoutMs);
+      const status = Atomics.load(view, 0);
+      if (status === -1 || (status === 0 && hasHostLiveness && Atomics.load(view, 2) === 0))
+        throw writerCodedError("RepoWriterCell is disconnected", "daemon_closed");
+      if (status === 0)
+        throw writerCodedError(
+          `Synchronous writer capability ${capability} timed out after ${writerLifecyclePolicy.defaultValue.idleTimeoutMs}ms`,
+          "writer_capability_timeout",
+        );
       const length = Atomics.load(view, 1),
         decoded = JSON.parse(
           new TextDecoder().decode(new Uint8Array(syncBytes, 0, length)),
