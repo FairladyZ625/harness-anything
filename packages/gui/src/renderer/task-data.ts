@@ -225,6 +225,16 @@ function compareTaskId(left: string, right: string): number {
   return left > right ? 1 : 0;
 }
 
+/**
+ * 首屏还没有任何切面时,重试期间的失败原因。react-query 只在重试用尽后才给出 `error`,
+ * 期间界面会一直停在「正在读取」;有切面后以 `error` 为准,不拿一次抖动盖掉已读到的数据。
+ */
+export function firstReadFailure(
+  query: Pick<UseQueryResult<unknown, Error>, "data" | "failureReason">,
+): Error | undefined {
+  return query.data === undefined ? (query.failureReason ?? undefined) : undefined;
+}
+
 export function useTasksQuery(repoId: string | null) {
   const queryClient = useQueryClient(),
     selectedRepoId = repoId ?? "unselected",
