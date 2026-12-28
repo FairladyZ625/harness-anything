@@ -704,7 +704,6 @@ function observeDispatchProcess(
 ): RuntimeProcess {
   const stream = dispatchStreamPath(rootDir, dispatchId),
     runtimeSessionId = readDispatchStreamHeader(rootDir, dispatchId)?.runtimeSessionId;
-  const outputs: Array<{ readonly chunk: string; readonly persisted: boolean }> = [];
   const errors: string[] = [];
   const steerOutcomes: RuntimeSteerOutcome[] = [];
   const decoder = new StringDecoder("utf8");
@@ -884,9 +883,15 @@ function observeDispatchProcess(
   queueMicrotask(drain);
   return {
     pid,
+    drainOutput: () => {
+      let previous: number;
+      do {
+        previous = offset;
+        drain();
+      } while (offset > previous && !exited && !released);
+    },
     onOutput: (listener) => {
       outputListener = listener;
-      for (const value of outputs.splice(0)) listener(value.chunk, value.persisted);
       for (const line of evidence.snapshot()) {
         listener(line, true);
         evidence.ack();

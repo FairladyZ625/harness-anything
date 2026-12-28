@@ -884,7 +884,10 @@ export async function readFleetOperationalClient(
       ? AbortSignal.any([options.signal, options.connectionSignal])
       : (options.signal ?? options.connectionSignal);
   signal?.throwIfAborted();
-  const session = await openPeer({ ...options, ...(signal ? { signal } : {}) });
+  // Keep a parked wait off the FIFO used by the writes that settle it. Two callers
+  // can acquire the same in-flight handshake before either marks the socket busy.
+  const parked = options.method === "repo.agentRuntime.sessions.await";
+  const session = await (parked ? openDedicatedPeer : openPeer)({ ...options, ...(signal ? { signal } : {}) });
   const close = () => session.close();
   signal?.addEventListener("abort", close, { once: true });
   try {
@@ -904,7 +907,7 @@ export async function readFleetOperationalClient(
         method: options.method,
         payload: options.payload,
       },
-      options.method === "repo.agentRuntime.sessions.await" ? null : responseTimeoutMs,
+      responseTimeoutMs,
     );
     if (response.schema !== "fleet.operational.read.result/v1") throw new Error("repository read result expected");
     // The previous edge's closed dispatch decoder cannot accept nested extensions. Fleet keeps
@@ -1150,7 +1153,7 @@ export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId"
   let sequence = 0;
   let versionWarning: string | null = null;
   const messageId = () => `${prefix}_${sequence++}`,
-    next = async (responseTimeoutMs?: number | null, signal?: AbortSignal, context: FleetRequestContext = options) => {
+    next = async (responseTimeoutMs?: number, signal?: AbortSignal, context: FleetRequestContext = options) => {
       const frame = await peer.next(responseTimeoutMs, signal);
       context.onFrame?.(frame);
       if (frame.schema === "fleet.session.ready/v1") versionWarning = frame.versionWarning ?? null;
@@ -1191,23 +1194,16 @@ export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId"
       }
       return token;
     },
-    request = async (
-      frame: FleetFrameV1,
-      responseTimeoutMs?: number | null,
-      context: FleetRequestContext = options,
-    ) => {
-      const timeout = responseTimeoutMs === undefined ? (options.timeoutMs ?? 5_000) : responseTimeoutMs,
+    request = async (frame: FleetFrameV1, responseTimeoutMs?: number, context: FleetRequestContext = options) => {
+      const timeout = responseTimeoutMs ?? options.timeoutMs ?? 5_000,
         controller = new AbortController(),
         startedAt = Date.now(),
-        timer =
-          timeout === null
-            ? undefined
-            : setTimeout(() => controller.abort(new Error("Fleet response timeout")), timeout);
+        timer = setTimeout(() => controller.abort(new Error("Fleet response timeout")), timeout);
       try {
         const signal = context.signal ? AbortSignal.any([controller.signal, context.signal]) : controller.signal;
         signal.throwIfAborted();
         const token = await send(frame, signal, undefined, context),
-          remaining = () => (timeout === null ? null : Math.max(1, timeout - (Date.now() - startedAt)));
+          remaining = () => Math.max(1, timeout - (Date.now() - startedAt));
         try {
           return await next(remaining(), signal, context);
         } catch (error) {
@@ -1223,7 +1219,7 @@ export async function openDedicatedPeer(options: Omit<FleetPeerOptions, "repoId"
           return await next(remaining(), signal, context);
         }
       } finally {
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
       }
     };
   const helloInstances = helloRuntimeInstances(options.runtimeInstances);
@@ -1639,7 +1635,7 @@ function peerFor(
     waiting: Array<{
       readonly resolve: (value: FleetFrameV1) => void;
       readonly reject: (error: Error) => void;
-      readonly timer: NodeJS.Timeout | undefined;
+      readonly timer: NodeJS.Timeout;
       readonly signal?: AbortSignal;
       readonly abort?: () => void;
     }> = [],
@@ -1722,21 +1718,18 @@ function peerFor(
     settleWaiters(error);
   });
   return {
-    next: (responseTimeoutMs: number | null = timeoutMs, signal?: AbortSignal) => {
+    next: (responseTimeoutMs = timeoutMs, signal?: AbortSignal) => {
       if (queue.length) return Promise.resolve(queue.shift()!);
       if (closed) return Promise.reject(closed);
       if (signal?.aborted)
         return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error("Fleet request cancelled"));
       return new Promise<FleetFrameV1>((resolve, reject) => {
-        const timer =
-          responseTimeoutMs === null
-            ? undefined
-            : setTimeout(() => {
-                const at = waiting.findIndex((waiter) => waiter.timer === timer);
-                if (at >= 0) waiting.splice(at, 1);
-                if (abort && signal) signal.removeEventListener("abort", abort);
-                reject(new Error("Fleet response timeout"));
-              }, responseTimeoutMs);
+        const timer = setTimeout(() => {
+          const at = waiting.findIndex((waiter) => waiter.timer === timer);
+          if (at >= 0) waiting.splice(at, 1);
+          if (abort && signal) signal.removeEventListener("abort", abort);
+          reject(new Error("Fleet response timeout"));
+        }, responseTimeoutMs);
         const abortSignal = signal;
         const abort = abortSignal
           ? () => {

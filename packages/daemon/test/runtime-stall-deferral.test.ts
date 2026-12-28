@@ -6,12 +6,18 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { openDispatchStream, type DispatchStallEvidence } from "../src/daemon-host/dispatch-stream.ts";
 import {
+  appendRuntimeWorkerRecord,
+  openDispatchStream,
+  type DispatchStallEvidence,
+} from "../src/daemon-host/dispatch-stream.ts";
+import {
+  adoptNativeProcess,
   descendantProcessRows,
   liveDescendantPidsOf,
   parseWindowsProcessRows,
 } from "../src/daemon-host/runtime-spawn-process.ts";
+import { createFleetEdgeRuntimeWorkQueue } from "../src/daemon-host/fleet-edge-runtime-read.ts";
 import { attachActiveRuntime, disposeActiveRuntimeObservations } from "../src/daemon-host/runtime-spawn-active.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import type { ActiveRuntime } from "../src/daemon-host/runtime-spawn-types.ts";
@@ -194,7 +200,85 @@ test("a provider frame is not required to keep an active child command alive", a
   }
 });
 
-test("no live child process still triggers the stall at the base deadline", async () => {
+for (const exitDuring of ["edge backlog", "lifecycle read"] as const)
+  test(
+    `a queued stall check yields to durable output and process_exit during ${exitDuring}`,
+    { timeout: 10_000 },
+    async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "runtime-stall-exit-")),
+        nowMs = 2_000_000,
+        clock = installFakeClock(nowMs),
+        runtime = watchdogFixture({ rootDir, nowMs, liveChildPids: [], captured: [] }),
+        reader = adoptNativeProcess(rootDir, runtime.dispatchId, process.pid),
+        received: string[] = [],
+        settled = Promise.withResolvers<number | null>(),
+        blocked = Promise.withResolvers<void>(),
+        queue = createFleetEdgeRuntimeWorkQueue((error) => settled.reject(error));
+      const live = {
+        ...runtime,
+        process: {
+          ...reader,
+          terminateTree: async () => assert.fail("cannot kill an exited worker"),
+          liveDescendantPids: async () => ({ available: true as const, pids: [] }),
+        },
+      };
+      const base = watchdogContext(live, rootDir, [], []);
+      const event = { type: "turn.completed" };
+      const finish = () => {
+        live.stream.appendProviderEvent(event, base.input.now());
+        appendRuntimeWorkerRecord(rootDir, live.dispatchId, {
+          kind: "process_exit",
+          exitCode: 0,
+          occurredAt: base.input.now(),
+        });
+      };
+      const remote = base.input.remote!;
+      const context = {
+        ...base,
+        input: {
+          ...base.input,
+          schedule: queue.schedule,
+          remote: {
+            ...remote,
+            readDispatchLifecycle: async (query) => {
+              if (exitDuring === "lifecycle read") finish();
+              return remote.readDispatchLifecycle(query);
+            },
+          },
+        },
+        consumeChunk: async (_active, chunk) => {
+          if (chunk) received.push(chunk.trim());
+        },
+        consumeLine: async (_active, line) => {
+          received.push(line);
+        },
+        publishExit: async (_active, code) => {
+          settled.resolve(code);
+        },
+      } satisfies RuntimeSpawnerContext;
+      try {
+        void queue.schedule(() => blocked.promise);
+        attachActiveRuntime(context, live);
+        clock.set(nowMs + live.stallTimeoutMs);
+        clock.timers.shift()!.callback();
+        if (exitDuring === "edge backlog") finish();
+        clock.restore();
+        blocked.resolve();
+        assert.equal(await settled.promise, 0);
+        assert.equal(live.stalledAt, null);
+        assert.deepEqual(received, [JSON.stringify(event)]);
+      } finally {
+        clock.restore();
+        blocked.resolve();
+        queue.close();
+        reader.release?.();
+        await disposeActiveRuntimeObservations(live);
+        removeTempRepository(rootDir);
+      }
+    },
+  );
+
+test("no live child process still triggers the stall at the base deadline", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "runtime-stall-negative-")),
     nowMs = 3_000_000,
     clock = installFakeClock(nowMs);
@@ -202,12 +286,23 @@ test("no live child process still triggers the stall at the base deadline", asyn
     scheduled: Array<Promise<void>> = [],
     terminators: string[] = [];
   try {
-    const runtime = watchdogFixture({ rootDir, nowMs, liveChildPids: [], captured }),
+    const fixture = watchdogFixture({ rootDir, nowMs, liveChildPids: [], captured }),
+      reader = adoptNativeProcess(rootDir, fixture.dispatchId, process.pid),
+      runtime = {
+        ...fixture,
+        process: {
+          ...reader,
+          liveDescendantPids: async () => ({ available: true as const, pids: [] }),
+          terminateTree: async () => undefined,
+        },
+      },
       context = watchdogContext(runtime, rootDir, scheduled, terminators);
+    t.after(() => reader.release?.());
     attachActiveRuntime(context, runtime);
 
     clock.set(nowMs + 10_000);
     await fireNextTimer(clock, scheduled);
+    await Promise.all(scheduled);
     assert.equal(runtime.stalledAt, new Date(nowMs + 10_000).toISOString());
     assert.deepEqual(terminators, [runtime.runtimeSessionId]);
     assert.deepEqual(captured[0]?.evidence?.liveProcessPids, []);
