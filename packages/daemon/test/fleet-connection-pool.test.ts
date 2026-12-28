@@ -5,7 +5,7 @@ import { readFileSync, mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
   FLEET_CHUNK_BYTES,
@@ -13,6 +13,15 @@ import {
   serializeFleetFrame,
 } from "../src/daemon-host/fleet/command-protocol.ts";
 import { createFleetConnectionPool } from "../src/daemon-host/fleet/fleet-connection-pool.ts";
+import {
+  awaitRemoteFleetRuntimeSessions,
+  createFleetEdgeRuntimeWorkQueue,
+} from "../src/daemon-host/fleet-edge-runtime-read.ts";
+import {
+  readFleetOperationalClient,
+  runFleetEdgeWrite,
+  runFleetRuntimeEventClient,
+} from "../src/daemon-host/fleet-edge-write.ts";
 import { openDedicatedPeer, type FleetPeerOptions } from "../src/daemon-host/fleet/peer.ts";
 import { createNodeSessionStatus } from "../src/daemon-host/fleet/node-session-status.ts";
 import { writeSelfSignedLocalhostCertificate } from "./center-relocation-fencing.fixture.ts";
@@ -303,7 +312,7 @@ test("a timed-out RPC drops the shared socket so the next RPC cannot read the la
   second.close();
 });
 
-test("a hung RPC does not stall the next RPC on the same center", async (t) => {
+async function silentCenter(t: TestContext, parkSessions = false) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-pool-hung-"));
   const keyPath = path.join(root, "center.key");
   const certPath = path.join(root, "center.crt");
@@ -347,6 +356,7 @@ test("a hung RPC does not stall the next RPC on the same center", async (t) => {
           continue;
         }
         const messageId = frame.messageId;
+        if (parkSessions && frame.schema === "fleet.repo.metadata.get/v1") continue;
         const hang = !hungArmed;
         hungArmed = true;
         const write = (): void => {
@@ -395,6 +405,80 @@ test("a hung RPC does not stall the next RPC on the same center", async (t) => {
     buildCommit: "a".repeat(40),
   };
   pool = createFleetConnectionPool((peerOptions) => openDedicatedPeer(peerOptions));
+  return { pool, options, hungSeen, releaseHung };
+}
+
+test(
+  "a simultaneous parked session wait cannot block edge output behind its handshake",
+  { timeout: 8_000 },
+  async (t) => {
+    const { pool, options, hungSeen, releaseHung } = await silentCenter(t, true);
+    const peer = { ...options, connectionPool: pool, repoId: "repo-pool" };
+    const queue = createFleetEdgeRuntimeWorkQueue((error) => assert.fail(String(error)));
+    const events: string[] = [];
+    const wait = readFleetOperationalClient({
+      ...peer,
+      method: "repo.agentRuntime.sessions.await",
+      payload: { runtimeSessionIds: ["runtime-one"] },
+    });
+    const heartbeat = queue.schedule(async () => {
+      await assert.rejects(
+        runFleetEdgeWrite({
+          ...peer,
+          viewRoot: tmpdir(),
+          timeoutMs: 500,
+          write: () =>
+            runFleetRuntimeEventClient({
+              ...peer,
+              timeoutMs: 500,
+              opId: "activity-one",
+              eventType: "runtime_session_liveness_changed",
+              payload: { runtimeSessionId: "runtime-one", liveness: "live" },
+            }),
+        }),
+        /Fleet response timeout/u,
+      );
+      events.push("heartbeat timed out");
+    });
+    const output = queue.schedule(() => {
+      events.push("next output");
+    });
+    await hungSeen;
+    try {
+      await Promise.all([heartbeat, output]);
+      assert.deepEqual(events, ["heartbeat timed out", "next output"]);
+    } finally {
+      releaseHung();
+      await wait;
+      queue.close();
+    }
+  },
+);
+
+test("a silent parked read reconnects through the edge retry port", { timeout: 8_000 }, async (t) => {
+  const { pool, options } = await silentCenter(t, true);
+  const result = await awaitRemoteFleetRuntimeSessions({
+    request: {
+      ...options,
+      repoId: "repo-pool",
+      host: "127.0.0.1",
+      workspaceRoot: tmpdir(),
+      viewRoot: tmpdir(),
+      caPath: "",
+      quotaBytes: 0,
+      waitTimeoutMs: 500,
+    },
+    peer: { ...options, connectionPool: pool },
+    connectionSignal: t.signal,
+    action: { runtimeSessionIds: ["runtime-one"] },
+    readAccessToken: async () => undefined,
+    refreshRejectedToken: async () => assert.fail("transport timeout cannot refresh identity"),
+  });
+  assert.deepEqual(result, { hung: false });
+});
+
+test("a hung RPC does not stall the next RPC on the same center", async (t) => {
+  const { pool, options, hungSeen, releaseHung } = await silentCenter(t);
   const first = await pool.acquire(options);
   const hung = first.request(
     { schema: "fleet.repo.metadata.get/v1", messageId: first.messageId(), repoId: "repo-pool" },

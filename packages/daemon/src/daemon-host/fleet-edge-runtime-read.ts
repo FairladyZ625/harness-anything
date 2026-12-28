@@ -333,6 +333,8 @@ export async function awaitRemoteFleetRuntimeSessions(input: {
         lastSessionReady = false;
         return (await readOperational({
           ...input.peer,
+          // One task wait per attempt. A silent connection re-enters the existing reconnect policy.
+          timeoutMs: input.request.waitTimeoutMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.taskWaitTimeoutMs,
           onFrame: (frame) => {
             input.peer.onFrame?.(frame);
             if (frame.schema === "fleet.session.ready/v1") lastSessionReady = true;

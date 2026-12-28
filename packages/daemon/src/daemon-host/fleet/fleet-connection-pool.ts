@@ -218,15 +218,9 @@ export function createFleetConnectionPool(
         runSerial((held) => guard(held, () => held.peer.next(responseTimeoutMs, signal ?? options.signal, options))),
       // The shared socket keeps the first handshake's wait. This holder's own
       // wait has to win, or a later write inherits a short read wait.
-      request: (frame: FleetFrameV1, responseTimeoutMs?: number | null) =>
+      request: (frame: FleetFrameV1, responseTimeoutMs?: number) =>
         runSerial((held) =>
-          guard(held, () =>
-            held.peer.request(
-              frame,
-              responseTimeoutMs === undefined ? (options.timeoutMs ?? 5_000) : responseTimeoutMs,
-              options,
-            ),
-          ),
+          guard(held, () => held.peer.request(frame, responseTimeoutMs ?? options.timeoutMs ?? 5_000, options)),
         ),
       close: () => {
         if (spent) return;

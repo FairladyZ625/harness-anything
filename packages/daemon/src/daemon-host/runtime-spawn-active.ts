@@ -268,13 +268,23 @@ export async function isRuntimeProcessProvenStopped(
   return sweepUntilProvenStopped({ pid, dispatch: { rootDir: context.input.rootDir, dispatchId: active.dispatchId } });
 }
 
-export async function settleStalledRuntime(context: RuntimeSpawnerContext, active: ActiveRuntime): Promise<void> {
-  if (active.exitSettlement || context.exiting.has(active.runtimeSessionId) || stallSettlementStarted.has(active))
-    return;
+async function isStallCandidate(context: RuntimeSpawnerContext, active: ActiveRuntime): Promise<boolean> {
   const lifecycle = await readDispatchLifecycle(context, { by: "dispatch", dispatchIds: [active.dispatchId] });
   if (lifecycle.status !== "ready") throw dispatchLifecyclePendingError(lifecycle, context.runtimeSpawnError);
   const current = lifecycle.rows[0];
-  if (!current || current.policy.attemptSettled || current.attempt.process !== "alive") return;
+  return !!current && !current.policy.attemptSettled && current.attempt.process === "alive";
+}
+
+export async function settleStalledRuntime(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  checkedTimer?: NodeJS.Timeout,
+): Promise<void> {
+  if (active.exitSettlement || context.exiting.has(active.runtimeSessionId) || stallSettlementStarted.has(active))
+    return;
+  // Recovery has no timer. Live checks already read the lifecycle before draining the stream.
+  if (checkedTimer && observationHandles.get(active)?.timer !== checkedTimer) return;
+  if (!checkedTimer && !(await isStallCandidate(context, active))) return;
   stallSettlementStarted.add(active);
   const newlyStalled = active.stalledAt === null,
     stalledAt = active.stalledAt ?? context.input.now();
@@ -326,8 +336,9 @@ function armStallDeadline(
   if (handles.timer) clearTimeout(handles.timer);
   const deadline = deadlineOverride ?? active.lastProgressAtMs + active.stallTimeoutMs,
     remaining = Math.max(0, deadline - Date.now());
-  handles.timer = setTimeout(() => {
+  const timer = setTimeout(() => {
     const checkStall = async () => {
+      if (handles.disposed || handles.timer !== timer) return;
       if (active.exitSettlement || context.exiting.has(active.runtimeSessionId)) return;
       if (Date.now() < deadline) {
         armStallDeadline(context, active, handles);
@@ -335,16 +346,26 @@ function armStallDeadline(
       }
       // An active descendant keeps a silent provider dispatch under observation.
       const childPids = await liveDescendantPids(active);
+      if (handles.disposed || handles.timer !== timer) return;
       if (childPids !== null && childPids.length > 0) {
         armStallDeadline(context, active, handles, Date.now() + active.stallTimeoutMs);
         return;
       }
-      await settleStalledRuntime(context, active);
+      if (!(await isStallCandidate(context, active))) return;
+      if (!active.process.cloud && active.process.drainOutput) {
+        // The same cursor queues pending frames and retires this timer on exit.
+        // Recheck behind those frames without awaiting our own edge queue.
+        active.process.drainOutput();
+        void scheduleSessionObservation(context, active, () => settleStalledRuntime(context, active, timer));
+        return;
+      }
+      await settleStalledRuntime(context, active, timer);
     };
     if (context.input.runSettlement) context.input.runSettlement(checkStall, active.binding);
     else context.input.schedule(checkStall, active.binding);
   }, remaining);
-  handles.timer.unref();
+  handles.timer = timer;
+  timer.unref();
 }
 
 function attachRuntimeObservations(context: RuntimeSpawnerContext, active: ActiveRuntime): void {

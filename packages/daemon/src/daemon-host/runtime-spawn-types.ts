@@ -74,6 +74,8 @@ interface RuntimeExecutionObserver {
 
 export interface RuntimeProcess extends RuntimeExecutionObserver {
   readonly pid: number;
+  /** Deliver pending durable frames through the same cursor and listeners as the live watcher. */
+  readonly drainOutput?: () => void;
   readonly cloud?: never;
   readonly terminate: () => void;
   readonly terminateTree?: (options?: { readonly graceMs?: number }) => Promise<void>;
