@@ -94,7 +94,12 @@ const createPacketFields = Object.freeze([
   wire(field("createMode", "string", false, ["migration", "import", "admin"]), { omit: true }),
 ]);
 const packet = (schemaRef: string, fields: readonly EntityActionInputField[]) => Object.freeze({ schemaRef, fields });
-const packetSources = (schemaRef: string, fields: readonly EntityActionInputField[], errorCode = "invalid_field") => [
+const packetSources = (
+  schemaRef: string,
+  fields: readonly EntityActionInputField[],
+  errorCode = "invalid_field",
+  description?: string,
+) => [
   cli(
     "fromFile",
     "string",
@@ -102,6 +107,7 @@ const packetSources = (schemaRef: string, fields: readonly EntityActionInputFiel
     "--from-file",
     "single",
     {
+      ...(description ? { description } : {}),
       jsonSchema: packet(schemaRef, fields),
       conflictsWith: ["--json-input"],
       codec: { kind: "json-object", source: "file", maxBytes: 64 * 1024 },
@@ -115,6 +121,7 @@ const packetSources = (schemaRef: string, fields: readonly EntityActionInputFiel
     "--json-input",
     "single",
     {
+      ...(description ? { description } : {}),
       jsonSchema: packet(schemaRef, fields),
       format: "<json|@->",
       conflictsWith: ["--from-file"],
@@ -598,7 +605,13 @@ export const declarations: readonly Declaration[] = Object.freeze([
       taskId,
       expectedVersion,
       wire(cli("executionId", "string", true, "--execution-id"), { pattern: "^[A-Za-z0-9_-]{1,96}$" }),
-      ...packetSources("TaskReviewRespondInput/v1", [field("responses", "json-object-array", true)]),
+      ...packetSources(
+        "TaskReviewRespondInput/v1",
+        [field("responses", "json-object-array", true)],
+        "invalid_field",
+        'each responses entry has exactly these fields: {"reviewId":"<review id>","findingId":"<finding id, e.g. F1>",' +
+          '"disposition":"adopt" or "rebut","rationale":"<what changed, or why not>"}',
+      ),
     ]),
     criteria: Object.freeze([
       criterion(

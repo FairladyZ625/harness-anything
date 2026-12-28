@@ -13,7 +13,11 @@ import {
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
 import { validateGuiSubmission, type GuiSubmissionV1 } from "./protocol/daemon-protocol.contract.ts";
-import { reviewJsonAllowedFields, reviewJsonFields } from "./protocol/daemon-protocol-commands-task.ts";
+import {
+  reviewJsonAllowedFields,
+  reviewJsonFields,
+  reviewResponsesDescription,
+} from "./protocol/daemon-protocol-commands-task.ts";
 import { validationDiagnostic } from "./protocol/daemon-protocol-validate-entities.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -227,7 +231,7 @@ export function reviewResponsePacket(
       typeof (response as Record<string, unknown>).rationale !== "string" ||
       !["adopt", "rebut"].includes(String((response as Record<string, unknown>).disposition))
     )
-      throw cellCodedError("invalid_command", `responses[${index}] must name a finding, disposition, and rationale.`);
+      throw cellCodedError("invalid_command", `responses[${index}] is invalid: ${reviewResponsesDescription}.`);
   }
   return { value: responses as readonly Record<string, unknown>[], digest: packetDigest(body) };
 }

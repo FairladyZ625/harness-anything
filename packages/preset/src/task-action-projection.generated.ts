@@ -317,6 +317,10 @@ export const taskActionDescriptorProjection = {
             type: "string",
             required: false,
             cli: {
+              description:
+                'each responses entry has exactly these fields: {"reviewId":"<review id>","finding' +
+                'Id":"<finding id, e.g. F1>","disposition":"adopt" or "rebut","rationale":"' +
+                '<what changed, or why not>"}',
               conflictsWith: ["--json-input"],
               codec: { kind: "json-object", source: "file", maxBytes: 65536 },
               name: "--from-file",
@@ -331,6 +335,10 @@ export const taskActionDescriptorProjection = {
             type: "string",
             required: false,
             cli: {
+              description:
+                'each responses entry has exactly these fields: {"reviewId":"<review id>","finding' +
+                'Id":"<finding id, e.g. F1>","disposition":"adopt" or "rebut","rationale":"' +
+                '<what changed, or why not>"}',
               format: "<json|@->",
               conflictsWith: ["--from-file"],
               codec: { kind: "json-object", source: "value", maxBytes: 65536 },
