@@ -9,6 +9,7 @@ import {
   defineLedgerWriteCommand,
   workspacePathFormat,
 } from "@harness-anything/preset/internal/preset-command-contract";
+import { reviewResponsesDescription } from "./daemon-protocol-commands-task.ts";
 
 const defineCenterForwardArbiterCommand = <
   const Command extends {
@@ -489,6 +490,7 @@ export const decisionLifecycleProtocolCommands = Object.freeze([
           zeroHit: "not-a-selection",
           format: workspacePathFormat,
           codec: { kind: "json-object", source: "file", maxBytes: 64 * 1024 },
+          description: reviewResponsesDescription,
           jsonAllowedFields: ["responses"],
           jsonFields: ["responses"],
         },

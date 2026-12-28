@@ -32,6 +32,13 @@ export const reviewJsonAllowedFields = Object.freeze(
     ?.input.fields.find((field) => field.field === "fromFile")?.cli?.jsonAllowedFields ?? reviewJsonFields,
 );
 
+const respondReviewPacket = generatedTaskActionProtocolDeclarations
+  .find((action) => action.id === "respondReview")
+  ?.input.fields.find((field) => field.field === "fromFile")?.cli?.description;
+if (!respondReviewPacket) throw new Error("Task Action respondReview does not describe its responses.");
+/** The decision command's help and the shared rejection quote the Task Action's own description. */
+export const reviewResponsesDescription = respondReviewPacket;
+
 function taskActionCliInputs(action: GeneratedTaskActionProtocolDeclaration) {
   return Object.freeze(
     action.input.fields.flatMap((field) =>
