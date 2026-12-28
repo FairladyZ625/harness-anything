@@ -1,5 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { after, type TestContext } from "node:test";
 import { daemonProcessAlive, readDaemonPid } from "@harness-anything/daemon/internal/daemon-singleton";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -53,10 +55,42 @@ export function waitForDaemonProcessExitSync(pid: number, timeoutMs = 10_000): v
  * to the event loop lets libuv reap a child daemon launched in-process (Linux SIGCHLD) so
  * `process.kill(pid, 0)` does not keep observing a zombie process.
  */
-export async function waitForDaemonProcessExit(pid: number, timeoutMs = 10_000): Promise<void> {
+export async function waitForDaemonProcessExit(
+  pid: number,
+  timeoutMs = 10_000,
+  evidence?: () => string,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (daemonProcessAlive(pid)) {
-    assert.ok(Date.now() < deadline, `fixture daemon ${pid} did not exit within ${timeoutMs}ms`);
+    if (Date.now() >= deadline)
+      assert.fail(`fixture daemon ${pid} did not exit within ${timeoutMs}ms${evidence ? `\n${evidence()}` : ""}`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+/** What a stuck stop left behind; the fixture deletes these files right after the failure. */
+export function daemonStopEvidence(
+  pid: number,
+  userRoot: string,
+  daemonId: string,
+  stopped: { readonly status: number | null; readonly stdout: string; readonly stderr: string },
+): string {
+  const read = (file: string): string => {
+      try {
+        return readFileSync(file, "utf8").trimEnd();
+      } catch (error) {
+        return `(unreadable: ${error instanceof Error ? error.message : String(error)})`;
+      }
+    },
+    tail = (file: string): string => `--- ${file}\n${read(file).split("\n").slice(-20).join("\n")}`,
+    logs = path.join(userRoot, "logs");
+  return [
+    `daemon stop: exit ${stopped.status}\n${stopped.stdout}\n${stopped.stderr}`,
+    // A zombie here means the daemon did exit and its parent never reaped it.
+    ...(process.platform === "linux"
+      ? [`process: ${/^State:.*$/mu.exec(read(`/proc/${pid}/status`))?.[0] ?? "gone"}`]
+      : []),
+    tail(path.join(logs, `daemon-${daemonId}-lifecycle.jsonl`)),
+    tail(path.join(logs, `daemon-${daemonId}.log`)),
+  ].join("\n");
 }
