@@ -806,6 +806,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
         if (control.command === "drain") {
           draining = true;
           for (const request of activeRequests.values()) request.abort.abort();
+          await cell?.stopPendingSpawns();
           await Promise.all(pendingRequests);
           await cell?.settlePendingMaterialization("writer shutdown");
           try {

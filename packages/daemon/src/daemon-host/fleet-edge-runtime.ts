@@ -1620,6 +1620,7 @@ export function openFleetEdgeRuntime(input: {
       await Promise.allSettled([adoptInFlight, workQueue.drain()]);
       await spawner.close();
     },
+    stopPendingSpawns: spawner.stopPendingSpawns,
     activeRuntimeCount: () => spawner.activeRuntimeCount(),
   };
 

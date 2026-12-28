@@ -1,6 +1,7 @@
 import {
   documentWorkspacePath,
   reviewsForExecution,
+  runtimeSessionIdFromActor,
   type TaskProjectionListRow,
   type ExecutionV1,
   type TaskEventV1,
@@ -16,6 +17,8 @@ import {
   type SubmissionCircuitBreakerEvaluation,
 } from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
 import { submissionCircuitBreakerAwaitAction } from "@harness-anything/application/internal/commands/submission-circuit-breaker.ts";
+import { decideReadableTaskLease } from "@harness-anything/kernel/internal/domain/task-lease-policy.ts";
+import { runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
 import { readLastExecutionWorkerDispatch } from "./dispatch-read.ts";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
 import { readEffectiveReviewReturnBudget } from "./repo-cell-settings-state.ts";
@@ -577,6 +580,8 @@ async function dispatchContinuation(
       hasIdentityOverride = Object.values(identity ?? {}).some((value) => value !== undefined),
       mode = attempt > 0 || hasIdentityOverride ? "fresh" : previous?.resume !== undefined ? "resume" : "fresh",
       continuation = prepareWorkerContinuation(cell, { ...input, workerIdentity: identity }, mode);
+    const resumeKey = returnDispatchKey(input, "resume");
+    const retrySession = attempt ? runtimeDispatchIdentity(cell.input.repoId, resumeKey).runtimeSessionId : null;
     try {
       const payload = {
           ...continuation.payload,
@@ -594,7 +599,17 @@ async function dispatchContinuation(
               "execution_scope_mismatch",
               "The return continuation was superseded by another execution arrangement.",
             );
-          if (!arrangement && !automaticReworkIsUnclaimed(snapshot))
+          // A failed resume releases its lease but its execution stays active.
+          // Only this retry can reuse it. Any other execution still fences the return.
+          const released = retrySession ? cell.projection.currentLease(input.taskId) : null;
+          const admission =
+            released && !decideReadableTaskLease(released) && runtimeSessionIdFromActor(released.actor) === retrySession
+              ? {
+                  ...snapshot,
+                  executions: snapshot.executions.filter((entry) => entry.executionId !== released.executionId),
+                }
+              : snapshot;
+          if (!arrangement && !automaticReworkIsUnclaimed(admission))
             return { outcome: "no_changes", opId: input.opId, taskId: input.taskId };
           if (authorizedBinding.authorizationDecision?.outcome !== "allowed")
             throw cell.cellCodedError(

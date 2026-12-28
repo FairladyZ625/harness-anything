@@ -19,7 +19,12 @@ import { catchUpReplica } from "../replica-catch-up.fixture.ts";
 import { registerBootstrappedDaemonRepo, registerFixtureRuntimeInstance } from "../repo-settings.fixture.ts";
 import { probeSuccessExecutable, writeProviderExecutable } from "./runtime-stub.ts";
 
-export function writeHandoffCodexExecutable(filePath: string, fixtureNativeId: string, phrase: string): string {
+export function writeHandoffCodexExecutable(
+  filePath: string,
+  fixtureNativeId: string,
+  phrase: string,
+  pauseResumeAt?: string,
+): string {
   return writeProviderExecutable(
     filePath,
     `
@@ -37,6 +42,16 @@ if (resumed) {
   if (matches.length !== 1) throw new Error('native rollout unavailable');
   const native = readFileSync(path.join(sessions, matches[0]), 'utf8');
   if (!native.includes(${JSON.stringify(phrase)})) throw new Error('conversation missing');
+  const pause = ${JSON.stringify(pauseResumeAt)};
+  if (pause) {
+    const { watch } = await import('node:fs');
+    await new Promise(resolve => {
+      const watcher = watch(path.dirname(pause), (_, name) => {
+        if (name === path.basename(pause) + '.go') { watcher.close(); resolve(); }
+      });
+      writeFileSync(pause, String(process.pid));
+    });
+  }
   message = ${JSON.stringify(phrase)};
 } else {
   const directory = path.join(sessions, '2026', '10', '04'); mkdirSync(directory, {recursive:true});
@@ -257,8 +272,10 @@ export async function prepareHandoffFleetPair(
       userRoot,
       rootDir,
       host,
-      run: (method: "repo.agentRuntime.spawn" | "repo.agentRuntime.handoff", action: JsonObject) =>
-        catchUp().then(() => host.fleet.edgeRuntime({ ...request, method, action }, localAuth)),
+      run: (
+        method: "repo.agentRuntime.spawn" | "repo.agentRuntime.handoff" | "repo.agentRuntime.cancel",
+        action: JsonObject,
+      ) => catchUp().then(() => host.fleet.edgeRuntime({ ...request, method, action }, localAuth)),
     };
   }
 

@@ -1460,6 +1460,9 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     close: async () => {
       closing = true;
       unregisterCenterRecovery();
+      // Rollback publishes the stop and outcome through the center and waits for the
+      // resident replica. Keep that stream alive until pending launches have drained.
+      await Promise.all([...edgeRuntimeOwners.values()].map((runtime) => runtime.stopPendingSpawns()));
       closeController.abort(new Error("daemon closed"));
       // Run every teardown step even when one fails: a rejected step must not strand the rest of
       // the daemon's handles. The first failure still surfaces once teardown has completed.

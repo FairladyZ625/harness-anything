@@ -1,4 +1,9 @@
-import { assertCurrentWriter, attachReceiptAcceptance, type WriteReceipt } from "@harness-anything/kernel";
+import {
+  assertCurrentWriter,
+  attachReceiptAcceptance,
+  type WriteReceipt,
+  type WriteReceiptDraft,
+} from "@harness-anything/kernel";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol.contract.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import { bindVerifiedExecutorClaim } from "./repo-cell-authorization.ts";
@@ -9,9 +14,10 @@ import {
   exitAuthorizedRepoCellWrite,
   repoCellWriteCoordinates,
 } from "./repo-cell-write-authorization.ts";
-import type { RepoCellApiContext } from "./repo-cell-types.ts";
+import type { RepoCellApiContext, RepoCellContinuationWrite } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoCellQueueObservation, RepoTaskAction } from "./repo-cell-types.ts";
 import { chainRepoCellWrite } from "./repo-cell.ts";
+import { finishSpawn, spawnPublications, type SpawnPublication } from "./runtime-spawn-turns.ts";
 import { admitRepoMode } from "./repo-mode.ts";
 
 function mayRescueInfrastructureLatch(
@@ -35,6 +41,22 @@ function mayRescueInfrastructureLatch(
   return cut.status === "ready" && cut.watermark === revision && cut.sourceRevision === revision;
 }
 
+// Both RPC and recovered review continuations must leave the writer during provider work.
+export function enqueueRuntimeContinuation(
+  context: RepoCellApiContext,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+  work: NonNullable<Parameters<RepoCellContinuationWrite>[2]>,
+): Promise<WriteReceiptDraft> {
+  return enqueueRuntimePublication(
+    context,
+    "runtime-run",
+    action,
+    binding,
+    work as unknown as (authorized: RepoCellBinding) => Promise<JsonObject>,
+  ) as unknown as Promise<WriteReceiptDraft>;
+}
+
 // Spawn, cancellation, and runtime ingress share this writer-fenced publication boundary.
 export function enqueueRuntimePublication(
   context: RepoCellApiContext,
@@ -49,6 +71,7 @@ export function enqueueRuntimePublication(
     admission = admitRepoMode(context.mode, command, binding.source);
   if (!admission.ok) return Promise.reject(context.cellCodedError(admission.code, admission.nextAction));
   context.queueDepth += 1;
+  const publication: SpawnPublication = {};
   const pending = chainRepoCellWrite(
     context.tail,
     async () => {
@@ -96,8 +119,12 @@ export function enqueueRuntimePublication(
             context.input.repoId,
             coordinates,
           );
+          if (commandKind === "runtime-run" || commandKind === "runtime-handoff-claim")
+            spawnPublications.set(authorizationDecision, publication);
           result = await execute({ ...claimed.binding, authorizationDecision }, revision);
+          if (publication.pending) return result;
         } finally {
+          spawnPublications.set(authorizationDecision, undefined);
           exitAuthorizedRepoCellWrite(previousAuthorizedWrite);
         }
         // A remote owner already returns the center's acceptance interval. Reattaching
@@ -134,5 +161,20 @@ export function enqueueRuntimePublication(
     () => context.replica.kick(),
     () => context.replica.kick(),
   );
-  return pending;
+  // The tail owns just this turn. Provider work starts after the host releases its slot.
+  return pending.then((result) =>
+    publication.pending
+      ? finishSpawn(publication.pending, (resume) =>
+          enqueueRuntimePublication(
+            context,
+            commandKind,
+            policyAction,
+            binding,
+            resume,
+            queueObservation,
+            onExecutionStart,
+          ),
+        )
+      : result,
+  );
 }

@@ -125,7 +125,6 @@ export async function launchRuntimeProcess(
       runtimeKindForId(prepared.definition.kindId).kindId,
       providerSessionId,
     );
-    await resumeObservation.ready;
     return { process, resumeObservation };
   } catch (error) {
     try {
@@ -241,6 +240,7 @@ export function observeResumeProcess(
   });
   return {
     ready,
+    rejectUnconfirmed: () => rejectResume("provider stopped before confirming the session"),
     activate: (handlers) => {
       sink = (event) => {
         if (event.kind === "output") handlers.output(event.chunk, event.persisted);

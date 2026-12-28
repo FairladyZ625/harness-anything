@@ -5,6 +5,7 @@ import {
   dispatchOwner,
   dispatchOwnerForNode,
   sameWriteSource,
+  runtimeSessionIdFromActor,
   type DispatchLifecycleView,
 } from "@harness-anything/kernel";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
@@ -23,6 +24,7 @@ import {
   readDispatchStream,
   readDispatchStreamHeader,
   readDispatchStreamSummary,
+  removeDispatchStream,
   readDispatchStreamHeaders,
   readRuntimeWorkerChunk,
   reopenDispatchStream,
@@ -52,7 +54,7 @@ import {
   readDispatchLifecycleByIds,
 } from "./runtime-dispatch-admission.ts";
 import { readRuntimeDispatchOwnerEvidence } from "./runtime-dispatch-owner-evidence.ts";
-import { probeProcessGroup } from "./runtime/process-group-reconciler.ts";
+import { probeProcessGroup, sweepUntilProvenStopped } from "./runtime/process-group-reconciler.ts";
 import { runtimePidIsAlive } from "../runtime-engine/runtime-process-liveness.ts";
 
 export interface RuntimeRecoveryResult {
@@ -78,6 +80,69 @@ const reconciledTerminalIds = new WeakMap<RuntimeSpawnerContext, Set<string>>();
 
 function isViewStopProven(proof: DispatchLifecycleView["attempt"]["stopProof"]): boolean {
   return proof === "proven_stopped";
+}
+
+function recoveryFailure(
+  context: RuntimeSpawnerContext,
+  runtimeSessionId: string,
+  dispatchId: string | null,
+  error: unknown,
+): RuntimeRecoveryResult {
+  context.input.recordLifecycle?.({
+    event: "runtime_recovery_failed",
+    runtimeSessionId,
+    ...(dispatchId ? { dispatchId } : {}),
+    code: runtimeErrorCode(error) ?? "runtime_recovery_failed",
+    error: error instanceof Error ? error.message : String(error),
+  });
+  console.error(`[runtime-recovery] ${runtimeSessionId}`, error);
+  return {
+    runtimeSessionId,
+    dispatchId,
+    outcome: "failed" as const,
+    error,
+  };
+}
+
+// A native resume opens the stream and records its process before dispatch acceptance.
+// A crash in that interval leaves no lifecycle row for normal adoption.
+async function retireInterruptedResume(context: RuntimeSpawnerContext, header: DispatchStreamHeader) {
+  const { rootDir } = context.input;
+  const { dispatchId, runtimeSessionId, binding, taskId, executionId, leaseVersion } = header;
+  if (
+    !header.resumeProviderSessionId ||
+    header.executionOwner !== "local" ||
+    !binding ||
+    !header.dispatchOpId ||
+    context.ownsModelSlot?.(runtimeSessionId)
+  )
+    return;
+  const summary = readDispatchStreamSummary(rootDir, dispatchId);
+  if (!summary || summary.header.dispatchOpId !== header.dispatchOpId || summary.terminalOutcome) return;
+  if (context.requiredRuntimeProjection(context.input).readRuntimeDispatchById(dispatchId)) return;
+  const pid = summary.process?.pid;
+  if (
+    pid !== undefined &&
+    (pid === process.pid ||
+      (await sweepUntilProvenStopped({ pid, dispatch: { rootDir, dispatchId } })) !== "proven_stopped")
+  )
+    throw context.runtimeSpawnError(
+      "runtime_recovery_pending",
+      `Cannot prove interrupted resume ${dispatchId} stopped.`,
+    );
+  await context.input.writeRuntime!(async () => {
+    if (
+      context.requiredRuntimeProjection(context.input).readRuntimeDispatchById(dispatchId) ||
+      readDispatchStreamHeader(rootDir, dispatchId)?.dispatchOpId !== header.dispatchOpId
+    )
+      return;
+    if (taskId && executionId && leaseVersion != null && runtimeSessionIdFromActor(binding.actor) === runtimeSessionId)
+      await context.input.releaseInterruptedLease!({ taskId, executionId, leaseVersion }, binding);
+    removeRuntimeCallbackRelay(dispatchId);
+    reclaimFailedLaunchTempDirectory(context.input, header.instanceId, runtimeSessionId);
+    reclaimSessionSkillSnapshot(rootDir, runtimeSessionId, header.cwd);
+    removeDispatchStream(rootDir, dispatchId);
+  }, binding);
 }
 
 export async function adoptRuntimes(
@@ -159,6 +224,17 @@ export async function adoptRuntimes(
       context.runtimeSpawnError,
     );
     if (context.closed?.()) return [];
+    if (!options && !context.input.remote && context.input.writeRuntime && context.input.releaseInterruptedLease) {
+      const recorded = new Set(lifecycleRows.map((view) => view.attempt.dispatchId));
+      for (const [id, header] of terminalHeaders) {
+        if (recorded.has(id)) continue;
+        const failure = await retireInterruptedResume(context, header).then(
+          () => null,
+          (error: unknown) => recoveryFailure(context, header.runtimeSessionId, id, error),
+        );
+        if (failure) preFailedResults.push(failure);
+      }
+    }
     for (const view of lifecycleRows) {
       const header = terminalHeaders.get(view.attempt.dispatchId);
       if (
@@ -329,20 +405,7 @@ export async function adoptRuntimes(
                   stateDirty = true;
                 }
               }
-              context.input.recordLifecycle?.({
-                event: "runtime_recovery_failed",
-                runtimeSessionId,
-                ...(dispatchId ? { dispatchId } : {}),
-                code: runtimeErrorCode(error) ?? "runtime_recovery_failed",
-                error: error instanceof Error ? error.message : String(error),
-              });
-              console.error(`[runtime-recovery] ${runtimeSessionId}`, error);
-              return {
-                runtimeSessionId,
-                dispatchId,
-                outcome: "failed" as const,
-                error,
-              };
+              return recoveryFailure(context, runtimeSessionId, dispatchId, error);
             },
           )
           .then((result) => {

@@ -1,8 +1,10 @@
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import { publicPublication } from "./repo-cell-receipts.ts";
 import { nodeMaterializationStorage } from "./node-materialization-settings.ts";
+import { decideReadableTaskLease } from "@harness-anything/kernel/internal/domain/task-lease-policy.ts";
 import { writerLifecyclePolicy } from "@harness-anything/kernel/internal/domain/writer-lifecycle-policy.ts";
 import { readRuntimeCanAttach } from "./agent-runtime-read.ts";
+import { enqueueRuntimeContinuation } from "./runtime-publication-queue.ts";
 import { continueReviewRework } from "./task-return-dispatch.ts";
 import { makeRuntimeRecoveryWork } from "./runtime-recovery-work.ts";
 import { localOperatorBinding } from "./daemon-host-binding.ts";
@@ -18,6 +20,7 @@ import {
   isSameExecution,
   isSamePerson,
   runtimeSessionActionIds,
+  runtimeSessionIdFromActor,
   type AgentRuntimeEventV1,
   type SettingsV1,
   type WriteReceiptDraft,
@@ -79,6 +82,7 @@ import type {
   EntityActionCatalogPreparer,
   EntityActionCatalogRuntimes,
 } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
+import type { RuntimeLeaseScope } from "./runtime-spawn-types.ts";
 import { makeRuntimeSpawner, type RuntimeAttemptTerminal } from "./runtime-spawn.ts";
 import { withOnlineRuntimeSession } from "./runtime-online-binding.ts";
 import { closedWorktreeSweeper, reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
@@ -101,7 +105,7 @@ export async function openRepoCell(input: RepoCellOpenInput): Promise<RepoCell> 
 export async function openRepoWriterCell(
   input: RepoCellOpenInput,
   lock: Awaited<ReturnType<typeof acquireWorkspaceLock>>,
-): Promise<Omit<RepoCell, "terminal">> {
+): Promise<Omit<RepoCell, "terminal"> & { stopPendingSpawns: () => Promise<void> }> {
   const resolvedUserRoot = input.userRoot ?? input.runtimeDaemonRoute?.userRoot;
   input = {
     ...input,
@@ -647,6 +651,7 @@ export async function openRepoWriterCell(
       });
     },
     handoffTaskLease: (handoff) => handoffTaskLease(handoff),
+    releaseInterruptedLease: (scope, binding) => releaseUnadmittedLease(scope.taskId, binding, {}, scope),
     releaseParentTaskLease: (taskId, reason, binding) => releaseParentTaskLease(taskId, reason, binding),
     authorizeRuntimeContinuation: async (payload, binding, actionId) =>
       await authorizeRuntimeAction({ ...payload, kind: "runtime-spawn" }, binding, actionId),
@@ -748,20 +753,25 @@ export async function openRepoWriterCell(
           scheduleBackgroundImmediate(() =>
             recoveryWork
               .run(() =>
-                continueReviewRework(operationalContext, event, authorized, receipt, (nextAction, nextBinding, work) =>
-                  recoveryWork.write(
-                    async () => {
-                      const auth = await authorizeRuntimeAction(
-                        nextAction,
-                        nextBinding as RuntimeAttemptTerminal["binding"],
-                        operationId(nextAction, nextBinding, input.repoId, store.readHead()?.revision ?? 0),
-                      );
-                      return (
-                        work ? work(auth) : extracted.lifecycleAction(nextAction, auth)
-                      ) as Promise<WriteReceiptDraft>;
-                    },
-                    nextBinding as RuntimeAttemptTerminal["binding"],
-                  ),
+                continueReviewRework(
+                  operationalContext,
+                  event,
+                  authorized,
+                  receipt,
+                  async (nextAction, nextBinding, work) =>
+                    work
+                      ? enqueueRuntimeContinuation(apiContext, nextAction, await onlineBinding(nextBinding), work)
+                      : recoveryWork.write(
+                          async () => {
+                            const auth = await authorizeRuntimeAction(
+                              nextAction,
+                              nextBinding as RuntimeAttemptTerminal["binding"],
+                              operationId(nextAction, nextBinding, input.repoId, store.readHead()?.revision ?? 0),
+                            );
+                            return extracted.lifecycleAction(nextAction, auth) as Promise<WriteReceiptDraft>;
+                          },
+                          nextBinding as RuntimeAttemptTerminal["binding"],
+                        ),
                 ),
               )
               .catch((error: unknown) => console.error("[review-rework]", error)),
@@ -1002,22 +1012,33 @@ export async function openRepoWriterCell(
       );
     return {
       binding: startBinding,
-      releaseUnadmittedLease: async () => {
-        const releaseAction = {
-            kind: "task-release",
-            taskId,
-            claimOpId: started.opId,
-            reason: `Runtime dispatch ${runtimeSessionId} was not admitted.`,
-          },
-          releaseBinding = await authorizeRuntimeAction(
-            releaseAction,
-            startBinding,
-            `runtime-rejected-${runtimeSessionId}`,
-          );
-        operationalContext.taskSurfaceWrite(releaseAction, releaseBinding);
-      },
+      releaseUnadmittedLease: () => releaseUnadmittedLease(taskId, startBinding, started),
     };
   };
+  async function releaseUnadmittedLease(
+    taskId: string,
+    binding: RuntimeAttemptTerminal["binding"],
+    started: { readonly opId?: string },
+    scope?: RuntimeLeaseScope,
+  ) {
+    const lease = decideReadableTaskLease(projection.currentLease(taskId, now()));
+    if (!lease || !isSameExecution(lease.actor, binding.actor)) return;
+    if (scope && (lease.executionId !== scope.executionId || lease.version !== scope.leaseVersion)) return;
+    const runtimeSessionId = runtimeSessionIdFromActor(binding.actor),
+      releaseAction = {
+        kind: "task-release",
+        taskId,
+        claimOpId: started.opId,
+        reason: `Runtime dispatch ${runtimeSessionId} was not admitted.`,
+      },
+      releaseBinding = await authorizeRuntimeAction(releaseAction, binding, `runtime-rejected-${runtimeSessionId}`),
+      released = await operationalContext.taskSurfaceWrite(releaseAction, releaseBinding);
+    if (decideReadableTaskLease(projection.currentLease(taskId, now())))
+      throw cellCodedError(
+        released.code ?? "runtime_task_lease_required",
+        "Could not release the unadmitted runtime lease.",
+      );
+  }
   if (input.bootstrap && !input.bootstrap.configureOnly) {
     const appended = await initializeBootstrapLedger(extracted, settings, input.bootstrap);
     if (appended && bootstrapReceipt) {

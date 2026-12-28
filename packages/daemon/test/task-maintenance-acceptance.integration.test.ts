@@ -406,10 +406,11 @@ describe("task-completion-review-lowrisk.integration.test.ts", () => {
   // A real low-risk cut is submitted by an implementation worker; the owner's semantic return must
   // continue that worker, not require the owner to start one. The fixture's fake provider starts the
   // source worker, and the rework continuation resumes or falls back with the same identity.
-  test("a review-exempt low-risk cut returns to rework and resumes its worker", async () => {
+  test("a review-exempt low-risk cut returns to rework and resumes its worker", () => verifyRework(false));
+  test("one rejected worker resume falls back to exactly one fresh dispatch", () => verifyRework(true));
+  async function verifyRework(rejectResume: boolean) {
     const f = await fixture(false, true, false, false, false, {
       autoSubmit: false,
-      autoProviderSession: true,
       guiDelivery: true,
       submitCommit: true,
       create: { riskTier: "low", presetId: "standard-task" },
@@ -435,6 +436,7 @@ describe("task-completion-review-lowrisk.integration.test.ts", () => {
             event.type === "runtime_dispatch_requested" && event.payload.dispatchKey === "task-rework-lowrisk-worker",
         );
       assert.ok(source?.type === "runtime_dispatch_requested");
+      f.bindPending();
       await f.waitForProviderBinding(source.payload.dispatchId, "review-provider-session");
       const workerBinding = withPolicyGroup(
         withPolicyGroup(
@@ -459,13 +461,32 @@ describe("task-completion-review-lowrisk.integration.test.ts", () => {
       assert.equal((await f.cancel(source.payload.runtimeSessionId)).outcome, "applied");
       await f.reopen();
 
-      const returned = (await f.run({
+      const returning = f.run({
         kind: "task-rework",
         taskId,
         reason: "CEO semantic acceptance: narrow the assertion.",
-      })) as Receipt;
+      });
+      await Promise.race([f.waitForLaunches(2), returning.then(() => assert.fail("expected a pending resume"))]);
+      assert.ok(f.launches[1]!.args.includes("review-provider-session"));
+      try {
+        const independent = await f
+          .cell()
+          .run({ kind: "task-create", taskId: "task-independent", title: "During rework" }, owner);
+        assert.equal(independent.status, "accepted_durable");
+        assert.equal(independent.outcome, "applied");
+      } finally {
+        if (rejectResume) f.endPending();
+        else f.bindPending();
+      }
+      const returned = (await returning) as Receipt;
+      assert.equal(
+        (returned.continuation as Receipt)?.mode,
+        rejectResume ? "fresh" : "resume",
+        JSON.stringify(returned),
+      );
+      if (rejectResume) assert.ok(!f.launches.at(-1)!.args.includes("review-provider-session"));
       assert.equal(returned.outcome, "applied", JSON.stringify(returned));
-      assert.equal(f.launches.length, 2, JSON.stringify(returned));
+      assert.equal(f.launches.length, rejectResume ? 3 : 2, JSON.stringify(returned));
       assert.deepEqual(await taskStatus(f), { status: "active", iteration: 1 });
       assert.match(f.launches.at(-1)!.prompt, /# Owner return/u);
       assert.match(f.launches.at(-1)!.prompt, /CEO semantic acceptance: narrow the assertion\./u);
@@ -480,7 +501,7 @@ describe("task-completion-review-lowrisk.integration.test.ts", () => {
     } finally {
       await f.close();
     }
-  });
+  }
 
   type ChildFixture = Awaited<ReturnType<typeof fixture>>;
 

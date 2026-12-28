@@ -397,6 +397,7 @@ export function makeRepoReadRuntime(
         shouldPreserveLeaseForThreadWaiting: () => false,
         reconcileTaskThreads: unsupportedWrite,
         inspectTaskThread: () => null,
+        stopPendingSpawns: unsupportedWrite,
         isIdle: unsupportedWrite,
         close: unsupportedWrite,
       },
