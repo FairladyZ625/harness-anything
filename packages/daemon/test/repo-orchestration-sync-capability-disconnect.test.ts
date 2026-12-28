@@ -1,6 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import test from "node:test";
 import type { MessagePort, Worker } from "node:worker_threads";
 import { connectRepoWriterHost } from "../src/daemon-host/repo-writer-host.ts";
@@ -95,6 +95,7 @@ test("connectRepoWriterHost wakes commitState when forwarding canonical-commit/v
     writer.emit("exit", 0);
   });
   Atomics.store(commitView, 0, 0);
+  const surfaced = once(writer, "error");
 
   posted.port.postMessage(
     {
@@ -105,7 +106,7 @@ test("connectRepoWriterHost wakes commitState when forwarding canonical-commit/v
     },
     [responseChannel.port2],
   );
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  await surfaced;
   assert.equal(Atomics.load(commitView, 0), -1, "throwing nativePost must wake waiting canonicalCommitClient");
   assert.equal(errors.length, 1, "throwing nativePost surfaces host error to writer supervisor");
 });

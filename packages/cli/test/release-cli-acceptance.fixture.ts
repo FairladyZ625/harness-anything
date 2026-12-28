@@ -21,7 +21,7 @@ import { seedSettingsEvent } from "../../daemon/test/repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { realizedTaskPlan as realizedPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
-import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { daemonStopEvidence, waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
 import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 const realm = await spawnKeycloak();
@@ -203,8 +203,8 @@ async function stopDaemon(root: string, userRoot: string): Promise<void> {
   if (!existsSync(userRoot)) return;
   const pid = readDaemonPid(userRoot, daemonId);
   if (pid === null) return;
-  await runMaybe(root, userRoot, ["daemon", "stop", "--daemon-id", daemonId]);
-  await waitForDaemonProcessExit(pid);
+  const stopped = await runMaybe(root, userRoot, ["daemon", "stop", "--daemon-id", daemonId]);
+  await waitForDaemonProcessExit(pid, undefined, () => daemonStopEvidence(pid, userRoot, daemonId, stopped));
 }
 
 export {

@@ -36,7 +36,7 @@ import { withPolicyGroup } from "../../daemon/test/keycloak-policy.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { cloneGoldenGitRepo } from "../../../tools/fixtures/golden-ledger.ts";
-import { waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
+import { daemonStopEvidence, waitForDaemonProcessExit } from "./daemon-cleanup.fixture.ts";
 import { runCliInProcessWithOptions } from "./fixtures/in-process-cli.ts";
 
 describe("release-cli-acceptance", () => {
@@ -1537,8 +1537,8 @@ describe("explain-help-overlay", () => {
     if (!existsSync(userRoot)) return;
     const pid = readDaemonPid(userRoot, repoId);
     if (pid === null) return;
-    await runText(root, userRoot, ["daemon", "stop", "--daemon-id", repoId]);
-    await waitForDaemonProcessExit(pid);
+    const stopped = await runText(root, userRoot, ["daemon", "stop", "--daemon-id", repoId]);
+    await waitForDaemonProcessExit(pid, undefined, () => daemonStopEvidence(pid, userRoot, repoId, stopped));
   }
 
   async function startDaemon(root: string, userRoot: string): Promise<void> {
