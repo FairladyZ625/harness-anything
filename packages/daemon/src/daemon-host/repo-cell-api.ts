@@ -173,6 +173,7 @@ function agendaViewerContext(binding: RepoCellBinding): {
 export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell, "terminal" | "liveRuntimeActivity"> &
   RepoCellSynchronousRead & {
     liveRuntimeActivity?: RepoCell["liveRuntimeActivity"];
+    stopPendingSpawns: () => Promise<void>;
   } {
   // Backup lifetimes serialize independently of ledger writes: retention cannot remove
   // another builtin's in-progress snapshot. A replay shares the same claim's execution.
@@ -1378,6 +1379,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
     // at settlement, and a new entry needs a schedule-run-now claim the closing owner no longer
     // issues.
     while (builtinRuns.size > 0) await Promise.allSettled([...builtinRuns.values()]);
+    await context.runtimeSpawner.stopPendingSpawns();
     closeFleetMirrorCaches();
     context.state = "closed";
     await context.runtimeSpawner.close();
@@ -1395,6 +1397,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
     }
   };
   return {
+    stopPendingSpawns: () => context.runtimeSpawner.stopPendingSpawns(),
     bootstrapReceipt: context.bootstrapReceipt,
     scheduleOccurrenceSettlementOwner: async (dispatchId) =>
       scheduleOccurrenceSettlementOwner(context.projection, dispatchId),

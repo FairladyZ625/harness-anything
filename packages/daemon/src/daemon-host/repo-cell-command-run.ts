@@ -1,4 +1,4 @@
-import { enqueueRuntimePublication } from "./runtime-publication-queue.ts";
+import { enqueueRuntimeContinuation } from "./runtime-publication-queue.ts";
 import { continueSubmittedTask } from "./repo-cell-submit.ts";
 import { continueReviewRework } from "./task-return-dispatch.ts";
 import { runCompletionSources } from "./task-witness-runner.ts";
@@ -631,26 +631,6 @@ export function makeRepoCellCommandRunner(
                 return async () => withAuthorizationDecision(denied, consentAuthorization!);
               }
             }
-            const continueWrite: RepoCellContinuationWrite = async (nextAction, nextBinding, work) =>
-              (work
-                ? await enqueueRuntimePublication(
-                    context,
-                    "runtime-run",
-                    nextAction,
-                    nextBinding,
-                    work as unknown as (
-                      authorized: RepoCellBinding,
-                    ) => Promise<import("./protocol/json-rpc-types.ts").JsonObject>,
-                  )
-                : await enqueueCommand(
-                    nextAction,
-                    nextBinding,
-                    undefined,
-                    false,
-                    undefined,
-                    undefined,
-                    false,
-                  )) as WriteReceiptDraft;
             const submissionSteps: WriteReceipt[] = [];
             const targetSnapshot =
               action.kind === "task-complete" ? context.projection.read(action.taskId as string).snapshot : null;
@@ -840,15 +820,7 @@ export function makeRepoCellCommandRunner(
   const enqueueCommand = run;
   const continueWrite: RepoCellContinuationWrite = async (nextAction, nextBinding, work) =>
     (work
-      ? await enqueueRuntimePublication(
-          context,
-          "runtime-run",
-          nextAction,
-          nextBinding,
-          work as unknown as (
-            authorized: RepoCellBinding,
-          ) => Promise<import("./protocol/json-rpc-types.ts").JsonObject>,
-        )
+      ? await enqueueRuntimeContinuation(context, nextAction, nextBinding, work)
       : await enqueueCommand(
           nextAction,
           nextBinding,

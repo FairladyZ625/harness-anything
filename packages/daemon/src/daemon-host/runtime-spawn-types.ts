@@ -391,6 +391,7 @@ export type ResumeProcessEvent =
   | { readonly kind: "exit"; readonly code: number | null; readonly lossReason?: string };
 
 export type ResumeProcessObservation = {
+  readonly rejectUnconfirmed: () => void;
   readonly ready: Promise<void>;
   readonly activate: (handlers: {
     readonly output: (chunk: string, persisted?: boolean) => void;
@@ -626,6 +627,8 @@ export interface RuntimeSpawnerInput {
     readonly fromRuntimeSessionId: string | null;
     readonly binding: RuntimeBinding;
   }) => Promise<{ readonly binding: RuntimeBinding; readonly releaseUnadmittedLease: () => Promise<void> }>;
+  /** Startup compensation for a local resume interrupted before dispatch acceptance. */
+  readonly releaseInterruptedLease?: (scope: RuntimeLeaseScope, binding: RuntimeBinding) => Promise<void>;
   /** Releases a persistent Commander thread's parent task lease when a waiting TTL converges/expires. */
   readonly releaseParentTaskLease?: (taskId: string, reason: string, binding: RuntimeBinding) => Promise<void>;
   /** Re-authorizes a persisted provider continuation before admitting its next attempt. */

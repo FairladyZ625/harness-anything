@@ -1,4 +1,5 @@
 import type { GitHistoryPort } from "@harness-anything/application/internal/queries/file-trace-read.ts";
+import { runtimeSpawnEntry } from "./runtime-spawn-entry.ts";
 import { runtimeExecutionActor } from "./runtime-execution-credential.ts";
 import { openCloudRuntime } from "./runtime-cloud-target.ts";
 import { collectRuntimeWorkspaceProgress, type RuntimeWorkspaceProgress } from "./runtime-continuation-context.ts";
@@ -42,7 +43,6 @@ import { assertAgentDispatchable } from "./agent-entities.ts";
 import { sharedProviderDirectory } from "./agent-runtime-instance-storage.ts";
 import {
   openDispatchStream,
-  readDispatchStream,
   removeDispatchStream,
   scrubProviderValue,
   type DispatchStreamWriter,
@@ -111,6 +111,13 @@ import {
   type RuntimeTaskClaimScope,
 } from "./runtime-spawn-settlement.ts";
 import * as runtimeSpawnerDelegates from "./runtime-spawner-delegates.ts";
+import {
+  advanceSpawn,
+  pendingRuntimeSpawns,
+  type SpawnTurns,
+  spawnPublications,
+  verifyAdmittedResume,
+} from "./runtime-spawn-turns.ts";
 import { runtimeBindingForDispatch } from "./runtime-spawn-types.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { configureWorkerGitIdentity } from "./runtime-worker-push.ts";
@@ -130,6 +137,7 @@ import { daemonCliBinDirectory, prepareBoundRuntimeLaunch } from "./runtime-spaw
 import type { RuntimeEventOf, RuntimeEventType, RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
 import {
+  activeTaskClaimFence,
   dispatchTaskClaimFence,
   scheduledRunIsReadOnlyScoped,
   taskExecutionSurfaces,
@@ -158,10 +166,8 @@ import {
   assertRuntimeHandoffLaunch,
   assertResumeAgent,
   parseDispatchSnapshotExpectations,
-  readOnlyAttachDispatch,
   ensureFallbackReviewWorktree,
   prepareDispatchWorktree,
-  preflightRuntimeSelection,
   projectedWorktreeBinding,
   resolveDispatchCwd,
   dispatchDecisionPackageRoot,
@@ -185,7 +191,7 @@ import {
 import { requireTaskWriterAdmission } from "./runtime-dispatch-admission.ts";
 import * as taskDispatchAdmission from "./task-dispatch-admission.ts";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { admitTaskDispatch, runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
+import { runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
 import {
   attachTaskThreadControllerToSpawner,
   createTaskThreadSpawnerSurface,
@@ -203,7 +209,7 @@ export const resultMediaType = "text/plain; charset=utf-8" as const;
 const { providerErrorLimit } = daemonRuntimePolicy.defaultValue.process;
 // Captured at module level: spawnAttempt's local `process` names the launched RuntimeProcess.
 const hostPlatform = process.platform;
-interface SpawnAttemptOptions {
+export interface SpawnAttemptOptions {
   readonly inheritedFallback?: RuntimeFallbackAttempt;
   readonly trustedSchedule?: TrustedScheduleRuntime;
   readonly handoffFromRuntimeSessionId?: string;
@@ -217,6 +223,7 @@ interface SpawnAttemptOptions {
   readonly workspaceProgress?: RuntimeWorkspaceProgress;
   readonly causalGitHistory?: GitHistoryPort | null;
   readonly recoveryRequested?: boolean;
+  readonly recovery?: JsonObject | null;
   readonly inheritedFallbackCwd?: string;
   readonly trustedManagedCwd?: TrustedManagedCwdKind;
 }
@@ -241,7 +248,14 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
   let fallbackClosed = false;
   let startupTempSweepScheduled = false;
   const fallbackAbort = new AbortController();
-  const spawnAttempt = releaseFailedTaskClaim(spawnClaimAttempt);
+  const pendingSpawns = pendingRuntimeSpawns();
+  const spawnAttempt = releaseFailedTaskClaim(
+    (claim, payload: JsonObject, binding: RuntimeBinding, options: SpawnAttemptOptions) => {
+      const queued = !!binding.authorizationDecision && !!spawnPublications.get(binding.authorizationDecision);
+      const turns = spawnClaimAttempt(claim, payload, binding, options, queued);
+      return advanceSpawn(pendingSpawns.track(turns), binding);
+    },
+  );
   const extracted: RuntimeSpawnerContext = {
     dispatchState,
     closed: () => fallbackClosed,
@@ -341,12 +355,13 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
   });
   const taskThreads = taskThreadBridge?.controller;
   const unregisterTaskThreadObserver = taskThreadBridge?.unregisterObserver;
-  async function spawnClaimAttempt(
+  async function* spawnClaimAttempt(
     claim: RuntimeTaskClaimScope,
     payload: JsonObject,
     binding: RuntimeBinding,
-    options: SpawnAttemptOptions = {},
-  ): Promise<JsonObject> {
+    options: SpawnAttemptOptions,
+    queued: boolean,
+  ): SpawnTurns {
     const {
       inheritedFallback,
       trustedSchedule,
@@ -505,7 +520,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
             `(expected digest ${taskReviewTarget.digest}, current ${currentDigest ?? "none"}).`,
         );
     }
-    const authorizationDecision: AuthorizationDecision | null = binding.authorizationDecision ?? null;
+    let authorizationDecision: AuthorizationDecision | null = binding.authorizationDecision ?? null;
     const frozenStatus = taskSnapshot?.task?.status,
       frozenTask = frozenStatus === "submitted" || frozenStatus === "in_review",
       // A declared read-only Agent identity attaches to the frozen round's submitted cut instead of
@@ -744,14 +759,30 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       modelSlotHeld = false;
       modelSlotQueue.release(runtimeSessionId);
     };
-    if (!dryRun) {
-      await modelSlotQueue.acquire({
-        attemptId: runtimeSessionId,
-        ownerKey: binding.actor.principal.personId,
-        flowKey: taskId ?? dispatchKey,
-      });
-      modelSlotHeld = true;
-    }
+    const refreshAdmission = (current: RuntimeBinding, revision: number | undefined, admitted = false) => {
+      pendingSpawns.signal.throwIfAborted();
+      if (fallbackClosed) throw runtimeSpawnError("daemon_closed", "Runtime spawner closed.");
+      authorizationDecision = current.authorizationDecision ?? null;
+      binding = { ...binding, authorizationDecision: current.authorizationDecision };
+      if (!projection || (!queued && !admitted)) return;
+      if (projection !== requiredRuntimeProjection(input))
+        throw runtimeSpawnError("repo_unavailable", "Repository changed while preparing the runtime.");
+      if (taskId) {
+        const latest = requireCurrentTaskProjection(projection, taskId, "runtime.run").snapshot;
+        const writer = !admitted && !reviewerBinding && !readOnlyAttach;
+        // Preserve the winning dispatch identity for concurrent batch callers.
+        if (writer)
+          requireTaskWriterAdmission((query) => projection.readDispatchLifecycle(query), taskId, runtimeSpawnError);
+        if (latest.revision !== revision)
+          throw runtimeSpawnError("execution_scope_mismatch", "Task changed while preparing the runtime.");
+        if (writer) taskDispatchAdmission.assertTaskDispatchPrerequisites(projection, taskId);
+      }
+      if (admitted) return;
+      if (providerSessionId && projection.readRuntimeDispatchByDispatchKey(dispatchKey))
+        throw runtimeSpawnError("dispatch_key_conflict", "This resume dispatch was already accepted.");
+      if (requestedDispatchId && projection.readRuntimeDispatchByResumeSource(requestedDispatchId))
+        throw runtimeSpawnError("runtime_dispatch_already_resumed", "This dispatch was already resumed.");
+    };
     const selectionHints = {
         ...(preferredRuntimeInstanceId === undefined ? {} : { preferredInstanceId: preferredRuntimeInstanceId }),
         ...(preferredModel === undefined ? {} : { preferredModel }),
@@ -1079,10 +1110,36 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
             return result;
           },
         );
-    let selection: Awaited<ReturnType<typeof selectRuntime>>;
+    let selection!: Awaited<ReturnType<typeof selectRuntime>>;
     try {
-      selection = await selectRuntime();
+      if (dryRun) selection = await selectRuntime();
+      else {
+        const prepare = async () => {
+          await modelSlotQueue.acquire({
+            attemptId: runtimeSessionId,
+            ownerKey: binding.actor.principal.personId,
+            flowKey: taskId ?? dispatchKey,
+          });
+          if (pendingSpawns.signal.aborted) {
+            modelSlotQueue.release(runtimeSessionId);
+            pendingSpawns.signal.throwIfAborted();
+          }
+          modelSlotHeld = true;
+          selection = await selectRuntime();
+          if (pendingSpawns.signal.aborted) {
+            await selection.launch.cloudRelay?.close();
+            reclaimFailedLaunchTempDirectory(input, selection.instanceId, runtimeSessionId);
+          }
+        };
+        const current = yield () => pendingSpawns.wait(prepare());
+        refreshAdmission(current, taskSnapshot?.revision);
+      }
     } catch (error) {
+      if (!modelSlotHeld) throw error;
+      if (selection) {
+        await selection.launch.cloudRelay?.close();
+        reclaimFailedLaunchTempDirectory(input, selection.instanceId, runtimeSessionId);
+      }
       reclaimSessionSkillSnapshot(input.rootDir, runtimeSessionId, cwd);
       releaseModelSlot();
       throw error;
@@ -1218,6 +1275,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
           }
         : null;
     } catch (error) {
+      releaseModelSlot();
+      await cloudRelay?.close();
+      await releaseUnadmittedLease?.();
+      reclaimSessionSkillSnapshot(input.rootDir, runtimeSessionId, cwd);
       reclaimFailedLaunchTempDirectory(input, runtimeInstanceId, runtimeSessionId);
       throw error;
     }
@@ -1367,7 +1428,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     const cleanupFailedLaunch = async (error: unknown): Promise<{ readonly fallbackPending: boolean }> => {
       active?.releaseAuthorization?.();
       if (!process?.cloud) process?.terminate();
-      if (process?.cloud && active) activeRuntimeHandles.delete(runtimeSessionId);
+      if (active) activeRuntimeHandles.delete(runtimeSessionId);
       const cloudStopped = await process?.cloud?.stop();
       process?.release?.();
       releaseModelSlot();
@@ -1416,7 +1477,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       }
       if (!admitted) {
         await reclaimUnadmittedReviewWorktree();
-        await releaseUnadmittedLease?.();
+        if (releaseUnadmittedLease) await writeRuntime(extracted, releaseUnadmittedLease, activeBinding);
         await releaseUnadmittedClaim?.();
         if (stream) removeDispatchStream(input.rootDir, newDispatchId);
         return { fallbackPending: false };
@@ -1662,11 +1723,32 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         providerSessionId,
       );
     };
+    async function* confirmResume(
+      observation: ResumeProcessObservation,
+      admitted: boolean,
+    ): AsyncGenerator<() => Promise<void>, void, RuntimeBinding> {
+      const revision =
+        taskId && projection
+          ? requireCurrentTaskProjection(projection, taskId, "runtime.run").snapshot.revision
+          : undefined;
+      const current = yield () => pendingSpawns.wait(observation.ready);
+      refreshAdmission(current, revision, admitted);
+      if (taskId && taskBinding?.leaseVersion != null) {
+        const lease = projection!.currentLease(taskId, input.now());
+        if (
+          lease?.version !== taskBinding.leaseVersion ||
+          activeTaskClaimFence(lease) !==
+            activeTaskClaimFence({ executionId: taskBinding.executionId, actor: activeBinding.actor })
+        )
+          throw runtimeSpawnError("execution_scope_mismatch", "Resume lost its execution lease.");
+      }
+    }
     if (providerSessionId && !cloudTarget && !input.remote && !handoff) {
-      if (!requestedDispatchId) assertNativeResumeNotExported(input.rootDir, providerSessionId, projection!);
       try {
+        if (!requestedDispatchId) assertNativeResumeNotExported(input.rootDir, providerSessionId, projection!);
         openStream();
         ({ process, resumeObservation } = await launchPreparedProcess());
+        if (resumeObservation) yield* confirmResume(resumeObservation, false);
       } catch (error) {
         await cleanupFailedLaunch(error);
         throw error;
@@ -1716,6 +1798,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         authorizationDecision,
       });
     };
+    const launchedBeforeAdmission = process !== undefined;
     if (!process)
       try {
         openStream();
@@ -1732,6 +1815,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     const releasedRuntimeProcess: RuntimeExecutionHandle = {
       ...runtimeProcess,
       release: () => {
+        resumeObservation?.rejectUnconfirmed();
         runtimeProcess.release?.();
         releaseModelSlot();
         void cloudRelay?.close();
@@ -1780,10 +1864,24 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       resumeProviderSessionId: providerSessionId ?? null,
     });
     if (fallbackClosed) {
-      await cleanupFailedLaunch(runtimeSpawnError("daemon_closed", "Runtime spawner closed."));
-      throw runtimeSpawnError("daemon_closed", "Runtime spawner closed.");
+      const error = runtimeSpawnError("daemon_closed", "Runtime spawner closed.");
+      await cleanupFailedLaunch(error);
+      throw error;
     }
     activeRuntimeHandles.set(runtimeSessionId, active);
+    // The center owns this attempt already. Expose its stop handle during confirmation,
+    // but keep provider frames buffered until the original session is confirmed.
+    if (!launchedBeforeAdmission && resumeObservation) {
+      try {
+        yield* confirmResume(resumeObservation, true);
+        await verifyAdmittedResume(extracted, active);
+        pendingSpawns.signal.throwIfAborted();
+      } catch (error) {
+        // A concurrent cancel owns the stop proof and the only terminal publication.
+        if (!active.cancelRequested) await cleanupFailedLaunch(error);
+        throw error;
+      }
+    }
     registerSpawnedTaskThreadTurn(taskThreads, {
       payload,
       taskId: taskBinding?.taskId,
@@ -1816,111 +1914,11 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       await cleanupFailedLaunch(error);
       throw error;
     }
-    return buildSpawnReceipt();
+    const receipt = buildSpawnReceipt();
+    return options.recovery ? { ...receipt, recovery: { ...options.recovery, replayed: false } } : receipt;
   }
   return {
-    /** Host-only snapshot preparation; callers complete this before enqueueing admission. */
-    prepareProgress: async (payload: JsonObject, worktree: TaskWorktreeCheckout | null) => {
-      const resumedStream =
-          typeof payload.dispatchId === "string" ? readDispatchStream(input.rootDir, payload.dispatchId) : null,
-        inherited = resumedStream?.header.cwd,
-        taskId = typeof payload.taskId === "string" ? payload.taskId : (resumedStream?.header.taskId ?? null),
-        packageRoot = dispatchTaskPackageRoot(input, taskId, null),
-        inheritedManagedRoots = managedRootsForTrustedCwd(input.rootDir, resumedStream?.header.trustedManagedCwd),
-        { cwd } = resolveDispatchCwd(input.rootDir, payload, inherited, worktree, packageRoot, inheritedManagedRoots);
-      return collectRuntimeWorkspaceProgress(cwd);
-    },
-    /** Checks a task dispatch's worktree out and prepares it; runs before the dispatch is queued for writing. */
-    prepareWorktree: async (payload: JsonObject, reviewedCommit?: string | null) => {
-      // Explicit-instance and declared-Agent model failures must surface before checkout/setup
-      await preflightRuntimeSelection(input, payload);
-      const taskId = payload.role === "reviewer" && typeof payload.taskId === "string" ? payload.taskId : null,
-        pinnedCommit =
-          taskId !== null && !input.remote
-            ? reviewedCommit !== undefined
-              ? reviewedCommit
-              : reviewerPinnedCommit(
-                  payload,
-                  requireCurrentTaskProjection(requiredRuntimeProjection(input), taskId, "runtime.run").snapshot,
-                )
-            : undefined;
-      return prepareDispatchWorktree(
-        input,
-        payload,
-        readOnlyAttachDispatch(input, payload) ? () => null : projectedWorktreeBinding(input),
-        pinnedCommit,
-      );
-    },
-    /** Pre-collects reverse-trace Git history asynchronously before the dispatch enters the write slot. */
-    prepareCausalGitHistory: (payload: JsonObject) =>
-      prepareRuntimeCausalGitHistory({
-        rootDir: input.rootDir,
-        payload,
-        projection: input.projection,
-        remote: input.remote,
-        runGitHistoryAsync: input.runGitHistoryAsync,
-      }),
-    spawnHandoff: (
-      checkpoint: RuntimeHandoffCheckpoint,
-      payload: JsonObject,
-      binding: RuntimeBinding,
-      worktree: TaskWorktreeCheckout | null = null,
-      rollout?: Uint8Array,
-      causalGitHistory?: GitHistoryPort | null,
-    ) =>
-      spawnAttempt(payload, binding, {
-        preparedWorktree: worktree,
-        handoff: checkpoint,
-        handoffRollout: rollout,
-        causalGitHistory,
-      }),
-    spawn: (
-      payload: JsonObject,
-      binding: RuntimeBinding,
-      worktree: TaskWorktreeCheckout | null = null,
-      recoveryRequested = false,
-      options?: { readonly trustedDecisionReview?: boolean; readonly causalGitHistory?: GitHistoryPort | null },
-    ) =>
-      spawnAttempt(payload, binding, {
-        preparedWorktree: worktree,
-        recoveryRequested,
-        trustedManagedCwd: options?.trustedDecisionReview === true ? "decision-package" : undefined,
-        causalGitHistory: options?.causalGitHistory,
-      }),
-    /** The direct RepoCell runtime.run route owns admission and reuses its task projection read. */
-    spawnTask: async (
-      payload: JsonObject,
-      binding: RuntimeBinding,
-      worktree: TaskWorktreeCheckout | null = null,
-      admissionProjection: ReturnType<typeof requiredRuntimeProjection>,
-      workspaceProgress?: RuntimeWorkspaceProgress,
-      causalGitHistory?: GitHistoryPort | null,
-    ) => {
-      const admitted = admitTaskDispatch({
-        repoId: input.repoId,
-        rootDir: input.rootDir,
-        projection: admissionProjection,
-        payload,
-      });
-      if (admitted.kind === "replay")
-        return {
-          ...runtimeSpawnReceipt(
-            admitted.event,
-            requiredRuntimeStore(input).publication(admitted.event),
-            admitted.event.payload.runtimeSessionId,
-            admitted.event.payload.dispatchId,
-          ),
-          recovery: admitted.recovery,
-        } as unknown as JsonObject;
-      const receipt = await spawnAttempt(admitted.payload, binding, {
-        preparedWorktree: worktree,
-        admissionTaskRead: admitted.taskRead,
-        workspaceProgress,
-        causalGitHistory,
-        recoveryRequested: admitted.recovery !== null,
-      });
-      return admitted.recovery ? { ...receipt, recovery: { ...admitted.recovery, replayed: false } } : receipt;
-    },
+    ...runtimeSpawnEntry(input, spawnAttempt),
     spawnCoordinated: (
       payload: JsonObject,
       binding: RuntimeBinding,
@@ -1961,14 +1959,18 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     ...activeQueries,
     flushPendingSteerReceipts: pendingSteerReceiptFlusher(extracted, activeRuntimeHandles),
     ...createTaskThreadSpawnerSurface(taskThreads),
-    isIdle: () => activeRuntimeHandles.size === 0 && exiting.size === 0,
+    stopPendingSpawns: pendingSpawns.stop,
+    isIdle: () => pendingSpawns.idle() && activeRuntimeHandles.size === 0 && exiting.size === 0,
     close: runtimeSpawnerCloser({
       abort: fallbackAbort,
       closeTaskThreads: () => taskThreads?.close(),
       closeModelSlotQueue: () => {
         if (ownsModelSlotQueue) modelSlotQueue.close();
       },
-      closeRuntimes: () => closeRuntimes(extracted),
+      closeRuntimes: async () => {
+        await pendingSpawns.stop();
+        return closeRuntimes(extracted);
+      },
       markClosed: () => {
         fallbackClosed = true;
         startupTempSweepScheduled = false;

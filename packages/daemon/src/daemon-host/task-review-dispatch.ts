@@ -1118,6 +1118,7 @@ export async function spawnCutReviewDispatch(
               );
             })
         : apply());
+      collectSpawnWarnings(receipt);
       if (receipt.outcome === "no_changes") alreadyDispatched = true;
       if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes")
         throw cell.cellCodedError(
@@ -1144,7 +1145,6 @@ export async function spawnCutReviewDispatch(
           false,
           { causalGitHistory },
         );
-        collectSpawnWarnings(spawned);
         return spawned;
       });
     };
