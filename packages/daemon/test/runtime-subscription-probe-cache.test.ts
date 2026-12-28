@@ -46,6 +46,11 @@ function makeAgyFixture(root: string) {
         if (!fs.existsSync(tokenPath)) process.exit(1);
         const token = fs.readFileSync(tokenPath, "utf8").trim();
         if (!token || token === "revoked") process.exit(1);
+        // The real agy leaves scratch files beside its credentials on every run, moving that
+        // directory's mtime without touching the login.
+        const cliDir = path.join(home, ".gemini", "antigravity-cli");
+        fs.mkdirSync(cliDir, { recursive: true });
+        fs.writeFileSync(path.join(cliDir, "scratch-" + process.pid), "");
         const models = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
         for (const model of models) console.log(model + "\\tmodel");
         process.exit(0);
