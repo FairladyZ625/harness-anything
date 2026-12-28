@@ -6,6 +6,7 @@ import type { RuntimeSubscriptionQuotaV1 } from "@harness-anything/kernel";
 import { runtimeSubscriptionQuotaPolicy } from "@harness-anything/kernel/internal/domain/runtime-instance-contract.ts";
 import { writeFileDurably } from "../../../storage/src/durable-file.ts";
 import { runtimeInstanceError } from "./agent-runtime-instance-config.ts";
+import { agyFileTokenStorageEnvironment } from "./agent-runtime-launch-config.ts";
 import { runExecutable, runExecutableResult } from "./agent-runtime-installation-discovery.ts";
 import {
   parseCodexChatgptBaseUrl,
@@ -181,13 +182,13 @@ export function agyNonInteractiveProbeEnv(
   };
 }
 
+const agyTokenFiles = ["antigravity-oauth-token", path.join("antigravity-cli", "antigravity-oauth-token")] as const;
 const agyStagedReadOnlyFiles = [
-  "antigravity-oauth-token",
+  ...agyTokenFiles,
   "oauth_creds.json",
   "google_accounts.json",
   "settings.json",
   "jetski_state.pbtxt",
-  path.join("antigravity-cli", "antigravity-oauth-token"),
   path.join("antigravity-cli", "jetski_state.pbtxt"),
   path.join("antigravity-cli", "settings.json"),
 ] as const;
@@ -245,6 +246,15 @@ function stageReadOnlyProbeHome(
       const stagedGeminiDir = providerConfigDirectory(scratch.directory, "agy");
       for (const relativePath of agyStagedReadOnlyFiles) {
         stageFile(path.join(realGeminiDir, relativePath), path.join(stagedGeminiDir, relativePath));
+      }
+      // A disposable macOS HOME has no login keychain. Keep token refreshes on the staged
+      // copy so AGY cannot prompt to create a new keychain on every quota check.
+      if (
+        platform === "darwin" &&
+        !stagedEnv.SSH_CONNECTION &&
+        agyTokenFiles.some((file) => existsSync(path.join(stagedGeminiDir, file)))
+      ) {
+        stagedEnv.SSH_CONNECTION = agyFileTokenStorageEnvironment.SSH_CONNECTION;
       }
       if (platform !== "win32" && existsSync(stagedGeminiDir)) chmodSync(stagedGeminiDir, 0o700);
     }
@@ -934,8 +944,7 @@ export function subscriptionCredentialGeneration(
     if (home) {
       const configDir = providerConfigDirectory(home, kindId);
       candidates.push(
-        path.join(configDir, "antigravity-oauth-token"),
-        path.join(configDir, "antigravity-cli", "antigravity-oauth-token"),
+        ...agyTokenFiles.map((file) => path.join(configDir, file)),
         path.join(configDir, "oauth_creds.json"),
         path.join(configDir, "jetski_state.pbtxt"),
       );

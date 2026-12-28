@@ -466,6 +466,41 @@ test("AGY quota probe prefers native /usage SUCCESS envelope, falls back on top-
   }
 });
 
+test("macOS AGY quota uses file storage for staged tokens on both /usage and /quota", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-agy-keychain-")),
+    trace = path.join(root, "trace"),
+    agy = writeProviderExecutable(
+      path.join(root, "agy"),
+      `
+        const fs = require("node:fs");
+        const command = process.argv[3];
+        fs.appendFileSync(${JSON.stringify(trace)}, command + ":" + process.env.SSH_CONNECTION + "\\n");
+        if (command === "/usage") process.exit(1);
+        console.log(JSON.stringify({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.5 }] }] } } }));
+      `,
+    );
+  try {
+    const probe = createRuntimeInstanceAccountProbe("darwin");
+    for (const subdir of ["", "antigravity-cli"]) {
+      const home = path.join(root, subdir || "legacy"),
+        config = path.join(home, ".gemini", subdir);
+      mkdirSync(config, { recursive: true });
+      writeFileSync(path.join(config, "antigravity-oauth-token"), "fixture");
+      for (const ssh of [undefined, "", "existing-session"]) {
+        const env = { HOME: home, SSH_CONNECTION: ssh };
+        writeFileSync(trace, "");
+        const quota = await probe.probeQuota({ kindId: "agy", credentialSource: "operator", executablePath: agy, env });
+        assert.ok(quota);
+        const expected = ssh || "127.0.0.1 0 127.0.0.1 22";
+        assert.equal(readFileSync(trace, "utf8"), `/usage:${expected}\n/quota:${expected}\n`);
+        assert.equal(env.SSH_CONNECTION, ssh);
+      }
+    }
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
 test("agyNonInteractiveProbeEnv never fabricates SSH_CONNECTION and passes through existing values", () => {
   const operatorEnv = agyNonInteractiveProbeEnv({ HOME: "/tmp/operator", PATH: "/usr/bin" }, "darwin");
   assert.equal(operatorEnv.SSH_CONNECTION, undefined);

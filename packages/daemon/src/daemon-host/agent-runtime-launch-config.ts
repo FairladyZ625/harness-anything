@@ -41,7 +41,7 @@ import { assertRuntimeWebSearchSupported, runtimeWebSearchForConfig } from "./ag
 // scratch never piles up in the instance-wide root; settlement reclaims it.
 // Isolated AGY/AGY-ACP instances force file-based OAuth storage via SSH_CONNECTION so
 // composite_token_storage.go skips OS Keychain calls under a Keychain-less isolated HOME.
-const agyFileTokenStorageEnvironment: NodeJS.ProcessEnv = { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22" };
+export const agyFileTokenStorageEnvironment = { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 22" } as const;
 
 export function isolatedEnvironment(
   source: NodeJS.ProcessEnv,
