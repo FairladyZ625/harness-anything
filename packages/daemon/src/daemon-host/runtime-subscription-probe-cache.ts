@@ -165,7 +165,10 @@ function tryStatPath(
   }
 }
 
-function statEntryToken(targetPath: string, includeDirectoryMtime = true): string | null {
+// Directories contribute identity only. Every credential file is its own entry (including "absent"),
+// so a login change still shows, while a provider that writes scratch files beside its credentials
+// (`agy models` does on every run) or a launch that rewrites config.toml does not void the probe.
+function statEntryToken(targetPath: string): string | null {
   const linkResult = tryStatPath(targetPath, false);
   if (!linkResult.ok) return null;
   const linkStat = linkResult.value;
@@ -176,51 +179,34 @@ function statEntryToken(targetPath: string, includeDirectoryMtime = true): strin
     if (!resolvedResult.ok) return null;
     const resolvedStat = resolvedResult.value;
     if (resolvedStat === undefined) return `${base}->dangling`;
-    const targetKind = resolvedStat.isDirectory() ? "dir" : resolvedStat.isFile() ? "file" : "other";
-    return resolvedStat.isDirectory() && !includeDirectoryMtime
+    const targetKind = resolvedStat.isFile() ? "file" : "other";
+    return resolvedStat.isDirectory()
       ? `${base}->dir:${resolvedStat.ino}`
       : `${base}->${targetKind}:${resolvedStat.ino}:${resolvedStat.size}:${resolvedStat.mtimeNs}`;
   }
-  if (linkStat.isDirectory())
-    return includeDirectoryMtime ? `dir:${linkStat.ino}:${linkStat.mtimeNs}` : `dir:${linkStat.ino}`;
+  if (linkStat.isDirectory()) return `dir:${linkStat.ino}`;
   const kind = linkStat.isFile() ? "file" : "other";
   return `${kind}:${linkStat.ino}:${linkStat.size}:${linkStat.mtimeNs}`;
 }
 
-type StatTarget = { readonly targetPath: string; readonly includeDirectoryMtime: boolean };
-
-function addUniquePath(
-  paths: StatTarget[],
-  seen: Map<string, number>,
-  candidate: string | null | undefined,
-  includeDirectoryMtime = true,
-): void {
-  if (!candidate) return;
-  const normalized = path.resolve(candidate),
-    existingIndex = seen.get(normalized);
-  if (existingIndex !== undefined) {
-    if (!includeDirectoryMtime) paths[existingIndex] = { targetPath: normalized, includeDirectoryMtime: false };
-    return;
-  }
-  seen.set(normalized, paths.length);
-  paths.push({ targetPath: normalized, includeDirectoryMtime });
+function addUniquePath(paths: Set<string>, candidate: string | null): void {
+  if (candidate) paths.add(path.resolve(candidate));
 }
 
-function statTargetPaths(config: RuntimeInstanceConfig, env: NodeJS.ProcessEnv): readonly StatTarget[] {
-  const paths: StatTarget[] = [],
-    seen = new Map<string, number>(),
+function statTargetPaths(config: RuntimeInstanceConfig, env: NodeJS.ProcessEnv): ReadonlySet<string> {
+  const paths = new Set<string>(),
     declaration = runtimeKindForId(config.kindId),
     home = nonEmptyEnvValue(env.HOME) ?? nonEmptyEnvValue(env.USERPROFILE);
-  for (const key of authRootEnvKeys) addUniquePath(paths, seen, nonEmptyEnvValue(env[key]));
+  for (const key of authRootEnvKeys) addUniquePath(paths, nonEmptyEnvValue(env[key]));
   if (declaration.executable.configHomeEnvironment)
-    addUniquePath(paths, seen, nonEmptyEnvValue(env[declaration.executable.configHomeEnvironment]));
+    addUniquePath(paths, nonEmptyEnvValue(env[declaration.executable.configHomeEnvironment]));
 
   if (config.kindId === "agy" || config.kindId === "agy-acp") {
     if (home) {
       const configDir = providerConfigDirectory(home, config.kindId);
-      addUniquePath(paths, seen, configDir);
-      addUniquePath(paths, seen, path.join(configDir, "antigravity-cli"));
-      for (const relative of agyAuthRelativeFiles) addUniquePath(paths, seen, path.join(configDir, relative));
+      addUniquePath(paths, configDir);
+      addUniquePath(paths, path.join(configDir, "antigravity-cli"));
+      for (const relative of agyAuthRelativeFiles) addUniquePath(paths, path.join(configDir, relative));
     }
     return paths;
   }
@@ -228,10 +214,8 @@ function statTargetPaths(config: RuntimeInstanceConfig, env: NodeJS.ProcessEnv):
   if (config.kindId === "codex" || config.kindId === "codex-acp") {
     const codexHome = nonEmptyEnvValue(env.CODEX_HOME) ?? (home ? path.join(home, ".codex") : null);
     if (codexHome) {
-      // ensureStateRoot atomically rewrites config.toml on every launch, which updates CODEX_HOME's
-      // directory mtime without altering credentials; track directory identity + auth.json full stat.
-      addUniquePath(paths, seen, codexHome, false);
-      addUniquePath(paths, seen, path.join(codexHome, "auth.json"));
+      addUniquePath(paths, codexHome);
+      addUniquePath(paths, path.join(codexHome, "auth.json"));
     }
     return paths;
   }
@@ -239,21 +223,21 @@ function statTargetPaths(config: RuntimeInstanceConfig, env: NodeJS.ProcessEnv):
   if (config.kindId === "claude" || config.kindId === "claude-acp") {
     const claudeDir = nonEmptyEnvValue(env.CLAUDE_CONFIG_DIR) ?? (home ? path.join(home, ".claude") : null);
     if (claudeDir) {
-      addUniquePath(paths, seen, claudeDir);
-      addUniquePath(paths, seen, path.join(claudeDir, ".credentials.json"));
-      addUniquePath(paths, seen, path.join(claudeDir, ".claude.json"));
+      addUniquePath(paths, claudeDir);
+      addUniquePath(paths, path.join(claudeDir, ".credentials.json"));
+      addUniquePath(paths, path.join(claudeDir, ".claude.json"));
     }
-    if (home) addUniquePath(paths, seen, path.join(home, ".claude.json"));
+    if (home) addUniquePath(paths, path.join(home, ".claude.json"));
     return paths;
   }
 
   if (config.kindId === "copilot") {
     const copilotHome = nonEmptyEnvValue(env.COPILOT_HOME) ?? (home ? path.join(home, ".copilot") : null);
     if (copilotHome) {
-      addUniquePath(paths, seen, copilotHome);
-      addUniquePath(paths, seen, path.join(copilotHome, "config.json"));
-      addUniquePath(paths, seen, path.join(copilotHome, "hosts.json"));
-      addUniquePath(paths, seen, path.join(copilotHome, "apps.json"));
+      addUniquePath(paths, copilotHome);
+      addUniquePath(paths, path.join(copilotHome, "config.json"));
+      addUniquePath(paths, path.join(copilotHome, "hosts.json"));
+      addUniquePath(paths, path.join(copilotHome, "apps.json"));
     }
     return paths;
   }
@@ -269,12 +253,12 @@ function statTargetPaths(config: RuntimeInstanceConfig, env: NodeJS.ProcessEnv):
     jsonAuthStateFile =
       typeof probe === "object" && "kind" in probe && probe.kind === "json-auth-state" ? probe.file : null;
   for (const dir of configDirs) {
-    addUniquePath(paths, seen, dir);
+    addUniquePath(paths, dir);
     if (authFile) {
       for (const suffix of authFile.endsWith(".db") ? ["", "-wal", "-shm"] : [""])
-        addUniquePath(paths, seen, path.join(dir, `${authFile}${suffix}`));
+        addUniquePath(paths, path.join(dir, `${authFile}${suffix}`));
     }
-    if (jsonAuthStateFile) addUniquePath(paths, seen, path.join(dir, jsonAuthStateFile));
+    if (jsonAuthStateFile) addUniquePath(paths, path.join(dir, jsonAuthStateFile));
   }
   return paths;
 }
@@ -295,8 +279,8 @@ export function subscriptionAuthStatFingerprint(
     `openaiBase=${env.OPENAI_BASE_URL ?? ""}`,
   ];
   for (const key of authRootEnvKeys) parts.push(`env:${key}=${env[key] ?? ""}`);
-  for (const { targetPath, includeDirectoryMtime } of statTargetPaths(config, env)) {
-    const token = statEntryToken(targetPath, includeDirectoryMtime);
+  for (const targetPath of statTargetPaths(config, env)) {
+    const token = statEntryToken(targetPath);
     if (token === null) return null;
     parts.push(`stat:${targetPath}=${token}`);
   }
