@@ -227,7 +227,15 @@ test("repo.entity.kinds.read hits cache with 0 loader calls and reuses pre-seria
   });
 
   const auth = makeAuth("person-alice");
+  const requests: boolean[] = [],
+    traffic: boolean[] = [];
   const protocol = createJsonRpcProtocolServer({
+    recordRequest(entry) {
+      if (entry.method === "repo.entity.kinds.read") requests.push(entry.ok);
+    },
+    recordTraffic(entry) {
+      if (entry.method === "repo.entity.kinds.read") traffic.push(entry.ok);
+    },
     host: {
       read: api.read,
       status: () => ({ daemonId: "d", pid: process.pid, repos: [], summary: "" }),
@@ -315,6 +323,15 @@ test("repo.entity.kinds.read hits cache with 0 loader calls and reuses pre-seria
   assert.deepEqual(JSON.parse(writtenFrames[0]!).result, catalog);
   assert.deepEqual(JSON.parse(writtenFrames[1]!).result, catalog);
   assert.equal(JSON.parse(writtenFrames[1]!).id, "req-2");
+  await protocol.handle({
+    jsonrpc: "2.0",
+    id: "bad-params",
+    method: "repo.entity.kinds.read",
+    params: {},
+  });
+  // Invalid params fail before repository binding, so only transport records that rejection.
+  assert.deepEqual(requests, [true, true]);
+  assert.deepEqual(traffic, [true, true, false]);
 });
 
 test("watermark advance (+1), generation switch, invalidateRepo, closeCell, and projection-rebuild trigger cache miss and fresh read", async () => {

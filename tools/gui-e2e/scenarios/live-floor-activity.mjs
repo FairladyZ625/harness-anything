@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   appendRuntimeWorkerRecord,
-  openDispatchStream,
+  readDispatchStreamHeader,
 } from "../../../packages/daemon/src/daemon-host/dispatch-stream.ts";
 import { guiE2eDispatchId, guiE2eRuntimeSessionId } from "./sessions-grouping.mjs";
 import { nav } from "./helpers.mjs";
@@ -9,8 +9,7 @@ import { nav } from "./helpers.mjs";
 const dispatchId = guiE2eDispatchId("lanes-live"),
   runtimeSessionId = guiE2eRuntimeSessionId("lanes-live"),
   taskId = "task-e2e-lanes",
-  taskTitle = "并行 Agent 泳道时间线",
-  activityObservedAt = () => new Date(Date.now() - 15 * 60_000).toISOString();
+  taskTitle = "并行 Agent 泳道时间线";
 
 export default {
   id: "live-floor-activity",
@@ -19,19 +18,13 @@ export default {
   description:
     "A live-floor dispatch with stale provider activity shows its idle minutes in the red status tag, and its row carries the bound task's title instead of the unattributed placeholder.",
   async run({ page, fixture, shot }) {
-    const observedAt = activityObservedAt();
-    openDispatchStream(fixture.rootDir, {
-      dispatchId,
-      taskId,
-      executionId: "exe-lanes-live",
-      runtimeSessionId,
-      instanceId: "instance-e2e-lanes",
-      kindId: "codex",
-      startedAt: observedAt,
-    });
+    const header = readDispatchStreamHeader(fixture.rootDir, dispatchId);
+    assert.ok(header, "the running lane must have a dispatch stream before daemon recovery");
+    assert.equal(header.runtimeSessionId, runtimeSessionId);
+    assert.equal(header.taskId, taskId);
     appendRuntimeWorkerRecord(fixture.rootDir, dispatchId, {
       kind: "provider_event",
-      occurredAt: observedAt,
+      occurredAt: header.startedAt,
       event: { type: "item.updated", item: { type: "command_execution", status: "in_progress" } },
     });
 

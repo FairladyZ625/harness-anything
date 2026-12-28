@@ -1,5 +1,6 @@
 import type { DaemonAuthenticationContext } from "../transport/auth-context.ts";
 import type { DaemonRequestLogEntry } from "../request-log.ts";
+import { DAEMON_ENTITY_KIND_CATALOG_SCHEMA } from "./daemon-protocol-schema-ids.ts";
 import { daemonProtocolError } from "./daemon-protocol-validate-results.ts";
 import type { DaemonProtocolErrorResult } from "./daemon-protocol-results.ts";
 import { errorMessageWithCause } from "../error-cause.ts";
@@ -73,7 +74,17 @@ export function declaredExecutorOrNull(action: JsonObject): DaemonRequestLogEntr
     : null;
 }
 export function resultOk(result: object): boolean {
-  return "ok" in result && result.ok === true;
+  if ("ok" in result) return result.ok === true;
+  // The host returns a validated catalog directly. Check its tag without walking
+  // the cached rows again or adding receipt fields to the wire format.
+  return (
+    "schema" in result &&
+    result.schema === DAEMON_ENTITY_KIND_CATALOG_SCHEMA.id &&
+    "kinds" in result &&
+    Array.isArray(result.kinds) &&
+    result.kinds.length > 0 &&
+    !("error" in result)
+  );
 }
 export function resultErrorCode(result: object): string | null {
   if ("code" in result && typeof result.code === "string") return result.code;
